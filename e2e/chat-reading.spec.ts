@@ -1,4 +1,4 @@
-import { assistantHeaderAction } from './assistant-toolbar.js';
+import { assistantHeaderAction, assistantMenuItem } from './assistant-toolbar.js';
 import { randomUUID } from 'node:crypto';
 import { mkdir } from 'node:fs/promises';
 import { test, expect } from './fixtures.js';
@@ -48,9 +48,13 @@ test('same-content conversation stays readable across container widths and theme
     expect(await panel.locator('.assistant-user-bubble').evaluate(element => element.getBoundingClientRect().width)).toBeGreaterThan(150);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
     await expect(panel.locator('[data-chat-tools-region]')).toHaveCount(2);
-    // Phones add the main-nav button at the top-left of the header; desktop keeps history, new and more.
-    await expect(panel.locator('[data-chat-tools-region=header] button:visible')).toHaveCount(width < 1024 ? 4 : 3);
-    if (width < 1024) await expect(panel.locator('[data-chat-tools-region=header] button:visible').first()).toHaveAccessibleName('主导航');
+    // Phones add the main-nav button at the top-left; the new-conversation and more buttons stay in the header.
+    const headerTools = panel.locator('[data-chat-tools-region=header]');
+    await expect(headerTools.locator('button:visible')).toHaveCount(width < 1024 ? 3 : 2);
+    if (width < 1024) await expect(headerTools.locator('button:visible').first()).toHaveAccessibleName('主导航');
+    await expect(headerTools.getByRole('button', { name: '新对话', exact: true })).toBeVisible();
+    await expect(headerTools.getByRole('button', { name: '更多会话操作', exact: true })).toBeVisible();
+    await expect(headerTools.getByRole('button', { name: '历史对话', exact: true })).toHaveCount(0);
     await expect(panel.locator('[data-chat-tools-region=composer] button:visible')).toHaveCount(3);
     await panel.locator('[data-chat-scroll]').evaluate(element => { element.scrollTop = 0; });
     // The glass header and dock float over the list; the reserved padding keeps both ends readable.
@@ -63,6 +67,17 @@ test('same-content conversation stays readable across container widths and theme
     if (await panel.locator('[data-chat-scroll]').evaluate(element => element.scrollTop > 2)) await expect(panel).toHaveAttribute('data-scrolled', 'true');
     await panel.locator('[data-chat-scroll]').evaluate(element => { element.scrollTop = 0; });
     await page.screenshot({ path: `${evidence}/${info.project.name}-${theme}-${width}.png`, animations: 'disabled' });
+  }
+  // 「历史对话」 moved into the assistant's 「…」 menu. Opening it must still show the saved conversation
+  // at both the mobile and desktop header layouts, not merely reduce the visible button count.
+  for (const width of [390, 1280]) {
+    await page.setViewportSize({ width, height: 960 });
+    await (await assistantMenuItem(page, '历史对话')).click();
+    const history = page.getByRole('dialog', { name: '历史对话' });
+    await expect(history).toBeVisible();
+    await expect(history.getByRole('button', { name: new RegExp('还能搞些啥呢') })).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(history).toHaveCount(0);
   }
   await panel.getByTestId('assistant-input-tools').click();
   await expect(page.getByTestId('assistant-model-trigger')).toHaveText('mock-model');
