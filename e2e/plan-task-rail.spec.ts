@@ -142,7 +142,8 @@ test('desktop Planning rail resizes, clamps to its container and remembers only 
   await page.goto('/#/inbox');
   await page.getByTestId(`task-row-${taskId}`).getByRole('button', { name: taskTitle, exact: true }).click();
   await expect(details(page)).toBeVisible();
-  await expect(handle).toHaveCount(0);
+  await expect(handle).toHaveCount(1);
+  await expect(handle).toBeVisible();
   expect(writes).toEqual([]);
   expect(await e2eDatabase.task.findUnique({ where: { id: taskId }, select: { description: true, revision: true } })).toEqual({ description, revision: 1 });
 });

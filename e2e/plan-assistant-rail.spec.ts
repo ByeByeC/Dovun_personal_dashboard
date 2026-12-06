@@ -40,13 +40,20 @@ async function openTask(page: Page) {
   await expect(page.getByRole('textbox', { name: '详情', exact: true })).toBeVisible();
 }
 
-async function drag(page: Page, handle: ReturnType<typeof taskSeparator>, dx: number) {
+async function drag(page: Page, handle: ReturnType<typeof taskSeparator>, dx: number, expectedWhileDragging?: number) {
   const box = (await handle.boundingBox())!;
   const x = box.x + box.width / 2, y = box.y + Math.min(60, box.height / 2);
   await page.mouse.move(x, y);
   await page.mouse.down();
-  await page.mouse.move(x + dx, y, { steps: 8 });
-  await page.mouse.up();
+  try {
+    await page.mouse.move(x + dx, y, { steps: 8 });
+    if (expectedWhileDragging !== undefined) {
+      // A release-only width update must not pass a drag-following test.
+      await expect.poll(() => width(page)).toBe(expectedWhileDragging);
+    }
+  } finally {
+    await page.mouse.up();
+  }
 }
 
 test('standalone Planning assistant rail resizes with its own preference and recovers after the viewport', async ({ page, isMobile }) => {
@@ -123,7 +130,7 @@ test('task detail and standalone assistant keep separate widths across tabs, clo
   expect(taskDefault).not.toBe(assistantWidth);
   await expect(taskSeparator(page)).toHaveAttribute('aria-valuenow', String(taskDefault));
   expect(await stored(page, taskWidthKey)).toBeNull();
-  await drag(page, taskSeparator(page), -100);
+  await drag(page, taskSeparator(page), -100, taskDefault + 100);
   const taskWidth = taskDefault + 100;
   await expect.poll(() => width(page)).toBe(taskWidth);
   expect(await stored(page, taskWidthKey)).toBe(String(taskWidth));
@@ -196,7 +203,7 @@ for (const surface of ['today', 'board', 'inbox'] as const) {
       title = '清单里的调宽测试任务';
       await e2eDatabase.task.create({ data: { id: rowId, title, topicId: topic.id } });
       await page.goto('/#/topics');
-      await page.locator('.app-sidebar').getByRole('button', { name: topic.name, exact: true }).click();
+      await page.getByRole('main').getByRole('button', { name: topic.name, exact: true }).click();
       await expect(page).toHaveURL(/#\/board/);
     } else {
       await page.goto(`/#/${surface}`);
@@ -208,7 +215,7 @@ for (const surface of ['today', 'board', 'inbox'] as const) {
     await open();
     await expect(handle).toBeVisible();
     const original = await width(page);
-    await drag(page, handle, -96);
+    await drag(page, handle, -96, original + 96);
     await expect.poll(() => width(page)).toBe(original + 96);
     expect(await stored(page, taskWidthKey)).toBe(String(original + 96));
     await page.getByRole('tab', { name: 'AI 助手', exact: true }).click();
