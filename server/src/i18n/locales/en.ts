@@ -551,6 +551,7 @@ export const en: Record<string, string> = {
   "Kimi Code HTTP 429 · 请求受限，具体原因未确认": "Kimi Code HTTP 429 · Request limited. The specific cause is unknown.",
   "Kimi Code HTTP {0} · 套餐请求失败": "Kimi Code HTTP {0} \u00b7 Subscription request failed.",
   "模型服务错误：{0}": "Model service error: {0}",
+  "DeepSeek 工具参数不兼容（{0}.items）。{1}": "Incompatible DeepSeek tool parameters ({0}.items). {1}",
   "模型服务返回了无效的连接测试结果": "The model service returned an invalid connection test result",
   "未配置模型服务，请先在设置页填写接口地址、API Key 和模型名称": "The model service is not configured. Please enter the API URL, API Key, and model name on the Settings page first",
   "模型服务没有返回流": "The model service did not return a stream",
