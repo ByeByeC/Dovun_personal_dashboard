@@ -50,4 +50,5 @@
 | `dovun-local-install` | 本机打包、构建 DMG、覆盖安装 `/Applications/Dovun.app` |
 | `dovun-server-release` | 经授权的线上发布（`https://wwa.cby.red`） |
 | `dovun-e2e-sync` | 界面改动后跑或修 Playwright e2e |
+| `dovun-model-api-integration` | 接入、排查或验收 Dovun 直连模型 API（含订阅）、工具 schema 与出站请求 |
 | `harness-adaptation` | 接入或修复 Codex、Claude Code、ZCode 等 Harness |

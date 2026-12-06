@@ -28,6 +28,7 @@ import { activeRunView, streamChatRun, resumeRun, runEvents, runView, scheduleRu
 import { approvalView } from './agent/views.js';
 import { mergeModelUsage, readOpenAIUsage, type ModelUsage, type ModelUsageFrame } from './agent/model-usage.js';
 import { prepareReplayForUpstream, officialReasoningRoute } from './agent/reasoning-replay.js';
+import { adaptModelTools } from './agent/tool-schema-compatibility.js';
 import { assistantFailure } from './agent/assistant-failure.js';
 import { approvalsForPage, approvalsForWindow, citationRunIds, encodeHistoryCursor, HISTORY_PAGE_DEFAULT, readHistoryFrom, readHistoryTail, toolRowsPairedOutside, type HistoryCursor } from './agent/conversation-history.js';
 import { errorCodeOf, logModelCall, newModelCallId, readSafeUpstreamError, summarizeRequest, upstreamRequestId, type ModelCallRecord, type ModelCallTrace, type SafeUpstreamError } from './agent/model-diagnostics.js';
@@ -143,7 +144,8 @@ export class ModelAdapter {
     // The private replay field is kept only where the route, model and identity
     // require it; every other target receives the same messages without it.
     const replay = prepareReplayForUpstream(messages, { includeTools, baseUrl: config.baseUrl, model: config.model, identityId, subscriptionScope });
-    const body = JSON.stringify({ model: config.model, ...replay, ...(includeTools ? { tools: toolList, tool_choice: 'auto' } : {}), stream, ...(stream && !subscriptionScope ? { stream_options: { include_usage: true } } : {}) });
+    const wireTools = includeTools ? adaptModelTools(toolList, { baseUrl: config.baseUrl, subscriptionScope }) : toolList;
+    const body = JSON.stringify({ model: config.model, ...replay, ...(includeTools ? { tools: wireTools, tool_choice: 'auto' } : {}), stream, ...(stream && !subscriptionScope ? { stream_options: { include_usage: true } } : {}) });
     const failure = (phase: 'http_error' | 'network_error' | 'aborted', extra: Partial<ModelCallRecord>) => logModelCall({
       ...call.base, phase, durationMs: Date.now() - call.started, ...extra,
       ...(phase === 'aborted' ? {} : { request: summarizeRequest(replay.messages, toolList.length, Buffer.byteLength(body)) }),
