@@ -8,7 +8,7 @@
   ],
   "scripts": {
     "dev": "concurrently \"npm run dev -w server\" \"npm run dev -w client\"",
-    "build": "npm run build -w server && npm run build -w client",
+    "build": "npm run release:preflight && npm run build -w server && npm run build -w client",
     "prisma:generate": "npm run prisma:generate -w server",
     "test": "node scripts/test.mjs",
     "test:bdd": "node scripts/test-bdd.mjs",
@@ -24,11 +24,13 @@
     "backup:prune": "node scripts/prune-local-backups.mjs",
     "desktop:assemble": "node scripts/assemble-desktop.mjs",
     "desktop:dev": "node scripts/assemble-desktop.mjs && node scripts/tauri.mjs dev",
-    "desktop:build": "node scripts/assemble-desktop.mjs && node scripts/tauri.mjs build",
-    "desktop:build:windows": "node scripts/assemble-desktop.mjs && node scripts/tauri.mjs build --bundles nsis",
+    "desktop:build": "npm run release:preflight && node scripts/assemble-desktop.mjs && node scripts/tauri.mjs build",
+    "desktop:build:windows": "npm run release:preflight && node scripts/assemble-desktop.mjs && node scripts/tauri.mjs build --bundles nsis",
     "desktop:smoke": "node scripts/desktop-smoke.mjs",
     "i18n:check": "node scripts/i18n-check.mjs",
-    "controls:check": "node scripts/design-tokens.mjs --check && node scripts/check-control-reuse.mjs"
+    "controls:check": "node scripts/design-tokens.mjs --check && node scripts/check-control-reuse.mjs",
+    "release:preflight": "node scripts/workflow/cli.mjs post_release",
+    "test:workflow": "node --test scripts/workflow/runner.test.mjs"
   },
   "devDependencies": {
     "@cucumber/cucumber": "13.3.0",
