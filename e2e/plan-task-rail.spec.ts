@@ -41,13 +41,20 @@ async function openPlanTask(page: Page) {
   return openTask(page);
 }
 
-async function dragSeparator(page: Page, dx: number, dy = 0) {
+async function dragSeparator(page: Page, dx: number, dy = 0, expectedWhileDragging?: number) {
   const box = (await separator(page).boundingBox())!;
   const x = box.x + box.width / 2, y = box.y + Math.min(60, box.height / 2);
   await page.mouse.move(x, y);
   await page.mouse.down();
-  await page.mouse.move(x + dx, y + dy, { steps: 8 });
-  await page.mouse.up();
+  try {
+    await page.mouse.move(x + dx, y + dy, { steps: 8 });
+    if (expectedWhileDragging !== undefined) {
+      // A release-only width update must not pass a drag-following test.
+      await expect.poll(() => railWidth(page)).toBe(expectedWhileDragging);
+    }
+  } finally {
+    await page.mouse.up();
+  }
 }
 
 async function expectNoHorizontalPageScroll(page: Page) {
@@ -68,6 +75,7 @@ test('desktop Planning rail resizes, clamps to its container and remembers only 
   const opener = await openPlanTask(page);
   const handle = separator(page);
   await expect(handle).toHaveAttribute('aria-orientation', 'vertical');
+  await expect(page.getByRole('separator')).toHaveCount(1);
   const original = await railWidth(page);
   await rail(page).evaluate(node => {
     const frame = node.parentElement!;
@@ -76,9 +84,9 @@ test('desktop Planning rail resizes, clamps to its container and remembers only 
       if (!(event.target as Element).closest('[role="separator"]')) frame.dataset.testResizeOtherClicks = '1';
     }, { capture: true });
   });
-  await dragSeparator(page, -150, 30);
+  await dragSeparator(page, -150, 30, original + 150);
   await expect.poll(() => railWidth(page)).toBe(original + 150);
-  await dragSeparator(page, 54, 25);
+  await dragSeparator(page, 54, 25, original + 96);
   const dragged = original + 96;
   await expect.poll(() => railWidth(page)).toBe(dragged);
   expect(await rail(page).evaluate(node => node.parentElement!.dataset.testResizeOtherClicks)).toBe('0');
@@ -142,7 +150,9 @@ test('desktop Planning rail resizes, clamps to its container and remembers only 
   await page.goto('/#/inbox');
   await page.getByTestId(`task-row-${taskId}`).getByRole('button', { name: taskTitle, exact: true }).click();
   await expect(details(page)).toBeVisible();
-  await expect(handle).toHaveCount(0);
+  await expect(handle).toHaveCount(1);
+  await expect(handle).toBeVisible();
+  await expect(page.getByRole('separator')).toHaveCount(1);
   expect(writes).toEqual([]);
   expect(await e2eDatabase.task.findUnique({ where: { id: taskId }, select: { description: true, revision: true } })).toEqual({ description, revision: 1 });
 });
