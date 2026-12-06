@@ -46,6 +46,15 @@ test('ODW detached control and notifications, with no model calls', { skip: !ena
     assert.equal((await call('stop', hold.runId)).stopRequested, true);
     await waitFor(() => call('status', hold.runId), r => r.state === 'stopped');
     await waitFor(() => seen(hold.runId, 'stopped'), Boolean);
+    const decision = await call('start', 'probe', 'decision-id', 'hold');
+    const { pending } = await waitFor(() => call('pending', decision.runId), r => r.pending !== null);
+    assert.equal(pending.checkpointId, 1);
+    await assert.rejects(call('approve', decision.runId, '2'));
+    assert.equal((await call('pending', decision.runId)).pending.checkpointId, 1);
+    assert.equal((await call('approve', decision.runId, '1', 'synthetic check')).decisionSubmitted, 'approve');
+    await waitFor(() => call('status', decision.runId), r => r.state === 'done');
+    await assert.rejects(call('approve', decision.runId, '1'));
+
   } finally {
     if (hold) {
       await call('stop', hold.runId).catch(() => {});

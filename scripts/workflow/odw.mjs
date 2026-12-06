@@ -1,8 +1,8 @@
 import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, readdir, readFile, realpath, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { isAbsolute, join } from 'node:path';
+import { basename, dirname, isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 
@@ -10,6 +10,7 @@ const cli = promisify(execFile);
 const repository = fileURLToPath(new URL('../../', import.meta.url));
 const templates = new Map([
   ['probe', 'probe.js'],
+  ['frontend_design', 'frontend-design.js'],
   ['component_contract_review', 'component-contract-review.js'],
 ]);
 const odwid = /^\d{8}-\d{6}-[a-f0-9]{6}$/;
@@ -87,6 +88,11 @@ async function start(template, requestId, mode) {
     mode ??= 'pass';
     if (!['pass', 'fail', 'hold'].includes(mode)) throw new Error('Probe mode must be pass, fail or hold');
     input = { mode };
+  } else if (template === 'frontend_design') {
+    const model = process.env.DOVUN_ODW_REVIEW_MODEL;
+    if (!modelId.test(model ?? '')) throw new Error('Set DOVUN_ODW_REVIEW_MODEL to an installed Codex model ID');
+    if (typeof mode !== 'string' || !mode.trim() || mode.length > 2500 || mode.includes('\0')) throw new Error('Expected a frontend-design brief of 1–2500 characters');
+    input = { model, brief: mode.trim() };
   } else {
     if (mode !== undefined) throw new Error('Review template does not accept arbitrary input');
     const model = process.env.DOVUN_ODW_REVIEW_MODEL;
@@ -109,7 +115,7 @@ async function start(template, requestId, mode) {
   const out = await invoke([
     'run', fileURLToPath(new URL('./odw-templates/' + templates.get(template), import.meta.url)),
     '--args', JSON.stringify(input), '--detach', '--untrusted', '--permissions', 'read',
-    '--deadline', '900',
+    ...(template === 'frontend_design' ? [] : ['--deadline', '900']),
   ]);
   const ids = out.split('\n').map(line => line.trim()).filter(line => odwid.test(line));
   if (ids.length !== 1) throw new Error('ODW start receipt did not identify exactly one run; inspect before retrying');
@@ -118,18 +124,57 @@ async function start(template, requestId, mode) {
   return { runId, requestId, reused: false };
 }
 
+async function pending(run) {
+  if (run.state !== 'waiting') return null;
+  const path = await invoke(['__run-dir', run.runId]);
+  const dir = await realpath(path);
+  if (basename(dir) !== run.runId || dirname(dirname(dir)) !== await realpath(root)) throw new Error('Unexpected ODW run directory');
+  const logfile = join(dir, 'events.jsonl');
+  const info = await lstat(logfile);
+  if (!info.isFile() || info.size > 8 * 1024 * 1024) throw new Error('ODW event log is not a bounded regular file');
+  // ODW appends JSONL; ignore an incomplete trailing write, never a complete invalid record.
+  const lines = (await readFile(logfile, 'utf8')).split('\n');
+  lines.pop();
+  const open = new Map();
+  for (const line of lines) {
+    if (!line.trim()) continue;
+    const event = JSON.parse(line);
+    if (event.type === 'checkpoint_requested') open.set(event.checkpointId, event);
+    if (event.type === 'checkpoint_resolved') open.delete(event.checkpointId);
+  }
+  if (open.size !== 1) throw new Error('ODW reported waiting without exactly one active checkpoint; check state again');
+  const [{ checkpointId, title, payload, truncated }] = [...open.values()];
+  if (!Number.isSafeInteger(checkpointId) || typeof title !== 'string' || truncated) throw new Error('Invalid or truncated checkpoint; refusing partial review');
+  return { checkpointId, title, payload };
+}
+
+async function decide(action, [id, rawCheckpoint, note, ...extra]) {
+  if (!/^[1-9]\d{0,8}$/.test(rawCheckpoint ?? '') || extra.length ||
+      (note !== undefined && (note.length > 1000 || note.includes('\0')))) throw new Error('Expected run ID, exact checkpoint ID, and optional note (max 1000 characters)');
+  knownId(id);
+  await prepare();
+  const run = await status(id);
+  const gate = await pending(run);
+  if (!gate || gate.checkpointId !== Number(rawCheckpoint)) throw new Error('That checkpoint is not currently waiting; no decision sent');
+  // ODW validates the exact checkpoint again when applying the decision.
+  await invoke([action, id, '--checkpoint', rawCheckpoint, ...(note === undefined ? [] : ['--note=' + note])]);
+  return { runId: id, checkpointId: gate.checkpointId, decisionSubmitted: action };
+}
+
 async function main([action, ...args]) {
+  if (action === 'approve' || action === 'reject') return decide(action, args);
   if (action === 'start' && args.length >= 2 && args.length <= 3) {
     await prepare();
     return start(...args);
   }
-  if (!['status', 'events', 'result', 'stop'].includes(action) || args.length !== 1) {
-    throw new Error('Usage: odw.mjs start <probe|component_contract_review> <requestId> [probe-mode] | <status|events|result|stop> <runId>');
+  if (!['status', 'pending', 'events', 'result', 'stop'].includes(action) || args.length !== 1) {
+    throw new Error('Usage: odw.mjs start <probe|component_contract_review|frontend_design> <requestId> [mode-or-brief] | <status|pending|events|result|stop> <runId> | <approve|reject> <runId> <checkpointId> [note]');
   }
   knownId(args[0]);
   await prepare();
   const run = await status(args[0]);
   if (action === 'status') return run;
+  if (action === 'pending') return { ...run, pending: await pending(run) };
   if (action === 'events') {
     const names = (await readdir(inbox)).filter(name => name.startsWith(run.runId + '-') && name.endsWith('.json'));
     const events = (await Promise.all(names.map(async name => JSON.parse(await readFile(join(inbox, name), 'utf8')))))
