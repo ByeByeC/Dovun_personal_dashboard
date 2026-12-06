@@ -655,7 +655,8 @@ function ScopedApp({scope}:{scope:string|undefined}) {
   const planRailResize = isDesktop && page === 'plan' && (taskRail || chatAccessory);
   // 手机上助手也住在底部抽屉里：主页面打开是独立的助手抽屉，任务抽屉里是它的页签，弹层里是弹层自己的抽屉。
   const chatSheet = !isDesktop && showChat && !isAssistantPage;
-  const chatPanel = <ChatPanel chat={chat} identityId={assistantIdentity} onSwitchIdentity={switchAssistantIdentity} presentation={isAssistantPage ? assistantOrigin ? 'expanded' : 'direct' : 'side'} onExpand={expandAssistant} onShrink={shrinkAssistant} mobile={!isDesktop} showClose={!taskRail} sheetDrag={chatSheet} onReturnToLearning={page === 'learning' ? () => setChatOpen(false) : assistantOrigin?.route === 'learning' ? shrinkAssistant : undefined} onClose={() => setChatOpen(false)} onOpenNavigation={openNavigation} />;
+  const visibleAssistantHost = showChat ? isAssistantPage ? assistantPageSlot : workspaceView ? workspaceAssistantSlot : assistantSlot : null;
+  const chatPanel = <ChatPanel chat={chat} visibleHost={visibleAssistantHost} identityId={assistantIdentity} onSwitchIdentity={switchAssistantIdentity} presentation={isAssistantPage ? assistantOrigin ? 'expanded' : 'direct' : 'side'} onExpand={expandAssistant} onShrink={shrinkAssistant} mobile={!isDesktop} showClose={!taskRail} sheetDrag={chatSheet} onReturnToLearning={page === 'learning' ? () => setChatOpen(false) : assistantOrigin?.route === 'learning' ? shrinkAssistant : undefined} onClose={() => setChatOpen(false)} onOpenNavigation={openNavigation} />;
   const focusPageVisible = isFocusPage && (isDesktop || !showChat);
   // 关闭动作要过未保存校验（prepareLeave），是异步的；等待期间抽屉可能已经切到别的任务。
   // 一次关闭只对发起它的那个任务生效，不能把后来打开的任务一起关掉。

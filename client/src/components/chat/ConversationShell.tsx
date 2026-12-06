@@ -7,6 +7,7 @@ export type ConversationHeader = {
   /** Layout and navigation (back, close, expand, shrink, main nav), always at the top-left. */
   nav?: PanelNavProps;
   sheetDrag?: boolean;
+  groupControls?: boolean;
   /** Title area. */
   title: ReactNode;
   /** At most three trailing items, the "…" menu included. */
@@ -54,7 +55,7 @@ export function ConversationShell({ as: Tag = 'div', presentation, scrolled, hea
   const { className: areaClassName, ...areaProps } = composerAreaProps ?? {};
   return <Tag ref={rootRef as never} className={cn('dovun-assistant assistant-glass flex h-full min-h-0 min-w-0 flex-col', className)}
     data-presentation={presentation} data-scrolled={scrolled || undefined} {...props}>
-    <PanelHeader className="assistant-header shrink-0" data-chat-tools-region="header" data-task-sheet-drag={header.sheetDrag ? '' : undefined} mainClassName="assistant-identity" nav={header.nav} actions={header.actions}>
+    <PanelHeader className="assistant-header shrink-0" data-chat-tools-region="header" data-task-sheet-drag={header.sheetDrag ? '' : undefined} mainClassName="assistant-identity" nav={header.nav} actions={header.actions} groupControls={header.groupControls}>
       {header.title}
     </PanelHeader>
     {children}

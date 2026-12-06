@@ -1,6 +1,5 @@
 import { test, expect, type APIRequestContext, type Page } from './fixtures.js';
 import { resetE2eDatabase, e2eDatabase } from './database.js';
-import { assistantMenuItem } from './assistant-toolbar.js';
 
 // Page hierarchy v2 (reference page-visual-hierarchy-v2, variant "new") on the work assistant.
 // Title and pending count come from the real conversation and approval; the approval flow is unchanged.
@@ -104,6 +103,6 @@ test('phone keeps History inside "…"', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto('/#/chat');
   const header = page.getByTestId('ai-assistant').locator('[data-chat-tools-region="header"]');
-  await expect(header.getByRole('button', { name: '历史对话', exact: true })).toHaveCount(0);
-  await expect(await assistantMenuItem(page, '历史对话')).toBeVisible();
+  await header.getByRole('button', { name: '历史对话', exact: true }).click();
+  await expect(page.getByRole('dialog', { name: '历史对话', exact: true })).toBeVisible();
 });

@@ -107,7 +107,7 @@ for (const identity of ['work', 'study'] as const) {
       await (await assistantMenuItem(page, '学习助手')).click();
       await expect(page.getByTestId('ai-assistant').getByRole('heading', { name: '学习助手', exact: true }).first()).toBeVisible();
     }
-    const viaMenu = Boolean(isMobile) || identity === 'study';
+    const viaMenu = identity === 'study';
     for (const title of ['样本甲', '样本乙']) {
       let history = await openHistory(page, viaMenu);
       await history.getByRole('button', { name: new RegExp(title) }).click();

@@ -39,19 +39,23 @@ export function PanelNav({ back, close, expand, shrink, extra }: PanelNavProps) 
  * `[nav] [title/children] … [actions] [close when back is also present]`.
  * Navigation and layout actions never go into an overflow menu or the trailing edge.
  */
-export function PanelHeader({ nav, children, actions, className, mainClassName, as: Tag = 'header', ...props }: Omit<HTMLAttributes<HTMLElement>, 'children'> & {
+export function PanelHeader({ nav, children, actions, className, mainClassName, groupControls, as: Tag = 'header', ...props }: Omit<HTMLAttributes<HTMLElement>, 'children'> & {
   nav?: PanelNavProps;
   /** Title area; grows to fill the row. */
   children?: ReactNode;
   /** Trailing, non-navigation actions (history, new, more menu, mode toggles). */
   actions?: ReactNode;
   mainClassName?: string;
+  /** Give the leading navigation and trailing actions separate layout slots. */
+  groupControls?: boolean;
   as?: 'header' | 'div';
 }) {
   return <Tag data-slot="panel-header" className={cn('flex min-w-0 items-center gap-1', className)} {...props}>
-    {nav && <PanelNav {...nav} />}
+    {groupControls
+      ? <div data-slot="panel-header-nav">{nav && <PanelNav {...nav} />}</div>
+      : nav && <PanelNav {...nav} />}
     <div data-slot="panel-header-main" className={cn('min-w-0 flex-1', mainClassName)}>{children}</div>
-    {actions}
+    {groupControls ? <div data-slot="panel-header-actions">{actions}</div> : actions}
     {nav?.back && nav.close && <CloseIconButton label={nav.close.label} disabled={nav.close.disabled} onClick={nav.close.onClick} />}
   </Tag>;
 }

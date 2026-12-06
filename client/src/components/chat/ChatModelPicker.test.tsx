@@ -17,9 +17,9 @@ const settings = {
   },
 } satisfies Settings;
 
-function render(identityId: 'work' | 'study', subscriptionProfileId: string | null, value: Settings = settings) {
+function render(identityId: 'work' | 'study', subscriptionProfileId: string | null, value: Settings = settings, compact = false) {
   return renderToStaticMarkup(<QueryClientProvider client={new QueryClient()}>
-    <ChatModelPicker settings={value} identityId={identityId} subscriptionProfileId={subscriptionProfileId} onSubscriptionPick={() => {}} />
+    <ChatModelPicker compact={compact} settings={value} identityId={identityId} subscriptionProfileId={subscriptionProfileId} onSubscriptionPick={() => {}} />
   </QueryClientProvider>);
 }
 
@@ -66,5 +66,16 @@ describe('chat next-turn model status', () => {
     expect(chatNextModelStatus(settings, 'work', '', i18n.t, { loadFailed: true }).label).toBe('无法读取模型选择，已暂停发送');
     expect(chatNextModelStatus(settings, 'work', 'kimi', i18n.t, { selectionError: 'save failed' }).label).toBe('模型选择未保存，已暂停发送');
     expect(chatNextModelStatus(settings, 'work', 'deleted', i18n.t).label).toBe('下一条会用：所选配置不可用');
+  });
+
+  it('shows just the resolved model name in the compact Work row and omits it for unresolved choices', () => {
+    const compact = render('work', 'kimi', settings, true);
+    expect(compact).toContain('>k3<');
+    expect(compact).not.toContain('下一条会用');
+    expect(compact).not.toContain('Kimi synthetic');
+    expect(chatNextModelStatus(settings, 'work', '', i18n.t).modelName).toBe('global-model');
+    expect(chatNextModelStatus(settings, 'work', null, i18n.t).modelName).toBeUndefined();
+    expect(chatNextModelStatus(settings, 'work', 'deleted', i18n.t).modelName).toBeUndefined();
+    expect(chatNextModelStatus(settings, 'work', 'kimi', i18n.t, { selectionError: 'save failed' }).modelName).toBeUndefined();
   });
 });

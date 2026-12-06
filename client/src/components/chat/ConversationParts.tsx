@@ -1,4 +1,4 @@
-import type { HTMLAttributes, ReactNode, Ref, RefObject } from 'react';
+import type { ComponentProps, HTMLAttributes, ReactNode, Ref, RefObject } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Ellipsis, X } from 'lucide-react';
 import { Button } from '@/components/ui/button.js';
@@ -39,12 +39,12 @@ export function ComposerAttachments({ items }: { items: ComposerAttachment[] }) 
 }
 
 /** The composer's "…": opens this conversation's input tools sheet. A dot marks attached references. */
-export function ComposerToolsButton({ ref, open, indicator, onClick, title, testId }: {
-  ref?: Ref<HTMLButtonElement>; open: boolean; indicator?: boolean; onClick: () => void; title?: string; testId: string;
+export function ComposerToolsButton({ open, indicator, title, testId, ...props }: ComponentProps<typeof Button> & {
+  open: boolean; indicator?: boolean; testId: string;
 }) {
   const { t } = useTranslation('chat');
-  return <Button ref={ref} type="button" variant="ghost" size="icon" className="assistant-tools-trigger size-11 shrink-0" data-testid={testId}
-    aria-haspopup="dialog" aria-expanded={open} aria-label={t('chatPanel.inputTools')} title={title ?? t('chatPanel.inputTools')} onClick={onClick}>
+  return <Button type="button" variant="ghost" size="icon" className="assistant-tools-trigger size-11 shrink-0" data-testid={testId}
+    aria-haspopup="dialog" aria-expanded={open} aria-label={t('chatPanel.inputTools')} title={title ?? t('chatPanel.inputTools')} {...props}>
     <Ellipsis />{indicator && <span className="assistant-tools-indicator" aria-hidden="true" />}
   </Button>;
 }
@@ -65,11 +65,12 @@ export function ContextUsageButton({ ref, stats, pending, label, onClick, testId
  * A details sheet of a conversation (input tools, history, usage, briefing): close at the top-left,
  * bottom sheet on phones, focus back to the control that opened it.
  */
-export function ConversationSheet({ title, onClose, returnFocus, showTitle = true, className = 'assistant-tools-sheet', children }: {
-  title: string; onClose: () => void; returnFocus?: RefObject<HTMLElement | null>; showTitle?: boolean; className?: string; children: ReactNode;
+export function ConversationSheet({ title, onClose, returnFocus, canRestoreFocus, showTitle = true, className = 'assistant-tools-sheet', overlayClassName, children }: {
+  title: string; onClose: () => void; returnFocus?: RefObject<HTMLElement | null>; canRestoreFocus?: () => boolean; showTitle?: boolean; className?: string; overlayClassName?: string; children: ReactNode;
 }) {
   const { t } = useTranslation('chat');
-  return <Modal title={title} onClose={onClose} data-assistant-floating className={className} onCloseAutoFocus={event => {
+  return <Modal title={title} onClose={onClose} data-assistant-floating className={className} overlayClassName={overlayClassName} onCloseAutoFocus={event => {
+    if (canRestoreFocus && !canRestoreFocus()) { event.preventDefault(); return; }
     const trigger = returnFocus?.current;
     if (trigger?.isConnected && trigger.getClientRects().length) { event.preventDefault(); trigger.focus(); }
   }}>

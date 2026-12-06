@@ -24,6 +24,7 @@ type ModelPickerProps = {
   /** The second argument is present only when a generic provider declares a context limit. */
   onPick: (modelId: string, contextWindow?: number) => void;
   side?: 'top' | 'bottom';
+  layerLabel?: string;
   profileOptions?: (close: () => void) => ReactNode;
   showCatalog?: boolean;
   /** Public static IDs never use the generic catalog proxy or its cache. */
@@ -33,7 +34,7 @@ type ModelPickerProps = {
 };
 
 /** Searchable model IDs with manual entry; generic catalogs are remote, static catalogs never fetch. */
-export function ModelPicker({ baseUrl, apiKey, profileId, value, onPick, side = 'bottom', profileOptions, showCatalog = true, staticModelIds, cacheCatalog = true, children }: ModelPickerProps) {
+export function ModelPicker({ baseUrl, apiKey, profileId, value, onPick, side = 'bottom', layerLabel, profileOptions, showCatalog = true, staticModelIds, cacheCatalog = true, children }: ModelPickerProps) {
   const { t } = useTranslation('settings');
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
@@ -90,7 +91,7 @@ export function ModelPicker({ baseUrl, apiKey, profileId, value, onPick, side = 
   return (
     <Popover open={open} onOpenChange={(next) => { setOpen(next); if (!next) setQuery(''); }}>
       <PopoverTrigger asChild>{children}</PopoverTrigger>
-      <PopoverContent side={side} align="start" collisionPadding={8} className="w-80 max-w-[calc(100vw-1rem)] p-0">
+      <PopoverContent side={side} align="start" collisionPadding={8} aria-label={layerLabel} data-assistant-floating={layerLabel ? '' : undefined} className="w-80 max-w-[calc(100vw-1rem)] p-0">
         {profileOptions?.(() => setOpen(false))}
         {showCatalog && <>
         <div className="border-b border-[var(--glass-divider)] p-2">

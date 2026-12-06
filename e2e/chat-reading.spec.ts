@@ -1,4 +1,4 @@
-import { assistantHeaderAction } from './assistant-toolbar.js';
+import { assistantHeaderAction, assistantInputTools } from './assistant-toolbar.js';
 import { randomUUID } from 'node:crypto';
 import { mkdir } from 'node:fs/promises';
 import { test, expect } from './fixtures.js';
@@ -45,26 +45,21 @@ test('same-content conversation stays readable across container widths and theme
     expect(await panel.locator('.assistant-user-bubble').evaluate(element => element.getBoundingClientRect().width)).toBeGreaterThan(150);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
     await expect(panel.locator('[data-chat-tools-region]')).toHaveCount(2);
-    // Work Assistant: phone direct pages use main navigation in the header and history in More.
-    // Desktop uses the history shortcut in the header instead of the mobile navigation trigger.
+    // The Work Assistant has a history shortcut on both layouts. The narrow standalone page also has main navigation.
     const headerTools = panel.locator('[data-chat-tools-region=header]');
     const mainNav = headerTools.getByRole('button', { name: '主导航', exact: true });
     const history = headerTools.getByRole('button', { name: '历史对话', exact: true });
     const newChat = headerTools.getByRole('button', { name: '新对话', exact: true });
     const more = headerTools.getByRole('button', { name: '更多会话操作', exact: true });
-    await expect(headerTools.getByRole('button')).toHaveCount(3);
+    await expect(headerTools.getByRole('button')).toHaveCount(width < 1024 ? 4 : 3);
+    await expect(history).toBeVisible();
     await expect(newChat).toBeVisible();
     await expect(more).toBeVisible();
     if (width < 1024) {
       await expect(mainNav).toBeVisible();
       await expect(headerTools.getByRole('button').first()).toHaveAccessibleName('主导航');
-      await expect(history).toHaveCount(0);
-      await more.click();
-      await expect(page.getByRole('menuitem', { name: '历史对话', exact: true })).toBeVisible();
-      await page.keyboard.press('Escape');
     } else {
       await expect(mainNav).toHaveCount(0);
-      await expect(history).toBeVisible();
     }
     await expect(panel.locator('[data-chat-tools-region=composer] button:visible')).toHaveCount(3);
     await panel.locator('[data-chat-scroll]').evaluate(element => { element.scrollTop = 0; });
@@ -79,10 +74,12 @@ test('same-content conversation stays readable across container widths and theme
     await panel.locator('[data-chat-scroll]').evaluate(element => { element.scrollTop = 0; });
     await page.screenshot({ path: `${evidence}/${info.project.name}-${theme}-${width}.png`, animations: 'disabled' });
   }
-  await panel.getByTestId('assistant-input-tools').click();
-  await expect(page.getByTestId('assistant-model-trigger')).toHaveText('下一条会用：通用 API（按量） · mock-model');
+  const inputTools = await assistantInputTools(page);
+  const modelRow = inputTools.getByRole('button', { name: '切换模型', exact: true });
+  await expect(modelRow.getByText('mock-model', { exact: true })).toBeVisible();
   await page.keyboard.press('Escape');
-  await page.keyboard.press('Escape');
+  await expect(inputTools).toHaveCount(0);
+  await expect(panel.getByTestId('assistant-input-tools')).toBeFocused();
   await page.getByTestId('context-usage-trigger').click();
   await expect(page.getByTestId('context-usage-popover')).toBeVisible();
   await page.keyboard.press('Escape');
@@ -229,18 +226,34 @@ test('composer model picker switches and persists the active profile model', asy
     await route.fulfill({ json: { data: { models: [{ id: 'mock-model' }, { id: 'mock-model-next', contextWindow: 128000 }] }, error: null } });
   });
   await page.goto('/#/chat');
-  await page.getByTestId('assistant-input-tools').click();
-  const trigger = page.getByTestId('assistant-model-trigger');
-  await expect(trigger).toHaveText('下一条会用：通用 API（按量） · mock-model');
+  const inputTools = await assistantInputTools(page);
+  const trigger = inputTools.getByRole('button', { name: '切换模型', exact: true });
+  const picker = page.getByRole('dialog', { name: '切换模型', exact: true });
+  await expect(trigger.getByText('mock-model', { exact: true })).toBeVisible();
   await trigger.click();
-  await page.getByRole('button', { name: '获取模型列表', exact: true }).click();
-  await page.getByRole('option', { name: /mock-model-next/ }).click();
-  await expect(trigger).toHaveText('下一条会用：通用 API（按量） · mock-model-next');
+  await expect(picker.getByRole('button', { name: '通用 API（按量） · mock-model', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await picker.getByRole('button', { name: '获取模型列表', exact: true }).click();
+  const savedModel = page.waitForResponse(response => response.request().method() === 'PATCH'
+    && new URL(response.url()).pathname.startsWith('/api/settings/profiles/'));
+  await picker.getByRole('option', { name: /mock-model-next/ }).click();
+  const saved = await savedModel;
+  expect(saved.ok()).toBe(true);
+  expect(saved.request().postDataJSON()).toEqual({ model: 'mock-model-next' });
+  await expect(trigger.getByText('mock-model-next', { exact: true })).toBeVisible();
   const settings = (await (await request.get(`${api}/api/settings`)).json()).data;
+  expect(new URL(saved.url()).pathname).toBe(`/api/settings/profiles/${settings.activeProfileId}`);
   expect(settings.model).toBe('mock-model-next');
   expect(settings.profiles.find((profile: { id: string }) => profile.id === settings.activeProfileId).model).toBe('mock-model-next');
   await page.reload();
-  await page.getByTestId('assistant-input-tools').click();
-  await expect(trigger).toHaveText('下一条会用：通用 API（按量） · mock-model-next');
+  await assistantInputTools(page);
+  await expect(trigger.getByText('mock-model-next', { exact: true })).toBeVisible();
+  await trigger.click();
+  await expect(picker.getByRole('button', { name: '通用 API（按量） · mock-model-next', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await page.keyboard.press('Escape');
+  await expect(picker).toHaveCount(0);
+  await expect(trigger).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(inputTools).toHaveCount(0);
+  await expect(page.getByTestId('assistant-input-tools')).toBeFocused();
   await expect(page.getByTestId('context-usage-trigger')).toBeVisible();
 });

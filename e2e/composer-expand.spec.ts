@@ -59,7 +59,7 @@ test('空输入框失焦收起时，按下后松开仍能打开会移动的参�
   await expect.poll(() => heightOf(input)).toBeLessThanOrEqual(COLLAPSED_MAX);
 });
 
-test('输入框默认单行，聚焦展开、随内容长高、失焦与清空收回', async ({ page }) => {
+test('输入框默认单行，聚焦展开、随内容长高、失焦保留草稿并收回', async ({ page }) => {
   await page.goto('/#/chat');
   const panel = page.getByTestId('ai-assistant');
   const input = panel.getByLabel('向 AI 提问');
@@ -76,14 +76,18 @@ test('输入框默认单行，聚焦展开、随内容长高、失焦与清空�
   expect(bottom).toBeLessThanOrEqual((await page.evaluate(() => visualViewport.height)) + 1);
 
   // 多行内容继续长高，封顶后改为框内滚动。
-  await input.fill(Array.from({ length: 12 }, (_, index) => `第${index}行内容`).join('\n'));
+  const draft = Array.from({ length: 12 }, (_, index) => `第${index}行内容`).join('\n');
+  await input.fill(draft);
   await expect.poll(() => heightOf(input)).toBeLessThanOrEqual(EXPANDED_MAX);
   expect(await heightOf(input)).toBeGreaterThan(expanded);
   expect(await input.evaluate((el) => el.scrollHeight > el.clientHeight)).toBe(true);
 
-  // 点击覆盖式磨砂头部下方的空白区；有内容时失焦保持展开。
+  // 工作助手普通编辑在失焦后回到紧凑状态，草稿仍在当前文本框。
   await page.locator('[data-chat-scroll]').click({ position: { x: 10, y: 100 } });
-  expect(await heightOf(input)).toBeGreaterThanOrEqual(EXPANDED_MIN);
+  await expect.poll(() => heightOf(input)).toBeLessThanOrEqual(COLLAPSED_MAX);
+  await expect(input).toHaveValue(draft);
+  await input.focus();
+  await expect.poll(() => heightOf(input)).toBeGreaterThanOrEqual(EXPANDED_MIN);
 
   // 清空并失焦收回单行。
   await input.fill('');
