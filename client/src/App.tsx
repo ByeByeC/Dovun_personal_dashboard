@@ -647,7 +647,7 @@ function ScopedApp({scope}:{scope:string|undefined}) {
   const chatAccessory = showChat && !workspaceView && !isAssistantPage;
   const focusAccessory = focusSide && !workspaceView && !chatAccessory;
   const taskRail = route !== 'personal' && Boolean(taskId) && !workspaceView && !isAssistantPage && !sourceView && !focusAccessory;
-  const resizableTaskRail = isDesktop && page === 'plan' && taskRail;
+  const resizableTaskRail = isDesktop && taskRail;
   // The same desktop work rail also hosts the standalone assistant. It gets the same
   // shell separator and keyboard behaviour, with its own preference key.
   const resizableAssistantRail = isDesktop && chatAccessory && !taskRail;

@@ -156,11 +156,13 @@ test('task detail and standalone assistant keep separate widths across tabs, clo
   await expect.poll(() => width(page)).toBe(taskWidth);
   expect(await stored(page, assistantWidthKey)).toBe(String(assistantWidth));
 
-  // Outside Planning, task details keep their existing non-resizable contract.
+  // Outside Planning, the same task rail restores the shared task width.
   await page.goto('/#/inbox');
   await page.getByTestId(`task-row-${taskId}`).getByRole('button', { name: taskTitle, exact: true }).click();
   await expect(page.getByRole('dialog', { name: '任务详情', exact: true }).last()).toBeVisible();
-  await expect(page.getByRole('separator')).toHaveCount(0);
+  await expect(taskSeparator(page)).toBeVisible();
+  await expect(assistantSeparator(page)).toHaveCount(0);
+  await expect.poll(() => width(page)).toBe(taskWidth);
 
   // A standalone assistant without a task reuses its own preference and keeps the
   // separator attached to the rail's left edge outside Planning.
@@ -180,4 +182,54 @@ test('task detail and standalone assistant keep separate widths across tabs, clo
   await page.getByRole('button', { name: 'AI 助手', exact: true }).last().click();
   await expect(page.getByTestId('ai-assistant')).toBeVisible();
   await expect(page.getByRole('separator')).toHaveCount(0);
+});
+
+for (const surface of ['today', 'board', 'inbox'] as const) {
+  test(`task rail resizes on ${surface} with one shared handle`, async ({ page, isMobile }) => {
+    test.skip(isMobile, '桌面任务详情栏');
+    await page.setViewportSize({ width: 1440, height: 900 });
+    let rowId = taskId;
+    let title = taskTitle;
+    if (surface === 'board') {
+      const topic = await e2eDatabase.topic.create({ data: { id: 'resize-test-list', name: '调宽测试清单' } });
+      rowId = 'list-task-rail-resize';
+      title = '清单里的调宽测试任务';
+      await e2eDatabase.task.create({ data: { id: rowId, title, topicId: topic.id } });
+      await page.goto('/#/topics');
+      await page.locator('.app-sidebar').getByRole('button', { name: topic.name, exact: true }).click();
+      await expect(page).toHaveURL(/#\/board/);
+    } else {
+      await page.goto(`/#/${surface}`);
+    }
+
+    const open = () => page.getByTestId(`task-row-${rowId}`).getByRole('button', { name: title, exact: true }).click();
+    const handle = taskSeparator(page);
+    await expect(handle).toHaveCount(0);
+    await open();
+    await expect(handle).toBeVisible();
+    const original = await width(page);
+    await drag(page, handle, -96);
+    await expect.poll(() => width(page)).toBe(original + 96);
+    expect(await stored(page, taskWidthKey)).toBe(String(original + 96));
+    await page.getByRole('tab', { name: 'AI 助手', exact: true }).click();
+    await expect(page.getByTestId('ai-assistant')).toBeVisible();
+    await expect(rail(page).getByRole('separator')).toHaveCount(1);
+    await expect(handle).toBeVisible();
+    await expect.poll(() => width(page)).toBe(original + 96);
+    expect(await stored(page, assistantWidthKey)).toBeNull();
+
+    await rail(page).getByRole('button', { name: '关闭工作侧栏', exact: true }).click();
+    await expect(handle).toHaveCount(0);
+    await open();
+    await expect(handle).toBeVisible();
+    await expect.poll(() => width(page)).toBe(original + 96);
+  });
+}
+
+test('mobile task detail still opens as a sheet with no width handle', async ({ page, isMobile }) => {
+  test.skip(!isMobile, '手机任务详情抽屉');
+  await page.goto('/#/inbox');
+  await page.getByTestId(`task-row-${taskId}`).getByRole('button', { name: taskTitle, exact: true }).click();
+  await expect(rail(page)).toHaveAttribute('data-sheet-snap', 'half');
+  await expect(taskSeparator(page)).toHaveCount(0);
 });
