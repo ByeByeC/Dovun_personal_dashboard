@@ -73,3 +73,22 @@ describe('markdown typography override', () => {
     expect(html(false)).toContain('text-[13.5px]');
   });
 });
+
+
+describe('CJK markdown emphasis', () => {
+  it.each([false, true])('renders the reported reply and quote without inserting spaces (streaming=%s)', (streaming) => {
+    const content = '**按业务价值分，不按技术难度分。**可以连续问三个问题：'
+      + '\n\n> **做得好能不能赢？**能，多半是核心。';
+    const rendered = renderToStaticMarkup(<MarkdownView content={content} streaming={streaming} />);
+    expect(rendered).toContain('>按业务价值分，不按技术难度分。</strong>可以连续问三个问题：');
+    expect(rendered).toMatch(/<blockquote[^>]*>\s*<p[^>]*><strong[^>]*>做得好能不能赢？<\/strong>能，多半是核心。/);
+  });
+
+  it('preserves code literals and existing English nested emphasis', () => {
+    const content = '*(**foo**)*\n\n`**这句话。**下一句`\n\n```text\n**这句话。**下一句\n```';
+    const rendered = renderToStaticMarkup(<MarkdownView content={content} />);
+    expect(rendered).toMatch(/<em[^>]*>\(<strong[^>]*>foo<\/strong>\)<\/em>/);
+    expect(rendered).toMatch(/<code[^>]*>\*\*这句话。\*\*下一句<\/code>/);
+    expect(rendered.match(/\*\*这句话。\*\*下一句/g)).toHaveLength(2);
+  });
+});

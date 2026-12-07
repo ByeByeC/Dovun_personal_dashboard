@@ -7,6 +7,7 @@ import type { PluggableList } from 'unified';
 import { useTranslation } from 'react-i18next';
 import ReactMarkdown, { defaultUrlTransform, type Components } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
+import remarkCjkFriendly from 'remark-cjk-friendly/parseOnly';
 import { Check, Copy } from 'lucide-react';
 import { cn } from '@/lib/utils.js';
 import { isMermaidFence, mermaidSource } from '@/lib/mermaid-fence.js';
@@ -130,7 +131,7 @@ export function MarkdownView({ content, components, allowMaterialLinks = false, 
   const rendered = useMemo(() => markdownComponents(diagrams, responsiveTables, chatSvg), [diagrams, responsiveTables, chatSvg]);
   return (
     <div className={cn('markdown-body min-w-0 max-w-full break-words', className ?? 'text-[13.5px] leading-relaxed')}>
-      <ReactMarkdown remarkPlugins={streaming ? [remarkGfm, holdIncompleteFences] : [remarkGfm]} rehypePlugins={arrivals} components={{ ...rendered, ...(animate ? { span: arrivalSpan } : {}), ...components, ...citationComponents }} urlTransform={urlTransform}>
+      <ReactMarkdown remarkPlugins={streaming ? [remarkGfm, remarkCjkFriendly, holdIncompleteFences] : [remarkGfm, remarkCjkFriendly]} rehypePlugins={arrivals} components={{ ...rendered, ...(animate ? { span: arrivalSpan } : {}), ...components, ...citationComponents }} urlTransform={urlTransform}>
         {content}
       </ReactMarkdown>
     </div>
