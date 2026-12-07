@@ -1,0 +1,519 @@
+"""Offline tests of the Web release executable, using a real build and fake Docker."""
+
+import gzip
+import hashlib
+import io
+import json
+import os
+from pathlib import Path
+import shutil
+import sqlite3
+import stat
+import subprocess
+import sys
+import tarfile
+import tempfile
+import unittest
+import zipfile
+
+
+ENTRY = Path(__file__).resolve().with_name("dovun-web-release.py")
+DRIVER = Path(__file__).resolve()
+DIST = Path("app/server/dist")
+BASE, CANDIDATE = "sha256:" + "a" * 64, "sha256:" + "b" * 64
+OLD_CONTAINER, NEW_CONTAINER = "c" * 64, "d" * 64
+BASE_TAG, CANDIDATE_TAG = "dovun:base", "dovun:rc"
+ADAPTER = "agent/tool-schema-compatibility.js"
+STALE = "stale/old.js"
+BASE_COMPOSE = "compose-base.json"
+OLD_OVERRIDE = "compose-release-before.json"
+PUBLIC_ORIGIN = "https://web.test.invalid"
+PUBLIC_FILES = {
+    "/index.html": b'<script src="/assets/index-test.js"></script><link href="/assets/index-test.css">',
+    "/assets/index-test.js": b"console.log('fixture')",
+    "/assets/index-test.css": b"body {}",
+    "/offline-worker.js": b"// offline fixture",
+}
+
+
+def fake_environment(root):
+    bindir = root / "bin"
+    bindir.mkdir()
+    for filename, mode in (("docker", "--fake-docker"), ("release-steps", "--fake-step")):
+        executable = bindir / filename
+        executable.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{DRIVER}" {mode} "$@"\n')
+        executable.chmod(0o755)
+    (root / "active").write_text("base")
+    return dict(os.environ, PATH=f"{bindir}:{os.environ['PATH']}", TEST_ROOT=str(root))
+
+
+def record(root, event):
+    with (root / "events").open("a") as events:
+        print(event, file=events)
+
+
+def fault(tree, mode):
+    if mode == "missing-adapter":
+        (tree / ADAPTER).unlink()
+    elif mode == "stale-agent":
+        (tree / "agent.js").write_bytes(b"stale compiled agent")
+    elif mode == "extra-stale-path":
+        (tree / STALE).parent.mkdir()
+        (tree / STALE).write_bytes(b"stale compiled module")
+    elif mode == "symlink":
+        (tree / "linked.js").symlink_to("agent.js")
+    elif mode == "symlink-parent":
+        tree.rename(tree.with_name("elsewhere"))
+        tree.symlink_to("elsewhere")
+    elif mode == "bad-path":
+        (tree / "invalid path.js").touch()
+    else:
+        assert mode == "correct", mode
+
+
+def fake_docker(root, args):
+    active = (root / "active").read_text()
+    base_id = (root / "base-id").read_text() if (root / "base-id").exists() else BASE
+    match args:
+        case ["container", "inspect", "-f", query, name]:
+            if ".State.OOMKilled" in query:
+                print("healthy false 0")
+            elif ".State.Health.Status" in query:
+                print(f"{base_id} healthy")
+            elif "config_files" in query:
+                print(f"{root / BASE_COMPOSE},{root / OLD_OVERRIDE}")
+            elif "com.docker.compose.service" in query:
+                print("web-test app")
+            else:
+                assert ".Mounts" in query and name == "web", args
+                print(f"{root}/data:/data")
+        case ["container", "inspect", name]:
+            assert name.startswith("dovun-web-preflight-"), args
+            sys.exit(1)
+        case ["container", "inspect", "--format", "{{.Id}} {{.Image}} {{.State.Running}}", "web"]:
+            print(f"{OLD_CONTAINER} {base_id} true" if active == "base" else f"{NEW_CONTAINER} {CANDIDATE} true")
+        case ["image", "inspect", "--format", "{{json .RootFS.Layers}}", image]:
+            layers = {BASE: [BASE], CANDIDATE: [BASE, CANDIDATE]}
+            print(json.dumps(layers[image]))
+        case ["image", "inspect", "--format", '{{index .Config.Labels "org.opencontainers.image.revision"}}', image]:
+            assert image == CANDIDATE
+            print((root / "label").read_text().split("=", 1)[1])
+        case ["image", "inspect", "--format", _, ref]:
+            assert ref in (BASE_TAG, CANDIDATE_TAG), args
+            print(base_id if ref == BASE_TAG else CANDIDATE)
+        case ["build", *options, context]:
+            assert "--pull=false" in options and "--network=none" in options
+            assert options[options.index("--tag") + 1] == CANDIDATE_TAG
+            label = options[options.index("--label") + 1]
+            (root / "label").write_text(label)
+            record(root, "build")
+            tree = root / "candidate"
+            shutil.copytree(root / "base", tree, symlinks=True)
+            instructions = (Path(context) / "Dockerfile").read_text().splitlines()
+            assert instructions[0] == f"FROM {BASE_TAG}", instructions
+            for line in instructions[1:]:
+                if line.startswith("RUN "):
+                    rm, flags, end, *paths = json.loads(line[4:])
+                    assert [rm, flags, end] == ["rm", "-rf", "--"]
+                    for path in paths:
+                        relative = Path(path).relative_to("/app/server/dist")
+                        assert ".." not in relative.parts
+                        victim = tree / DIST / relative
+                        if victim.is_dir():
+                            shutil.rmtree(victim)
+                        else:
+                            victim.unlink()
+                else:
+                    assert line == "COPY backend-delta/ /app/server/dist/"
+                    shutil.copytree(Path(context) / "backend-delta", tree / DIST, dirs_exist_ok=True)
+            fault(tree / DIST, os.environ["TEST_CANDIDATE"])
+        case ["run", *options, image, "-e", scanner, "/app/server/dist"]:
+            assert {"--rm", "--pull=never", "--network=none", "--read-only"} <= set(options)
+            assert options[-2:] == ["--entrypoint", "node"]
+            location = {BASE: "base", CANDIDATE: "candidate"}[image]
+            record(root, f"scan-{location}")
+            subprocess.run(["node", "-e", scanner, root / location / DIST], check=True)
+        case ["run", "-d", *options, image]:
+            assert image == CANDIDATE and options[options.index("--network") + 1] == "none"
+            name = options[options.index("--name") + 1]
+            record(root, f"rehearse-{name.rsplit('-', 1)[-1]}")
+        case ["rm", "-f", name]:
+            assert name.startswith("dovun-web-preflight-")
+            record(root, f"remove-{name.rsplit('-', 1)[-1]}")
+        case ["tag", image, tag]:
+            assert image == base_id and tag.startswith("dovun:rollback-")
+            record(root, "retain-rollback")
+        case ["compose", "-p", "web-test", "-f", compose, "-f", override, *operation]:
+            assert Path(compose) == root / BASE_COMPOSE
+            if operation != ["config", "--quiet"]:
+                assert operation == ["up", "-d", "--no-deps", "--pull", "never", "app"]
+                if Path(override).name == OLD_OVERRIDE:
+                    (root / "active").write_text("base")
+                    record(root, "compose-rollback")
+                else:
+                    assert json.loads(Path(override).read_text())["services"]["app"]["image"] == CANDIDATE_TAG
+                    shutil.copytree(root / "candidate", root / "running")
+                    (root / "active").write_text("running")
+                    record(root, "compose-cutover")
+        case ["exec", "-w", "/app/server", _, "/app/node_modules/.bin/prisma", "migrate", "status", *options]:
+            assert options == ["--schema=prisma/schema.prisma"]
+            record(root, "migrations")
+        case ["exec", "-i", name, "node", "--input-type=module", "-", version]:
+            assert name == "web" or name.startswith("dovun-web-preflight-")
+            assert version == (root / "version").read_text()
+            assert "cache-control" in sys.stdin.read()
+            record(root, "probe")
+        case ["exec", "web", "cat", path]:
+            assert active == "running"
+            sys.stdout.buffer.write(PUBLIC_FILES[path.removeprefix("/app/client-dist")])
+        case ["exec", container, "node", "-e", scanner, "/app/server/dist"]:
+            assert active == "running" and container == NEW_CONTAINER
+            record(root, "scan-running")
+            subprocess.run(["node", "-e", scanner, root / "running" / DIST], check=True)
+        case _:
+            raise AssertionError(f"Unexpected Docker command: {args}")
+
+
+def fake_curl(root, args):
+    assert args[-1].startswith(PUBLIC_ORIGIN + "/") and "--noproxy" in args
+    assert (root / "active").read_text() == "running"
+    assert not (root / "releases" / "rc" / "receipt.json").exists()
+    path = args[-1].removeprefix(PUBLIC_ORIGIN)
+    record(root, f"public:{path}")
+    if path == "/api/v1/server/info":
+        data = json.dumps({"data": {"mode": "server", "version": (root / "version").read_text()}}).encode()
+    elif path == "/assets/index-test.js" and os.environ.get("TEST_PUBLIC") == "fail":
+        data = b"stale public asset"
+    else:
+        data = PUBLIC_FILES["/index.html" if path == "/" else path]
+    sys.stdout.buffer.write(data + b"\n200")
+
+
+def fake_step(root, phase):
+    record(root, phase)
+    assert os.environ["DOVUN_WEB_BASE_ID"] == BASE
+    assert os.environ["DOVUN_WEB_IMAGE"] == CANDIDATE_TAG
+    if phase == "overlay":
+        assert (Path(os.environ["DOVUN_WEB_CONTEXT"]) / "Dockerfile").is_file()
+        return
+    assert os.environ["DOVUN_WEB_IMAGE_ID"] == CANDIDATE
+    if phase == "cutover":
+        shutil.copytree(root / "candidate", root / "running")
+        (root / "active").write_text("running")
+        fault(root / "running" / DIST, os.environ["TEST_RUNNING"])
+    elif phase == "verify-public":
+        assert (root / "active").read_text() == "running"
+        if os.environ["TEST_PUBLIC"] == "fail":
+            sys.exit(42)
+        fault(root / "running" / DIST, os.environ["TEST_PUBLIC"])
+    elif phase == "rollback":
+        (root / "active").write_text("base")
+    else:
+        assert phase == "preflight", phase
+
+
+class WebReleaseTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        temp = tempfile.TemporaryDirectory(prefix="dovun-web-test-")
+        cls.addClassCleanup(temp.cleanup)
+        cls.build = Path(temp.name).resolve()
+        cls.bundle = cls.build / "backend.tar.gz"
+        cls.baseline = cls.build / "baseline.json"
+        repo = ENTRY.parent.parent
+        cls.revision = subprocess.check_output(
+            ["git", "rev-parse", "HEAD"], cwd=repo, text=True,
+        ).strip()
+        # Build an independent fixture to seed the serving image with mostly matching bytes.
+        fixture = cls.build / "fixture"
+        fixture.mkdir()
+        archive = cls.build / "fixture.tar"
+        subprocess.run(["git", "archive", "-o", archive, cls.revision], check=True, cwd=repo, timeout=30)
+        with tarfile.open(archive) as tar:
+            tar.extractall(fixture, filter="data")
+        for directory in ("node_modules", "server/node_modules"):
+            (fixture / directory).symlink_to(repo / directory, target_is_directory=True)
+        subprocess.run(["npm", "run", "build", "-w", "server"], cwd=fixture, check=True, timeout=180)
+        base = cls.build / "base" / DIST
+        shutil.copytree(fixture / "server/dist", base)
+        for mode in ("missing-adapter", "stale-agent", "extra-stale-path"):
+            fault(base, mode)
+        (base / "old-empty").mkdir()
+        # Exercise file-to-directory and directory-to-file changes as part of the original baseline.
+        (base / "i18n").rename(base / "old-i18n")
+        (base / "i18n").touch()
+        (base / "index.js").unlink()
+        (base / "index.js").mkdir()
+        (base / "index.js" / "removed.js").touch()
+        env = fake_environment(cls.build)
+        cls.baseline.write_bytes(subprocess.check_output(
+            [ENTRY, "baseline", "--container", "web"], env=env, timeout=30,
+        ))
+        result = subprocess.run(
+            [ENTRY, "prepare", "--revision", cls.revision, "--baseline", cls.baseline, "--bundle", cls.bundle],
+            capture_output=True, text=True, timeout=300,
+        )
+        if result.returncode:
+            raise AssertionError(result.stderr)
+        assert "[post_release/i18n] passed" in result.stderr, result.stderr
+        cls.prepared = json.loads(result.stdout)
+        with tarfile.open(cls.bundle, "r:gz") as tar:
+            cls.manifest = json.load(tar.extractfile("manifest.json"))
+        cls.expected_patch = {"agent.js", ADAPTER, "index.js"} | {
+            str(path.relative_to(fixture / "server/dist"))
+            for path in (fixture / "server/dist/i18n").rglob("*") if path.is_file()
+        }
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory(dir=self.build)
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.env = fake_environment(self.root)
+        self.bin = self.root / "bin"
+        shutil.copytree(self.build / "base", self.root / "base")
+
+    def release(self, candidate="correct", running="correct", public="correct", bundle=None, concrete=False):
+        steps = [] if concrete else ["--steps", self.bin / "release-steps"]
+        return subprocess.run(
+            [ENTRY, "publish", "--revision", self.revision, "--bundle", bundle or self.bundle,
+             "--sha256", hashlib.sha256(bundle.read_bytes()).hexdigest() if bundle else self.prepared["sha256"],
+             "--base", BASE_TAG, "--image", CANDIDATE_TAG, "--container", "web", *steps],
+            cwd=self.root, capture_output=True, text=True, timeout=60,
+            env=dict(self.env,
+                     TEST_CANDIDATE=candidate, TEST_RUNNING=running, TEST_PUBLIC=public),
+        )
+
+    def events(self):
+        events = self.root / "events"
+        return events.read_text().splitlines() if events.exists() else []
+
+    def assert_failure(self, result, message):
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(result.stdout, "")
+        self.assertIn(message, result.stderr)
+        self.assertEqual((self.root / "active").read_text(), "base")
+
+    def test_prepare_stops_when_i18n_preflight_fails(self):
+        npm = self.bin / "npm"
+        npm.write_text('#!/bin/sh\ntest "$*" = "run release:preflight" || exit 99\nexit 23\n')
+        npm.chmod(0o755)
+        bundle = self.root / "untranslated.tar.gz"
+        result = subprocess.run(
+            [ENTRY, "prepare", "--revision", self.revision, "--baseline", self.baseline, "--bundle", bundle],
+            capture_output=True, text=True, timeout=60,
+            env=dict(os.environ, PATH=f"{self.bin}:{os.environ['PATH']}"),
+        )
+        self.assert_failure(result, "npm run exited with 23")
+        self.assertFalse(bundle.exists())
+
+    def test_correct_label_cannot_pass_candidate_byte_mismatch(self):
+        for mode, path in (("missing-adapter", ADAPTER), ("stale-agent", "agent.js"),
+                           ("extra-stale-path", STALE)):
+            with self.subTest(mode=mode):
+                result = self.release(candidate=mode)
+                self.assert_failure(result, "Candidate backend mismatch")
+                self.assertIn(path, result.stderr)
+                self.assertEqual(self.events(), ["scan-base", "overlay", "build", "scan-candidate"])
+                self.assertEqual((self.root / "label").read_text(),
+                                 f"org.opencontainers.image.revision={self.revision}")
+                shutil.rmtree(self.root / "candidate")
+                (self.root / "events").unlink()
+
+    def test_success_applies_add_change_delete_and_follows_public_probe(self):
+        result = self.release()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        receipt = json.loads(result.stdout)
+        self.assertEqual(receipt["status"], "verified")
+        self.assertIn(ADAPTER, receipt["backend"]["added"])
+        self.assertIn("agent.js", receipt["backend"]["changed"])
+        self.assertIn("index.js", receipt["backend"]["changed"])
+        self.assertIn("i18n", receipt["backend"]["changed"])
+        self.assertIn(STALE, receipt["backend"]["deleted"])
+        self.assertIn("old-empty", receipt["backend"]["deleted"])
+        self.assertEqual(self.events(), ["scan-base", "overlay", "build", "scan-candidate", "preflight",
+                                         "cutover", "scan-running", "verify-public", "scan-running"])
+
+    def test_running_mismatch_invokes_rollback(self):
+        result = self.release(running="stale-agent")
+        self.assert_failure(result, "Running backend mismatch")
+        self.assertEqual(self.events()[-3:], ["cutover", "scan-running", "rollback"])
+        self.assertNotIn("verify-public", self.events())
+
+    def test_public_failure_invokes_rollback(self):
+        result = self.release(public="fail")
+        self.assert_failure(result, "verify-public exited with 42")
+        self.assertEqual(self.events()[-2:], ["verify-public", "rollback"])
+
+    def test_running_mutation_during_public_probe_invokes_rollback(self):
+        result = self.release(public="extra-stale-path")
+        self.assert_failure(result, "Running backend mismatch")
+        self.assertEqual(self.events()[-3:], ["verify-public", "scan-running", "rollback"])
+
+    def test_candidate_rejects_invalid_filesystem_paths(self):
+        for mode in ("symlink", "symlink-parent", "bad-path"):
+            with self.subTest(mode=mode):
+                result = self.release(candidate=mode)
+                self.assert_failure(result, "Invalid backend")
+                self.assertEqual(self.events()[-1], "scan-candidate")
+                self.assertNotIn("cutover", self.events())
+                shutil.rmtree(self.root / "candidate")
+
+    def test_target_bundle_rejects_invalid_paths_and_links(self):
+        for name, member_type, linkname in (
+            ("server/dist/../escape.js", tarfile.REGTYPE, ""),
+            ("server/dist/sub//file.js", tarfile.REGTYPE, ""),
+            ("/server/dist/agent.js", tarfile.REGTYPE, ""),
+            ("server/dist/agent.js", tarfile.SYMTYPE, "other.js"),
+            ("server/dist/agent.js", tarfile.LNKTYPE, "server/dist/other.js"),
+        ):
+            with self.subTest(name=name, member_type=member_type):
+                bundle = self.root / "invalid.tar.gz"
+                with tarfile.open(bundle, "w:gz") as tar:
+                    manifest = json.dumps(self.manifest).encode()
+                    member = tarfile.TarInfo("manifest.json")
+                    member.size = len(manifest)
+                    tar.addfile(member, io.BytesIO(manifest))
+                    member = tarfile.TarInfo(name)
+                    member.type = member_type
+                    member.linkname = linkname
+                    tar.addfile(member)
+                self.assert_failure(self.release(bundle=bundle), "Invalid")
+                self.assertNotIn("build", self.events())
+
+    def test_archive_contains_exact_patch_and_full_manifest(self):
+        baseline = json.loads(self.baseline.read_text())
+        self.assertEqual(baseline["base_image_id"], BASE)
+        self.assertEqual(self.manifest["base_image_id"], BASE)
+        self.assertEqual(self.manifest["revision"], self.revision)
+        self.assertEqual(self.manifest["files"]["app.js"], baseline["files"]["app.js"])
+        self.assertEqual(self.prepared["patch_files"], len(self.expected_patch))
+        with tarfile.open(self.bundle, "r:gz") as tar:
+            self.assertEqual(tar.getnames(), ["manifest.json"] + [
+                f"server/dist/{name}" for name in sorted(self.expected_patch)
+            ])
+            for name in self.expected_patch:
+                digest = hashlib.sha256(tar.extractfile(f"server/dist/{name}").read()).hexdigest()
+                self.assertEqual(digest, self.manifest["files"][name])
+
+    def test_stale_baseline_image_id_aborts_before_build(self):
+        (self.root / "base-id").write_text("sha256:" + "e" * 64)
+        self.assert_failure(self.release(), "Stale baseline: serving image ID changed")
+        self.assertEqual(self.events(), [])
+
+    def test_baseline_manifest_mismatch_aborts_even_with_same_id(self):
+        (self.root / "base" / DIST / "agent.js").write_bytes(b"different stale agent")
+        self.assert_failure(self.release(), "Stale baseline: serving image manifest changed")
+        self.assertEqual(self.events(), ["scan-base"])
+
+    def test_patch_rejects_missing_extra_duplicate_and_corrupt_members(self):
+        for mode, error in (("missing", "Missing target members"), ("extra", "Unexpected or duplicate"),
+                            ("duplicate", "Unexpected or duplicate"), ("corrupt", "SHA256 mismatch")):
+            with self.subTest(mode=mode):
+                bundle = self.root / f"{mode}.tar.gz"
+                with tarfile.open(self.bundle, "r:gz") as original, tarfile.open(bundle, "w:gz") as patch:
+                    for member in original:
+                        if mode == "missing" and member.name == "server/dist/agent.js":
+                            continue
+                        data = original.extractfile(member).read()
+                        if mode == "corrupt" and member.name == "server/dist/agent.js":
+                            data = b"!" + data[1:]
+                        patch.addfile(member, io.BytesIO(data))
+                        if mode == "duplicate" and member.name == "server/dist/agent.js":
+                            patch.addfile(member, io.BytesIO(data))
+                    if mode == "extra":
+                        extra = tarfile.TarInfo("server/dist/app.js")
+                        patch.addfile(extra)
+                self.assert_failure(self.release(bundle=bundle), error)
+                self.assertNotIn("build", self.events())
+
+    def test_patch_rejects_data_after_tar_end(self):
+        bundle = self.root / "trailing.tar.gz"
+        bundle.write_bytes(self.bundle.read_bytes() + gzip.compress(b"unexpected trailing content"))
+        self.assert_failure(self.release(bundle=bundle), "Unexpected data after target archive members")
+        self.assertNotIn("build", self.events())
+
+    def test_patch_rejects_another_archive_format(self):
+        bundle = self.root / "patch.zip"
+        with zipfile.ZipFile(bundle, "w") as archive:
+            archive.writestr("manifest.json", json.dumps(self.manifest))
+        self.assert_failure(self.release(bundle=bundle), "not a gzip file")
+        self.assertNotIn("build", self.events())
+
+    def test_widget_probe_uses_compiled_schema_and_local_transport_fixture(self):
+        fixture = self.root / "widget-data"
+        fixture.mkdir()
+        probe = ENTRY.with_name("dovun-web-widget-smoke.mjs").read_bytes()
+        result = subprocess.run(
+            ["node", "--input-type=module"], cwd=self.build / "fixture", input=probe,
+            env=dict(os.environ, DOVUN_DATA_DIR=str(fixture), DOVUN_COORDINATOR_DISABLED="1",
+                     DATABASE_URL=f"file:{fixture / 'dovun.db'}"),
+            capture_output=True, timeout=35,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr.decode())
+        self.assertIn(b"PACKAGED_WIDGET_TRANSPORT_OK", result.stdout)
+
+    def concrete_setup(self):
+        database = self.root / "data"
+        database.mkdir()
+        with sqlite3.connect(database / "dovun.db") as connection:
+            for table in ("tasks", "topics", "Material", "messages", "task_images", "change_records", "agent_runs", "Run"):
+                connection.execute(f'CREATE TABLE "{table}" (id INTEGER)')
+                connection.execute(f'INSERT INTO "{table}" VALUES (1)')
+        (self.root / "backups").mkdir()
+        (self.root / BASE_COMPOSE).write_text("{}")
+        (self.root / OLD_OVERRIDE).write_text(json.dumps({"services": {"app": {"image": BASE_TAG, "labels": {}}}}))
+        (self.root / ".env").write_text("FIXTURE=1\n")
+        (self.root / "version").write_text(self.manifest["version"])
+        (self.root / "current-release.json").write_text('{"status":"old"}\n')
+        for tool, script in (
+            ("curl", f'exec "{sys.executable}" "{DRIVER}" --fake-curl "$@"'),
+            ("timeout", 'shift; exec "$@"'),
+            ("stat", f'exec "{sys.executable}" "{DRIVER}" --fixture-stat "$@"'),
+        ):
+            executable = self.bin / tool
+            executable.write_text(f"#!/bin/sh\n{script}\n")
+            executable.chmod(0o755)
+        self.env.update(DOVUN_WEB_PUBLIC_ORIGIN=PUBLIC_ORIGIN, DOVUN_WEB_PROJECT="web-test",
+                        DOVUN_WEB_SERVICE="app", DOVUN_WEB_RELEASE_KEY="rc",
+                        DOVUN_WEB_COMPOSE_FILE=str(self.root / BASE_COMPOSE),
+                        DOVUN_WEB_CURRENT_OVERRIDE=str(self.root / OLD_OVERRIDE),
+                        DOVUN_WEB_BACKUP_ROOT=str(self.root / "backups"))
+
+    def test_checked_in_adapter_backs_up_and_writes_verified_receipts(self):
+        self.concrete_setup()
+        result = self.release(concrete=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        verified = json.loads(result.stdout)
+        receipt = json.loads((self.root / "current-release.json").read_text())
+        self.assertEqual(receipt, json.loads((self.root / "releases/rc/receipt.json").read_text()))
+        self.assertEqual(receipt["status"], verified["status"])
+        self.assertEqual(receipt["backend_sha256"], self.manifest["files"])
+        backup = Path(receipt["backup"]["path"])
+        self.assertTrue(gzip.decompress((backup / "dovun.db.gz").read_bytes()).startswith(b"SQLite format 3"))
+        self.assertEqual(stat.S_IMODE((backup / ".env").stat().st_mode), 0o600)
+        self.assertTrue(receipt["data_counts"]["unchanged"])
+        self.assertEqual(self.events().count("migrations"), 2)
+        self.assertEqual(self.events()[-2:], ["public:/offline-worker.js", "scan-running"])
+
+    def test_checked_in_adapter_restores_prior_compose_on_public_mismatch(self):
+        self.concrete_setup()
+        result = self.release(concrete=True, public="fail")
+        self.assert_failure(result, "Public resource SHA256 mismatch")
+        self.assertEqual((self.root / "current-release.json").read_text(), '{"status":"old"}\n')
+        self.assertFalse((self.root / "releases/rc/receipt.json").exists())
+        self.assertEqual(self.events()[-2:], ["public:/assets/index-test.js", "compose-rollback"])
+
+
+if __name__ == "__main__":
+    if sys.argv[1:2] == ["--fake-docker"]:
+        fake_docker(Path(os.environ["TEST_ROOT"]), sys.argv[2:])
+    elif sys.argv[1:2] == ["--fake-step"]:
+        fake_step(Path(os.environ["TEST_ROOT"]), sys.argv[2])
+    elif sys.argv[1:2] == ["--fake-curl"]:
+        fake_curl(Path(os.environ["TEST_ROOT"]), sys.argv[2:])
+    elif sys.argv[1:2] == ["--fixture-stat"]:
+        assert sys.argv[2:5] == ["-c", "%d:%i", "--"]
+        info = Path(sys.argv[5]).stat()
+        print(f"{info.st_dev}:{info.st_ino}")
+    else:
+        unittest.main()

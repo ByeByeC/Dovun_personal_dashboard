@@ -88,6 +88,46 @@ docker compose up -d --build
 
 新容器启动时会自动执行数据库迁移。桌面端无需升级（界面永远来自服务器）；只有用到新壳功能（如启动器改动）时才需要重装桌面应用。
 
+### Dovun Web 增量发布
+
+维护 Dovun Web 实例时，使用仓库中的 `scripts/dovun-web-release.py` 和同目录的 `dovun-web-release-steps.sh`。发布前仍按 `dovun-server-release` 核对实例、实际配置、目标提交、手册和迁移范围。
+
+1. 在运行实例的 Docker 主机导出基线。命令从实际运行容器取得不可变镜像 ID，并在断网容器中读取该镜像的后端文件。将输出的基线 JSON 带到本地构建工作区。
+
+   ```bash
+   /path/to/dovun-web-release.py baseline --container "$running_container" > "$baseline_json"
+   ```
+
+2. 在装好目标依赖、已生成 Prisma Client 的源码工作区准备补丁。入口从目标提交的 `git archive` 开始，先运行 `release:preflight`（含 i18n），再编译 server。归档包含基底镜像 ID、基线清单摘要、完整目标 SHA256 清单，以及新增和变更文件的内容。记录标准输出里的 `sha256`，用于校验上传后的补丁。
+
+   ```bash
+   scripts/dovun-web-release.py prepare \
+     --revision "$target_commit" --baseline "$baseline_json" --bundle "$backend_patch"
+   ```
+
+3. 在现有部署根目录执行发布。先设置下表的实例参数，并让 `TMPDIR` 指向现有流程中有足够空间存放数据库副本的临时目录。基底标签必须指向实际运行的镜像，候选标签须为本次发布独有。门禁重新读取当前镜像并核对基线，逐一校验补丁成员及哈希。基线变化后，重新导出基线并生成补丁。
+
+   ```bash
+   /path/to/dovun-web-release.py publish \
+     --revision "$target_commit" --bundle "$uploaded_backend_patch" --sha256 "$prepared_sha256" \
+     --base "$base_tag" --image "$candidate_tag" --container "$running_container"
+   ```
+
+   | 环境变量 | 值 |
+   | --- | --- |
+   | `DOVUN_WEB_COMPOSE_FILE`、`DOVUN_WEB_CURRENT_OVERRIDE` | 实际运行容器使用的基础 Compose 文件和当前镜像 override。 |
+   | `DOVUN_WEB_PROJECT`、`DOVUN_WEB_SERVICE` | 实际 Compose 项目名和服务名，服务名默认为 `app`。 |
+   | `DOVUN_WEB_BACKUP_ROOT`、`DOVUN_WEB_PUBLIC_ORIGIN` | 现有备份根目录和公网 HTTPS origin。 |
+   | `DOVUN_WEB_RELEASE_KEY`、`DOVUN_WEB_CI_RUN` | 可选回执目录名和 CI run 编号。目录名默认使用候选镜像标签的冒号后部分。 |
+   | `DOVUN_WEB_EXTRA_OVERLAY` | 可选的本次前端、Prisma 或版本文件装配脚本。使用 `DOVUN_WEB_CONTEXT` 存放相关文件，并追加 Dockerfile 指令。 |
+   | `DOVUN_WEB_BUSINESS_PROBE` | 可选的本次业务探针。适配脚本从容器内执行它。复查上次 Widget 修复时传入仓库的 `scripts/dovun-web-widget-smoke.mjs`。 |
+
+默认适配脚本会核对现有 Compose 和数据挂载，保留备份与回滚镜像，用断网的新库和数据库副本做预检，随后执行切换。门禁比对候选镜像和运行容器的完整后端清单。切换后的校验失败会按上一份 Compose override 回滚。公网 server info、静态资源和最终运行清单都通过后，才更新 `releases/<release-key>/receipt.json` 和 `current-release.json`，并输出 `status=verified`。
+
+默认补丁只覆盖 `server/dist`，不会自动装配前端、依赖、Prisma 或版本文件。包含迁移的发布仍须单独核对旧版本对新库的兼容性；自动回滚只还原运行镜像，不覆盖线上数据库。
+
+离线回归命令为 `python3 scripts/test-dovun-web-release.py -v`。测试执行真实的目标构建、哈希扫描和合成 SQLite 备份，使用本地替身模拟 Docker、Compose 和公网响应。
+
 ## 7. 备份与恢复
 
 - **自动**：容器每天在 `data/snapshots/` 写一份全量快照，保留最近 7 份（`DOVUN_SNAPSHOT_KEEP` 可调）。

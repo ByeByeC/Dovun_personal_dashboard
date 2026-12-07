@@ -28,17 +28,17 @@ description: Deploy committed Dovun source to the production server behind https
 2. 用 `dovun-app-knowledge` 确认手册与本次功能一致。
 3. 测试和代码复核已完成。
 4. 查本次跨度：`git diff <线上提交>..<目标提交> -- server/prisma`，确认有没有新迁移。线上提交以服务器上 `current-release.json` 回执或运行镜像标签为准。
-5. 读最近一份 `docs/design/dovun/release-*.md`，沿用上一次的镜像构建方式和基镜像。
+5. 读最近一份 `docs/design/dovun/release-*.md`，核对实例和产物来源。**不要照抄历史临时脚本的后端文件列表。** Web 增量发布使用 [唯一发布入口](../../../docs/deployment.md#dovun-web-增量发布)：`scripts/dovun-web-release.py baseline → prepare → publish`。
 
 ## 2. 准备构建上下文
 
-- 源码：`git archive <提交> -o /tmp/dovun-<短哈希>-source.tar`，上传后在服务器 `releases/<短哈希>/` 下留档。
+- 后端补丁：用实际运行镜像导出的基线清单，由 `prepare` 从目标 Git 提交干净构建。只传完整目标清单及新增、变更的文件字节，不传全量 `server/dist`，也不维护文件白名单。
 - 本地产物或其他文件打包时必须用 `COPYFILE_DISABLE=1 tar -czf …`。macOS bsdtar 默认把扩展属性打成 AppleDouble `._*` 条目，Linux 会解成真实文件污染镜像。服务器解包后 `find <目录> -name '._*' | wc -l` 必须为 0。
 - 记下上传包的 sha256，服务器端复核一致。
 
 ## 3. 构建镜像
 
-- 近几次用的是增量重建：`Dockerfile.release` 以当前线上镜像为基础（`FROM dovun:<版本>-<旧短哈希>`），替换 server/client 构建产物、`prisma` 目录，执行 `prisma generate`。
+- `publish` 从服务实际运行的镜像构建并删除失效后端产物，切换前后都验证完整后端清单。前端、版本、Prisma 产物如有变化，按发布文档单独装配；默认补丁不包含这些产物。
 - 版本号运行时从 `/app/package.json` 读取。版本有变化时，根目录和 server 的 `package.json` 必须带进镜像。
 - 镜像标签 `dovun:<版本>-<短哈希>`，并打 revision 标签。构建加内存和时间限制。
 
