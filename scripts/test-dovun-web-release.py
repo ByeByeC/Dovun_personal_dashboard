@@ -7,12 +7,14 @@ import json
 import os
 from pathlib import Path
 import shutil
+import socket
 import sqlite3
 import stat
 import subprocess
 import sys
 import tarfile
 import tempfile
+import time
 import unittest
 import zipfile
 
@@ -451,6 +453,71 @@ class WebReleaseTest(unittest.TestCase):
         )
         self.assertEqual(result.returncode, 0, result.stderr.decode())
         self.assertIn(b"PACKAGED_WIDGET_TRANSPORT_OK", result.stdout)
+
+    def test_probe_revalidates_shell_over_real_conditional_endpoint(self):
+        # The checked-in probe must revalidate with a transport that does not
+        # inject cache directives: Node's fetch adds `pragma` and `cache-control`
+        # no-cache to the conditional request, so the app answers 200 and the 304
+        # assertion fails. Run the real probe from the checked-in steps against a
+        # real conditional endpoint built from the app's own serving module.
+        steps = ENTRY.with_name("dovun-web-release-steps.sh").read_text()
+        body_start = steps.index("\n", steps.index("<<'JS'")) + 1
+        probe_js = steps[body_start:steps.index("\nJS\n", body_start)]
+        static = self.build / "probe-client"
+        (static / "assets").mkdir(parents=True)
+        (static / "index.html").write_text(
+            '<script src="/assets/index-probe.js"></script><link href="/assets/index-probe.css">'
+        )
+        (static / "assets" / "index-probe.js").write_bytes(b"console.log('probe')")
+        (static / "assets" / "index-probe.css").write_bytes(b"body {}")
+        (static / "offline-worker.js").write_bytes(b"// offline probe")
+        with socket.socket() as finder:
+            finder.bind(("127.0.0.1", 0))
+            port = finder.getsockname()[1]
+        server_js = """
+const express = (await import('express')).default;
+const { mountDesktopStatic } = await import(process.env.PROBE_STATIC_MODULE);
+const app = express();
+app.get('/api/v1/server/info', (req, res) =>
+  res.json({data: {mode: 'server', version: process.env.PROBE_VERSION}}));
+mountDesktopStatic(app, process.env.PROBE_STATIC_DIR);
+app.listen(Number(process.env.PROBE_PORT), '127.0.0.1');
+"""
+        fixture = self.build / "fixture"
+        server = subprocess.Popen(
+            ["node", "--input-type=module"], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE, text=True, cwd=fixture,
+            env=dict(os.environ, PROBE_PORT=str(port),
+                     PROBE_STATIC_MODULE=str(fixture / "server" / "dist" / "desktop-static.js"),
+                     PROBE_STATIC_DIR=str(static), PROBE_VERSION=self.manifest["version"]),
+        )
+        try:
+            server.stdin.write(server_js)
+            server.stdin.close()
+        except BrokenPipeError:
+            pass
+        try:
+            deadline = time.monotonic() + 15
+            listening = False
+            while time.monotonic() < deadline:
+                if server.poll() is not None:
+                    self.fail(f"helper server exited early: {server.stderr.read()}")
+                try:
+                    with socket.create_connection(("127.0.0.1", port), timeout=0.5):
+                        listening = True
+                        break
+                except OSError:
+                    time.sleep(0.2)
+            self.assertTrue(listening, "helper server never listened")
+            result = subprocess.run(
+                ["node", "--input-type=module", "-", self.manifest["version"]], input=probe_js,
+                capture_output=True, text=True, timeout=30,
+                env=dict(os.environ, PORT=str(port)), cwd=fixture,
+            )
+        finally:
+            server.terminate()
+            server.wait(timeout=10)
+        self.assertEqual(result.returncode, 0, result.stderr)
 
     def concrete_setup(self):
         database = self.root / "data"

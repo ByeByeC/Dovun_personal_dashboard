@@ -51,14 +51,26 @@ migrations() {
 probe() {
   timeout 25 docker exec -i "$1" node --input-type=module - "$DOVUN_WEB_VERSION" <<'JS'
 import assert from 'node:assert/strict';
+import http from 'node:http';
 const base = 'http://127.0.0.1:' + (process.env.PORT || 3016);
 const read = (path, headers) => fetch(base + path, {headers});
+// Node's fetch attaches `pragma` and `cache-control` no-cache directives to this
+// conditional request, which makes the serving stack answer 200 instead of 304.
+// Send the revalidation over raw HTTP so only the intended header is present.
+const revalidate = (path, etag) => new Promise((resolve, reject) => {
+  const request = http.request(base + path, {headers: {'If-None-Match': etag}}, (res) => {
+    res.resume();
+    res.on('end', () => resolve(res.statusCode));
+  });
+  request.on('error', reject);
+  request.end();
+});
 const shell = await read('/');
 assert.equal(shell.status, 200);
 assert.equal(shell.headers.get('cache-control'), 'no-cache');
 assert(!shell.headers.has('last-modified'));
 assert(shell.headers.has('etag'));
-assert.equal((await read('/', {'If-None-Match': shell.headers.get('etag')})).status, 304);
+assert.equal(await revalidate('/', shell.headers.get('etag')), 304);
 const assetPattern = /(?:src|href)="(\/assets\/index-[A-Za-z0-9_-]+\.(?:css|js))"/g;
 for (const [,asset] of (await shell.text()).matchAll(assetPattern)) assert.equal((await read(asset)).status, 200);
 assert.equal((await read('/offline-worker.js')).status, 200);
