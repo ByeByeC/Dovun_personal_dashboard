@@ -780,7 +780,7 @@ export function HarnessSessions({ id, harness, project: routeProject, navigation
         {choosePanel ? chooser : listPane}
       </MobileNavigationDrawer> : choosePage ? chooser : listPane}
       <div ref={mobile && id && actualHarness ? mobileDrawer!.region : undefined} className="harness-detail-pane min-h-0 min-w-0" hidden={!split && !id}>
-        {id ? <HarnessDetail key={id} id={id} summary={current} harness={chatHarness} detail={detail} contextPanel={mobile ? mobileDrawer : undefined}
+        {id ? <HarnessDetail key={id} id={id} summary={current} harness={chatHarness} detail={detail} phone={mobile} contextPanel={mobile ? mobileDrawer : undefined}
           back={backToList} showList={showListFromChat}
           layout={split ? listCollapsed ? 'collapsed' : 'split' : 'single'} expandList={expandList}
           chooseProject={() => setPicker('chat')} openSession={open} />
@@ -793,8 +793,8 @@ export function HarnessSessions({ id, harness, project: routeProject, navigation
   </section>;
 }
 
-function HarnessDetail({ id, summary, harness, detail, contextPanel, back, showList, layout, expandList, chooseProject, openSession }: {
-  detail: UseQueryResult<Detail>; contextPanel?: MobileContextDrawer;
+function HarnessDetail({ id, summary, harness, detail, phone, contextPanel, back, showList, layout, expandList, chooseProject, openSession }: {
+  detail: UseQueryResult<Detail>; phone: boolean; contextPanel?: MobileContextDrawer;
   id: string; summary?: Session; harness: Harness; back: () => void; chooseProject: () => void; openSession: (id: string) => void;
   /** 回到列表：宽窗展开并排列表，窄窗返回列表页。 */
   showList: () => void;
@@ -1154,7 +1154,7 @@ function HarnessDetail({ id, summary, harness, detail, contextPanel, back, showL
   const toolRow = 'workspace-row flex min-h-11 w-full justify-start px-2';
 
   return <ConversationShell as="section" className="harness-thread overflow-hidden" presentation="direct" scrolled={scrolled} aria-label={t('harness.detail')}
-    data-session-id={id}
+    data-mobile-composer={phone ? '' : undefined} data-session-id={id}
     header={{
       nav: layout === 'single' ? { back: { onClick: back, label: t('harness.back'), className: 'harness-thread-back' },
         extra: contextPanel && <NavIconButton className="harness-thread-global" label={t('app:shell.mainNav')} icon={<PanelLeft />} onClick={contextPanel.openGlobal} /> }
@@ -1169,10 +1169,10 @@ function HarnessDetail({ id, summary, harness, detail, contextPanel, back, showL
             <h2 className="flex min-w-0 items-center gap-1"><span className="truncate">{title}</span><ChevronDown className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" /></h2>
           </Button>
         </HarnessSessionMenu>}
-        <p className="truncate text-xs text-muted-foreground" title={nodeName}>{name}{session && (session.title ? ' · ' + projectName : '') + ' · ' + nodeName}</p>
+        <p className="assistant-v2-meta truncate" title={nodeName}>{name}{session && (session.title ? ' · ' + projectName : '') + ' · ' + nodeName}</p>
       </>,
       // 头部最多三项：状态（待确认时可点，跳到会话流里的确认卡片）、权限·模型、更多。低频操作都在「更多」里。
-      actions: <div className="harness-thread-pills">
+      actions: <div className="harness-thread-pills" data-action-group="plain">
         <HarnessStatusPill tone={statusPill.tone} label={statusPill.label} onClick={statusPill.tone === 'attention' ? jumpToApproval : undefined} />
         {confirmedSettings && detail.data?.settingsAvailable ? <OpenCodeSessionSettings settings={settings} online={enabled && !!supportsConfirmedSettings}
           supported={!!supportsConfirmedSettings}
@@ -1221,6 +1221,8 @@ function HarnessDetail({ id, summary, harness, detail, contextPanel, back, showL
         className={`mx-4 mb-2 text-xs ${attachmentNotice.error ? 'text-destructive' : 'text-muted-foreground'}`}>{attachmentNotice.text}</p>}
     </>}
     composer={<ChatComposer input={draft} onChange={updateDraft} maxLength={HARNESS_TEXT_LIMIT} busy={inProgress} submitMode="merged"
+      arrangement={phone ? 'mobile' : 'reflow'}
+      editingModelName={settings?.model ? (settings.models?.find((item) => item.id === settings.model)?.label ?? settings.model) : undefined}
       actionsDisabled={actionsDisabled} sendDisabled={attachmentBusy} allowSendWhileBusy={!zcode || Boolean(settings)} listenForAssistantFocus={false}
       labels={{ input: t('harness.draft'), send: t(sendLabel), stop: t('harness.interrupt') }}
       placeholder={sendLabel === 'harness.send' ? t('harness.placeholder', { harness: name }) : t(sendLabel)}

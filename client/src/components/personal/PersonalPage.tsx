@@ -256,7 +256,7 @@ function PersonalTimeline({ scope, mobile, openNavigation }: PersonalPageProps) 
 
   return (
     <ConversationShell
-      as="section" aria-label={p('title')} presentation="direct" data-assistant-v2=""
+      as="section" aria-label={p('title')} presentation="direct" data-mobile-composer={mobile ? '' : undefined}
       data-testid="personal-assistant" className="h-full" scrolled={scrolled}
       header={{
         title: <h2 className="assistant-v2-title">{p('title')}</h2>,
@@ -292,6 +292,7 @@ function PersonalTimeline({ scope, mobile, openNavigation }: PersonalPageProps) 
         <ChatComposer input={draft} busy={false} onChange={changeDraft}
           onSend={(e) => { e.preventDefault(); void send(); }}
           listenForAssistantFocus={false} maxLength={8000} placeholder={p(rows.length ? 'keepTalking' : 'welcome')}
+          arrangement={mobile ? 'mobile' : 'reflow'}
           sendDisabled={sending || !!pending || !!latest.data && !v2}
           tools={<ComposerToolsButton ref={toolsTrigger} testId="personal-tools" open={menu} onClick={() => setMenu(true)} />}
         />

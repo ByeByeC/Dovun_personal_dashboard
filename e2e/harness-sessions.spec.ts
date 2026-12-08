@@ -1382,8 +1382,9 @@ test('compresses a long phone screenshot with readable text and restores image d
     const chat = phone.getByRole('region', { name: '会话详情' });
     await expect(chat.locator('header [role=status]')).toHaveText('已连接', { timeout: 16_000 });
     await chat.getByRole('textbox', { name: '输入消息' }).focus();
-    await expect(chat.locator('[data-compact-composer]')).toHaveAttribute('data-arrangement', 'inline');
-    await expect(chat.getByRole('button', { name: '展开输入框', exact: true })).toHaveCount(0);
+    await expect(chat.locator('[data-compact-composer]')).toHaveAttribute('data-arrangement', 'mobile');
+    await expect(chat.locator('[data-compact-composer]')).toHaveAttribute('data-composer-reflow', 'true');
+    await expect(chat.getByRole('button', { name: '展开输入框', exact: true })).toBeVisible();
     const fileInput = chat.locator('input[type=file]');
     const maxBytes = 2 * 1024 * 1024;
     async function send(prompt: string) {

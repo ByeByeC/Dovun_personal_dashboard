@@ -1,5 +1,11 @@
-/* Chat geometry stays local; colors follow the shared application theme. */
-.dovun-assistant { --assistant-header-height: 56px; position: relative; background: var(--background); }
+/* Chat geometry stays local; colors follow the shared application theme.
+   The pill header, round controls, transcript bubble and reflow composer are the shared default. */
+.dovun-assistant {
+  container: conversation / inline-size;
+  --assistant-header-height: 56px;
+  position: relative;
+  background: var(--background);
+}
 .dovun-assistant .assistant-header { position: relative; flex-shrink: 0; min-height: var(--assistant-header-height); height: var(--assistant-header-height); padding: 0 14px; border-bottom: 1px solid color-mix(in srgb, var(--border) 55%, transparent); background: transparent; }
 .dovun-assistant .assistant-header::after { display: none; }
 .dovun-assistant .assistant-header + *:not(.assistant-messages) { margin-top: 0; }
@@ -10,7 +16,7 @@
 .assistant-message { min-width: 0; }
 .assistant-message + .assistant-message { margin-top: 18px; }
 .assistant-user-message { width: fit-content; max-width: 91%; }
-.assistant-user-bubble { padding: 12px 17px; border-radius: 19px 19px 5px 19px; background: color-mix(in srgb, var(--foreground) 7%, var(--background)); }
+.assistant-user-bubble { padding: 12px 17px; border-radius: 19px 19px 5px 19px; background: color-mix(in srgb, var(--foreground) 5%, var(--background)); }
 .assistant-message-context { display: flex; margin: 2px 0 0 auto; color: var(--muted-foreground); opacity: .7; }
 .assistant-message-context:hover, .assistant-message-context:focus-visible { opacity: 1; }
 .dovun-assistant .assistant-message .markdown-body, .dovun-assistant .assistant-streaming-text { font-size: 15px; line-height: 1.9; }
@@ -90,7 +96,11 @@
 }
 .dark .dovun-assistant .assistant-input-box { box-shadow: inset 0 1px 0 var(--glass-highlight), 0 8px 28px -8px rgb(0 0 0 / 0.35); }
 .dovun-assistant .assistant-input-box[data-tools='open'] { padding: 12px 14px; border-radius: 26px; }
-.dovun-assistant .assistant-input-box:focus-within { border-color: color-mix(in srgb, var(--muted-foreground) 50%, var(--border)); }
+html:root .dovun-assistant .assistant-input-box:focus-within {
+  border-color: transparent;
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}
 .dovun-assistant .assistant-input-box textarea { font-size: 15px; }
 /* 输入行：textarea 在左，上下文入口常驻右端（收起胶囊也保留，发送后可直接固定参考范围）。 */
 .dovun-assistant .assistant-input-box .composer-field { display: flex; align-items: flex-end; gap: 8px; }
@@ -158,7 +168,15 @@
 /* Phone composer: resting row is ⋯ / input / usage / send-or-stop. Expanding moves every control
    to one bottom row so the area above is only the input. The ring and submit keep 44px targets
    while their visible circles are both 32px. */
-.dovun-assistant .assistant-input-box[data-composer-reflow] { padding: 3px 5px 3px 7px; border-radius: 22px; transition: border-radius var(--composer-motion), padding var(--composer-motion); }
+.dovun-assistant .assistant-input-box[data-composer-reflow] {
+  padding: 3px 5px 3px 7px;
+  border-color: transparent;
+  border-radius: 22px;
+  background: var(--conversation-composer-paint, var(--surface-input-glass));
+  box-shadow: var(--conversation-pane-shadow, none);
+  transition: border-radius var(--composer-motion), padding var(--composer-motion);
+}
+.dovun-assistant .assistant-input-box[data-expanded='false']:not([data-inline-expanded]) { border-radius: 999px; }
 .dovun-assistant .assistant-input-box[data-composer-reflow]:is([data-inline-expanded], [data-expanded='true']) { padding: 10px 5px 4px 10px; }
 .dovun-assistant .assistant-input-box[data-composer-reflow][data-expanded='true'] { flex: 1; min-height: 0; }
 .dovun-assistant .assistant-input-box[data-composer-reflow] .composer-field {
@@ -170,7 +188,8 @@
   row-gap: 0;
 }
 .dovun-assistant .assistant-input-box[data-composer-reflow]:is([data-inline-expanded], [data-expanded='true']) .composer-field {
-  grid-template-areas: 'input input input' 'tools . actions';
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-areas: 'input input' 'tools actions';
   align-items: end;
   row-gap: 4px;
 }
@@ -223,7 +242,16 @@
   overflow: hidden auto;
   overscroll-behavior: contain;
 }
-.dovun-assistant .assistant-input-box[data-composer-reflow] .composer-tool-slot { grid-area: tools; display: flex; align-items: center; }
+.dovun-assistant .assistant-input-box[data-composer-reflow] .composer-tool-slot { grid-area: tools; display: flex; align-items: center; min-width: 0; gap: 3px; }
+.composer-selected-model {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--muted-foreground);
+  font-size: 12px;
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .dovun-assistant .assistant-input-box[data-composer-reflow] .composer-action-slot { grid-area: actions; display: flex; align-items: center; justify-content: flex-end; }
 .dovun-assistant .assistant-input-box[data-composer-reflow] :is(.composer-tool-slot, .composer-action-slot) > button { position: relative; width: 44px; height: 44px; min-width: 44px; min-height: 44px; flex-shrink: 0; }
 .dovun-assistant .assistant-input-box[data-composer-reflow] .assistant-context-ring-trigger { width: 44px; height: 44px; padding: 6px; }
@@ -247,32 +275,139 @@
   }
 }
 
-/* Glass chrome: the header and the dock (study bar + composer) float over the message list,
-   so text scrolls under them and shows through. Tint follows the pane color; the light
-   porcelain skin paints the pane with --preview-face rather than the darker --background.
-   The light skins leave glass headers to this rule. */
+/* Glass chrome: a floating pill header and the dock (study bar + composer) sit over the
+   message list, so text scrolls under them. Paint follows the pane color. A full-bleed
+   phone page can raise --conversation-header-top by the safe-area inset. */
 .dovun-assistant.assistant-glass {
   --assistant-glass-base: var(--background);
   --assistant-glass-tint: 55%;
   --assistant-glass-blur: 6px;
   --assistant-scroll-pad-top: 26px;
   --assistant-scroll-pad-bottom: 30px;
+  --conversation-header-inset: 12px;
+  --conversation-header-top: 10px;
+  --conversation-header-size: 52px;
+  --assistant-header-height: calc(var(--conversation-header-top) + var(--conversation-header-size));
+  --conversation-header-paint: color-mix(in srgb, var(--card) 72%, transparent);
+  --conversation-control-paint: color-mix(in srgb, var(--card) 91%, transparent);
+  --conversation-composer-paint: color-mix(in srgb, var(--surface-panel) 94%, transparent);
+  --conversation-pane-shadow: 0 4px 16px rgb(0 0 0 / 5%);
+  --conversation-control-shadow: 0 2px 7px rgb(0 0 0 / 4%);
+}
+.dark .dovun-assistant.assistant-glass {
+  --conversation-header-paint: color-mix(in srgb, var(--surface-panel) 84%, transparent);
+  --conversation-control-paint: color-mix(in srgb, var(--card) 87%, transparent);
+  --conversation-pane-shadow: 0 4px 16px rgb(0 0 0 / 16%);
+  --conversation-control-shadow: 0 2px 7px rgb(0 0 0 / 10%);
 }
 :root:not(.dark) .dovun-assistant.assistant-glass { --assistant-glass-base: var(--preview-face, var(--background)); }
 .dovun-assistant.assistant-glass .assistant-header {
   position: absolute;
-  inset: 0 0 auto;
+  inset: var(--conversation-header-top) var(--conversation-header-inset) auto;
   z-index: var(--layer-sticky);
-  border-bottom-color: transparent;
-  background: color-mix(in srgb, var(--assistant-glass-base) var(--assistant-glass-tint), transparent);
-  backdrop-filter: blur(var(--assistant-glass-blur)) saturate(1.4);
-  -webkit-backdrop-filter: blur(var(--assistant-glass-blur)) saturate(1.4);
-  transition: border-color 160ms ease, box-shadow 160ms ease;
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr) max-content;
+  column-gap: 5px;
+  align-items: center;
+  grid-template-rows: minmax(0, var(--conversation-header-size));
+  min-height: var(--conversation-header-size);
+  height: var(--conversation-header-size);
+  padding: 0 4px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--conversation-header-paint);
+  backdrop-filter: blur(14px) saturate(1.6);
+  -webkit-backdrop-filter: blur(14px) saturate(1.6);
+  box-shadow: var(--conversation-pane-shadow);
 }
-/* The hairline only appears once content has actually scrolled under the header. */
-.dovun-assistant.assistant-glass[data-scrolled] .assistant-header {
-  border-bottom-color: color-mix(in srgb, var(--border) 45%, transparent);
-  box-shadow: inset 0 -1px 0 var(--glass-highlight);
+@container conversation (min-width: 520px) {
+  .dovun-assistant.assistant-glass .assistant-header {
+    grid-template-columns: minmax(132px, 1fr) minmax(0, 2.5fr) minmax(132px, 1fr);
+  }
+}
+@container conversation (max-width: 360px) {
+  .dovun-assistant.assistant-glass .assistant-header {
+    inset-inline: 6px;
+    padding-inline: 2px;
+    column-gap: 3px;
+  }
+  .dovun-assistant .assistant-v2-meta { display: none; }
+}
+.dovun-assistant.assistant-glass .assistant-header > * { min-height: 0; max-height: 100%; }
+.dovun-assistant .assistant-identity { min-width: 0; overflow: hidden; text-align: center; }
+.dovun-assistant .assistant-header :is([data-slot='panel-header-nav'], [data-slot='panel-header-actions']) {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+.dovun-assistant [data-slot='panel-header-nav'] { justify-self: start; gap: 2px; }
+.dovun-assistant [data-slot='panel-header-actions']:not(:has([data-action-group='plain'])) {
+  justify-self: end;
+  border-radius: 999px;
+  background: var(--conversation-control-paint);
+  box-shadow: var(--conversation-control-shadow);
+}
+/* The button owns the 44px target. Only the inner 32px disc paints a hover.
+   Domain controls that are not icon buttons (status, settings) keep their own shape. */
+html:root .dovun-assistant :is(
+  .assistant-header [data-slot='panel-header-nav'] button,
+  .assistant-header [data-slot='panel-header-actions'] button[data-size^='icon'],
+  .assistant-input-box .assistant-tools-trigger
+) {
+  position: relative;
+  isolation: isolate;
+  box-sizing: border-box;
+  flex: 0 0 44px;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  box-shadow: none;
+}
+html:root .dovun-assistant :is(
+  .assistant-header [data-slot='panel-header-nav'] button,
+  .assistant-header [data-slot='panel-header-actions'] button[data-size^='icon'],
+  .assistant-input-box .assistant-tools-trigger
+)::after {
+  content: '';
+  position: absolute;
+  inset: 6px;
+  z-index: -1;
+  border-radius: 50%;
+  pointer-events: none;
+}
+html:root .dovun-assistant :is(
+  [data-slot='panel-header-nav'] button,
+  [data-slot='panel-header-actions']:has([data-action-group='plain']) button[data-size^='icon']
+)::after {
+  background: var(--conversation-control-paint);
+  box-shadow: var(--conversation-control-shadow);
+}
+.dovun-assistant [data-slot='panel-header-actions']:not(:has([data-action-group='plain'])) > button + button::before {
+  content: '';
+  position: absolute;
+  inset: 50% auto auto 0;
+  width: 1px;
+  height: 15px;
+  transform: translateY(-50%);
+  background: var(--glass-divider);
+  pointer-events: none;
+}
+html:root .dovun-assistant :is(
+  .assistant-header [data-slot='panel-header-nav'] button,
+  .assistant-header [data-slot='panel-header-actions'] button[data-size^='icon'],
+  .assistant-input-box .assistant-tools-trigger
+):is(:hover, :focus-visible, [aria-expanded='true']):not(:disabled) {
+  background: transparent;
+}
+html:root .dovun-assistant :is(
+  .assistant-header [data-slot='panel-header-nav'] button,
+  .assistant-header [data-slot='panel-header-actions'] button[data-size^='icon'],
+  .assistant-input-box .assistant-tools-trigger
+):is(:hover, :focus-visible, [aria-expanded='true']):not(:disabled)::after {
+  background: var(--glass-hover);
 }
 .dovun-assistant .assistant-dock { display: flex; flex-shrink: 0; flex-direction: column; min-width: 0; }
 .dovun-assistant.assistant-glass .assistant-dock { position: absolute; inset: auto 0 0; z-index: var(--layer-sticky); pointer-events: none; }
@@ -299,16 +434,21 @@
   max-height: 25%;
   overflow-y: auto;
 }
-/* A short fade under the composer so text never shows below its bottom edge. */
-.dovun-assistant.assistant-glass .assistant-dock::before {
-  content: '';
-  position: absolute;
-  inset: auto 0 0;
-  z-index: -1;
-  height: calc(max(12px, env(safe-area-inset-bottom)) + 26px);
-  background: var(--assistant-glass-base);
-  -webkit-mask-image: linear-gradient(transparent, #000 60%);
-  mask-image: linear-gradient(transparent, #000 60%);
+.dovun-assistant:not([data-mobile-composer]) .assistant-dock:has(.assistant-input-box[data-expanded='true']) {
+  height: min(440px, calc(100% - var(--assistant-header-height) - 24px));
+}
+.dovun-assistant:not([data-mobile-composer]) .assistant-dock:has(.assistant-input-box[data-expanded='true']) :is(.assistant-composer-area, .assistant-composer) {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-height: 0;
+}
+.dovun-assistant .assistant-dock:has(.assistant-input-box[data-expanded='true']) [data-composer-attachments] {
+  max-height: 25%;
+  overflow-y: auto;
+}
+.dovun-assistant.assistant-glass [data-chat-scroll] {
+  mask-image: linear-gradient(to bottom, transparent var(--conversation-header-top), black calc(var(--conversation-header-top) + 14px));
 }
 .dovun-assistant.assistant-glass .assistant-study-tools {
   background: color-mix(in srgb, color-mix(in srgb, var(--primary) 6%, var(--assistant-glass-base)) var(--assistant-glass-tint), transparent);
@@ -324,4 +464,11 @@
 }
 .dovun-assistant.assistant-glass .assistant-jump { bottom: calc(var(--assistant-dock-height, 96px) + 12px); z-index: var(--layer-float); box-shadow: var(--surface-float-shadow); }
 @media (max-width: 640px) { .dovun-assistant.assistant-glass { --assistant-scroll-pad-top: 23px; } }
-@media (prefers-reduced-transparency: reduce) { .dovun-assistant.assistant-glass { --assistant-glass-tint: 96%; } }
+@media (prefers-reduced-transparency: reduce) {
+  .dovun-assistant.assistant-glass {
+    --assistant-glass-tint: 96%;
+    --conversation-header-paint: var(--card);
+    --conversation-control-paint: var(--surface-panel);
+    --conversation-composer-paint: var(--surface-panel);
+  }
+}

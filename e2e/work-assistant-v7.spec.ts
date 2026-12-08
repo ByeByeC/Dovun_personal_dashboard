@@ -7,6 +7,19 @@ const input = (page: Page) => panel(page).getByRole('textbox', { name: '向 AI �
 const tools = (page: Page) => panel(page).getByRole('button', { name: '输入工具', exact: true });
 const toolsLayer = (page: Page) => page.getByRole('dialog', { name: '输入工具', exact: true });
 const composer = (page: Page) => panel(page).locator('[data-compact-composer]');
+const headerHistory = (page: Page) => panel(page).locator('[data-chat-tools-region="header"]').getByRole('button', { name: '历史对话', exact: true });
+
+/** Shared pill chrome. Work-only history stays a separate business check. */
+async function expectSharedChrome(page: Page, composerReady: boolean) {
+  const header = panel(page).locator('header');
+  await expect(header).toHaveCSS('position', 'absolute');
+  await expect(header).toHaveCSS('border-top-left-radius', '999px');
+  await expect(header).toHaveCSS('height', '52px');
+  if (!composerReady) return;
+  const phone = (page.viewportSize()?.width ?? 1280) < 1024;
+  await expect(composer(page)).toHaveAttribute('data-composer-reflow', 'true');
+  await expect(composer(page)).toHaveAttribute('data-arrangement', phone ? 'mobile' : 'reflow');
+}
 const longTitle = '项目复盘讨论记录以及需要下周继续跟踪的事项';
 const seedStudyId = 'assistant-v7-study';
 const seedWorkId = 'assistant-v7-work';
@@ -77,13 +90,15 @@ test('known identity renders while settings and history wait, and a late snapsho
     await (await assistantMenuItem(page, '学习助手')).click();
     await historySeen.promise;
     await expect(panel(page).getByRole('heading', { name: '学习助手', exact: true })).toBeVisible();
-    await expect(panel(page)).not.toHaveAttribute('data-work-conversation');
+    await expectSharedChrome(page, true);
+    await expect(headerHistory(page)).toHaveCount(0);
     await expect(input(page)).toHaveValue('学习草稿一');
     await expect(panel(page).getByText('只属于学习的历史回复')).toHaveCount(0);
     await input(page).fill('学习草稿二');
 
     await (await assistantMenuItem(page, '工作助手')).click();
-    await expect(panel(page)).toHaveAttribute('data-work-conversation', '');
+    await expectSharedChrome(page, true);
+    await expect(headerHistory(page)).toBeVisible();
     await expect(input(page)).toHaveValue('工作草稿一');
     await input(page).fill('工作草稿二');
 
@@ -91,7 +106,8 @@ test('known identity renders while settings and history wait, and a late snapsho
     historyGate.resolve();
     settingsGate.resolve();
     expect((await late).ok()).toBe(true);
-    await expect(panel(page)).toHaveAttribute('data-work-conversation', '');
+    await expectSharedChrome(page, true);
+    await expect(headerHistory(page)).toBeVisible();
     await expect(panel(page).getByText('只属于学习的历史回复')).toHaveCount(0);
     await expect(input(page)).toHaveValue('工作草稿二');
 
@@ -124,14 +140,16 @@ test('a restored history ID with unknown ownership keeps Work controls out until
   try {
     await page.reload();
     await expect(panel(page).getByRole('heading', { name: '正在读取会话…' })).toBeVisible();
-    await expect(panel(page)).not.toHaveAttribute('data-work-conversation');
+    await expectSharedChrome(page, false);
+    await expect(headerHistory(page)).toHaveCount(0);
     await expect(tools(page)).toHaveCount(0);
     gate.resolve();
     await expect(panel(page).getByRole('heading', { name: '学习助手', exact: true })).toBeVisible();
     await expect(input(page)).toHaveValue('学习草稿一');
     await (await assistantMenuItem(page, '工作助手')).click();
     await expect(input(page)).toHaveValue('工作草稿一');
-    await expect(panel(page)).toHaveAttribute('data-work-conversation', '');
+    await expectSharedChrome(page, true);
+    await expect(headerHistory(page)).toBeVisible();
   } finally {
     gate.resolve();
   }

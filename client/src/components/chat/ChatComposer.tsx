@@ -41,7 +41,7 @@ type ChatComposerProps = {
 export function ChatComposer({
   input, busy, reference, onChange, onSend, tools, contextUsage, onStop, stopping,
   placeholder, maxLength, actionsDisabled, sendDisabled, allowSendWhileBusy, labels, submitMode = 'separate', listenForAssistantFocus = true,
-  arrangement = 'inline', editingModelName,
+  arrangement = 'reflow', editingModelName,
 }: ChatComposerProps) {
   const { t } = useTranslation('chat');
   const textareaRef = useRef<HTMLTextAreaElement>(null);

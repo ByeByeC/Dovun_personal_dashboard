@@ -55,9 +55,14 @@ personalTest('从桌面与手机主导航进入同一条个人时间线', async 
   const text = '合成原话 ' + randomUUID();
   await enter(page);
   const panel = page.getByTestId('personal-assistant');
-  await panel.getByLabel('向 AI 提问').fill(text);
-  await expect(panel.locator('[data-compact-composer]')).toHaveAttribute('data-arrangement', 'inline');
+  const phone = (page.viewportSize()?.width ?? 1200) < 1024;
+  const composer = panel.locator('[data-compact-composer]');
+  await expect(composer).toHaveAttribute('data-arrangement', phone ? 'mobile' : 'reflow');
+  await expect(composer).toHaveAttribute('data-composer-reflow', 'true');
   await expect(panel.getByRole('button', { name: '展开输入框', exact: true })).toHaveCount(0);
+  await panel.getByLabel('向 AI 提问').focus();
+  await expect(panel.getByRole('button', { name: '展开输入框', exact: true })).toBeVisible();
+  await panel.getByLabel('向 AI 提问').fill(text);
   await panel.getByRole('button', { name: '发送', exact: true }).click();
   await expect(panel.getByText(text, { exact: true })).toBeVisible();
   await expect(panel.getByText('Mock 模型回复。', { exact: true })).toBeVisible();

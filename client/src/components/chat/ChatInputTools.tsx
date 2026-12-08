@@ -70,7 +70,7 @@ export function ChatInputTools({ chat, settings, identity, surface, trigger, onC
   </>;
 
   if (surface === 'anchored') {
-    const boundary = trigger.current?.closest<HTMLElement>('[data-work-conversation]');
+    const boundary = trigger.current?.closest<HTMLElement>('.dovun-assistant');
     return <PopoverContent data-assistant-floating className="assistant-input-tools assistant-input-tools-popover"
       side="top" align="start" sideOffset={9} collisionPadding={8} collisionBoundary={boundary ?? undefined} aria-labelledby={titleId}
       onCloseAutoFocus={event => { if (!canRestoreFocus?.()) event.preventDefault(); }}>
