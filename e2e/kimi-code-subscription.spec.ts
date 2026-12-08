@@ -127,7 +127,6 @@ test('Settings API subscription profile and explicit assistant send', async ({ p
   expect(sent.postData()).not.toContain(fakeKey);
   await expect(page.locator('.assistant-message[data-role=assistant]').last()).toContainText('Synthetic subscription tool turn complete.');
 
-  const nextModel = page.getByTestId('assistant-next-model');
   // Sending no longer consumes the explicit choice.
   await expectWorkModel(page, 'kimi-for-coding');
 
@@ -158,7 +157,7 @@ test('Settings API subscription profile and explicit assistant send', async ({ p
   // The study assistant starts from its own default; work's choice does not leak across.
   await page.getByTestId('assistant-more-actions').click();
   await page.getByRole('menuitem', { name: '学习助手', exact: true }).click();
-  await expect(nextModel).toHaveText('下一条会用：通用 API（按量） · mock-model');
+  await expectWorkModel(page, 'mock-model');
   await page.getByLabel('向 AI 提问').fill('Synthetic study generic message.');
   const studyGenericOutgoing = page.waitForRequest(req => req.method() === 'POST' && new URL(req.url()).pathname === '/api/chat');
   await page.getByRole('button', { name: '发送', exact: true }).click();
@@ -203,7 +202,7 @@ test('Settings API subscription profile and explicit assistant send', async ({ p
   // Study still uses the subscription after work switched back.
   await page.getByTestId('assistant-more-actions').click();
   await page.getByRole('menuitem', { name: '学习助手', exact: true }).click();
-  await expect(nextModel).toContainText('Kimi Code 会员套餐 · Synthetic overseas');
+  await expectWorkModel(page, 'kimi-for-coding');
   await expect(page.getByLabel('向 AI 提问')).toHaveValue('');
 });
 

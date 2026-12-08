@@ -286,20 +286,24 @@ test.describe('手机内置助手的专注编辑', () => {
   }
 });
 
-test('桌面输入条保持原有内联排列，菜单不出现展开/收起项', async ({ page }) => {
+test('桌面输入条收起时工具在左侧，聚焦后变高，失焦收回，菜单不出现展开/收起项', async ({ page }) => {
   await page.setViewportSize({ width: 1586, height: 992 });
   await page.goto('/#/chat');
   const panel = page.getByTestId('ai-assistant');
   const input = panel.getByLabel('向 AI 提问');
-  await expect(panel.locator('[data-compact-composer]')).toHaveAttribute('data-arrangement', 'inline');
+  const composer = panel.locator('[data-compact-composer]');
+  await expect(composer).toHaveAttribute('data-arrangement', 'reflow');
+  await expect(composer).toHaveAttribute('data-composer-reflow', 'true');
   const inputBox = (await input.boundingBox())!;
   const tools = await boxOf(page, 'assistant-input-tools');
-  expect(tools.x).toBeGreaterThanOrEqual(inputBox.x + inputBox.width - 1);
+  expect(tools.x + tools.width).toBeLessThanOrEqual(inputBox.x + 1);
 
   await input.focus();
-  await expect.poll(() => heightOf(page)).toBeGreaterThanOrEqual(58);
+  await expect(composer).toHaveAttribute('data-inline-expanded', 'true');
+  await expect.poll(() => heightOf(page)).toBeGreaterThanOrEqual(88);
   await input.fill('');
   await panel.locator('[data-chat-scroll]').click({ position: { x: 10, y: 100 } });
+  await expect(composer).not.toHaveAttribute('data-inline-expanded');
   await expect.poll(() => heightOf(page)).toBeLessThanOrEqual(34);
 
   await openTools(page);

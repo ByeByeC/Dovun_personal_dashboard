@@ -34,7 +34,6 @@ import { useCurrentTopic } from '@/lib/learning-topic.js';
 import { focusedLearningNode } from './learning-focus.js';
 import { LEARNING_NAVIGATE_EVENT } from './learning-events.js';
 import { ConversationShell } from './ConversationShell.js';
-import './assistant-v2.css';
 import './work-conversation.css';
 import { ComposerAttachments, ComposerToolsButton, ContextUsageButton, ConversationSheet } from './ConversationParts.js';
 
@@ -69,8 +68,10 @@ export function ChatPanel({ chat, identityId, visibleHost, onSwitchIdentity, onC
   });
   const configured = chat.modelSelectionBlocked ? false : chat.subscriptionProfileId === null ? false : chat.subscriptionProfileId ? Boolean(selectedSubscription) : Boolean(nextModelStatus.resolved);
   const [drafting, setDrafting] = useState(false);
-  const workV7 = chat.identityReady && identityId === 'work';
-  const anchoredTools = workV7 && !mobile;
+  // Work keeps its history, topic title, context line, approvals and compact tools.
+  // The shell, transcript and composer look do not depend on this flag.
+  const workTools = chat.identityReady && identityId === 'work';
+  const anchoredTools = workTools && !mobile;
   // The same composer stays mounted as the App moves it. Its transient layers
   // belong to the visible host, viewport and conversation that opened them.
   const owner = useMemo(() => ({}), [visibleHost, mobile, presentation, identityId, chat.identityReady, chat.conversationId]);
@@ -128,19 +129,19 @@ export function ChatPanel({ chat, identityId, visibleHost, onSwitchIdentity, onC
     window.addEventListener(LEARNING_NAVIGATE_EVENT, go);
     return () => window.removeEventListener(LEARNING_NAVIGATE_EVENT, go);
   }, [mobile, onClose]);
-  // Page hierarchy v2 (work assistant only; the study assistant and Harness keep their headers).
-  // Title: the current conversation's real title from the conversation list, else the identity title.
-  // Meta: the real page context the assistant follows. History moves out of "…" on desktop only.
+  // Title: the current work conversation's real title, else the identity title.
+  // Meta: the real page context the work assistant follows. Learning history stays in the menu.
   const historyTrigger = useRef<HTMLButtonElement>(null);
-  const historyInHeader = workV7;
-  const listEnabled = workV7 && Boolean(chat.conversationId) && messages.length > 0;
+  const historyInHeader = workTools;
+  const listEnabled = workTools && Boolean(chat.conversationId) && messages.length > 0;
   const conversationList = useConversationHistory('work', listEnabled);
   const refetchConversations = conversationList.refetch;
   // A conversation's title is set by the server after a turn; re-read the list when a run ends.
   useEffect(() => { if (listEnabled && !busy) void refetchConversations(); }, [busy, listEnabled, refetchConversations]);
-  const topic = workV7 && messages.length > 0 ? conversationTopic(conversationList.data?.pages, chat.conversationId) : null;
-  const workMeta = !workV7 ? '' : chat.contextCleared ? t('chatPanel.noReference') : chat.context?.label ? (chat.pinned ? chat.context.label : t('chatPanel.followContext', { label: chat.context.label })) : '';
-  const pending = workV7 ? pendingDecisions(approvals) : [];
+  const topic = workTools && messages.length > 0 ? conversationTopic(conversationList.data?.pages, chat.conversationId) : null;
+  const workMeta = !workTools ? '' : chat.contextCleared ? t('chatPanel.noReference') : chat.context?.label ? (chat.pinned ? chat.context.label : t('chatPanel.followContext', { label: chat.context.label })) : '';
+  const pending = workTools ? pendingDecisions(approvals) : [];
+  const editingModelName = chat.modelSelectionBlocked ? undefined : nextModelStatus.modelName;
   const newTopic = () => { if (chat.switchingBlocked) return; startNew(); setTopicId(''); setInput(t('studyTopic.newPrompt')); };
   const conversationNotice = <>
       {chat.subscriptionProfileId === null && <p className="shrink-0 px-4 py-2 text-xs text-muted-foreground">{t('settings:modelSettings.reselectModel')}</p>}
@@ -176,10 +177,10 @@ export function ChatPanel({ chat, identityId, visibleHost, onSwitchIdentity, onC
     onClick={anchoredTools ? undefined : () => openLayer('tools')} />;
   return (
     <Popover open={anchoredTools && inputToolsOpen} onOpenChange={open => open ? openLayer('tools') : closeLayer()}>
-    <ConversationShell data-work-conversation={workV7 ? '' : undefined} data-assistant-v2={workV7 ? '' : undefined} data-mobile-composer={mobile ? '' : undefined} data-testid="ai-assistant" presentation={presentation} scrolled={scrolled}
+    <ConversationShell data-mobile-composer={mobile ? '' : undefined} data-testid="ai-assistant" presentation={presentation} scrolled={scrolled}
       header={{
         sheetDrag,
-        groupControls: workV7,
+        groupControls: true,
         nav: {
           back: onReturnToLearning ? { onClick: onReturnToLearning, label: t('chatPanel.backToLearning') } : undefined,
           close: presentation === 'side' && showClose && !onReturnToLearning ? { onClick: onClose, label: t('chatPanel.closeChat') } : undefined,
@@ -188,7 +189,7 @@ export function ChatPanel({ chat, identityId, visibleHost, onSwitchIdentity, onC
           extra: mobile && onOpenNavigation && presentation !== 'side' ? <NavIconButton label={t('app:shell.mainNav')} icon={<PanelLeft />} onClick={onOpenNavigation} /> : undefined,
         },
         title: <>
-          {!chat.identityReady ? <h2 className="truncate">{t(chat.identityLoadFailed ? 'errors.loadConversationFailed' : 'chatPanel.resolvingConversation')}</h2> : workV7 ? <div className="min-w-0">
+          {!chat.identityReady ? <h2 className="truncate">{t(chat.identityLoadFailed ? 'errors.loadConversationFailed' : 'chatPanel.resolvingConversation')}</h2> : workTools ? <div className="min-w-0">
             <h2 className="assistant-v2-title truncate" title={topic ?? t('chatPanel.identityWork')}>{topic ?? t('chatPanel.identityWork')}</h2>
             {workMeta && <p className="assistant-v2-meta truncate" title={workMeta} data-testid="assistant-context-meta">{workMeta}</p>}
           </div> : <h2 className="truncate">{t(identityId === 'study' ? 'chatPanel.identityStudy' : 'chatPanel.identityWork')}</h2>}
@@ -197,7 +198,7 @@ export function ChatPanel({ chat, identityId, visibleHost, onSwitchIdentity, onC
         actions: <>
           {historyInHeader && <Button ref={historyTrigger} variant="ghost" size="icon-sm" onClick={() => openLayer('history')} aria-label={t('chatPickers.history')} title={t('chatPickers.history')}><History /></Button>}
           <Button variant="ghost" size="icon-sm" disabled={chat.switchingBlocked} onClick={startNew} aria-label={t('chatPanel.newConversation')} title={t('chatPanel.newConversation')}><SquarePen /></Button>
-          <DropdownMenu modal={!workV7} open={activeLayer === 'more'}
+          <DropdownMenu modal={!workTools} open={activeLayer === 'more'}
             onOpenChange={open => open ? openLayer('more') : setLayer(current => current?.kind === 'more' ? null : current)}>
             <DropdownMenuTrigger asChild><Button ref={moreTrigger} data-testid="assistant-more-actions" variant="ghost" size="icon-sm" aria-label={t('chatPanel.moreActions')} title={t('chatPanel.moreActions')}><Ellipsis /></Button></DropdownMenuTrigger>
             <DropdownMenuContent data-assistant-floating onCloseAutoFocus={guardMoreFocus} align="end" className="w-64 max-w-[calc(100vw-2rem)]">
@@ -226,23 +227,22 @@ export function ChatPanel({ chat, identityId, visibleHost, onSwitchIdentity, onC
       composerAreaProps={{ 'data-testid': 'assistant-context' }}
       composerLead={chat.identityReady && <>
         <span className="sr-only">{chat.contextCleared ? t('chatPanel.noReference') : chat.context?.label}</span>
-        {workV7 ? <span role="status" className="sr-only">{chat.modelSelectionBlocked ? nextModelStatus.label : ''}</span>
-          : <span data-testid="assistant-next-model" role="status" className="block min-w-0 px-3 pb-1 text-[11px] leading-relaxed break-words text-muted-foreground">{nextModelStatus.label}</span>}
-        {workV7 && pending.length > 0 && <p className="assistant-v2-pending" data-testid="assistant-pending-decisions">{t('chatPanel.pendingDecisions', { count: pending.length })}<Button type="button" variant="link" size="bare" onClick={() => window.dispatchEvent(new CustomEvent('dovun-locate-approval', { detail: { approvalId: pending[0].approvalId } }))}>{t('chatPanel.viewPending')}</Button></p>}
+        {chat.modelSelectionBlocked && <span role="status" className="sr-only">{nextModelStatus.label}</span>}
+        {workTools && pending.length > 0 && <p className="assistant-v2-pending" data-testid="assistant-pending-decisions">{t('chatPanel.pendingDecisions', { count: pending.length })}<Button type="button" variant="link" size="bare" onClick={() => window.dispatchEvent(new CustomEvent('dovun-locate-approval', { detail: { approvalId: pending[0].approvalId } }))}>{t('chatPanel.viewPending')}</Button></p>}
         <ComposerAttachments items={pendingItems} />
       </>}
       composer={chat.identityReady && <ChatComposer input={input} busy={busy} reference={referencedApproval} onChange={setInput} onSend={send} sendDisabled={chat.modelSelectionBlocked} placeholder={messages.length ? t('composer.continuePlaceholder') : t('composer.placeholder')} onStop={() => void chat.stop()} stopping={chat.stopping}
         tools={anchoredTools ? <PopoverTrigger asChild>{toolsButton}</PopoverTrigger> : toolsButton}
         contextUsage={<ContextUsageButton ref={usageTrigger} testId="context-usage-trigger" stats={usageShown} pending={busy} label={`${t('usage.open')} · ${usageValue}`} onClick={() => openLayer('usage')} />}
-        editingModelName={workV7 && !chat.modelSelectionBlocked ? nextModelStatus.modelName : undefined}
-        arrangement={workV7 && !mobile ? 'reflow' : mobile ? 'mobile' : 'inline'} />}
+        editingModelName={editingModelName}
+        arrangement={mobile ? 'mobile' : 'reflow'} />}
       overlays={<>
         {identityId==='study'&&topicId&&guidedOpen&&<GuidedLauncher key={topicId} mapId={topicId} onClose={()=>setGuidedOpen(false)}/>}
         {identityId === 'study' && topicId && briefingOpen && <ConversationSheet title={t('briefing.title')} onClose={() => setBriefingOpen(false)} returnFocus={studyMoreTrigger}>
           <StudyBriefing key={topicId} topicId={topicId} />
         </ConversationSheet>}
         {inputToolsOpen && <ChatInputTools chat={chat} settings={settings.data} identity={modelIdentity}
-          surface={anchoredTools ? 'anchored' : workV7 ? 'bottom' : 'standard'}
+          surface={anchoredTools ? 'anchored' : workTools ? 'bottom' : 'standard'}
           trigger={toolsTrigger} onClose={closeLayer} canRestoreFocus={canRestoreFocus} />}
         {activeLayer === 'history' && <ConversationSheet title={t('chatPickers.history')} onClose={closeLayer} returnFocus={historyInHeader ? historyTrigger : moreTrigger} canRestoreFocus={canRestoreFocus}>
           <ChatHistoryList busy={chat.switchingBlocked || action.busy} currentId={chat.conversationId} identityId={identityId} onSelect={(id) => { chat.selectConversation(id); closeLayer(); }} />
@@ -251,7 +251,7 @@ export function ChatPanel({ chat, identityId, visibleHost, onSwitchIdentity, onC
           <ContextUsageDetails stats={chat.contextStats} preview={chat.contextPreview} busy={busy} onNavigate={closeLayer} />
         </ConversationSheet>}
       </>}>
-      {chat.identityReady && <AssistantInputProvider setInput={setInput}><DecisionLayoutProvider value={workV7}><MessageList emptyState={<>
+      {chat.identityReady && <AssistantInputProvider setInput={setInput}><DecisionLayoutProvider value={workTools}><MessageList emptyState={<>
       <div className="dovun-assistant-welcome">
         <img src={mark} alt="" />
         <h3>{t(identityId === 'study' ? 'chatPanel.studyWelcomeTitle' : 'chatPanel.title')}</h3>

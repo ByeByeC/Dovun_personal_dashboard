@@ -1,12 +1,14 @@
 import { useLayoutEffect, useRef, type HTMLAttributes, type ReactNode } from 'react';
 import { PanelHeader, type PanelNavProps } from '@/components/ui/panel-header.js';
 import { cn } from '@/lib/utils.js';
+import './assistant-v2.css';
 import './conversation.css';
 
 export type ConversationHeader = {
   /** Layout and navigation (back, close, expand, shrink, main nav), always at the top-left. */
   nav?: PanelNavProps;
   sheetDrag?: boolean;
+  /** Trailing actions share the pill grid. Pass false only when the header cannot use the two slots. */
   groupControls?: boolean;
   /** Title area. */
   title: ReactNode;
@@ -55,7 +57,7 @@ export function ConversationShell({ as: Tag = 'div', presentation, scrolled, hea
   const { className: areaClassName, ...areaProps } = composerAreaProps ?? {};
   return <Tag ref={rootRef as never} className={cn('dovun-assistant assistant-glass flex h-full min-h-0 min-w-0 flex-col', className)}
     data-presentation={presentation} data-scrolled={scrolled || undefined} {...props}>
-    <PanelHeader className="assistant-header shrink-0" data-chat-tools-region="header" data-task-sheet-drag={header.sheetDrag ? '' : undefined} mainClassName="assistant-identity" nav={header.nav} actions={header.actions} groupControls={header.groupControls}>
+    <PanelHeader className="assistant-header shrink-0" data-chat-tools-region="header" data-task-sheet-drag={header.sheetDrag ? '' : undefined} mainClassName="assistant-identity" nav={header.nav} actions={header.actions} groupControls={header.groupControls !== false}>
       {header.title}
     </PanelHeader>
     {children}
