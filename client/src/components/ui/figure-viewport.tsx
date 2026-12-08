@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode, type Ref, type RefObject } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode, type Ref, type RefObject } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Ellipsis, Expand, Minus, Plus, Scan, Shrink } from 'lucide-react';
 import { cn } from '@/lib/utils.js';
@@ -31,6 +31,8 @@ type FigureViewportProps = {
   /** Some surfaces have an existing full-view menu. Others have a header button and a direct fit control. */
   moreRef?: Ref<HTMLButtonElement>;
   onToggleFullscreen?: () => void;
+  /** Extra inline room so controls stay off the drawing. Fullscreen keeps its own dock inset. */
+  clearance?: Partial<FigureInsets>;
   testId?: string;
   className?: string;
 };
@@ -67,7 +69,7 @@ type Gesture =
   | { kind: 'pinch'; distance: number; scale: number; anchorX: number; anchorY: number };
 
 export function FigureViewport({ mode, label, children, measureContent, openingTarget, revealTarget, inlineMaxHeight = 360,
-  minimumFitRatio, memory, dock, moreRef, onToggleFullscreen, labels, testId = 'figure', className }: FigureViewportProps) {
+  minimumFitRatio, memory, dock, moreRef, onToggleFullscreen, labels, testId = 'figure', className, clearance }: FigureViewportProps) {
   const { t } = useTranslation('common');
   const helpId = useId();
   const frame = useRef<HTMLDivElement>(null);
@@ -85,7 +87,15 @@ export function FigureViewport({ mode, label, children, measureContent, openingT
   const saveTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const [status, setStatus] = useState({ percent: 100, whole: true, fitted: true, canIn: false, canOut: false });
   const [announcement, setAnnouncement] = useState('');
-  const inset = INSETS[mode];
+  const inset = useMemo(() => {
+    if (mode !== 'inline' || !clearance) return INSETS[mode];
+    return {
+      top: INSETS.inline.top + (clearance.top ?? 0),
+      right: INSETS.inline.right + (clearance.right ?? 0),
+      bottom: INSETS.inline.bottom + (clearance.bottom ?? 0),
+      left: INSETS.inline.left + (clearance.left ?? 0),
+    };
+  }, [mode, clearance]);
 
   const box = useCallback(() => ({
     width: viewport.current?.clientWidth ?? 0, height: viewport.current?.clientHeight ?? 0, minimumFitRatio,

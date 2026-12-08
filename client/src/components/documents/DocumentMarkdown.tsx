@@ -4,6 +4,7 @@ import { MarkdownView } from '../shared/MarkdownView.js';
 import { MaterialReference } from '../library/MaterialReference.js';
 import { Button } from '@/components/ui/button.js';
 import { materialIdFromHref } from '../../lib/material-citation.js';
+import type { Components } from 'react-markdown';
 import { relativeAssetPath, type RelativeReference } from '../../lib/documents/markdown-assets.js';
 import { loadResource } from '../../lib/documents/api.js';
 import { isEditorRuntimeActive, useEditorRuntime } from '../../lib/task-editor-runtime.js';
@@ -39,10 +40,11 @@ function MappedImage({ reference, alt }: { reference: RelativeReference; alt: st
   return <span ref={host} className="document-mapped-image inline-block max-w-full">{src ? <img loading="lazy" src={src} alt={alt} className="max-w-full" /> : <span role="status">{t(error ? 'docsEditor.unavailable' : 'document.loading')}</span>}</span>;
 }
 
-export function DocumentMarkdown({ content, references = [], onResolveMissing }: { content: string; references?: RelativeReference[]; onResolveMissing?: (path: string) => void }) {
+export function DocumentMarkdown({ content, references = [], onResolveMissing, components }: { content: string; references?: RelativeReference[]; onResolveMissing?: (path: string) => void; components?: Components }) {
   const { t } = useTranslation('library'); const mapped = new Map(references.map((reference) => [reference.path, reference]));
   const missing = (path: string) => <span className="document-missing-reference" role="status">{t('document.missingRelative', { path })}{onResolveMissing && <Button size="sm" variant="ghost" onClick={() => onResolveMissing(path)}>{t('document.supplyRelative')}</Button>}</span>;
   return <MarkdownView content={content} diagrams allowMaterialLinks components={{
+    ...components,
     img: ({ src, alt }) => {
       const path = relativeAssetPath(src ?? '');
       if (path) { const ref = mapped.get(path); return ref ? <MappedImage reference={ref} alt={alt ?? ''} /> : missing(path); }

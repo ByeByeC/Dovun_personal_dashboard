@@ -1,7 +1,7 @@
 import { useCallback, useMemo, useRef, useState, type ComponentProps, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { FigureDialog, FigureViewport } from '@/components/ui/figure-viewport.js';
-import { svgContentSize } from '@/components/ui/figure-view.js';
+import { svgContentSize, type FigureInsets } from '@/components/ui/figure-view.js';
 import { LearningFigure } from './LearningFigure.js';
 import { learningFigureMemory } from './learning-figure-memory.js';
 
@@ -17,11 +17,13 @@ function findNode(layer: HTMLElement, id?: string) {
   return id ? layer.querySelector(`[data-node-id="${CSS.escape(id)}"]`) : null;
 }
 
-export function LearningFigureViewer({ scope, mapId, revision, fullscreenDetail, onFullscreenChange, inlineMaxHeight, revealSelection, ...figure }:
+export function LearningFigureViewer({ scope, mapId, revision, fullscreenDetail, onFullscreenChange, inlineMaxHeight, revealSelection, clearance, ...figure }:
   ComponentProps<typeof LearningFigure> & {
     scope: string | undefined; mapId: string; revision: number;
     fullscreenDetail?: ReactNode; onFullscreenChange?: (open: boolean) => void;
     inlineMaxHeight?: number; revealSelection?: boolean;
+    /** Applied only to the inline canvas. Fullscreen and callers that omit it keep the shared insets. */
+    clearance?: Partial<FigureInsets>;
   }) {
   const { t } = useTranslation('learning');
   const [fullscreen, setFullscreen] = useState(false);
@@ -35,7 +37,7 @@ export function LearningFigureViewer({ scope, mapId, revision, fullscreenDetail,
   const canvas = (mode: 'inline' | 'fullscreen') => <FigureViewport key={memories[mode] ? JSON.stringify([scope, mapId, revision, mode]) : figure.svg} mode={mode}
     memory={memories[mode]} testId="learning-figure"
     label={figure.label} labels={{ controls: t('figure.viewControls'), zoomIn: t('figure.zoomIn'), zoomOut: t('figure.zoomOut') }}
-    measureContent={measureDrawing} inlineMaxHeight={inlineMaxHeight}
+    measureContent={measureDrawing} inlineMaxHeight={inlineMaxHeight} clearance={mode === 'inline' ? clearance : undefined}
     openingTarget={layer => selected(layer) ?? findNode(layer, figure.currentId)}
     revealTarget={mode === 'fullscreen' || revealSelection ? selected : undefined}
     dock={mode === 'fullscreen' ? fullscreenDetail : undefined} moreRef={mode === 'inline' ? more : undefined}

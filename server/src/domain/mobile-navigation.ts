@@ -13,6 +13,7 @@ export const MOBILE_NAVIGATION_VIEWS = [
   'proposals',
   'library',
   'learning',
+  'reading',
   'skills',
   'runs',
   'reviews',

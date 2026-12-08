@@ -51,13 +51,16 @@ type ChatPanelProps = {
   onShrink?: () => void;
   showClose?: boolean;
   onReturnToLearning?: () => void;
+  /** Present only while a saved source mark is open in this assistant. */
+  readingDiscussion?: { onContinue: () => void; onReturnToMark: () => void; onBackToMarks: () => void };
   onOpenNavigation?: () => void;
   /** Inside a mobile bottom sheet: the header joins the grip as a drag region. */
   sheetDrag?: boolean;
 };
 
-export function ChatPanel({ chat, identityId, visibleHost, onSwitchIdentity, onClose, mobile, presentation = 'side', onExpand, onShrink, showClose = true, onReturnToLearning, onOpenNavigation, sheetDrag }: ChatPanelProps) {
+export function ChatPanel({ chat, identityId, visibleHost, onSwitchIdentity, onClose, mobile, presentation = 'side', onExpand, onShrink, showClose = true, onReturnToLearning, readingDiscussion, onOpenNavigation, sheetDrag }: ChatPanelProps) {
   const { t } = useTranslation('chat');
+  const { t: tReading } = useTranslation('learning');
   const action = usePlatformAction();
   const settings = useQuery<Settings>({ queryKey: ['settings'], queryFn: () => api('/api/settings') });
   const modelIdentity = identityId === 'study' ? 'study' : 'work';
@@ -181,7 +184,7 @@ export function ChatPanel({ chat, identityId, visibleHost, onSwitchIdentity, onC
         sheetDrag,
         groupControls: workV7,
         nav: {
-          back: onReturnToLearning ? { onClick: onReturnToLearning, label: t('chatPanel.backToLearning') } : undefined,
+          back: readingDiscussion ? { onClick: readingDiscussion.onBackToMarks, label: tReading('reading.backToMarks') } : onReturnToLearning ? { onClick: onReturnToLearning, label: t('chatPanel.backToLearning') } : undefined,
           close: presentation === 'side' && showClose && !onReturnToLearning ? { onClick: onClose, label: t('chatPanel.closeChat') } : undefined,
           expand: presentation === 'side' && onExpand ? { onClick: onExpand, label: t('chatPanel.expand') } : undefined,
           shrink: presentation === 'expanded' && onShrink && !onReturnToLearning ? { onClick: onShrink, label: t('chatPanel.shrink') } : undefined,
@@ -229,6 +232,10 @@ export function ChatPanel({ chat, identityId, visibleHost, onSwitchIdentity, onC
         {workV7 ? <span role="status" className="sr-only">{chat.modelSelectionBlocked ? nextModelStatus.label : ''}</span>
           : <span data-testid="assistant-next-model" role="status" className="block min-w-0 px-3 pb-1 text-[11px] leading-relaxed break-words text-muted-foreground">{nextModelStatus.label}</span>}
         {workV7 && pending.length > 0 && <p className="assistant-v2-pending" data-testid="assistant-pending-decisions">{t('chatPanel.pendingDecisions', { count: pending.length })}<Button type="button" variant="link" size="bare" onClick={() => window.dispatchEvent(new CustomEvent('dovun-locate-approval', { detail: { approvalId: pending[0].approvalId } }))}>{t('chatPanel.viewPending')}</Button></p>}
+        {readingDiscussion && <div className="flex flex-wrap gap-2 px-3 pb-2">
+          <Button type="button" size="sm" variant="outline" className="pointer-coarse:min-h-11" onClick={() => { readingDiscussion.onContinue(); onClose(); }}>{tReading('reading.continue')}</Button>
+          <Button type="button" size="sm" variant="outline" className="pointer-coarse:min-h-11" onClick={() => { readingDiscussion.onReturnToMark(); onClose(); }}>{tReading('reading.returnToMark')}</Button>
+        </div>}
         <ComposerAttachments items={pendingItems} />
       </>}
       composer={chat.identityReady && <ChatComposer input={input} busy={busy} reference={referencedApproval} onChange={setInput} onSend={send} sendDisabled={chat.modelSelectionBlocked} placeholder={messages.length ? t('composer.continuePlaceholder') : t('composer.placeholder')} onStop={() => void chat.stop()} stopping={chat.stopping}
