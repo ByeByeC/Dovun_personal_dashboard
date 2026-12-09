@@ -1187,7 +1187,7 @@ function HarnessDetail({ id, summary, harness, detail, contextPanel, back, showL
             disabled: actionsDisabled,
             change: (changes) => { if (settings) act({ operation: 'configure', expectedSettingsRevision: settings.revision, changes }); },
           } : undefined} />
-          : settings && <HarnessSettings trigger="pill" settings={settings} harness={provider} disabled={actionsDisabled} saving={pending?.command.operation === 'configure'}
+          : settings && <HarnessSettings trigger="pill" settings={settings} harness={provider} nativeConnected={provider !== 'zcode' || enabled} disabled={actionsDisabled} saving={pending?.command.operation === 'configure'}
           error={settingsError} onChange={(changes) => act({ operation: 'configure', expectedSettingsRevision: settings.revision, changes })}
           onForkProvider={codexControls && !inProgress ? (modelProvider) => act({ operation: 'fork', modelProvider }) : undefined} />}
         <DropdownMenu>

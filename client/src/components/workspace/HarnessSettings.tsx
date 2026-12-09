@@ -50,7 +50,7 @@ export function HarnessSandboxChoices({ settings, harness, mode, disabled, onCha
   </>;
 }
 
-export function HarnessSettings({ settings, harness, disabled, saving, error, onChange, onForkProvider, trigger = 'toolbar' }: {
+export function HarnessSettings({ settings, harness, disabled, saving, error, onChange, onForkProvider, trigger = 'toolbar', nativeConnected = true }: {
   settings: HarnessSettingsView;
   harness?: HarnessKind;
   disabled: boolean;
@@ -60,12 +60,17 @@ export function HarnessSettings({ settings, harness, disabled, saving, error, on
   onForkProvider?: (provider: string) => void;
   /** toolbar：输入框工具栏里的模型按钮；pill：对话头部的「权限 · 模型」胶囊。两者打开同一个设置面板。 */
   trigger?: 'toolbar' | 'pill';
+  /** False when this ZCode view is cached, offline, or not attached to the Mac session. */
+  nativeConnected?: boolean;
 }) {
   const { t } = useTranslation('workspace');
   const [query, setQuery] = useState('');
   const [provider, setProvider] = useState('');
   const [fullAccess, setFullAccess] = useState<{ changes: HarnessSettingsChange; revision: number } | null>(null);
   const zcode = harness === 'zcode';
+  const zcodeStatus = settings.zcodeSession?.status;
+  const zcodeCached = zcodeStatus === 'offline' || zcodeStatus === 'not-confirmed' || zcodeStatus === 'not-supported' || zcodeStatus === 'old-snapshot';
+  const zcodeStale = zcode && (!nativeConnected || !settings.zcodeSession || zcodeCached);
   const selected = settings.models.find((model) => model.id === settings.model);
   const modelName = selected?.label ?? (settings.model ? (zcode ? zcodeModelName(settings.model) : settings.model) : t('harness.settings.followDefault'));
   const unavailable = Boolean(settings.model && settings.catalogAvailable && !selected);
@@ -105,10 +110,16 @@ export function HarnessSettings({ settings, harness, disabled, saving, error, on
     <DialogContent className="flex max-h-[85dvh] flex-col overflow-hidden">
       <DialogHeader>
         <DialogTitle>{t('harness.settings.title')}</DialogTitle>
-        <DialogDescription>{t(zcode ? 'harness.settings.zcodeLive'
+        <DialogDescription>{t(zcode ? (zcodeStale ? 'harness.settings.zcodeNotLive' : 'harness.settings.zcodeLive')
           : opencode ? 'harness.settings.openCodePermissions' : 'harness.settings.nextTurn')}</DialogDescription>
       </DialogHeader>
       <div className="glass-scrollbar min-h-0 space-y-4 overflow-y-auto">
+        {zcode && settings.zcodeSession && <div className="space-y-1">
+          {(settings.zcodeSession.status === 'confirmed' || settings.zcodeSession.status === 'partial') && settings.zcodeSession.catalog === 'personal-provider' &&
+            <p role="status" className="text-sm text-muted-foreground">{t('harness.settings.zcodePersonalCatalog')}</p>}
+          <p role="status" className="text-sm text-muted-foreground">{t('harness.settings.zcodeDesktopCatalogUnavailable')}</p>
+          <p role="status" className="text-sm text-muted-foreground">{t('harness.settings.zcodeStatus.' + settings.zcodeSession.status)}</p>
+        </div>}
         {!settings.model && <p role="status" className="text-sm text-muted-foreground">{t('harness.settings.followDefault')}</p>}
         {unavailable && <p role="status" className="text-sm text-muted-foreground">
           {t('harness.settings.currentModelUnavailable', { model: modelName })}
