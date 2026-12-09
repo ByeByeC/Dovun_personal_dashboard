@@ -23,6 +23,12 @@ export function stopMemoryReadCounter() { activeCounter = null; }
 
 
 export async function openWorld(script) {
+  // Every world starts with no evidence and no shadow-policy state: the files live next to the scratch
+  // database, which is shared by the whole run, and the modules keep small in-process counters.
+  const { removeStore } = await import('../../server/src/memory-access/store.ts');
+  const { resetMemoryTraceState } = await import('../../server/src/memory-access/trace.ts');
+  removeStore();
+  resetMemoryTraceState();
   const { startMemoryWorld } = await import('../../server/test/memory-fixture.ts');
   return Object.assign(await startMemoryWorld({ app, prisma: db, script }), { sends: [], arms: [] });
 }

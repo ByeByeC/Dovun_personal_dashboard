@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { After, AfterAll, Before, Given, When, Then } from '@cucumber/cucumber';
 import { memoryAccessFlags, setMemoryAccessFlags } from '../../server/src/memory-access/flags.ts';
@@ -27,30 +28,45 @@ Given('捕获模型记录每一份实际发送的请求并回复“{}”', funct
 
 // ---- sending -------------------------------------------------------------------------------------
 When('我在工作助手里问“{}”', async function (message) {
-  const sent = await world(this).chat({ message });
+  const world_ = world(this);
+  if (world_.gate) return gatedSend(this, message);
+  const sent = await world_.chat({ message });
   assert.equal(sent.status, 200, '工作助手应当接受这条消息');
   assert.ok(sent.runId, '应当产生一次运行');
-  world(this).sends.push({ message, conversationId: sent.conversationId, runId: sent.runId, requests: sent.requests });
+  world_.sends.push({ message, conversationId: sent.conversationId, runId: sent.runId, requests: sent.requests, events: sent.events });
   await settled(this, sent.runId);
 });
+/** With a gated capture model the reply is held back on purpose: send, wait for the hanging request, do not wait for the stream. */
+async function gatedSend(self, message) {
+  const world_ = world(self);
+  const pending = world_.chat({ message });
+  const send = { message, conversationId: undefined, runId: undefined, requests: [], pending };
+  world_.sends.push(send);
+  for (let tick = 0; tick < 500 && world_.capture.chatRequests().length < 2; tick += 1) await sleep(10);
+  assert.equal(world_.capture.chatRequests().length, 2, '第二轮请求应当已经发出并挂起');
+  const run = await db.agentRun.findFirstOrThrow({ where: { state: { in: ['queued', 'running'] } }, orderBy: { createdAt: 'desc' } });
+  send.runId = run.id;
+  send.conversationId = run.conversationId;
+  pending.then((sent) => { send.requests = sent.requests; send.status = sent.status; });
+}
 When('我在学习助手里问“{}”', async function (message) {
   const sent = await world(this).chat({ message, identityId: 'study' });
   assert.equal(sent.status, 200, '学习助手应当接受这条消息');
   assert.ok(sent.runId, '应当产生一次运行');
-  world(this).sends.push({ message, conversationId: sent.conversationId, runId: sent.runId, requests: sent.requests });
+  world(this).sends.push({ message, conversationId: sent.conversationId, runId: sent.runId, requests: sent.requests, events: sent.events });
   await settled(this, sent.runId);
 });
 When('我在个人助手里问“{}”', async function (question) {
   const sent = await world(this).personal(question);
   assert.equal(sent.drained, true, '个人助手应当处理完这一轮');
-  world(this).sends.push({ message: question, requests: sent.requests });
+  world(this).sends.push({ message: question, requests: sent.requests, seq: sent.seq });
 });
 When('我在同一段对话里说“{}”', async function (message) {
   const conversationId = world(this).sends.at(-1).conversationId;
   assert.ok(conversationId, '上一轮应当在一段对话里');
   const sent = await world(this).chat({ message, conversationId });
   assert.equal(sent.status, 200, '工作助手应当接受这条消息');
-  world(this).sends.push({ message, conversationId: sent.conversationId, runId: sent.runId, requests: sent.requests });
+  world(this).sends.push({ message, conversationId: sent.conversationId, runId: sent.runId, requests: sent.requests, events: sent.events });
   await settled(this, sent.runId);
 });
 When('我新开一段工作助手对话并问“{}”', async function (message) {
@@ -59,7 +75,7 @@ When('我新开一段工作助手对话并问“{}”', async function (message)
   const send = () => world(this).chat({ message });
   const sent = arm ? await count(() => send(), arm) : await send();
   assert.equal(sent.status, 200, '工作助手应当接受这条消息');
-  world(this).sends.push({ message, conversationId: sent.conversationId, runId: sent.runId, requests: sent.requests });
+  world(this).sends.push({ message, conversationId: sent.conversationId, runId: sent.runId, requests: sent.requests, events: sent.events });
   await settled(this, sent.runId);
   if (arm) arm.requests.push(...chatRequests(sent.requests).map(stableRequest));
 });
@@ -143,7 +159,7 @@ Then('证据里没有提交给模型的共享事实「{}」「{}」', async func
   assert.ok(!keys.includes(factA) && !keys.includes(factB), '越权的 ID 不应被记录');
 });
 
-Then('数据库里的召回证据不包含我的问题、任何记忆正文和整份请求', async function () {
+Then('留下的召回证据不包含我的问题、任何记忆正文和整份请求', async function () {
   const rows = await readMemoryTraceRows(last(this).runId);
   assert.ok(rows.length >= 3, '三个阶段都应有记录');
   const stored = JSON.stringify(rows);
@@ -214,6 +230,55 @@ Then('这次运行的证据是 unknown', async function () {
 });
 
 // ---- stage 2: the shared entry -------------------------------------------------------------------
+// Evidence of the study assistant (runs.ts) and the personal assistant (its own runtime).
+const personalTask = (self) => db.personalRuntimeTask.findUniqueOrThrow({ where: { timelineId_originSeq: { timelineId: world(self).timelineId, originSeq: last(self).seq } } });
+const personalTrace = async (self) => readMemoryAccessTrace((await personalTask(self)).id);
+Then('这次运行有提交给模型的证据，身份是学习', async function () {
+  const trace = await readMemoryAccessTrace(last(this).runId);
+  assert.equal(trace.evidence, 'recorded', '应当有证据');
+  assert.equal(trace.identityId, 'study');
+  assert.match(trace.policyVersion, /^shared-facts@\d{4}-\d{2}-\d{2}$/);
+  assert.equal(trace.attempts.length, 1);
+  assert.ok(trace.attempts[0].sent, '缺少提交给模型证据');
+});
+Then('提交给模型的证据列出共享事实「{}」「{}」', async function (factA, factB) {
+  const { attempts: [{ sent }] } = await readMemoryAccessTrace(last(this).runId);
+  assert.deepEqual(sent.items.filter((item) => item.source === 'work-memory'), [], '学习助手没有工作记忆');
+  assert.deepEqual(sent.items.map((item) => world(this).facts.find((fact) => fact.id === item.id)?.key).sort(), [factA, factB].sort());
+  // 证据必须描述实际发出的那份请求。
+  assert.deepEqual(sharedFactKeysIn(world(this), lastChatRequest(last(this))).sort(), [factA, factB].sort());
+});
+Then('没有已选证据', async function () { assert.equal((await readMemoryAccessTrace(last(this).runId)).selected, null); });
+Then('这次个人运行有已选、装入请求、提交给模型三个阶段的证据', async function () {
+  const trace = await personalTrace(this);
+  assert.equal(trace.evidence, 'recorded', '应当有证据');
+  assert.equal(trace.identityId, 'personal');
+  assert.match(trace.policyVersion, /^personal-facts@\d{4}-\d{2}-\d{2}$/);
+  assert.ok(trace.selected?.items.length >= 1, '缺少已选证据');
+  assert.ok(trace.attempts[0]?.loaded, '缺少装入请求证据');
+  assert.ok(trace.attempts[0]?.sent, '缺少提交给模型证据');
+});
+Then('三个阶段按同一次处理关联，带这条时间线', async function () {
+  const trace = await personalTrace(this);
+  const task = await personalTask(this);
+  const runs = await db.personalRuntimeRun.findMany({ where: { taskId: task.id }, orderBy: { attempt: 'desc' } });
+  const { selected, attempts: [attempt] } = trace;
+  for (const record of [selected, attempt.loaded, attempt.sent]) {
+    assert.equal(record.runId, task.id);
+    assert.equal(record.attemptId, runs[0].id);
+    assert.equal(record.round, runs[0].attempt);
+    assert.equal(record.turnId, `${world(this).timelineId}:${last(this).seq}`);
+    assert.equal(record.timelineId, world(this).timelineId);
+    assert.ok(record.items.every((item) => item.source === 'personal-fact' && item.placement === 'fact'));
+  }
+});
+Then('提交给模型的证据和个人请求里实际出现的事实一致', async function () {
+  const { attempts: [{ sent }] } = await personalTrace(this);
+  const text = requestText(lastChatRequest(last(this)));
+  const inRequest = world(this).facts.filter((fact) => text.includes(fact.content)).map((fact) => fact.key).sort();
+  assert.ok(inRequest.length >= 1, '个人请求里应当有个人事实');
+  assert.deepEqual(sent.items.map((item) => world(this).facts.find((fact) => fact.id === item.id)?.key).sort(), inRequest);
+});
 const requestOf = (self) => lastChatRequest(last(self));
 
 Then('实际发送的请求含工作记忆「{}」「{}」', function (first, second) {
@@ -221,11 +286,20 @@ Then('实际发送的请求含工作记忆「{}」「{}」', function (first, se
   assert.deepEqual(workMemoryIdsIn(request), [first, second].map((title) => workMemoryIdByTitle(this, title)));
   assertRequestContains(request, workMemoryTexts(workMemoryKeyOf(this, first), workMemoryKeyOf(this, second)));
 });
-Then('含共享事实「{}」「{}」', function (factA, factB) {
-  const keys = sharedFactKeysIn(world(this), requestOf(this));
-  assert.deepEqual([...keys].sort(), [factA, factB].sort(), '共享事实按授权出现');
-  assertRequestContains(requestOf(this), factTexts(factA, factB));
+/** Same identity, not recalled: the body is out. Its title may still be listed in the recall index. */
+Then('不含工作记忆「{}」的正文', function (title) {
+  const memory = WORK_MEMORY_BY_TITLE[title];
+  assert.ok(memory, `没有工作记忆「${title}」`);
+  assert.ok(!requestText(requestOf(this)).includes(memory.content), `请求不应含工作记忆「${title}」的正文`);
+  assert.ok(!workMemoryIdsIn(requestOf(this)).includes(memory.id), `「${title}」不应以正文条目出现`);
 });
+function assertSharedFacts(self, factA, factB) {
+  const keys = sharedFactKeysIn(world(self), requestOf(self));
+  assert.deepEqual([...keys].sort(), [factA, factB].sort(), '共享事实按授权出现');
+  assertRequestContains(requestOf(self), factTexts(factA, factB));
+}
+Then('含共享事实「{}」「{}」', function (factA, factB) { assertSharedFacts(this, factA, factB); });
+Then('实际发送的请求含共享事实「{}」「{}」', function (factA, factB) { assertSharedFacts(this, factA, factB); });
 Then('不含共享事实「{}」「{}」', function (factA, factB) {
   assert.deepEqual(sharedFactKeysIn(world(this), requestOf(this)).filter((key) => key === factA || key === factB), []);
   assertRequestLacks(requestOf(this), factTexts(factA, factB));
@@ -268,14 +342,18 @@ Then('工具结果里没有「{}」和「{}」的正文', function (factA, factB
   assert.equal(read.code, 'NOT_FOUND');
   assertRequestLacks(requestOf(this), factTexts(factA, factB));
 });
-Then('搜索结果只有工作助手的记忆', function () {
+Then('搜索结果只有工作助手的记忆', async function () {
   const results = toolResults(requestOf(this));
   const search = results.find((item) => item.toolCallId === 'call_search');
   assert.ok(search?.success, '搜索应当成功');
   assert.ok(search.data.matches.length > 0, '应当搜到工作记忆');
-  const workIds = new Set(Object.values(WORK_MEMORIES).map((memory) => memory.id));
-  for (const match of search.data.matches) assert.ok(workIds.has(match.id), `搜索结果里出现了范围外的记忆：${match.id}`);
-  assert.deepEqual(sharedFactKeysIn(world(this), requestOf(this)), []);
+  for (const match of search.data.matches) {
+    const row = await db.memory.findUnique({ where: { id: match.id } });
+    assert.equal(row?.identityId, 'work', `搜索结果里出现了其他身份的记忆：${match.id}`);
+  }
+  // Nothing a tool returned carries a personal fact, whether or not it was shared with the work assistant.
+  const returned = JSON.stringify(results);
+  for (const fact of world(this).facts) assert.ok(!returned.includes(fact.content), `工具结果里出现了个人事实「${fact.key}」`);
 });
 function toolResults(request) {
   return request.messages.filter((message) => message.role === 'tool').map((message) => ({ ...JSON.parse(String(message.content)), toolCallId: message.tool_call_id }));
@@ -299,13 +377,19 @@ When('个人事实「{}」被退役', async function (key) {
   assert.equal((await db.memory.findUniqueOrThrow({ where: { id: fact.id } })).status, 'retired');
 });
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+/** Opt-in diagnostics: with a marker file at /tmp/sml-debug-on, write the last send's run and events. */
+async function debugDump(self, name, extra = () => ({})) {
+  if (!existsSync('/tmp/sml-debug-on')) return;
+  const run = await db.agentRun.findUnique({ where: { id: last(self).runId }, select: { state: true, pauseReason: true, errorCode: true, errorMessage: true, cursorJson: true } });
+  mkdirSync('/tmp/sml-debug', { recursive: true });
+  writeFileSync(`/tmp/sml-debug/${name}.json`, JSON.stringify({ run, events: last(self).events, ...extra(run) }, null, 1));
+}
 
 // The same recovery a process restart performs: the lease is allowed to look expired and the real
 // scheduler tick pauses the run; the dead process's in-flight call then settles against lost-lease guards.
 When('这段运行像服务重启后一样被中断', async function () {
   const runId = last(this).runId;
-  for (let tick = 0; tick < 500 && world(this).capture.chatRequests().length < 2; tick += 1) await sleep(10);
-  assert.equal(world(this).capture.chatRequests().length, 2, '第二轮请求应当已经发出并挂起');
+  assert.equal(world(this).capture.chatRequests().length, 2, '第二轮请求已经发出并挂起');
   await db.agentRun.update({ where: { id: runId }, data: { leaseExpiresAt: new Date(Date.now() - 1_000).toISOString() } });
   const { checkAgentRuns } = await import('../../server/src/agent/runs.ts');
   await checkAgentRuns();
@@ -313,6 +397,7 @@ When('这段运行像服务重启后一样被中断', async function () {
   assert.equal(paused.state, 'paused');
   assert.equal(paused.pauseReason, 'interrupted');
   world(this).gate.release();
+  await last(this).pending;
   await sleep(150);
   assert.equal((await db.agentRun.findUniqueOrThrow({ where: { id: runId } })).state, 'paused', '失去租约的在途调用不能改写运行状态');
   world(this).capture.setScript(() => ({ text: '收到。' }));
@@ -351,3 +436,4 @@ Then('这一轮对话不进入自动提炼，提炼读不到它', async function
   const { readTurnSource } = await import('../../server/src/application/conversation-evidence.ts');
   assert.equal(await readTurnSource(db, turn.id), null);
 });
+

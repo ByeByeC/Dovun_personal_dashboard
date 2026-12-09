@@ -8,6 +8,7 @@ import { persistedCheckpoint } from '../runtime/inbox.js';
 import { currentScheduleIntent } from '../runtime/schedules.js';
 import { sourcesStillCurrent } from '../sources.js';
 import { tokens } from '../store.js';
+import { memoryScopeFor, personalContextFacts } from '../../memory-access/entry.js';
 import { buildPersonalContext } from './index.js';
 import type { BackgroundContextInput, ContextInput, ContextLookup, ContextRange, ContextTurn, PersonalContextReads } from './contracts.js';
 
@@ -112,21 +113,9 @@ export function personalContextReads(tx: Tx, modelWindowTokens?: number | null, 
       return rows.map(row => mapTurn(row, range.scope));
     },
     async readFacts(range) {
-      const words = wordsFor(range.question);
-      const list = /记忆|what do you remember/i.test(range.question);
-      if (!list && !words.length) return [];
-      const rank = words.map(word => Prisma.sql`CASE WHEN instr(lower(m.content), ${word})>0 THEN ${Math.min(word.length, 8)} ELSE 0 END`);
-      const score = rank.length ? Prisma.sql`(${Prisma.join(rank, ' + ')})` : Prisma.sql`0`;
-      const rows = await tx.$queryRaw<{ id: string; content: string; revision: number; seq: number; visibleAt: string }[]>`
-        SELECT m.id,m.content,m.revision,a.sourceSeq AS seq,m.updatedAt AS visibleAt,
-          ${score} AS rank
-        FROM PersonalFactAccess a JOIN Memory m ON m.id=a.memoryId
-        WHERE a.timelineId=${range.scope.timelineId} AND m.identity_id='personal' AND m.status='active'
-          AND a.sourceSeq>${range.afterSeq} AND a.sourceSeq<${range.beforeSeq} AND m.updatedAt<${range.cutoffAt}
-          ${list ? Prisma.empty : Prisma.sql`AND ${score}>0`}
-        ORDER BY rank DESC,a.sourceSeq DESC LIMIT ${range.limit}
-      `;
-      return rows.map(row => ({ ...row, scope: range.scope, ref: { kind: 'memory', id: row.id, revision: row.revision } }));
+      // The one entry for long-term memory: it checks that the claim's timeline and owner are the
+      // session's, then reads PersonalFactAccess + Memory for the personal audience.
+      return personalContextFacts(tx, memoryScopeFor({ identityId: 'personal', timelineId: range.scope.timelineId }), range);
     },
     async readTaskGoal(input) {
       const cp = await currentTask(tx, input);

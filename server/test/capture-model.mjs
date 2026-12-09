@@ -20,9 +20,11 @@ export async function startCaptureModel(options = {}) {
     let body;
     try { body = JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch { return json(res, 400, { error: { message: 'bad json' } }); }
     const view = { model: body.model, stream: body.stream !== false, messages: body.messages ?? [], tools: body.tools ?? [], intent: body.stream === false };
-    let answer;
-    try { answer = await script(view) ?? { text: '收到。' }; } catch (error) { return json(res, 500, { error: { message: String(error?.message ?? error) } }); }
+    // Recorded before the script answers, so a script sees the request it is answering as the last one
+    // and a request that is deliberately held open is already on record.
     requests.push({ at: Date.now(), bytes: Buffer.concat(chunks).length, ...view });
+    let answer;
+    try { answer = await script(view) ?? { text: '收到。' }; } catch (error) { return json(res, 500, { error: { message: error?.message ?? error } }); }
     if (!view.stream) {
       return json(res, 200, { choices: [{ index: 0, message: { role: 'assistant', content: answer.intent ?? '{"kind":"chat"}' }, finish_reason: 'stop' }] });
     }

@@ -13,6 +13,7 @@ import { readResourceDocument } from '../application/resources/agent-read.js';
 import { LibraryService } from '../application/library/service.js';
 import { runAgentMemoryTool, validateConversationSearchArguments, validateMemoryArguments } from '../application/agent-memory.js';
 import { orderMemorySearch, renderMemorySearchMatches, type MemoryCandidateRow } from '../application/memory-recall.js';
+import { assertReadableMemory, memoryScopeFor } from '../memory-access/entry.js';
 import { readLabels } from '../application/knowledge.js';
 import { learningRead } from '../application/learning.js';
 import { practiceRead } from '../application/learning-practice/read.js';
@@ -270,9 +271,14 @@ async function memoryRead(args: Record<string, unknown>, context: StoredChatCont
   const invalid = validateMemoryArguments({ ...args, action: args.action });
   if (invalid) throw new DomainError('INVALID_TOOL_ARGUMENTS', invalid, 400);
   let topicId = typeof args.topicId === 'string' ? args.topicId : args.target === 'inbox' || context.scope.kind !== 'topic' ? null : context.scope.topicId;
+  // Who is reading comes from the stored request context. Tool arguments may choose one of the user's
+  // lists, subject to the list permission; never an identity, an audience or a workspace.
+  const memoryScope = memoryScopeFor({ identityId: context.identityId ?? 'work', topicId });
+  if (args.action === 'search') assertTopicAccess(ownerActor, topicId);
   if (args.action === 'read' && typeof args.memoryId === 'string') {
     const row = await prisma.memory.findUnique({ where: { id: args.memoryId } });
     if (!row) throw new DomainError('NOT_FOUND', '记忆不存在', 404);
+    assertReadableMemory(memoryScope, row);
     assertTopicAccess(ownerActor, row.topicId);
     const pageRevision = context.schemaVersion === 3 && context.section === 'memory' && context.pageState.selectedId === row.id ? context.pageState.selectedRevision : undefined;
     const revision = args.revision ?? pageRevision ?? row.revision;
@@ -287,7 +293,7 @@ async function memoryRead(args: Record<string, unknown>, context: StoredChatCont
     const status = args.status ?? page?.status ?? 'active';
     if (!['active', 'history', 'all'].includes(String(status))) throw new DomainError('INVALID_TOOL_ARGUMENTS', '记忆状态无效', 400);
     const q = String(args.q ?? page?.query ?? '');
-    const identityId = context.identityId ?? 'work';
+    const identityId = memoryScope.identityId;
     const statusWhere = status === 'active' ? { status: 'active' as const } : status === 'history' ? { status: { in: ['retired' as const, 'superseded' as const] } } : {};
     const normalize = (value: string) => value.normalize('NFKC').toLocaleLowerCase('en-US');
     const fetchCandidates = async (where: Record<string, unknown>) => {

@@ -1,7 +1,7 @@
 import type { ModelMessage } from '../agent.js';
-import type { MemorySelectionTrace, MemoryTrimReason } from '../application/memory-recall.js';
+import type { MemorySelectionTrace, MemoryTraceRef, MemoryTrimReason } from '../application/memory-recall.js';
 import { memoryAccessFlags, memoryTraceEnabled } from './flags.js';
-import { memoryPolicyVersion } from './policy.js';
+import { policyVersionFor } from './policy.js';
 import { randomUUID } from 'node:crypto';
 import { openJournal, type Journal } from './store.js';
 
@@ -105,7 +105,7 @@ export async function writeMemoryTrace(input: MemoryTraceWrite): Promise<boolean
     const appended = store.append({
       id: randomUUID(),
       runId: input.runId, turnId: input.turnId, round: input.round, attemptId: input.attemptId, stage: input.stage, identityId: input.identityId,
-      policyVersion: memoryPolicyVersion(),
+      policyVersion: policyVersionFor(input.identityId),
       items: items.rows, trimmed: trimmed.rows, dropped: items.dropped + trimmed.dropped,
       skipped: input.skipped ?? null, candidates: input.candidates ?? null,
       workspaceId: validId(input.workspaceId) ? input.workspaceId : null, timelineId: validId(input.timelineId) ? input.timelineId : null,
@@ -247,6 +247,27 @@ export async function traceMemorySent(input: {
     runId: input.runId, turnId: input.turnId, round: input.round, attemptId: input.attemptId, identityId: input.identityId,
     workspaceId: input.workspaceId, timelineId: input.timelineId, stage: 'sent', items, trimmed: selected?.trimmed ?? [], now: input.now,
   });
+}
+
+/**
+ * Personal assistant. It has no ranked recall and no saved request snapshot, so its three stages are:
+ * selected — what its fact read returned for this unit; loaded — the memory refs the context accepted;
+ * sent — the facts whose content is literally in the request about to go out.
+ */
+export async function tracePersonalMemory(input: {
+  stage: 'selected' | 'loaded' | 'sent';
+  runId: string; turnId: string; round: number; attemptId: string;
+  facts?: SharedFactEvidence[]; refs?: MemoryTraceRef[]; request?: ModelMessage[];
+  workspaceId?: string | null; timelineId?: string | null; now?: Date;
+}) {
+  if (!memoryTraceEnabled()) return;
+  const common = { runId: input.runId, turnId: input.turnId, round: input.round, attemptId: input.attemptId, identityId: 'personal', workspaceId: input.workspaceId, timelineId: input.timelineId, now: input.now, trimmed: [] };
+  const fact = ({ id, revision }: MemoryTraceRef): MemoryTraceItem => ({ id, revision, source: 'personal-fact', placement: 'fact' });
+  if (input.stage === 'selected') return writeMemoryTrace({ ...common, stage: 'selected', items: (input.facts ?? []).map(fact) });
+  if (input.stage === 'loaded') return writeMemoryTrace({ ...common, stage: 'loaded', items: (input.refs ?? []).map(fact) });
+  const text = (input.request ?? []).map((message) => String(message.content ?? '')).join('\n');
+  const loaded = new Set((input.refs ?? []).map((ref) => `${ref.id}@${ref.revision}`));
+  return writeMemoryTrace({ ...common, stage: 'sent', items: (input.facts ?? []).filter((item) => loaded.has(`${item.id}@${item.revision}`) && text.includes(item.content)).map(fact) });
 }
 
 /** Drop expired evidence, then the oldest rows above the file bound. Returns what was removed. */

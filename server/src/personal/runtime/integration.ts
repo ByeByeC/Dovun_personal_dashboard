@@ -9,6 +9,9 @@ import { deviceIntent } from '../device-intent.js';
 import { contextInput, personalContextReads } from '../context/production.js';
 import { currentOwnerTimeline } from '../store.js';
 import type { AdvanceOutcome, Scope } from './contracts.js';
+import { memoryTraceEnabled } from '../../memory-access/flags.js';
+import { tracePersonalMemory, type SharedFactEvidence } from '../../memory-access/trace.js';
+import type { PersonalContextReads } from '../context/contracts.js';
 import { PersonalRuntime, type RuntimePorts } from './runtime.js';
 import { workspaceExecutionRole, type ProcessWork } from './worker.js';
 
@@ -65,20 +68,35 @@ export function createPersonalIntegration(
       const selected = await model.personalTurn();
       const modelWindowTokens = selected.contextWindow;
       const modelSignal = isReceipt ? AbortSignal.any([signal, AbortSignal.timeout(12_000)]) : signal;
-      const reads = (tx: Parameters<typeof personalContextReads>[0]) => personalContextReads(tx, modelWindowTokens, {
-        scheduleCheck: intent?.kind === 'check' && !isReceipt,
-        currentTaskSources: async () => (await publication(tx, work.checkpoint, clock()))?.kind === 'allowed',
-        async readTaskSources() {
-          const result = await publication(tx, work.checkpoint, clock());
-          const action = work.checkpoint.action;
-          const seq = work.checkpoint.originSeq;
-          return result?.kind === 'allowed' && result.outcome.kind === 'ok' && action && seq !== null ? [
-            { scope, taskId, seq, ref: { kind: 'personal_read', id: String(seq) },
-              content: result.outcome.value, dependencies: [], action, visibleAt: work.event.acceptedAt },
-          ] : [];
-        },
-      });
+      // Diagnostics only: evidence of which personal facts reach the model, tied to this unit's task,
+      // origin turn and run. Nothing here changes what is read or sent, and nothing is written while off.
+      const evidence = memoryTraceEnabled() ? { facts: [] as SharedFactEvidence[] } : null;
+      const originSeq = input.mode === 'foreground' ? input.originSeq : input.checkpoint.originSeq;
+      const correlation = { runId: taskId, turnId: `${scope.timelineId}:${originSeq}`, round: claimed.run.attempt, attemptId: claimed.run.runId, workspaceId: scope.workspaceId, timelineId: scope.timelineId };
+      const reads = (tx: Parameters<typeof personalContextReads>[0]) => {
+        const inner = personalContextReads(tx, modelWindowTokens, {
+          scheduleCheck: intent?.kind === 'check' && !isReceipt,
+          currentTaskSources: async () => (await publication(tx, work.checkpoint, clock()))?.kind === 'allowed',
+          async readTaskSources() {
+            const result = await publication(tx, work.checkpoint, clock());
+            const action = work.checkpoint.action;
+            const seq = work.checkpoint.originSeq;
+            return result?.kind === 'allowed' && result.outcome.kind === 'ok' && action && seq !== null ? [
+              { scope, taskId, seq, ref: { kind: 'personal_read', id: String(seq) },
+                content: result.outcome.value, dependencies: [], action, visibleAt: work.event.acceptedAt },
+            ] : [];
+          },
+        });
+        if (!evidence) return inner;
+        return { ...inner, async readFacts(range: Parameters<PersonalContextReads['readFacts']>[0]) {
+          const rows = await inner.readFacts(range);
+          evidence.facts = rows.map((row) => ({ id: row.ref.id, revision: row.ref.revision, content: row.content }));
+          await tracePersonalMemory({ ...correlation, stage: 'selected', facts: evidence.facts });
+          return rows;
+        } };
+      };
       const context = await db.$transaction(tx => buildPersonalContext(input, reads(tx)));
+      if (evidence) await tracePersonalMemory({ ...correlation, stage: 'loaded', refs: context.sourceRefs.flatMap(ref => ref.kind === 'memory' ? [ref] : []) });
       if (isReceipt && !context.sourceRefs.some(ref => ref.kind === 'personal_read')) {
         throw new DomainError('PERSONAL_SOURCE_CHANGED', '回执来源已变化', 409);
       }
@@ -98,6 +116,8 @@ export function createPersonalIntegration(
         await db.$transaction(tx => assertPersonalContextCurrent(input, context, reads(tx)));
         signal.throwIfAborted();
       }
+      // Last outbound position for the personal assistant, after the final authorization check.
+      if (evidence) await tracePersonalMemory({ ...correlation, stage: 'sent', facts: evidence.facts, refs: context.sourceRefs.flatMap(ref => ref.kind === 'memory' ? [ref] : []), request: context.messages });
       let raw = '';
       for await (const delta of selected.stream(context.messages, modelSignal, false, [], 'personal')) {
         if (delta.toolCalls?.length || delta.toolDelta) throw new DomainError('PERSONAL_UNSUPPORTED_TOOL', '模型返回了不支持的操作', 502);

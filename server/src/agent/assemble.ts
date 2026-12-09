@@ -1,8 +1,8 @@
-import { withSharedFacts } from '../personal/facts.js';
 import { withChatAttachments } from '../application/chat-attachments.js';
 import { appKnowledgePrompt } from './app-knowledge.js';
 import type { ModelMessage } from '../agent.js';
-import { buildMemoryContext, type MemorySelectionTrace } from '../application/memory-recall.js';
+import type { MemorySelectionTrace } from '../application/memory-recall.js';
+import { memoryScopeFor, projectSharedFacts, selectWorkMemory } from '../memory-access/entry.js';
 import { ContextService, replayWindow, type StoredMessage } from '../application/conversation.js';
 import { loadReasoningReplay } from '../application/reasoning-replay-store.js';
 import { KnowledgeService, takeKnowledgeSnapshot } from '../application/knowledge.js';
@@ -153,7 +153,10 @@ export async function assemblePreviewMessages(input: {
   const reasoning = input.conversationId ? await loadReasoningReplay(input.conversationId, stored.map((message) => message.id)) : undefined;
   const replay = replayWindow([...stored, draft], summary, reasoning);
   const system = await buildSystemPrompt({ conversationId: input.conversationId, learningMapId: input.learningMapId, context: input.context, identityId: input.identityId, userText: input.userText, skills: input.skills ?? [] });
-  return withSharedFacts([{ role: 'system', content: system }, ...replay], input.identityId);
+  // A preview is shown before anything is sent. It reads through the same entry as the real request, so it
+  // can never display a shared fact the real request would no longer be allowed to carry.
+  const scope = memoryScopeFor({ identityId: input.identityId, topicId: scopeTopicId(input.context) ?? null });
+  return (await projectSharedFacts(scope, [{ role: 'system', content: system }, ...replay])).messages;
 }
 
 type SystemPromptInput = {
@@ -193,10 +196,12 @@ async function buildSystemPrompt(input: SystemPromptInput): Promise<string> {
     return system;
   }
   const timeBands = readPlanTimeBands();
+  // Identity and list come from the stored request context, never from anything the model wrote.
+  const memoryScope = memoryScopeFor({ identityId, topicId });
   const [notes, brief, memory] = await Promise.all([
     fixedNotes(input.context),
     briefText(input.context),
-    buildMemoryContext({ topicId, identityId, userText: input.userText }, input.onMemorySelection),
+    selectWorkMemory(memoryScope, { userText: input.userText, observe: input.onMemorySelection }),
   ]);
   const nearbyWhere = input.context.scope.kind === 'all' ? { deletedAt: null } : { deletedAt: null, topicId };
   const nearby = contextCleared ? [] : await prisma.task.findMany({

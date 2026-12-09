@@ -1,4 +1,5 @@
-import { checkSharedRun, sharedFactsForRequest } from '../personal/facts.js';
+import { checkSharedRun } from '../personal/facts.js';
+import { memoryScopeFor, projectSharedFacts, registeredWorkspaceId } from '../memory-access/entry.js';
 import { maybePurgeMemoryTraces, traceMemoryLoaded, traceMemorySelection, traceMemorySent } from '../memory-access/trace.js';
 import { memoryTraceEnabled } from '../memory-access/flags.js';
 import type { MemorySelectionTrace } from '../application/memory-recall.js';
@@ -425,13 +426,13 @@ async function ensureMessages(runId: string, token: string, contextService: Cont
   // 会话级联网开关：用户显式开启时 web 组随本轮初始加载，越过身份白名单。
   if (cursor.webEnabled && !initialGroups.includes('web')) initialGroups.push('web');
   await saveCursor(runId, token, { ...cursor, loadSkill: skills.length > 0, toolGroups: initialGroups, summaryCalls });
-  if (trace?.selection) await traceMemorySelection({ runId, turnId: run.sourceUserMessageId, round: cursor.round, attemptId: attemptId!, identityId, selection: trace.selection });
+  if (trace?.selection) await traceMemorySelection({ runId, turnId: run.sourceUserMessageId, round: cursor.round, attemptId: attemptId!, identityId, selection: trace.selection, workspaceId: await registeredWorkspaceId() });
   return messages;
 }
 
-/** Whether request-boundary evidence is recorded for this assistant. Stage 1 covers the work assistant only. */
+/** Whether request-boundary evidence is recorded for this assistant. Work and study send through runs.ts; the personal assistant records in its own runtime. */
 function memoryTraceApplies(identityId: string) {
-  return identityId === 'work' && memoryTraceEnabled();
+  return (identityId === 'work' || identityId === 'study') && memoryTraceEnabled();
 }
 
 async function modelTurn(runId: string, token: string, stream: ModelStream, contextService: ContextService, subscription?: LiveSubscriptionTurn) {
@@ -477,10 +478,12 @@ async function modelTurn(runId: string, token: string, stream: ModelStream, cont
   const offered = new Set(tools.map(t => t.function.name));
   if (cursor.toolGroups?.includes('media') && !String(messages[0]?.content).includes('【富媒体表达】\nSVG')) messages.splice(1, 0, { role: 'system', content: `【按需富媒体规则】\n${mediaInstructionsFor(identityId)}\n${htmlBlockPrompt(await htmlBlockPolicy())}` });
   await saveMessages(runId, token, messages.filter(m => !(m.role === 'system' && (String(m.content).startsWith('【本次可引用来源】') || String(m.content).startsWith('【按需富媒体规则】') || String(m.content).startsWith('【本任务联网预算】') || String(m.content).startsWith('【本会话联网搜索已开启】') || String(m.content).startsWith('本次资料检索已进入最后作答轮')))));
+  // Correlation only, read once per turn and only while evidence is being recorded.
+  const workspaceId = memoryTraceEnabled() ? await registeredWorkspaceId() : null;
   if (memoryTraceApplies(identityId)) {
     // Stage "loaded" is read back from the snapshot the run just saved, not from the in-memory value.
     const saved = await prisma.agentRun.findUniqueOrThrow({ where: { id: runId }, select: { modelMessagesJson: true } });
-    await traceMemoryLoaded({ runId, turnId: owned.sourceUserMessageId, round: cursor.round, attemptId, identityId, request: JSON.parse(saved.modelMessagesJson) as ModelMessage[] });
+    await traceMemoryLoaded({ runId, turnId: owned.sourceUserMessageId, round: cursor.round, attemptId, identityId, request: JSON.parse(saved.modelMessagesJson) as ModelMessage[], workspaceId });
   }
   const earlier = await prisma.agentRunEvent.findMany({ where: { runId, type: 'context_stats' }, orderBy: { seq: 'asc' }, select: { dataJson: true } });
   const previousAttempts = earlier.map(event => (JSON.parse(event.dataJson) as { contextStats: ContextStats }).contextStats);
@@ -522,12 +525,14 @@ async function modelTurn(runId: string, token: string, stream: ModelStream, cont
     () => controller.abort(),
   );
   try {
-    const outbound = await sharedFactsForRequest(messages, identityId, owned.sourceUserMessageId);
+    // The last outbound position: the personal facts shared with this audience are projected in here, on
+    // every call, and the entry refuses any fact the current grants do not cover.
+    const outbound = await projectSharedFacts(memoryScopeFor({ identityId }), messages, owned.sourceUserMessageId);
     const callMessages = outbound.messages;
     // Shared reference material must not be promoted by the legacy automatic extractor.
     if (callMessages !== messages) await failAutoMemoryTurn(owned.sourceUserMessageId, nowIso());
     // Last outbound position: evidence is taken from the exact request that is about to be sent.
-    await traceMemorySent({ runId, turnId: owned.sourceUserMessageId, round: cursor.round, attemptId, identityId, request: callMessages, sharedFacts: outbound.facts });
+    await traceMemorySent({ runId, turnId: owned.sourceUserMessageId, round: cursor.round, attemptId, identityId, request: callMessages, sharedFacts: outbound.facts, workspaceId });
     for await (const chunk of stream(callMessages, controller.signal, !cursor.pluginResultReceived, tools, identityId, trace, cursor.modelPin)) {
       if (controller.signal.aborted) throw new DomainError('LEASE_LOST', '请求已停止', 409);
       if (chunk.reasoning) {

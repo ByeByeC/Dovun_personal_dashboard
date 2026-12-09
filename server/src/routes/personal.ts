@@ -5,7 +5,8 @@ import { z } from 'zod';
 import { getActor } from '../application/security.js';
 import { personalStore as db } from '../infrastructure/prisma.js';
 import { findOriginals, missing, page, timelineFor, turnWithEvidence, visibleGrants } from '../personal/store.js';
-import { factInput, factVersions, readFacts } from '../personal/facts.js';
+import { factInput, factVersions } from '../personal/facts.js';
+import { listPersonalFacts, memoryScopeFor } from '../memory-access/entry.js';
 import { selectPersonalDirectory, deviceInput, revokeHistoricalRead, chooseInput } from '../personal/device.js';
 import { previewPersonalContext } from '../personal/context/production.js';
 import { PersonalContextError } from '../personal/context/index.js';
@@ -135,7 +136,7 @@ export function personalRouter(
   );
   router.get(
     '/facts',
-    handler((id, req) => readFacts(id, 'personal', '', number.optional().parse(req.query.before))),
+    handler((id, req) => listPersonalFacts(memoryScopeFor({ identityId: 'personal', timelineId: id }), number.optional().parse(req.query.before))),
   );
   router.get(
     '/facts/:id/versions',

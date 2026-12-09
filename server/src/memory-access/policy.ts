@@ -31,3 +31,15 @@ export function memoryPolicyVersion(): string {
   cached ??= policyVersionOf(recallConstants());
   return cached;
 }
+
+// The other two assistants have no ranked recall to fingerprint: the study assistant reads shared
+// facts only, the personal assistant reads its own facts by the question's words. Bumped by hand.
+export const SHARED_FACTS_REVISION = '2026-12-09';
+export const PERSONAL_FACTS_REVISION = '2026-12-09';
+
+/** The policy version recorded with evidence, for the assistant that produced the request. */
+export function policyVersionFor(identityId: string): string {
+  if (identityId === 'personal') return `personal-facts@${PERSONAL_FACTS_REVISION}`;
+  if (identityId === 'study') return `shared-facts@${SHARED_FACTS_REVISION}`;
+  return memoryPolicyVersion();
+}
