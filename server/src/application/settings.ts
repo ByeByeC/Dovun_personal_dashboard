@@ -1,5 +1,7 @@
 import { assertGenericModelTarget, assertKimiCodeProfile, type ModelSource } from '../domain/kimi-code.js';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
+import { DomainError } from '../domain/task.js';
+import type { RunModelPin } from '../agent/model-target.js';
 import { defaultMobileNavigationJson } from '../domain/mobile-navigation.js';
 import { prisma } from '../infrastructure/prisma.js';
 import { localize } from '../i18n/index.js';
@@ -9,9 +11,27 @@ export type ModelConfig = { source?: ModelSource; baseUrl: string; apiKey: strin
 /** One saved provider config in `model_profiles_json`; the API key stays server-side like the legacy row. */
 export type StoredModelProfile = { source?: ModelSource; id: string; name: string; baseUrl: string; apiKey: string; model: string; contextWindow: number | null };
 export type PublicModelProfile = { source?: ModelSource; id: string; name: string; baseUrl: string; model: string; contextWindow: number | null; apiKeyConfigured: boolean; apiKeyMasked: string | null };
-/** The model or subscription an assistant identity explicitly saved for its next message. */
-export type PublicModelSelection = { source: 'api' } | { source: 'kimi-code'; profileId: string };
-export type PublicSettings = { baseUrl: string; model: string; contextWindow: number | null; apiKeyConfigured: boolean; apiKeyMasked: string | null; profiles: PublicModelProfile[]; activeProfileId: string; identityModels: Record<'work' | 'study', { model: string } | null>; modelSelections: Record<'work' | 'study', PublicModelSelection | null> };
+/**
+ * Next-turn choice for one assistant identity.
+ * `{ source: 'api' }` with no profile still means "inherit this identity's generic config".
+ * A strict `profileId` + `model` pair pins one saved generic profile and does not change that profile.
+ */
+export type PublicModelSelection = { source: 'api' } | { source: 'api'; profileId: string; model: string } | { source: 'kimi-code'; profileId: string };
+/** Non-secret description of the model this identity will call next. No keys, headers, or fingerprints. */
+export type PublicAssistantTarget = {
+  source: 'api' | 'kimi-code';
+  profileId: string | null;
+  profileName: string | null;
+  model: string | null;
+  contextWindow: number | null;
+  /** False when an explicit profile is missing, not that source, or not a strict pair. Never a different account. */
+  available: boolean;
+  /** True only for the legacy inherited generic config, not for an explicit pin or a subscription. */
+  inherited: boolean;
+};
+/** Resolver result. `config` stays server-side; HTTP responses publish `description` only. `savedSelection` is null only when nothing was ever saved — `{ source: 'api' }` is an explicit inherit. */
+export type ResolvedAssistantTarget = { description: PublicAssistantTarget; config: ModelConfig | null; savedSelection: PublicModelSelection | null };
+export type PublicSettings = { baseUrl: string; model: string; contextWindow: number | null; apiKeyConfigured: boolean; apiKeyMasked: string | null; profiles: PublicModelProfile[]; activeProfileId: string; identityModels: Record<'work' | 'study', { model: string } | null>; modelSelections: Record<'work' | 'study', PublicModelSelection | null>; assistantTargets: Record<'work' | 'study', PublicAssistantTarget> };
 /** 0 / empty means unknown. Kept within a plausible model-window range. */
 export const CONTEXT_WINDOW_MIN = 1024;
 export const CONTEXT_WINDOW_MAX = 10_000_000;
@@ -26,13 +46,28 @@ function readAssistantIdentityJson(raw: string | null | undefined): Record<strin
     return parsed as Record<string, AssistantIdentitySettings>;
   } catch { return {}; }
 }
-/** Only an explicit, known selection survives; malformed legacy data falls back to the identity default. */
+const trimmedText = (value: unknown) => typeof value === 'string' ? value.trim() : '';
+/** Opaque endpoint+account proof. The raw URL and key are read only from Settings and are not stored. */
+export function accountProof(baseUrl: string, apiKey: string) {
+  return createHash('sha256').update('dovun-model-account-v1\0').update(baseUrl).update('\0').update(apiKey).digest('hex');
+}
+const targetUnconfirmed = () => new DomainError('MODEL_TARGET_UNCONFIRMED', '无法确认这次请求原来的模型配置，已停止，没有改用其它账号', 409);
+/** Legacy `{ source: 'api' }` inherits. A profile or model field is an explicit generic pin, even when the pair is incomplete. */
 function readModelSelection(value: unknown): PublicModelSelection | null {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
   const item = value as Record<string, unknown>;
-  if (item.source === 'api') return { source: 'api' };
+  if (item.source === 'api') {
+    const profileId = trimmedText(item.profileId);
+    const model = trimmedText(item.model);
+    if (profileId || model) return { source: 'api', profileId, model };
+    return { source: 'api' };
+  }
   if (item.source === 'kimi-code' && typeof item.profileId === 'string' && item.profileId.trim()) return { source: 'kimi-code', profileId: item.profileId.trim() };
   return null;
+}
+const isGenericProfile = (profile: StoredModelProfile) => !profile.source || profile.source === 'api';
+function blockedTarget(source: 'api' | 'kimi-code', profileId: string | null, model: string | null, savedSelection: PublicModelSelection | null): ResolvedAssistantTarget {
+  return { description: { source, profileId, profileName: null, model, contextWindow: null, available: false, inherited: false }, config: null, savedSelection };
 }
 export interface CredentialStore { read(): Promise<string | null>; write(value: string): Promise<void>; clear(): Promise<void>; }
 const now = () => new Date().toISOString();
@@ -73,14 +108,16 @@ export class SettingsService {
     const identitySettings = readAssistantIdentityJson(setting?.assistantIdentityJson);
     const identityModels: PublicSettings['identityModels'] = { work: null, study: null };
     const modelSelections: PublicSettings['modelSelections'] = { work: null, study: null };
+    const assistantTargets = {} as PublicSettings['assistantTargets'];
     for (const identityId of ['work', 'study'] as const) {
       modelSelections[identityId] = readModelSelection(identitySettings[identityId]?.modelSelection);
       try {
         const config = await this.credentials(identityId);
         identityModels[identityId] = config ? { model: config.model } : null;
       } catch { identityModels[identityId] = null; }
+      assistantTargets[identityId] = (await this.describeAssistantTarget(identityId, profiles, activeProfileId, modelSelections[identityId])).description;
     }
-    return { baseUrl: setting?.openaiBaseUrl ?? '', model: setting?.openaiModel ?? '', contextWindow: windowOrNull(setting?.openaiContextWindow), apiKeyConfigured: Boolean(apiKey), apiKeyMasked: this.mask(apiKey ?? ''), activeProfileId, profiles: profiles.map((profile) => this.toPublicProfile(profile)), identityModels, modelSelections } satisfies PublicSettings;
+    return { baseUrl: setting?.openaiBaseUrl ?? '', model: setting?.openaiModel ?? '', contextWindow: windowOrNull(setting?.openaiContextWindow), apiKeyConfigured: Boolean(apiKey), apiKeyMasked: this.mask(apiKey ?? ''), activeProfileId, profiles: profiles.map((profile) => this.toPublicProfile(profile)), identityModels, modelSelections, assistantTargets } satisfies PublicSettings;
   }
   /** 模型配置：全局一套；非 work 身份可用 app_settings.assistantIdentityJson 覆盖 baseUrl/apiKey/model，空字段回落全局。 */
   async credentials(identityId?: string): Promise<ModelConfig | null> {
@@ -106,8 +143,53 @@ export class SettingsService {
     assertKimiCodeProfile(profile);
     return profile;
   }
+  /**
+   * Next model for one work/study identity. Credentials stay on the result for later send/resume;
+   * callers that answer HTTP must return `description` only.
+   * Personal and background tasks keep using `credentials()`, not this resolver.
+   */
+  async resolveAssistantTarget(identityId: 'work' | 'study'): Promise<ResolvedAssistantTarget> {
+    const { profiles, activeProfileId } = await this.ensureProfiles();
+    const setting = await this.getStored();
+    const selection = readModelSelection(readAssistantIdentityJson(setting?.assistantIdentityJson)[identityId]?.modelSelection);
+    return this.describeAssistantTarget(identityId, profiles, activeProfileId, selection);
+  }
+  private async describeAssistantTarget(identityId: 'work' | 'study', profiles: StoredModelProfile[], activeProfileId: string, selection: PublicModelSelection | null): Promise<ResolvedAssistantTarget> {
+    if (selection?.source === 'kimi-code') {
+      const profile = profiles.find(item => item.id === selection.profileId && item.source === 'kimi-code');
+      if (!profile) return blockedTarget('kimi-code', selection.profileId, null, selection);
+      try { assertKimiCodeProfile(profile); } catch { return blockedTarget('kimi-code', selection.profileId, null, selection); }
+      return {
+        description: { source: 'kimi-code', profileId: profile.id, profileName: profile.name, model: profile.model, contextWindow: profile.contextWindow, available: true, inherited: false },
+        config: { source: 'kimi-code', baseUrl: profile.baseUrl, apiKey: profile.apiKey, model: profile.model, contextWindow: profile.contextWindow },
+        savedSelection: selection,
+      };
+    }
+    if (selection?.source === 'api' && 'profileId' in selection) {
+      const profile = profiles.find(item => item.id === selection.profileId && isGenericProfile(item));
+      if (!profile?.apiKey || !selection.model) return blockedTarget('api', selection.profileId || null, selection.model || null, selection);
+      try { assertGenericModelTarget(profile.baseUrl, profile.apiKey); } catch { return blockedTarget('api', selection.profileId, selection.model, selection); }
+      const contextWindow = selection.model === profile.model ? profile.contextWindow : null;
+      return {
+        description: { source: 'api', profileId: profile.id, profileName: profile.name, model: selection.model, contextWindow, available: true, inherited: false },
+        config: { baseUrl: profile.baseUrl, apiKey: profile.apiKey, model: selection.model, contextWindow },
+        savedSelection: selection,
+      };
+    }
+    let config: ModelConfig | null = null;
+    try { config = await this.credentials(identityId); } catch { config = null; }
+    if (!config) return { description: { source: 'api', profileId: null, profileName: null, model: null, contextWindow: null, available: false, inherited: true }, config: null, savedSelection: selection };
+    const active = profiles.find(item => item.id === activeProfileId && isGenericProfile(item));
+    const sameAccount = (profile: StoredModelProfile | undefined) => Boolean(profile && profile.baseUrl === config!.baseUrl && profile.model === config!.model && profile.apiKey === config!.apiKey);
+    const matched = sameAccount(active) ? active : profiles.find(item => isGenericProfile(item) && sameAccount(item));
+    return {
+      description: { source: 'api', profileId: matched?.id ?? null, profileName: matched?.name ?? null, model: config.model, contextWindow: config.contextWindow ?? null, available: true, inherited: true },
+      config,
+      savedSelection: selection,
+    };
+  }
   /** Save only the explicit next-turn choice for one assistant identity; other identity settings stay untouched. */
-  async saveModelSelection(identityId: 'work' | 'study', input: { source: 'api' } | { source: 'kimi-code'; profileId: string }) {
+  async saveModelSelection(identityId: 'work' | 'study', input: { source: 'api'; profileId?: string; model?: string } | { source: 'kimi-code'; profileId: string }) {
     const { profiles } = await this.ensureProfiles();
     let selection: PublicModelSelection;
     if (input.source === 'kimi-code') {
@@ -115,6 +197,14 @@ export class SettingsService {
       if (!profile) throw badRequest('所选 Kimi Code 套餐配置不可用，请重新选择');
       assertKimiCodeProfile(profile);
       selection = { source: 'kimi-code', profileId: profile.id };
+    } else if (input.profileId !== undefined || input.model !== undefined) {
+      const profileId = input.profileId?.trim() ?? '';
+      const model = input.model?.trim() ?? '';
+      if (!profileId || !model) throw badRequest('通用模型选择必须同时指定配置和模型');
+      const profile = profiles.find(item => item.id === profileId && isGenericProfile(item));
+      if (!profile?.apiKey) throw badRequest('所选通用配置不可用，请重新选择');
+      assertGenericModelTarget(profile.baseUrl, profile.apiKey);
+      selection = { source: 'api', profileId: profile.id, model: this.validateModel(model) };
     } else {
       selection = { source: 'api' };
     }
@@ -145,6 +235,27 @@ export class SettingsService {
   }
   /** Window for the model a given identity actually calls; null when unknown. */
   async contextWindow(identityId?: string) { return (await this.credentials(identityId))?.contextWindow ?? null; }
+  /**
+   * Prove a stored run still addresses the same account. Uses the pinned model and window.
+   * Does not consult the identity's newer model choice or another profile.
+   */
+  async confirmPinnedTarget(pin: RunModelPin): Promise<ModelConfig> {
+    if (pin.identityId !== 'work' && pin.identityId !== 'study') throw targetUnconfirmed();
+    if (pin.profileId) {
+      const { profiles } = await this.ensureProfiles();
+      const profile = profiles.find(item => item.id === pin.profileId);
+      if (!profile) throw targetUnconfirmed();
+      const source = profile.source === 'kimi-code' ? 'kimi-code' : 'api';
+      if (source !== pin.source || accountProof(profile.baseUrl, profile.apiKey) !== pin.accountProof) throw targetUnconfirmed();
+      if (source === 'kimi-code') assertKimiCodeProfile(profile);
+      else assertGenericModelTarget(profile.baseUrl, profile.apiKey);
+      return { ...(source === 'kimi-code' ? { source: 'kimi-code' as const } : {}), baseUrl: profile.baseUrl, apiKey: profile.apiKey, model: pin.model, contextWindow: pin.contextWindow };
+    }
+    let config: ModelConfig | null = null;
+    try { config = await this.credentials(pin.identityId); } catch { config = null; }
+    if (!config || pin.source !== 'api' || accountProof(config.baseUrl, config.apiKey) !== pin.accountProof) throw targetUnconfirmed();
+    return { baseUrl: config.baseUrl, apiKey: config.apiKey, model: pin.model, contextWindow: pin.contextWindow };
+  }
   /** Read-only probe. Only a legacy empty query or an unchanged saved profile may reuse its Key. */
   async probeContextWindow(input: { baseUrl?: string; model?: string; apiKey?: string; profileId?: string } = {}): Promise<ModelWindowProbe> {
     const setting = await this.getStored();
@@ -218,9 +329,9 @@ export class SettingsService {
     const apiKey = input.apiKey?.trim() || existing?.apiKey || '';
     if (!apiKey) throw badRequest('首次配置必须提供 API Key');
     this.validateKey(apiKey);
-    const keepWindow = existing && (source !== 'kimi-code' || model === existing.model);
+    // A different model does not keep the previous model's window unless this request sets one.
     const contextWindow = input.contextWindow === undefined
-      ? keepWindow ? existing.contextWindow : null
+      ? (existing && model === existing.model ? existing.contextWindow ?? null : null)
       : windowOrNull(this.validateWindow(input.contextWindow)) ?? null;
     const next: StoredModelProfile = { ...(source === 'kimi-code' ? { source } : {}), id: existing?.id ?? this.newProfileId(), name, baseUrl, apiKey, model, contextWindow };
     if (source === 'kimi-code') {

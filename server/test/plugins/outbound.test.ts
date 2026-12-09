@@ -3,7 +3,8 @@ import { beforeAll, beforeEach, afterAll, describe, it, expect, vi } from 'vites
 import { app } from '../../src/app.js';
 import { createOwnerBootstrapToken } from '../../src/application/security.js';
 import { prisma } from '../../src/infrastructure/prisma.js';
-import { AgentService, ModelAdapter } from '../../src/agent.js';
+import { AgentService, ModelAdapter, type ModelDelta, type ModelMessage, type ModelToolDefinition } from '../../src/agent.js';
+import { defaultMobileNavigationJson } from '../../src/domain/mobile-navigation.js';
 import { httpsEndpoint } from '../../src/plugins/catalog.js';
 import { http } from './http.js';
 import { definitions, ProjectFixtures } from './remote.js';
@@ -47,6 +48,71 @@ async function grant(
   ).id as string;
 }
 const run = (id: string, key = randomUUID()) => ok('/grants/' + id + '/calls', 'POST', { requestId: key });
+const FIXTURE_PROFILE_ID = 'fixture-generic-profile';
+const FIXTURE_TARGET = { baseUrl: 'https://synthetic.example/v1', model: 'fixture-generic-model', apiKey: 'fixture-not-a-real-key' };
+let previousModelSettings: Awaited<ReturnType<typeof prisma.appSetting.findUnique>> = null;
+let createdSyntheticRow = false;
+type UpstreamConfig = { baseUrl: string; apiKey: string; model: string };
+type UpstreamStream = (
+  config: UpstreamConfig,
+  messages: ModelMessage[],
+  signal: AbortSignal | undefined,
+  includeTools: boolean,
+  tools?: ModelToolDefinition[],
+) => AsyncGenerator<ModelDelta>;
+/** The locked HTTP path calls streamConfig. This spy stays on that boundary and never opens a network client. */
+function spySyntheticUpstream(impl: UpstreamStream) {
+  const boundary = ModelAdapter.prototype as unknown as { streamConfig: UpstreamStream };
+  return vi.spyOn(boundary, 'streamConfig').mockImplementation(async function* (config, messages, signal, includeTools, tools) {
+    expect(config).toMatchObject({ ...FIXTURE_TARGET, model: FIXTURE_TARGET.model });
+    yield* impl(config, messages, signal, includeTools, tools);
+  });
+}
+async function installSyntheticTarget() {
+  previousModelSettings = await prisma.appSetting.findUnique({ where: { id: 'default' } });
+  createdSyntheticRow = !previousModelSettings;
+  const selection = { source: 'api', profileId: FIXTURE_PROFILE_ID, model: FIXTURE_TARGET.model };
+  const profile = { id: FIXTURE_PROFILE_ID, name: 'Synthetic generic', ...FIXTURE_TARGET, contextWindow: null };
+  const now = new Date().toISOString();
+  const modelFields = {
+    openaiBaseUrl: FIXTURE_TARGET.baseUrl,
+    openaiModel: FIXTURE_TARGET.model,
+    openaiApiKey: FIXTURE_TARGET.apiKey,
+    openaiContextWindow: 0,
+    activeModelProfileId: FIXTURE_PROFILE_ID,
+    modelProfilesJson: JSON.stringify([profile]),
+    assistantIdentityJson: JSON.stringify({ work: { modelSelection: selection }, study: { modelSelection: selection } }),
+    updatedAt: now,
+  };
+  await prisma.appSetting.upsert({
+    where: { id: 'default' },
+    create: { id: 'default', mobileNavigationJson: defaultMobileNavigationJson, createdAt: now, ...modelFields },
+    update: modelFields,
+  });
+}
+async function restoreSyntheticTarget() {
+  if (createdSyntheticRow) {
+    await prisma.appSetting.delete({ where: { id: 'default' } });
+    createdSyntheticRow = false;
+    previousModelSettings = null;
+    return;
+  }
+  if (!previousModelSettings) return;
+  await prisma.appSetting.update({
+    where: { id: 'default' },
+    data: {
+      openaiBaseUrl: previousModelSettings.openaiBaseUrl,
+      openaiModel: previousModelSettings.openaiModel,
+      openaiApiKey: previousModelSettings.openaiApiKey,
+      openaiContextWindow: previousModelSettings.openaiContextWindow,
+      activeModelProfileId: previousModelSettings.activeModelProfileId,
+      modelProfilesJson: previousModelSettings.modelProfilesJson,
+      assistantIdentityJson: previousModelSettings.assistantIdentityJson,
+      updatedAt: previousModelSettings.updatedAt,
+    },
+  });
+  previousModelSettings = null;
+}
 beforeAll(async () => {
   vi.stubEnv('DOVUN_PLUGIN_CATALOG', JSON.stringify(definitions));
   vi.stubEnv('DOVUN_PLUGIN_TOKEN_GOOGLE_DRIVE', 'synthetic-A');
@@ -57,6 +123,7 @@ beforeAll(async () => {
   const login = await http(app, '/api/v1/auth/session', 'POST', { bootstrapToken: createOwnerBootstrapToken() });
   expect(login.status, login.text).toBe(200);
   headers = { cookie: String(login.headers['set-cookie']).split(';')[0], 'x-csrf-token': login.body.data.csrfToken };
+  await installSyntheticTarget();
 });
 beforeEach(async () => {
   remote = new ProjectFixtures();
@@ -66,7 +133,8 @@ beforeEach(async () => {
   await prisma.pluginGrant.deleteMany({ where: predicate });
   await prisma.pluginConnection.deleteMany({ where: { provider: { in: definitions.map((d) => d.id) } } });
 });
-afterAll(() => {
+afterAll(async () => {
+  await restoreSyntheticTarget();
   vi.unstubAllEnvs();
   vi.restoreAllMocks();
 });
@@ -328,14 +396,12 @@ describe('owner API → outbound Streamable HTTP → independent projects', () =
       g = await grant(c, 'read_file_content', { fileId: 'Ax' }, 'study', true, [{ fileId: 'Ay' }]);
     const tool = 'ext_' + g.replaceAll('-', '');
     const inputs: string[] = [];
-    const model = vi
-      .spyOn(ModelAdapter.prototype, 'stream')
-      .mockImplementation(async function* (messages, _signal, _include, tools) {
-        inputs.push(JSON.stringify(messages));
-        if (tools?.some((t) => t.function.name === tool))
-          yield { toolCalls: [{ id: 'approved-content', name: tool, arguments: { choice: 1 } }] };
-        else yield { text: 'Summary from the selected file.' };
-      });
+    const model = spySyntheticUpstream(async function* (_config, messages, _signal, _include, tools) {
+      inputs.push(JSON.stringify(messages));
+      if (tools?.some((t) => t.function.name === tool))
+        yield { toolCalls: [{ id: 'approved-content', name: tool, arguments: { choice: 1 } }] };
+      else yield { text: 'Summary from the selected file.' };
+    });
     try {
       const chat = await request('/api/chat', 'POST', {
         identityId: 'study',
@@ -346,6 +412,8 @@ describe('owner API → outbound Streamable HTTP → independent projects', () =
       expect(remote.calls.at(-1)?.args).toEqual({ fileId: 'Ay', includeComments: false });
       expect(inputs.at(-1)).toContain('TEXT-Ay');
       expect(inputs.join('')).not.toMatch(/PRIVATE-COMMENT|UNAPPROVED-FALLBACK|synthetic-A/);
+      expect(model).toHaveBeenCalled();
+      expect(model.mock.calls[0]?.[0]).toMatchObject({ ...FIXTURE_TARGET });
     } finally {
       model.mockRestore();
     }
@@ -354,13 +422,11 @@ describe('owner API → outbound Streamable HTTP → independent projects', () =
     const c = await connect('cad');
     const g = await grant(c, 'build', { shape: 'pyramid' }, 'work');
     const name = 'ext_' + g.replaceAll('-', '');
-    const model = vi
-      .spyOn(ModelAdapter.prototype, 'stream')
-      .mockImplementation(async function* (_messages, _signal, _include, tools) {
-        if (tools?.some((t) => t.function.name === name))
-          yield { toolCalls: [{ name, id: 'model-job', arguments: {} }] };
-        else yield { text: 'Job submitted.' };
-      });
+    const model = spySyntheticUpstream(async function* (_config, _messages, _signal, _include, tools) {
+      if (tools?.some((t) => t.function.name === name))
+        yield { toolCalls: [{ name, id: 'model-job', arguments: {} }] };
+      else yield { text: 'Job submitted.' };
+    });
     try {
       const chat = await request('/api/chat', 'POST', {
         identityId: 'work',
@@ -379,6 +445,8 @@ describe('owner API → outbound Streamable HTTP → independent projects', () =
       expect(completed.artifacts[0].open).toBe('https://model.example/projects/view/asset-7');
       expect((await ok('/api/v1/assistant/sources/plugin/' + call.id)).content).toBe('completed');
       expect(remote.calls.filter((t) => t.name === 'build')).toHaveLength(1);
+      expect(model).toHaveBeenCalled();
+      expect(model.mock.calls[0]?.[0]).toMatchObject({ ...FIXTURE_TARGET });
     } finally {
       model.mockRestore();
     }
@@ -388,7 +456,7 @@ describe('owner API → outbound Streamable HTTP → independent projects', () =
     const g = await grant(c, 'search_files', { query: 'approved' }, 'study', true);
     const name = 'ext_' + g.replaceAll('-', '');
     let first = true;
-    const model = vi.spyOn(ModelAdapter.prototype, 'stream').mockImplementation(async function* () {
+    const model = spySyntheticUpstream(async function* () {
       if (!first) {
         yield { text: 'Denied.' };
         return;
@@ -413,6 +481,8 @@ describe('owner API → outbound Streamable HTTP → independent projects', () =
       const run = await prisma.agentRun.findFirstOrThrow({ orderBy: { createdAt: 'desc' } });
       const messages = await prisma.message.findMany({ where: { conversationId: run.conversationId } });
       expect(JSON.stringify(messages)).not.toContain('PRIVATE-UNAPPROVED-DESTINATION');
+      expect(model).toHaveBeenCalled();
+      expect(model.mock.calls[0]?.[0]).toMatchObject({ ...FIXTURE_TARGET });
     } finally {
       model.mockRestore();
     }
@@ -442,14 +512,12 @@ describe('owner API → outbound Streamable HTTP → independent projects', () =
       g = await grant(c, 'read_file_content', { fileId: 'Ay' }, 'work', false);
     const tool = 'ext_' + g.replaceAll('-', '');
     const offered: Array<string[]> = [];
-    const model = vi
-      .spyOn(ModelAdapter.prototype, 'stream')
-      .mockImplementation(async function* (_msgs, _signal, _include, tools) {
-        const names = (tools ?? []).map((t) => t.function.name);
-        offered.push(names);
-        if (names.includes(tool)) yield { toolCalls: [{ id: 'fixture-call', name: tool, arguments: {} }] };
-        else yield { text: 'Fixture finished.' };
-      });
+    const model = spySyntheticUpstream(async function* (_config, _msgs, _signal, _include, tools) {
+      const names = (tools ?? []).map((t) => t.function.name);
+      offered.push(names);
+      if (names.includes(tool)) yield { toolCalls: [{ id: 'fixture-call', name: tool, arguments: {} }] };
+      else yield { text: 'Fixture finished.' };
+    });
     try {
       const chat = (identityId?: string) =>
         request('/api/chat', 'POST', { identityId, message: 'Use the approved action', requestKey: randomUUID() });
@@ -480,6 +548,8 @@ describe('owner API → outbound Streamable HTTP → independent projects', () =
       expect(
         (await request('/grants/' + g + '/calls', 'POST', { requestId: randomUUID(), subject: 'work' })).status,
       ).toBe(400);
+      expect(model).toHaveBeenCalled();
+      for (const call of model.mock.calls) expect(call[0]).toMatchObject({ ...FIXTURE_TARGET });
     } finally {
       model.mockRestore();
     }

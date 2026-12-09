@@ -194,18 +194,20 @@ test('study quick send never borrows the global model window', async ({ page, re
   await page.getByRole('textbox', { name: '向 AI 提问' }).fill('学习身份快发验收：不借用全局窗口。');
   try {
     await page.getByRole('button', { name: '发送', exact: true }).click();
-    // Rough tokens only: no percentage against the global 128k, which belongs to another model.
+    // Rough estimate uses the published study window. It must not borrow the global 128k or invent free space.
     await expect(ring).not.toContainText('…');
-    await expect(ring).not.toContainText('%');
-    await expect(ring).not.toHaveAttribute('data-percent', /./);
-    await expect(ring).not.toHaveAttribute('data-window', /./);
-    await expect(ring).toContainText(/[1-9][0-9]*/);
+    await expect(ring).toContainText('%');
+    await expect(ring).toHaveAttribute('data-window', '200000');
+    await expect(ring).not.toContainText('128,000');
+    await expect(ring).not.toContainText('128000');
+    expect(Number(await ring.getAttribute('data-percent'))).toBeGreaterThan(0);
     await openUsage(page);
     const popover = page.getByTestId('context-usage-popover');
     await expect(popover).toContainText('本次发送粗估');
+    await expect(popover).toContainText('占上限');
     await expect(popover).not.toContainText('128,000');
+    await expect(popover).not.toContainText('128000');
     await expect(popover).not.toContainText('剩余空间');
-    await expect(popover).not.toContainText('占上限');
     await page.keyboard.press('Escape');
   } finally { release(); }
   // This run's recorded stats carry the study model's own window; percent and free space return with them.
@@ -224,7 +226,7 @@ test('study quick send never borrows the global model window', async ({ page, re
   expect(snapshot.contextStats.contextWindow).toBe(200000);
 });
 
-test('a late old-model preview cannot replace the current send estimate', async ({ page, request }) => {
+test('a late old-model preview cannot replace the current send estimate', async ({ page, request, isMobile }) => {
   await request.patch(`${api}/api/settings`, { data: { baseUrl: 'http://127.0.0.1:4010/v1', model: 'mock-context-no-usage', contextWindow: 128000 } });
   const fakeKey = 'sk-kimi-synthetic-browser-fixture';
   const created = await request.post(`${api}/api/settings/profiles`, { data: { source: 'kimi-code', name: 'Current model', model: 'kimi-for-coding', baseUrl: 'https://api.kimi.ai/coding/v1', apiKey: fakeKey, contextWindow: 64000 } });
@@ -253,7 +255,8 @@ test('a late old-model preview cannot replace the current send estimate', async 
   await page.getByTestId('assistant-input-tools').click();
   await page.getByTestId('assistant-model-trigger').click();
   await page.getByRole('button', { name: /Kimi Code 会员套餐 · Current model/ }).click();
-  await page.getByRole('button', { name: '关闭详情' }).click();
+  if (isMobile) await page.getByRole('button', { name: '关闭详情' }).click();
+  else await page.keyboard.press('Escape');
   await page.getByRole('textbox', { name: '向 AI 提问' }).fill('当前模型的新草稿，立即发送。');
   const outgoing = page.waitForRequest(request => request.method() === 'POST' && new URL(request.url()).pathname === '/api/chat');
   try {

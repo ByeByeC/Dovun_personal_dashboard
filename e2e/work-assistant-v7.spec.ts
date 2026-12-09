@@ -361,12 +361,21 @@ test('real tools in the desktop popover and narrow sheet, and the transcript cle
   await page.keyboard.press('Escape');
   await expect(modelLayer).toHaveCount(0);
   await expect(model).toBeFocused();
+  let catalogProfileId = '';
+  await page.route('**/api/settings/models', async route => {
+    const body = route.request().postDataJSON() as { profileId?: string };
+    expect(typeof body.profileId).toBe('string');
+    expect(body.profileId!.length).toBeGreaterThan(0);
+    catalogProfileId = body.profileId!;
+    await route.fulfill({ json: { data: { models: [{ id: 'v7-model' }] }, error: null } });
+  });
   await model.click();
-  const modelInput = modelLayer.getByRole('textbox', { name: '搜索或直接输入模型 ID…', exact: true });
-  await modelInput.fill('v7-model');
-  const modelSaved = page.waitForResponse(response => response.request().method() === 'PATCH' && /\/api\/settings\/profiles\//.test(response.url()));
-  await modelInput.press('Enter');
-  expect((await modelSaved).ok()).toBe(true);
+  const modelSaved = page.waitForResponse(response => response.request().method() === 'PUT' && new URL(response.url()).pathname === '/api/settings/model-selection/work');
+  await modelLayer.getByRole('button', { name: '获取模型列表', exact: true }).click();
+  await modelLayer.getByRole('option', { name: 'v7-model', exact: true }).click();
+  const savedModel = await modelSaved;
+  expect(savedModel.ok()).toBe(true);
+  expect(savedModel.request().postDataJSON()).toEqual({ source: 'api', profileId: catalogProfileId, model: 'v7-model' });
   await expect(model).toContainText('v7-model');
 
   await expect(page.getByTestId('web-search-toggle')).toBeDisabled();

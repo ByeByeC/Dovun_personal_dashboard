@@ -185,7 +185,13 @@ describe('model profiles', () => {
     const id = created.body.data.profiles[0].id;
     const patched = await request(app).patch(`/api/settings/profiles/${id}`).send({ model: 'glm-4.5-air' });
     expect(patched.status).toBe(200);
-    expect(patched.body.data.profiles[0]).toMatchObject({ name: '智谱', baseUrl: 'https://zhipu.example.com/v1', model: 'glm-4.5-air', contextWindow: 200000, apiKeyMasked: 'zhi...1234' });
+    expect(patched.body.data.profiles[0]).toMatchObject({ name: '智谱', baseUrl: 'https://zhipu.example.com/v1', model: 'glm-4.5-air', contextWindow: null, apiKeyMasked: 'zhi...1234' });
+    const kept = await request(app).patch(`/api/settings/profiles/${id}`).send({ model: 'glm-4.5-air' });
+    expect(kept.body.data.profiles[0].contextWindow).toBe(null);
+    const explicit = await request(app).patch(`/api/settings/profiles/${id}`).send({ model: 'glm-4.5-air', contextWindow: 131072 });
+    expect(explicit.body.data.profiles[0]).toMatchObject({ name: '智谱', baseUrl: 'https://zhipu.example.com/v1', model: 'glm-4.5-air', contextWindow: 131072, apiKeyMasked: 'zhi...1234' });
+    const keptExplicit = await request(app).patch(`/api/settings/profiles/${id}`).send({ model: 'glm-4.5-air' });
+    expect(keptExplicit.body.data.profiles[0].contextWindow).toBe(131072);
   });
 
   it('publishes only the model names resolved for each assistant identity', async () => {

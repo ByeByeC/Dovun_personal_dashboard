@@ -1,4 +1,4 @@
-import { assistantHeaderAction, assistantInputTools } from './assistant-toolbar.js';
+import { assistantHeaderAction, assistantInputTools, assistantMenuItem } from './assistant-toolbar.js';
 import { randomUUID } from 'node:crypto';
 import { mkdir } from 'node:fs/promises';
 import { test, expect } from './fixtures.js';
@@ -221,9 +221,17 @@ test('context settings navigation closes usage details and long model names fit 
   await expect(page.getByRole('dialog')).toHaveCount(1);
 });
 
-test('composer model picker switches and persists the active profile model', async ({ page, request }) => {
+test('composer model picker saves each identity without changing the global profile', async ({ page, request }) => {
+  const created = await request.post(`${api}/api/settings/profiles`, { data: { name: 'Study profile', baseUrl: `http://127.0.0.1:${process.env.E2E_MOCK_PORT ?? '4010'}/v1`, model: 'mock-model', apiKey: 'e2e-key' } });
+  expect(created.ok(), await created.text()).toBe(true);
+  const before = (await (await request.get(`${api}/api/settings`)).json()).data;
+  const studyProfile = before.profiles.find((profile: { name: string }) => profile.name === 'Study profile');
+  const catalogProfiles: string[] = [];
   await page.route('**/api/settings/models', async route => {
-    await route.fulfill({ json: { data: { models: [{ id: 'mock-model' }, { id: 'mock-model-next', contextWindow: 128000 }] }, error: null } });
+    const body = route.request().postDataJSON() as { profileId?: string };
+    expect(body.profileId, 'catalog request carries the browsed profile').toBeTruthy();
+    catalogProfiles.push(body.profileId!);
+    await route.fulfill({ json: { data: { models: [{ id: 'mock-model' }, { id: 'mock-model-next', contextWindow: 128000 }, { id: 'mock-model-study', contextWindow: 64000 }] }, error: null } });
   });
   await page.goto('/#/chat');
   const inputTools = await assistantInputTools(page);
@@ -233,22 +241,24 @@ test('composer model picker switches and persists the active profile model', asy
   await trigger.click();
   await expect(picker.getByRole('button', { name: '通用 API（按量） · mock-model', exact: true })).toHaveAttribute('aria-pressed', 'true');
   await picker.getByRole('button', { name: '获取模型列表', exact: true }).click();
-  const savedModel = page.waitForResponse(response => response.request().method() === 'PATCH'
-    && new URL(response.url()).pathname.startsWith('/api/settings/profiles/'));
+  expect(catalogProfiles.at(-1)).toBe(before.activeProfileId);
+  const savedModel = page.waitForResponse(response => response.request().method() === 'PUT' && new URL(response.url()).pathname === '/api/settings/model-selection/work');
   await picker.getByRole('option', { name: /mock-model-next/ }).click();
   const saved = await savedModel;
   expect(saved.ok()).toBe(true);
-  expect(saved.request().postDataJSON()).toEqual({ model: 'mock-model-next' });
+  expect(saved.request().postDataJSON()).toEqual({ source: 'api', profileId: before.activeProfileId, model: 'mock-model-next' });
   await expect(trigger.getByText('mock-model-next', { exact: true })).toBeVisible();
   const settings = (await (await request.get(`${api}/api/settings`)).json()).data;
-  expect(new URL(saved.url()).pathname).toBe(`/api/settings/profiles/${settings.activeProfileId}`);
-  expect(settings.model).toBe('mock-model-next');
-  expect(settings.profiles.find((profile: { id: string }) => profile.id === settings.activeProfileId).model).toBe('mock-model-next');
+  expect(settings.model).toBe(before.model);
+  expect(settings.activeProfileId).toBe(before.activeProfileId);
+  expect(settings.profiles.find((profile: { id: string }) => profile.id === settings.activeProfileId).model).toBe('mock-model');
+  expect(settings.modelSelections.work).toMatchObject({ source: 'api', profileId: before.activeProfileId, model: 'mock-model-next' });
+  expect(settings.modelSelections.study).toBeNull();
+  expect(settings.assistantTargets.work.model).toBe('mock-model-next');
   await page.reload();
   await assistantInputTools(page);
   await expect(trigger.getByText('mock-model-next', { exact: true })).toBeVisible();
   await trigger.click();
-  await expect(picker.getByRole('button', { name: '通用 API（按量） · mock-model-next', exact: true })).toHaveAttribute('aria-pressed', 'true');
   await page.keyboard.press('Escape');
   await expect(picker).toHaveCount(0);
   await expect(trigger).toBeFocused();
@@ -256,4 +266,37 @@ test('composer model picker switches and persists the active profile model', asy
   await expect(inputTools).toHaveCount(0);
   await expect(page.getByTestId('assistant-input-tools')).toBeFocused();
   await expect(page.getByTestId('context-usage-trigger')).toBeVisible();
+  await (await assistantMenuItem(page, '学习助手')).click();
+  await expect(page.getByTestId('ai-assistant').getByRole('heading', { name: '学习助手', exact: true }).first()).toBeVisible();
+  const studyTools = await assistantInputTools(page);
+  const studyTrigger = studyTools.getByRole('button', { name: '切换模型', exact: true });
+  await expect(studyTrigger).toContainText('mock-model');
+  await expect(studyTrigger).not.toContainText('mock-model-next');
+  await studyTrigger.click();
+  const studyPicker = page.getByRole('dialog').filter({ has: page.getByRole('button', { name: '通用 API（按量） · Study profile · mock-model', exact: true }) });
+  const putsBeforeBrowse = catalogProfiles.length;
+  await studyPicker.getByRole('button', { name: '通用 API（按量） · Study profile · mock-model', exact: true }).click();
+  expect(catalogProfiles).toHaveLength(putsBeforeBrowse);
+  await studyPicker.getByRole('button', { name: '获取模型列表', exact: true }).click();
+  expect(catalogProfiles.at(-1)).toBe(studyProfile.id);
+  const savedStudy = page.waitForResponse(response => response.request().method() === 'PUT' && new URL(response.url()).pathname === '/api/settings/model-selection/study');
+  await studyPicker.getByRole('option', { name: /mock-model-study/ }).click();
+  const studySaved = await savedStudy;
+  expect(studySaved.ok()).toBe(true);
+  expect(studySaved.request().postDataJSON()).toEqual({ source: 'api', profileId: studyProfile.id, model: 'mock-model-study' });
+  await expect(studyTrigger).toContainText('mock-model-study');
+  await page.reload();
+  await assistantInputTools(page);
+  await expect(page.getByRole('button', { name: '切换模型', exact: true })).toContainText('mock-model-study');
+  const after = (await (await request.get(`${api}/api/settings`)).json()).data;
+  expect(after.model).toBe(before.model);
+  expect(after.profiles.find((profile: { id: string }) => profile.id === after.activeProfileId).model).toBe('mock-model');
+  expect(after.modelSelections.work).toMatchObject({ source: 'api', profileId: before.activeProfileId, model: 'mock-model-next' });
+  expect(after.modelSelections.study).toMatchObject({ source: 'api', profileId: studyProfile.id, model: 'mock-model-study' });
+  expect(after.assistantTargets.work.model).toBe('mock-model-next');
+  expect(after.assistantTargets.study.model).toBe('mock-model-study');
+  await page.keyboard.press('Escape');
+  await (await assistantMenuItem(page, '工作助手')).click();
+  const workTools = await assistantInputTools(page);
+  await expect(workTools.getByRole('button', { name: '切换模型', exact: true }).getByText('mock-model-next', { exact: true })).toBeVisible();
 });

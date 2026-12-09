@@ -69,7 +69,8 @@ export function ChatPanel({ chat, identityId, visibleHost, onSwitchIdentity, onC
     loadFailed: chat.settingsLoadFailed,
     selectionError: chat.modelSelectionError,
   });
-  const configured = chat.modelSelectionBlocked ? false : chat.subscriptionProfileId === null ? false : chat.subscriptionProfileId ? Boolean(selectedSubscription) : Boolean(nextModelStatus.resolved);
+  const serverTarget = settings.data?.assistantTargets?.[modelIdentity];
+  const configured = chat.modelSelectionBlocked ? false : serverTarget ? Boolean(serverTarget.available && serverTarget.model) : chat.subscriptionProfileId === null ? false : chat.subscriptionProfileId ? Boolean(selectedSubscription) : Boolean(nextModelStatus.resolved);
   const [drafting, setDrafting] = useState(false);
   // Work keeps its history, topic title, context line, approvals and compact tools.
   // The shell, transcript and composer look do not depend on this flag.

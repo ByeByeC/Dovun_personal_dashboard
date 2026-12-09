@@ -129,18 +129,18 @@ export function useChat({ pageContext, selectedTopicId, taskId = '', view, ident
       default: return '';
     }
   };
-  const setSubscriptionProfileId = async (next: string): Promise<boolean> => {
+  const setModelSelection = async (body: { source: 'api' } | { source: 'api'; profileId: string; model: string } | { source: 'kimi-code'; profileId: string }): Promise<boolean> => {
     const identity = currentIdentity();
     const seq = (selectionRequestSeq.current[identity] ?? 0) + 1;
     selectionRequestSeq.current[identity] = seq;
-    setSelectionEdits(current => ({ ...current, [identity]: next }));
+    setSelectionEdits(current => ({ ...current, [identity]: body.source === 'kimi-code' ? body.profileId : '' }));
     setPendingChoices(current => { const copy = { ...current }; delete copy[identity]; return copy; });
     setSelectionErrors(current => { const copy = { ...current }; delete copy[identity]; return copy; });
     setSelectionSaving(current => ({ ...current, [identity]: true }));
     try {
       const data = await api<Settings>(`/api/settings/model-selection/${identity}`, {
         method: 'PUT',
-        body: JSON.stringify(next ? { source: 'kimi-code', profileId: next } : { source: 'api' }),
+        body: JSON.stringify(body),
       });
       if (selectionRequestSeq.current[identity] === seq) {
         // Apply only this identity's part of the response. A parallel save for the other assistant can
@@ -167,6 +167,8 @@ export function useChat({ pageContext, selectedTopicId, taskId = '', view, ident
       if (selectionRequestSeq.current[identity] === seq) setSelectionSaving(current => ({ ...current, [identity]: false }));
     }
   };
+  const setSubscriptionProfileId = (next: string) => setModelSelection(next ? { source: 'kimi-code', profileId: next } : { source: 'api' });
+  const setGenericModel = (profileId: string, model: string) => setModelSelection({ source: 'api', profileId, model });
   const [contextStats, setContextStats] = useState<ContextUsage | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [approvals, setApprovals] = useState<Approval[]>([]);
@@ -645,8 +647,11 @@ export function useChat({ pageContext, selectedTopicId, taskId = '', view, ident
   const previewSeq = useRef(0);
   // Keyed on the newest message so loading older pages does not re-estimate the next send.
   const tail = messages.length ? messages[messages.length - 1] : undefined;
-  const previewKey = JSON.stringify([subscriptionProfileId, input, conversationId, identityId, webSearchEnabled, referencedApproval?.id ?? null, tail?.id ? `${tail.id}:${tail.status ?? ''}` : messages.length, context ?? null]);
-  const previewScope = JSON.stringify([editorRuntime?.scopeKey, identityId, conversationId, subscriptionProfileId]);
+  const previewIdentity: AssistantIdentity = identityId === 'study' ? 'study' : 'work';
+  const previewTarget = settingsQuery.data?.assistantTargets?.[previewIdentity];
+  const previewTargetKey = previewTarget ? [previewTarget.source, previewTarget.profileId, previewTarget.model, previewTarget.contextWindow] : [subscriptionProfileId];
+  const previewKey = JSON.stringify([previewTargetKey, input, conversationId, identityId, webSearchEnabled, referencedApproval?.id ?? null, tail?.id ? `${tail.id}:${tail.status ?? ''}` : messages.length, context ?? null]);
+  const previewScope = JSON.stringify([editorRuntime?.scopeKey, identityId, conversationId, previewTargetKey]);
   const contextPreview = busy ? submittedPreview : draftPreview?.scope === previewScope ? draftPreview.stats : null;
   useEffect(() => {
     const seq = ++previewSeq.current;
@@ -699,9 +704,8 @@ export function useChat({ pageContext, selectedTopicId, taskId = '', view, ident
     // Keep a matching estimate, or immediately account for the input and loaded messages without claiming unknown context.
     const matchingPreview = contextPreviewEnabled && draftPreview?.scope === previewScope && draftPreview.key === previewKey ? draftPreview.stats : null;
     const settings = queryClient.getQueryData<Settings>(['settings']);
-    // A non-work identity may be server-configured with another model that never inherits the global
-    // window, so only a server-recorded window for this exact identity+subscription scope may back
-    // the rough estimate; without one the ring shows tokens instead of inventing a percentage.
+    // A published assistant target window is authoritative, including null. Only an old server without
+    // assistantTargets may use the legacy subscription or work-global window.
     const scopedPreviewWindow = !subscriptionProfileId && draftPreview?.scope === previewScope ? draftPreview.stats.contextWindow ?? null : null;
     const currentContextWindow = sendContextWindow({ subscriptionProfileId, identityId: identityIdRef.current, settings, cachedWindow: scopedPreviewWindow });
     submittedStatsOwner.current = { requestKey, runId: '' };
@@ -1102,5 +1106,5 @@ export function useChat({ pageContext, selectedTopicId, taskId = '', view, ident
   };
 
   startNewRef.current = startNew;
-  return { identityReady, identityLoadFailed, subscriptionProfileId, setSubscriptionProfileId, modelSelectionProblem: currentSelectionProblem, modelSelectionError: currentSelectionError, modelSelectionSaving: currentSelectionSaving, modelSelectionBlocked, settingsLoading: settingsQuery.isLoading, settingsLoadFailed: settingsQuery.isError && !settingsQuery.data, draftStorageFailed, hasLegacyPending:chatStorage.hasLegacyPending(), legacyPendingMessage:chatStorage.legacyPending(), activeRunId: busy ? activeRunId.current : undefined, contextStats, contextPreview, stop, stopping, switchIdentity, switchingBlocked, selectConversation, addMaterial, context, pinned: Boolean(pinnedContext) && !contextCleared, contextCleared, pinContext, clearContext, attachments, removeAttachment: (id: string) => setAttachments((current) => current.filter((item) => item.id !== id)), conversationId, conversationTopic, selectTopic, selectedTopicId, messages, approvals, history: historyView, loadOlder, busy, interrupted, input, setInput, sendSeq, send, retry, startNew, resume, refreshApprovals, approve, reject, executingApprovalId, decisionPhase, unknownApprovalIds, unresolvedApprovalIds, pausedRun, referencedApproval, clearReference: () => setReferencedApproval(null), showRepreview, webSearchEnabled, setWebSearch };
+  return { identityReady, identityLoadFailed, subscriptionProfileId, setSubscriptionProfileId, setGenericModel, modelSelectionProblem: currentSelectionProblem, modelSelectionError: currentSelectionError, modelSelectionSaving: currentSelectionSaving, modelSelectionBlocked, settingsLoading: settingsQuery.isLoading, settingsLoadFailed: settingsQuery.isError && !settingsQuery.data, draftStorageFailed, hasLegacyPending:chatStorage.hasLegacyPending(), legacyPendingMessage:chatStorage.legacyPending(), activeRunId: busy ? activeRunId.current : undefined, contextStats, contextPreview, stop, stopping, switchIdentity, switchingBlocked, selectConversation, addMaterial, context, pinned: Boolean(pinnedContext) && !contextCleared, contextCleared, pinContext, clearContext, attachments, removeAttachment: (id: string) => setAttachments((current) => current.filter((item) => item.id !== id)), conversationId, conversationTopic, selectTopic, selectedTopicId, messages, approvals, history: historyView, loadOlder, busy, interrupted, input, setInput, sendSeq, send, retry, startNew, resume, refreshApprovals, approve, reject, executingApprovalId, decisionPhase, unknownApprovalIds, unresolvedApprovalIds, pausedRun, referencedApproval, clearReference: () => setReferencedApproval(null), showRepreview, webSearchEnabled, setWebSearch };
 }

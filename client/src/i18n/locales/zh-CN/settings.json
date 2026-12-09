@@ -270,6 +270,7 @@
     "modelFetchHint": "从接口拉取",
     "modelPickerHint": "模型列表从接口的 /models 获取；读不到的接口直接手填。",
     "modelSearchPlaceholder": "搜索或直接输入模型 ID…",
+    "modelSearchCatalogPlaceholder": "搜索已列出的模型…",
     "customModel": "使用自定义模型「{{id}}」",
     "modelEmpty": "还没有获取过模型列表，也可以直接输入模型 ID",
     "modelNoMatch": "没有匹配「{{query}}」的模型",

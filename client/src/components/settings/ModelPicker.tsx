@@ -30,20 +30,25 @@ type ModelPickerProps = {
   /** Public static IDs never use the generic catalog proxy or its cache. */
   staticModelIds?: readonly string[];
   cacheCatalog?: boolean;
+  /** Assistant catalogs list real ids only. Settings keeps free-text entry. */
+  allowCustom?: boolean;
+  /** The profile's saved model stays selectable when its catalog cannot be listed. */
+  configuredModel?: string;
   children: ReactElement;
 };
 
 /** Searchable model IDs with manual entry; generic catalogs are remote, static catalogs never fetch. */
-export function ModelPicker({ baseUrl, apiKey, profileId, value, onPick, side = 'bottom', layerLabel, profileOptions, showCatalog = true, staticModelIds, cacheCatalog = true, children }: ModelPickerProps) {
+export function ModelPicker({ baseUrl, apiKey, profileId, value, onPick, side = 'bottom', layerLabel, profileOptions, showCatalog = true, staticModelIds, cacheCatalog = true, allowCustom = true, configuredModel, children }: ModelPickerProps) {
   const { t } = useTranslation('settings');
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
   const isStatic = Boolean(staticModelIds);
-  const staticEntries = staticModelIds?.map(id => ({ id }));
+  const staticEntries: ModelCatalogEntry[] | undefined = staticModelIds?.map(id => ({ id }));
   const cacheKey = !isStatic && cacheCatalog && profileId ? JSON.stringify([profileId, baseUrl?.trim().replace(/\/+$/, '') ?? '']) : null;
   const scope = isStatic ? 'static' : JSON.stringify([baseUrl ?? '', profileId ?? '', cacheKey]);
   const requestVersion = useRef(0);
   const [entries, setEntries] = useState<ModelCatalogEntry[] | null>(() => staticEntries ?? (cacheKey ? catalogCache.get(cacheKey) ?? null : null));
+  const [shownScope, setShownScope] = useState(scope);
   const [failure, setFailure] = useState<{ reason: 'unreachable' | 'http_error'; status?: number } | null>(null);
   const fetchModels = useMutation({
     mutationFn: (request: { version: number; cacheKey: string | null; body: string }) => api<ModelCatalog>('/api/settings/models', { method: 'POST', body: request.body }),
@@ -66,6 +71,7 @@ export function ModelPicker({ baseUrl, apiKey, profileId, value, onPick, side = 
   useEffect(() => {
     requestVersion.current += 1;
     fetchModels.reset();
+    setShownScope(scope);
     setEntries(staticEntries ?? (cacheKey ? catalogCache.get(cacheKey) ?? null : null));
     setFailure(null);
     setQuery('');
@@ -79,12 +85,16 @@ export function ModelPicker({ baseUrl, apiKey, profileId, value, onPick, side = 
   };
   const trimmed = query.trim();
   const lower = trimmed.toLowerCase();
-  const exact = entries?.some((entry) => entry.id.toLowerCase() === lower);
-  const filtered = entries && trimmed ? entries.filter((entry) => entry.id.toLowerCase().includes(lower)) : entries;
+  const shownEntries: ModelCatalogEntry[] | null = shownScope === scope ? entries : isStatic ? staticEntries ?? null : cacheKey ? catalogCache.get(cacheKey) ?? null : null;
+  const exact = shownEntries?.some((entry) => entry.id.toLowerCase() === lower);
+  const filtered = shownEntries && trimmed ? shownEntries.filter((entry) => entry.id.toLowerCase().includes(lower)) : shownEntries;
+  const configuredChoice = configuredModel && !shownEntries?.some((entry) => entry.id === configuredModel) && (!trimmed || configuredModel.toLowerCase().includes(lower)) ? configuredModel : '';
   const pick = (entry: ModelCatalogEntry) => { onPick(entry.id, entry.contextWindow); setOpen(false); setQuery(''); };
   const pickExactOrCustom = () => {
-    const match = entries?.find((entry) => entry.id.toLowerCase() === lower);
-    pick(match ?? { id: trimmed });
+    const match = shownEntries?.find((entry) => entry.id.toLowerCase() === lower);
+    if (match) { pick(match); return; }
+    if (configuredModel && configuredModel.toLowerCase() === lower) { pick({ id: configuredModel }); return; }
+    if (allowCustom && trimmed) pick({ id: trimmed });
   };
   const rowClass = 'flex w-full min-w-0 items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs hover:bg-[var(--menu-highlight)]';
 
@@ -100,21 +110,26 @@ export function ModelPicker({ baseUrl, apiKey, profileId, value, onPick, side = 
             value={query}
             onChange={(event) => setQuery(event.target.value)}
             onKeyDown={(event) => { if (event.key === 'Enter' && trimmed) { event.preventDefault(); pickExactOrCustom(); } }}
-            placeholder={t('modelSettings.modelSearchPlaceholder')}
-            aria-label={t('modelSettings.modelSearchPlaceholder')}
+            placeholder={t(allowCustom ? 'modelSettings.modelSearchPlaceholder' : 'modelSettings.modelSearchCatalogPlaceholder')}
+            aria-label={t(allowCustom ? 'modelSettings.modelSearchPlaceholder' : 'modelSettings.modelSearchCatalogPlaceholder')}
             className="w-full rounded-lg border bg-transparent p-2 text-xs"
           />
         </div>
         <div className="max-h-64 overflow-y-auto p-1" role="listbox" aria-label={t(isStatic ? 'modelSettings.modelChoose' : 'modelSettings.modelFetch')}>
-          {failure && !entries && (
+          {failure && shownScope === scope && !shownEntries && (
             <p className="p-3 text-center text-xs text-destructive">
               {failure.reason === 'http_error' ? t('modelSettings.modelFetchFailed.http_error', { status: failure.status ?? '' }) : t('modelSettings.modelFetchFailed.unreachable')}
-              <br />
-              <span className="text-muted-foreground">{t('modelSettings.modelManualHint')}</span>
+              {allowCustom && <><br /><span className="text-muted-foreground">{t('modelSettings.modelManualHint')}</span></>}
             </p>
           )}
-          {!entries && !failure && <p className="p-4 text-center text-xs text-muted-foreground">{t('modelSettings.modelEmpty')}</p>}
-          {trimmed && !exact && (
+          {!shownEntries && !failure && !configuredChoice && <p className="p-4 text-center text-xs text-muted-foreground">{t('modelSettings.modelEmpty')}</p>}
+          {configuredChoice && (
+            <Button type="button" variant="plain" size="bare" role="option" aria-selected={configuredChoice === value} className={rowClass} onClick={() => pick({ id: configuredChoice })}>
+              <Check className={cn('size-3.5 shrink-0', configuredChoice === value ? 'text-primary' : 'invisible')} aria-hidden="true" />
+              <span className="min-w-0 flex-1 truncate font-mono">{configuredChoice}</span>
+            </Button>
+          )}
+          {allowCustom && trimmed && !exact && (
             <Button type="button" variant="plain" size="bare" role="option" aria-selected={trimmed === value} className={cn(rowClass, 'text-primary')} onClick={() => pick({ id: trimmed })}>
               <Check className={cn('size-3.5 shrink-0', trimmed === value ? 'text-primary' : 'invisible')} aria-hidden="true" />
               <span className="min-w-0 flex-1 truncate font-mono">{t('modelSettings.customModel', { id: trimmed })}</span>
@@ -127,7 +142,7 @@ export function ModelPicker({ baseUrl, apiKey, profileId, value, onPick, side = 
               {entry.contextWindow ? <span className="shrink-0 text-[11px] text-muted-foreground">{fmtWindow(entry.contextWindow)}</span> : null}
             </Button>
           ))}
-          {entries && !filtered?.length && (exact || !trimmed) && <p className="p-3 text-center text-xs text-muted-foreground">{t('modelSettings.modelNoMatch', { query: trimmed })}</p>}
+          {shownEntries && !filtered?.length && !configuredChoice && (exact || !trimmed) && <p className="p-3 text-center text-xs text-muted-foreground">{t('modelSettings.modelNoMatch', { query: trimmed })}</p>}
         </div>
         {isStatic ? <div className="flex flex-wrap items-center gap-x-2 gap-y-1 border-t border-[var(--glass-divider)] px-3 py-2 text-[11px] text-muted-foreground">
           <span>{t('modelSettings.publicRecommendation')}</span>
@@ -136,7 +151,7 @@ export function ModelPicker({ baseUrl, apiKey, profileId, value, onPick, side = 
           <span className="min-w-0 truncate">{hostOf(baseUrl ?? '')}/models</span>
           <Button type="button" variant="outline" size="sm" className="ml-auto shrink-0" disabled={fetchModels.isPending} onClick={load}>
             {fetchModels.isPending ? <Loader2 className="size-3.5 animate-spin" aria-hidden="true" /> : null}
-            {entries ? t('modelSettings.modelRefetch') : t('modelSettings.modelFetch')}
+            {shownEntries ? t('modelSettings.modelRefetch') : t('modelSettings.modelFetch')}
           </Button>
         </div>}
         </>}

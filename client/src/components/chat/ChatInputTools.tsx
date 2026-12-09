@@ -63,7 +63,8 @@ export function ChatInputTools({ chat, settings, identity, surface, trigger, onC
     <ConversationSheetSection label={t('chatPanel.generationGroup')}>
       <div className={compact ? 'assistant-tool-rows' : 'flex min-w-0 flex-wrap items-center gap-2'}>
         <ChatModelPicker compact={compact} settings={settings} identityId={identity} disabled={chat.busy || chat.modelSelectionSaving}
-          subscriptionProfileId={chat.subscriptionProfileId} onSubscriptionPick={chat.setSubscriptionProfileId} />
+          subscriptionProfileId={chat.subscriptionProfileId} onSubscriptionPick={chat.setSubscriptionProfileId} onGenericPick={chat.setGenericModel}
+          loading={chat.settingsLoading && !settings} loadFailed={chat.settingsLoadFailed} selectionError={chat.modelSelectionError} />
         <WebSearchToggle compact={compact} enabled={chat.webSearchEnabled} busy={chat.busy} onToggle={chat.setWebSearch} />
       </div>
     </ConversationSheetSection>

@@ -9,6 +9,7 @@ const supportedRoutes: Array<[RegExp, ReadonlySet<string>]> = [
   [/^\/api\/settings\/models$/, new Set(['POST'])],
   [/^\/api\/settings\/context-window\/probe$/, new Set(['POST'])],
   [/^\/api\/settings\/api-key$/, new Set(['DELETE'])],
+  [/^\/api\/settings\/model-selection\/(?:work|study)$/, new Set(['PUT'])],
 ];
 
 export function modelSettingsRoutePolicy(method: string, path: string): ModelSettingsRoutePolicy {
@@ -19,7 +20,8 @@ export function modelSettingsRoutePolicy(method: string, path: string): ModelSet
     || path === '/api/settings/profiles' || path.startsWith('/api/settings/profiles/')
     || path === '/api/settings/models' || path.startsWith('/api/settings/models/')
     || path === '/api/settings/context-window' || path.startsWith('/api/settings/context-window/')
-    || path === '/api/settings/api-key' || path.startsWith('/api/settings/api-key/');
+    || path === '/api/settings/api-key' || path.startsWith('/api/settings/api-key/')
+    || path === '/api/settings/model-selection/work' || path === '/api/settings/model-selection/study';
   if (!family) return null;
   const upperMethod = method.toUpperCase();
   return supportedRoutes.some(([pattern, methods]) => pattern.test(path) && methods.has(upperMethod)) ? 'hub' : 'unsupported';

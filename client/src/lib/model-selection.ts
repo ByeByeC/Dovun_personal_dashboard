@@ -52,6 +52,9 @@ export function modelSelectionProblem(
   if (!settings) {
     if (state.loading) return 'loading';
     if (state.failed) return 'load-failed';
+  } else if (settings.assistantTargets) {
+    if (!settings.assistantTargets[identity]?.available) return 'missing-profile';
+    return '';
   }
   if (value && !subscriptionProfile(settings, value)) return 'missing-profile';
   return '';
@@ -64,9 +67,13 @@ export function modelSelectionProblem(
 export function mergeModelSelectionResponse(current: Settings | undefined, response: Settings, identity: AssistantIdentity): Settings {
   const currentSelections = current?.modelSelections ?? { work: null, study: null };
   const responseSelections = response.modelSelections ?? { work: null, study: null };
+  const currentTargets = current?.assistantTargets;
+  const responseTargets = response.assistantTargets;
+  const assistantTargets = !currentTargets ? responseTargets : !responseTargets ? currentTargets : { ...currentTargets, [identity]: responseTargets[identity] ?? currentTargets[identity] };
   return {
     ...(current ?? response),
     ...response,
     modelSelections: { ...currentSelections, [identity]: responseSelections[identity] ?? null },
+    ...(assistantTargets ? { assistantTargets } : {}),
   };
 }
