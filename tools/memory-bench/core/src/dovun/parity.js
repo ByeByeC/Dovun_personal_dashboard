@@ -3,7 +3,9 @@
 //   - every numeric `export const X = n;` in memory-recall.ts equals CONSTANTS[X] (and none are missing),
 //   - STOP_BIGRAMS, TRIVIAL_PATTERN and RECALL_INDEX_HEADER are identical,
 //   - a list of logic anchor lines is present verbatim (scope filter, ordering, scoring, gates, packing, cutoffs),
-//   - identities.ts still says only `study` uses the domain policy (which skips memory recall).
+//   - identities.ts still says only `study` uses the domain policy (which skips memory recall),
+//   - the work assistant's memory still reaches assemble.ts through the shared entry, which calls the same
+//     buildMemoryContext with the same arguments (entry.ts).
 // Returns { ok, problems, sourceHash }. sourceHash goes into the retriever version string.
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -16,6 +18,7 @@ export const SOURCE_FILES = {
   knowledge: 'server/src/application/knowledge.ts',
   identities: 'server/src/agent/identities.ts',
   assemble: 'server/src/agent/assemble.ts',
+  entry: 'server/src/memory-access/entry.ts',
 };
 
 const BS = String.fromCharCode(92);
@@ -76,7 +79,7 @@ const ANCHORS = {
     "export function readLabels(value: string): string[] { const parsed = parseJson<unknown>(value, []); return Array.isArray(parsed) ? parsed.filter((item): item is string => typeof item === 'string') : []; }",
   ],
   identities: [
-    "export const assistantIdentityIds = ['work', 'study'] as const;",
+    "export const assistantIdentityIds = ['work', 'study', 'personal'] as const;",
     "contextPolicy: 'domain',",
     'return isAssistantIdentityId(value) ? identities[value] : identities.work;',
   ],
@@ -84,7 +87,14 @@ const ANCHORS = {
     "const contextCleared = input.context.schemaVersion === 3 && input.context.mode === 'cleared';",
     "const topicId = !contextCleared && input.context.scope.kind === 'topic' ? input.context.scope.topicId : null;",
     "if (identity.contextPolicy === 'domain') {",
-    'buildMemoryContext({ topicId, identityId, userText: input.userText }),',
+    'const memoryScope = memoryScopeFor({ identityId, topicId });',
+    'selectWorkMemory(memoryScope, { userText: input.userText, observe: input.onMemorySelection }).then(async (memory) => {',
+  ],
+  entry: [
+    "import { buildMemoryContext, type MemoryContext, type MemorySelectionTrace } from '../application/memory-recall.js';",
+    'function requireScope(scope: MemoryAccessScope, identityId: AssistantIdentityId) {',
+    "  requireScope(scope, 'work');",
+    'return buildMemoryContext({ topicId: scope.topicId, identityId: scope.identityId, userText: input.userText }, input.observe);',
   ],
 };
 
@@ -107,7 +117,7 @@ export function checkParity(repoRoot) {
   return checkSources(sources);
 }
 
-/** Pure check over { recall, text, knowledge, identities, assemble } source strings. */
+/** Pure check over { recall, text, knowledge, identities, assemble, entry } source strings. */
 export function checkSources(sources) {
   const problems = [];
   const recall = sources.recall;
