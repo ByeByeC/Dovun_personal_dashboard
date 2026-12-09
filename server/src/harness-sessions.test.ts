@@ -21,7 +21,7 @@ import * as kimi from './node-agent/harness-kimi-client.js';
 import { capabilitiesSchema } from './node-agent/protocol.js';
 import {
   HARNESS_ADAPTERS_FEATURE, HARNESS_DSH_FEATURE, HARNESS_KIMI_FEATURE, HARNESS_EVENTS, HARNESS_FEATURE, HARNESS_IMAGE_FILE_LIMIT, HARNESS_LARGE_IMAGES_FEATURE, HARNESS_LIBRARY_FEATURE,
-  HARNESS_LEGACY_IMAGE_LIMIT, HARNESS_PREVIEW_FILE_LIMIT, HARNESS_WORKSPACE_FEATURE, HARNESS_ZCODE_LIVE_FEATURE, harnessCommandSchema, type HarnessSnapshot,
+  HARNESS_LEGACY_IMAGE_LIMIT, HARNESS_PREVIEW_FILE_LIMIT, HARNESS_WORKSPACE_FEATURE, HARNESS_ZCODE_LIVE_FEATURE, harnessCommandSchema, harnessSyncSchema, type HarnessSnapshot,
 } from './node-agent/harness-protocol.js';
 import { leaseHarnessLibrary } from './application/harness-sessions.js';
 import { codexInput, readHarnessFiles } from './node-agent/harness-files.js';
@@ -821,6 +821,111 @@ it('indexes DSH by project and resumes the native session without sending a dupl
     }
   }
 }, 25_000);
+
+it('reports a failed restore of a stored DSH conversation and retries it from the same entry', async () => {
+  // Lease epochs start at 0 for a stored native session; the failure frame must be expressible at that epoch.
+  expect(harnessSyncSchema.safeParse({ type: 'unavailable', epoch: 0, error: 'fixture' }).success).toBe(true);
+  expect(harnessSyncSchema.safeParse({ type: 'unavailable', epoch: 1, error: 'fixture' }).success).toBe(true);
+  const owner = ownerRequest(app);
+  const { node, token } = data(await owner.post('/api/nodes').send({ name: 'DSH recovery computer' }));
+  nodeIds.push(node.id);
+  const root = await realpath(folder);
+  const cwd = join(root, 'dsh-recovery-project');
+  const home = join(root, 'dsh-recovery-home');
+  const oldId = 'session-dsh-recovery';
+  await mkdir(cwd);
+  const at = Date.now();
+  await writeSession(home, { cwd, id: oldId, title: 'Locked DSH conversation', lastPromptAt: at, records: [
+    { type: 'session', version: 4, id: oldId, createdAt: at - 1_000, cwd, isSeeded: false, delegationDepth: 0 },
+    { type: 'user/message', data: { content: [{ type: 'text', text: 'Earlier question' }], source: { kind: 'user' }, role: 'user', id: 'user-before' } },
+    { type: 'turn/start', data: { turn: 1 } },
+    { type: 'assistant/message', data: { turn: 1, step: 1, message: { id: 'assistant-before', role: 'assistant', content: [{ type: 'text', text: 'Earlier answer' }] } } },
+    { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } },
+  ] });
+  const names = ['DOVUN_DSH_BIN', 'DSH_HOME', 'HARNESS_TEST_DSH_STORE', 'HARNESS_TEST_DSH_LOCKED'] as const;
+  const previous = Object.fromEntries(names.map((key) => [key, process.env[key]]));
+  process.env.DOVUN_DSH_BIN = fileURLToPath(new URL('../test/stub-dsh-acp.mjs', import.meta.url));
+  process.env.DSH_HOME = home;
+  process.env.HARNESS_TEST_DSH_STORE = join(root, 'dsh-recovery-store.json');
+  // The DSH desktop app is holding the original session, so resuming it fails before any binding exists.
+  process.env.HARNESS_TEST_DSH_LOCKED = oldId;
+  const syncs: Array<{ status: number; body: { code?: string } | null }> = [];
+  const http: typeof fetch = async (url, init) => {
+    const response = await fetch(url, init);
+    if (String(url).includes('/sync')) {
+      const payload = typeof init?.body === 'string' ? JSON.parse(init.body) : null;
+      if (payload?.type === 'unavailable') syncs.push({ status: response.status, body: await response.clone().json().catch(() => null) });
+    }
+    return response;
+  };
+  const config = { server: origin, token, roots: [cwd], dataDir: join(folder, 'dsh-recovery-node') };
+  let agent = new NodeAgent(config, http);
+  agents.push(agent);
+  let sessionId = '';
+  const row = () => prisma.harnessSession.findUnique({ where: { id: sessionId } });
+  const polling = async <T>(request: PromiseLike<T>) => {
+    let finished = false;
+    const result = Promise.resolve(request).finally(() => { finished = true; });
+    await until(agent, async () => finished);
+    return result;
+  };
+  let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+  try {
+    await until(agent, async () => data(await owner.get(base)).nodes.find((item: { id: string }) => item.id === node.id)?.harnesses.includes('dsh'));
+    await polling(owner.post(base + '/native/index').send({ nodeId: node.id, harness: 'dsh' }));
+    const indexed = data(await owner.get(base + '?harness=dsh')).sessions
+      .find((item: { nodeId: string }) => item.nodeId === node.id);
+    sessionId = indexed.id;
+    const url = base + '/' + sessionId;
+    expect(await row()).toMatchObject({ threadId: oldId, status: 'stored', epoch: 0, error: null });
+    // Opening the conversation subscribes the client and wakes the executor, exactly like the phone and Mac pages do.
+    const auth = await ownerSession(app);
+    const stream = await fetch(origin + url + '/events?timeline=1&settings=1&workspace=1', {
+      headers: { Cookie: auth.cookie }, signal: AbortSignal.timeout(25_000),
+    });
+    reader = stream.body!.getReader();
+    const decoder = new TextDecoder();
+    let wire = '';
+    void (async () => { try { for (;;) { const chunk = await reader!.read(); if (chunk.done) return; wire += decoder.decode(chunk.value); } } catch { /* the test ends the stream */ } })();
+    // The failure must reach this stored entry itself: epoch 0 is a real lease epoch, not a reason to drop the error.
+    await until(agent, async () => (await row())?.status === 'unavailable');
+    expect(await row()).toMatchObject({ status: 'unavailable', epoch: 0, error: expect.stringContaining('占用') });
+    expect(syncs).toEqual([expect.objectContaining({ status: 200, body: expect.objectContaining({ data: {} }) })]);
+    await until(agent, async () => wire.includes('"type":"unavailable"'));
+    expect(wire).toContain('占用');
+    // The send gate stays closed while there is no native binding; the client cannot even build a snapshot-based command.
+    expect([400, 409]).toContain((await owner.post(url + '/commands').send({ operation: 'send', commandId: 'before-recovery', expectedEpoch: 0, text: 'hi' })).status);
+    // Retrying the same entry after the original process exits recovers the native conversation and accepts a new message.
+    await agent.shutdown('signal');
+    delete process.env.HARNESS_TEST_DSH_LOCKED;
+    agent = new NodeAgent(config, http);
+    agents.push(agent);
+    await until(agent, async () => (await row())?.status === 'ready');
+    const resumed = await row();
+    expect(resumed).toMatchObject({ threadId: oldId, epoch: 1, error: null });
+    const detail = async () => data<{ snapshot: HarnessSnapshot; error: string | null }>(await owner.get(url + '?timeline=1&settings=1&workspace=1&permissions=1'));
+    const snapshot = (await detail()).snapshot;
+    expect(snapshot.view.messages.map((message) => message.text)).toEqual(['Earlier question', 'Earlier answer']);
+    const command = { operation: 'send', commandId: 'after-recovery', text: 'Continue after recovery',
+      expectedEpoch: snapshot.epoch, expectedSettingsRevision: snapshot.view.settings!.revision };
+    expect(data(await owner.post(url + '/commands').send(command)).status).toBe('queued');
+    const receipt = async () => data(await owner.get(url + '/commands/' + command.commandId)).status;
+    await until(agent, async () => (await receipt()) === 'accepted');
+    await until(agent, async () => {
+      const view = (await detail()).snapshot?.view;
+      return view?.turn?.status === 'completed' && view.messages.some((message) => message.text === 'DSH stub 记得 Continue after recovery');
+    });
+    // Re-delivering the same command after the reply never sends it twice.
+    expect((await receipt())).toBe('accepted');
+    expect((await detail()).snapshot.view.messages.filter((message) => message.text === 'Continue after recovery')).toHaveLength(1);
+  } finally {
+    await reader?.cancel().catch(() => undefined);
+    await agent.shutdown('signal');
+    for (const key of names) {
+      if (previous[key] === undefined) delete process.env[key]; else process.env[key] = previous[key];
+    }
+  }
+}, 45_000);
 
 it('separates image uploads from preview limits and bounds batched Mac delivery', async () => {
   const owner = ownerRequest(app);

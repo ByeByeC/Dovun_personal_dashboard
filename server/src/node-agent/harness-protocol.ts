@@ -283,7 +283,9 @@ export const harnessEventSchema = z.discriminatedUnion('kind', [
 export const harnessSyncSchema = z.discriminatedUnion('type', [
   harnessSnapshotSchema,
   z.object({ type: z.literal('events'), epoch, events: z.array(z.object({ seq: sequence.min(1), event: harnessEventSchema }).strict()).min(1).max(32) }).strict(),
-  z.object({ type: z.literal('unavailable'), epoch, error: z.string().min(1).max(500) }).strict(),
+  // A stored native session is leased at epoch 0 until its first restore. If that restore fails there is no
+  // binding or snapshot yet, so this is the only frame that can carry the real failure to the entry itself.
+  z.object({ type: z.literal('unavailable'), epoch: sequence, error: z.string().min(1).max(500) }).strict(),
   z.object({ type: z.literal('receipt'), commandId: id, status: z.enum(['accepted', 'rejected', 'unknown', 'expired']), error: z.string().max(500).optional(),
     forkedThreadId: id.optional(),
   }).strict(),
