@@ -3,10 +3,14 @@ import { isDeepStrictEqual } from 'node:util';
 import { crc32 } from 'node:zlib';
 import { asObject, CodexRejected, type CodexAppServer } from './harness-codex.js';
 import { codexItems as items, codexText as text, projectCodexHistory } from './harness-history.js';
-import { applyHarnessEvent, HARNESS_MODELS, HARNESS_OUTPUT_LIMIT, HARNESS_TEXT_LIMIT, zcodePermissionMode,
+import { applyHarnessEvent, HARNESS_OUTPUT_LIMIT, HARNESS_TEXT_LIMIT, zcodePermissionMode,
   type HarnessApproval, type HarnessEvent, type HarnessSettingsChange, type HarnessSettingsView, type HarnessView } from './harness-protocol.js';
 import { openZCode, zcodeWorkspace } from './harness-zcode-client.js';
 import { readZCodeThread, zcodeTurns } from './harness-zcode-library.js';
+import {
+  buildZCodeSessionSettings, deriveZCodeSessionModelStatus, parseZCodeModelCatalogue, zcodeModelOptionId,
+  type ZCodeModelProbe, type ZCodeNativeModel,
+} from './harness-zcode-session-model.js';
 import { zcodeHarnessTool } from './harness-zcode-tools.js';
 
 type Fields = Record<string, unknown>;
@@ -74,8 +78,6 @@ function topicFrame(topic: TopicState, wire: Fields): Fields | undefined {
   try { return asObject(JSON.parse(full.toString('utf8'))); } catch { return; }
 }
 
-const optionId = (provider: string, model: string) => [provider, model].map(encodeURIComponent).join('/');
-type NativeModel = { id: string; provider: string; model: string; label: string; thought: string; levels: string[]; defaultLevel: string };
 type PermissionOption = NonNullable<HarnessApproval['options']>[number];
 
 function zcodePermissionOption(raw: Fields): PermissionOption | undefined {
@@ -98,8 +100,11 @@ export class ZCodeLiveConversation {
   private config: Fields = {};
   private control: Fields = {};
   private permissions: HarnessApproval[] = [];
-  private options = new Map<string, NativeModel>();
+  private options = new Map<string, ZCodeNativeModel>();
   private catalogAvailable = false;
+  private probe: ZCodeModelProbe = 'not-confirmed';
+  private sawOldSnapshot = false;
+  private unconfirmed = false;
   private revision = 0;
   private snapshotNumber = 0;
   private repairing = false;
@@ -118,7 +123,7 @@ export class ZCodeLiveConversation {
     let conversation: ZCodeLiveConversation | undefined;
     const app = await openZCode(cwd, (method, wire) => {
       if (method === 'v4/conversation/frame') conversation?.accept(wire);
-    }, () => conversation?.connectionLost(), true);
+    }, () => conversation?.connectionLost(), false);
     try {
       const threadId = typeof target === 'string' ? target : await this.createNativeSession(app, cwd, target);
       const live = conversation = new ZCodeLiveConversation(app, cwd, threadId, changed, offline, nativePermissions, assertAvailable);
@@ -167,12 +172,18 @@ export class ZCodeLiveConversation {
     if (payload.kind === 'snapshot') {
       const snapshot = asObject(payload.snapshot);
       if (snapshot.sessionId === this.threadId) {
+        const nextRevision = typeof snapshot.revision === 'number' && Number.isSafeInteger(snapshot.revision) ? snapshot.revision : 0;
+        if (this.snapshotNumber > 0 && nextRevision < this.revision) {
+          this.sawOldSnapshot = true;
+          return;
+        }
+        this.sawOldSnapshot = false;
         this.rows.clear();
         for (const row of items(asObject(snapshot.rows).window).slice(-nativeRows)) this.put(row);
         this.config = asObject(snapshot.config);
         this.control = asObject(snapshot.control);
         this.updatePermissions(snapshot.pendingInteractions);
-        this.revision = typeof snapshot.revision === 'number' && Number.isSafeInteger(snapshot.revision) ? snapshot.revision : 0;
+        this.revision = nextRevision;
         this.snapshotNumber++;
       } else return;
     } else if (payload.kind === 'deltas') {
@@ -216,10 +227,16 @@ export class ZCodeLiveConversation {
     }
     if (delta.op === 'state.updated') {
       const patch = asObject(delta.patch);
+      const next = patch.revision;
+      if (typeof next === 'number' && Number.isSafeInteger(next) && next < this.revision) {
+        this.sawOldSnapshot = true;
+        return;
+      }
+      this.sawOldSnapshot = false;
       if (patch.config) this.config = asObject(patch.config);
       if (patch.control) this.control = asObject(patch.control);
       if (Array.isArray(patch.pendingInteractions)) this.updatePermissions(patch.pendingInteractions);
-      if (typeof patch.revision === 'number' && Number.isSafeInteger(patch.revision)) this.revision = Math.max(this.revision, patch.revision);
+      if (typeof next === 'number' && Number.isSafeInteger(next)) this.revision = Math.max(this.revision, next);
     }
   }
 
@@ -257,57 +274,56 @@ export class ZCodeLiveConversation {
     }).slice(0, 32);
   }
 
+  private markCatalogueUnread(probe: 'offline' | 'not-supported') {
+    this.catalogAvailable = false;
+    this.probe = probe;
+    this.options.clear();
+  }
+
   private async readModels() {
     await this.assertAvailable(this.app.pid, this.threadId);
     const resumed = await this.app.request('session/resume', { sessionId: this.threadId, workspace: this.workspace }).catch(() => null);
     await this.assertAvailable(this.app.pid, this.threadId);
-    this.catalogAvailable = false;
-    this.options.clear();
-    if (!resumed) return;
+    if (!resumed) {
+      this.markCatalogueUnread('offline');
+      return;
+    }
     const session = asObject(resumed.session);
     if ((session.sessionId ?? session.id) !== this.threadId) throw new CodexRejected('ZCode 返回了不同的会话');
-    const catalogue = asObject(asObject(resumed.settings).model);
-    if (!Array.isArray(catalogue.available)) return;
-    const options = new Map<string, NativeModel>();
-    // Keep only the model identifiers, display labels and native reasoning levels.
-    for (const entry of items(catalogue.available)) {
-      const ref = asObject(entry.ref);
-      const provider = text(ref.providerId), model = text(ref.modelId);
-      const id = optionId(provider, model);
-      if (!provider || !model || id.length > 200 || options.has(id)) continue;
-      const label = text(entry.label).trim() || model;
-      const reasoning = asObject(entry.reasoning);
-      const levels = [...new Set(items(reasoning.levels).map((level) => text(level.value)).filter(Boolean))].slice(0, 32);
-      const preferred = text(asObject(ref.options).reasoningLevel) || text(reasoning.defaultLevel);
-      const thought = levels.includes(preferred) ? preferred : levels[0] ?? '';
-      const declared = text(reasoning.defaultLevel);
-      const defaultLevel = levels.includes(declared) ? declared : thought;
-      options.set(id, { id, provider, model, label: label.slice(0, 200), thought, levels, defaultLevel });
+    const parsed = parseZCodeModelCatalogue(resumed.settings);
+    if (!parsed.supported) {
+      this.markCatalogueUnread('not-supported');
+      return;
     }
-    this.options = options;
+    this.options = new Map(parsed.models.map((model) => [model.id, model]));
     this.catalogAvailable = true;
+    this.probe = 'read';
   }
 
   private currentModelId() {
     const provider = text(this.config.provider), model = text(this.config.model);
-    const id = provider && model ? optionId(provider, model) : '';
+    const id = provider && model ? zcodeModelOptionId(provider, model) : '';
     return id && id.length <= 200 ? id : null;
   }
 
-  settings(): HarnessSettingsView | undefined {
-    const id = this.currentModelId();
-    const catalogue = [...this.options.values()].slice(0, HARNESS_MODELS);
-    const selected = id ? this.options.get(id) : undefined;
-    if (selected && !catalogue.includes(selected)) catalogue[catalogue.length - 1] = selected;
-    const models = catalogue.map(({ id, label, levels, defaultLevel }) =>
-      ({ id, label, efforts: levels, defaultEffort: defaultLevel || null }));
-    const permissionMode = this.nativePermissions() ? zcodePermissionMode.safeParse(this.config.mode).data : undefined;
-    const mode = permissionMode && this.config.planEnabled === true ? 'plan' : 'default';
-    // Compare effective settings separately from the conversation revision used by ZCode's CAS.
-    const revision = crc32(Buffer.from(JSON.stringify(permissionMode ? [id, this.config.thought, permissionMode, mode] : [id, this.config.thought])));
-    return { model: id, revision, effort: id ? text(this.config.thought) || null : null, mode, permission: 'workspace',
-      models, planAvailable: Boolean(permissionMode), catalogAvailable: this.catalogAvailable,
-      ...(permissionMode ? { permissionMode, permissionModes: zcodePermissionMode.options.filter((value) => value !== 'edit' || permissionMode === 'edit') } : {}) };
+  settings(): HarnessSettingsView {
+    const models = [...this.options.values()];
+    const status = deriveZCodeSessionModelStatus({
+      oldSnapshot: this.sawOldSnapshot,
+      unconfirmed: this.unconfirmed,
+      probe: this.probe,
+    });
+    // Effective settings stay on the last native snapshot. Stock personal providers are a partial
+    // projection: this process has no trusted Desktop host catalogue, so the status is never confirmed.
+    return buildZCodeSessionSettings({
+      sessionId: this.threadId,
+      config: this.config,
+      models,
+      catalogAvailable: this.catalogAvailable,
+      nativePermissions: this.nativePermissions(),
+      status,
+      offerModes: this.probe === 'read' && !this.unconfirmed && !this.sawOldSnapshot,
+    });
   }
 
   turns() { return zcodeTurns([...this.rows.values()]); }
@@ -373,7 +389,15 @@ export class ZCodeLiveConversation {
     if (model === undefined && effort === undefined) {
       const refreshed = await this.app.request('provider/refreshRegistry', { reason: 'dovun-model-picker' }).then(() => true, () => false);
       if (refreshed) await this.readModels();
-      else { this.catalogAvailable = false; this.options.clear(); }
+      else this.markCatalogueUnread('offline');
+      await this.refresh();
+      // A completed reread is the authority. Timeout stays not-confirmed until this succeeds.
+      this.unconfirmed = false;
+      const current = this.settings();
+      if (expectedSettingsRevision !== undefined && expectedSettingsRevision !== current?.revision) {
+        throw new CodexRejected('会话设置已变更，请刷新后重试');
+      }
+      return current;
     }
     await this.refresh();
     const current = this.settings();
@@ -393,13 +417,20 @@ export class ZCodeLiveConversation {
     const targetThought = effort ? effort : modelChanged && target ? target.thought : currentThought;
     if (target && (modelChanged || targetThought !== currentThought)) {
       if (targetThought && !target.levels.includes(targetThought)) throw new CodexRejected('这个模型不支持所选思考档位');
-      await this.command(commandId, 'switchModelConfig', {
-        provider: target.provider, model: target.model, thought: targetThought,
-      }, this.revision);
-      await this.refresh();
-      const after = this.settings();
-      if (modelChanged && after?.model !== model) throw timeout();
-      if (!modelChanged && after?.effort !== (targetThought || null)) throw timeout();
+      this.unconfirmed = true;
+      try {
+        await this.command(commandId, 'switchModelConfig', {
+          provider: target.provider, model: target.model, thought: targetThought,
+        }, this.revision);
+        await this.refresh();
+        const intendedModel = modelChanged ? model ?? null : (currentId || null);
+        const confirmed = this.currentModelId() === intendedModel && (text(this.config.thought) || null) === (targetThought || null);
+        if (!confirmed) throw timeout();
+        this.unconfirmed = false;
+      } catch (error) {
+        if (error instanceof CodexRejected) this.unconfirmed = false;
+        throw error;
+      }
     }
     return this.settings();
   }
@@ -415,11 +446,18 @@ export class ZCodeLiveConversation {
     }
     const mode = changes.mode ?? 'default';
     if (mode === current.mode && requested === base) return current;
-    await this.command(commandId, 'switchCollaborationMode', { mode: mode === 'plan' ? 'plan' : requested }, this.revision);
-    await this.refresh();
-    const updated = this.settings();
-    if (updated?.mode !== mode || updated.permissionMode !== requested) throw timeout();
-    return updated;
+    this.unconfirmed = true;
+    try {
+      await this.command(commandId, 'switchCollaborationMode', { mode: mode === 'plan' ? 'plan' : requested }, this.revision);
+      await this.refresh();
+      const updated = this.settings();
+      if (updated?.mode !== mode || updated.permissionMode !== requested) throw timeout();
+      this.unconfirmed = false;
+      return this.settings();
+    } catch (error) {
+      if (error instanceof CodexRejected) this.unconfirmed = false;
+      throw error;
+    }
   }
 
   async choosePermission(interactionId: string, optionId: string, commandId: string) {

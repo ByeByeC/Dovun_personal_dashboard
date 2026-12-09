@@ -27,9 +27,14 @@ export function zcodeSessionStore({ home, env }: { home: string; env: NodeJS.Pro
   return expand(env.ZCODE_SESSION_DB_PATH || env.ZCODE_SESSION_DB || resolve(storage, 'cli/db/db.sqlite'));
 }
 
-async function zcodeAccountHost(installation: string) {
-  const dir = runtimeEnv('ZCODE_ACCOUNT_HOST_DIR')?.trim()
+function accountHostDirectory() {
+  return runtimeEnv('ZCODE_ACCOUNT_HOST_DIR')?.trim()
     || fileURLToPath(new URL('../../zcode-account-host/', import.meta.url));
+}
+
+/** Explicit legacy login host. Follow-Mac session settings must not call this. */
+async function zcodeAccountHost(installation: string) {
+  const dir = accountHostDirectory();
   const script = resolve(dir, 'zcode.cjs');
   try {
     const manifest = JSON.parse(await readFile(resolve(dir, 'manifest.json'), 'utf8'));
@@ -42,8 +47,12 @@ async function zcodeAccountHost(installation: string) {
   } catch { /* The stock CLI still supports the personal provider catalogue. */ }
 }
 
-export async function resolveZCode(accountAware = false) {
-  const configured = runtimeEnv('ZCODE_BIN');
+export async function resolveZCode(accountAware = false, roots?: readonly string[]) {
+  return resolveZCodeInstallation({ accountAware, roots });
+}
+
+async function resolveZCodeInstallation(options: { accountAware: boolean; roots?: readonly string[]; ignoreConfiguredBin?: boolean }) {
+  const configured = options.ignoreConfiguredBin ? undefined : runtimeEnv('ZCODE_BIN');
   const env = providerEnvironment();
   delete env.DOVUN_NODE_TOKEN;
   const home = zcodeDataHome(env);
@@ -53,8 +62,11 @@ export async function resolveZCode(accountAware = false) {
     await access(script, constants.R_OK);
     return { node: process.execPath, script, env, home };
   }
-  if (process.platform === 'darwin') {
-    for (const root of ['/Applications/ZCode.app/Contents', resolve(homedir(), 'Applications/ZCode.app/Contents')]) {
+  if (process.platform === 'darwin' || options.roots?.length) {
+    const candidates = options.roots?.length
+      ? options.roots
+      : ['/Applications/ZCode.app/Contents', resolve(homedir(), 'Applications/ZCode.app/Contents')];
+    for (const root of candidates) {
       const script = resolve(root, bundle);
       const node = resolve(root, helper);
       const builtIn = resolve(root, 'Resources/config/provider/zcode-builtin.json');
@@ -62,7 +74,7 @@ export async function resolveZCode(accountAware = false) {
         await Promise.all([access(script, constants.R_OK), access(node, constants.X_OK), access(builtIn, constants.R_OK)]);
       } catch { continue; }
       // Use the installed app's Node and SQLite versions for its session store.
-      const accountHost = accountAware ? await zcodeAccountHost(root) : undefined;
+      const accountHost = options.accountAware ? await zcodeAccountHost(root) : undefined;
       if (accountHost) {
         env.ELECTRON_RUN_AS_NODE = '1';
         env.NODE_PATH = resolve(root, 'Resources/app.asar/node_modules');
@@ -81,6 +93,54 @@ export async function resolveZCode(accountAware = false) {
   throw new CodexRejected('本机未找到支持会话接入的 ZCode');
 }
 
+function execText(file: string, args: string[]) {
+  return new Promise<string>((resolvePromise, reject) => {
+    execFile(file, args, { timeout: 2_000 }, (error, stdout) => error ? reject(error) : resolvePromise(String(stdout ?? '')));
+  });
+}
+
+function inheritedDovunAccountPath(value: string | undefined) {
+  return Boolean(value && (value.includes('dovun-account') || value.includes('zcode-account-host')));
+}
+
+/** Installed app version only. It does not choose the account host or prove a signed-in catalog. */
+async function readStockZCodeVersion(script: string) {
+  const marker = '/Resources/';
+  const index = script.lastIndexOf(marker);
+  if (index <= 0) return null;
+  try {
+    const stdout = await execText('/usr/bin/plutil', ['-extract', 'CFBundleShortVersionString', 'raw', '-o', '-', resolve(script.slice(0, index), 'Info.plist')]);
+    const version = stdout.trim();
+    return /^\d+\.\d+\.\d+$/.test(version) ? version : null;
+  } catch { return null; }
+}
+
+/**
+ * Follow-Mac route: the installed stock `zcode.cjs app-server`, never the patched account host.
+ * A 4.0.0 legacy host sitting beside a newer app is ignored and its manifest is not read.
+ */
+export async function resolveZCodeFollowMac(roots?: readonly string[]) {
+  const override = runtimeEnv('ZCODE_BIN')?.trim();
+  const pinnedHost = resolve(accountHostDirectory(), 'zcode.cjs');
+  const installation = await resolveZCodeInstallation({
+    accountAware: false,
+    roots,
+    ignoreConfiguredBin: Boolean(override && resolve(override) === pinnedHost),
+  });
+  delete installation.env.DOVUN_ZCODE_BUNDLED_CLI;
+  // Inherited Dovun account-host paths are not a follow-Mac credential source. Do not read either file.
+  if (inheritedDovunAccountPath(installation.env.ZCODE_CREDENTIALS_FILE)) delete installation.env.ZCODE_CREDENTIALS_FILE;
+  if (inheritedDovunAccountPath(installation.env.ZCODE_PERSONAL_PROVIDER_CONFIG_FILE)) {
+    installation.env.ZCODE_PERSONAL_PROVIDER_CONFIG_FILE = resolve(installation.home, '.zcode/v2/provider_config.json');
+  }
+  return {
+    ...installation,
+    route: 'stock-native' as const,
+    accountHost: false as const,
+    installedVersion: await readStockZCodeVersion(installation.script),
+  };
+}
+
 export async function zcodeAvailable() {
   try {
     const { node, script, env } = await resolveZCode();
@@ -91,7 +151,7 @@ export async function zcodeAvailable() {
 }
 
 export async function openZCode(cwd: string, onMessage: HarnessNotification, onExit: () => void, accountAware = false) {
-  const { node, script, env } = await resolveZCode(accountAware);
+  const { node, script, env } = accountAware ? await resolveZCode(true) : await resolveZCodeFollowMac();
   const child = spawn(node, [script, 'app-server', '--surface', 'desktop'], { cwd, env, windowsHide: true, stdio: 'pipe' });
   const app = CodexAppServer.fromStdio(child, (method, params, id) => {
     if (id === undefined) { onMessage(method, params); return; }

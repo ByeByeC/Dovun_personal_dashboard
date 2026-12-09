@@ -102,12 +102,25 @@ const modelOption = z.object({
   efforts: z.array(id).max(32),
 }).strict();
 // catalogAvailable reports whether the read succeeded; a successful empty list is distinct from failure.
+/** Live ZCode session-model state. It never carries account secrets or a claimed Desktop catalog. */
+export const zcodeSessionModelStatusSchema = z.enum(['confirmed', 'offline', 'not-supported', 'not-confirmed', 'old-snapshot', 'partial']);
+export const zcodeSessionModelSchema = z.object({
+  sessionId: id,
+  route: z.literal('stock-native'),
+  catalog: z.enum(['personal-provider', 'unavailable']),
+  desktopAccountCatalog: z.literal('unavailable'),
+  /** Stock app-server has no hosted Desktop Host provider-registry feed. runtime/capabilities does not prove one. */
+  blocker: z.literal('missing-desktop-host-provider-registry'),
+  status: zcodeSessionModelStatusSchema,
+}).strict();
+export type ZCodeSessionModelView = z.infer<typeof zcodeSessionModelSchema>;
 const settingsView = settingsSelection.extend({
   models: z.array(modelOption).max(HARNESS_MODELS), planAvailable: z.boolean(), catalogAvailable: z.boolean(),
   provider: id.optional(), providers: z.array(id).max(50).optional(),
   permissionModes: z.array(permissionMode).max(8).optional(),
   approvalPolicies: z.array(codexApprovalPolicy).max(3).optional(),
   sandboxChoices: z.array(sandboxChoice).max(3).optional(),
+  zcodeSession: zcodeSessionModelSchema.optional(),
 });
 const queueItem = z.object({
   id, text: input, settings: settingsSelection.optional(), status: z.enum(['queued', 'starting', 'blocked']),

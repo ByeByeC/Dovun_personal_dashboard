@@ -283,3 +283,226 @@ it.each(['new', 'original'] as const)('exposes a model-less %s ZCode session and
     expect(nativeActions.map(({ type }) => type)).toEqual(['sendText', 'switchModelConfig', 'switchModelConfig']);
   } finally { await live.close(); }
 });
+
+const fixtureSecret = 'fixture-secret-do-not-render';
+
+function fixtureModel(providerId: string, modelId: string, levels: string[], defaultLevel: string) {
+  return {
+    ref: { providerId, modelId, apiKey: fixtureSecret, options: { reasoningLevel: defaultLevel } },
+    label: modelId, credentials: fixtureSecret,
+    reasoning: { defaultLevel, levels: levels.map((value) => ({ value, token: fixtureSecret })), headers: { Authorization: fixtureSecret } },
+  };
+}
+
+type FixtureControl = { resume: 'ok' | 'throw' | 'mismatch'; registry: 'ok' | 'throw'; command: 'accept' | 'reject' | 'stall' };
+
+async function openFixture(input: {
+  threadId: string;
+  config: Record<string, unknown>;
+  available: 'unsupported' | ReturnType<typeof fixtureModel>[];
+  control: FixtureControl;
+}) {
+  const cwd = process.cwd();
+  const { threadId, control } = input;
+  const topic = 'conversation/' + threadId;
+  const subscriptionId = 'fixture-sub';
+  const workspace = { workspacePath: cwd, workspaceKey: cwd };
+  let revision = 11;
+  let config = { ...input.config };
+  let rows: Record<string, unknown>[] = [];
+  let cursor = 0;
+  let emit: (wire: Record<string, unknown>) => void = () => { throw new Error('fixture wire is not ready'); };
+  const resumes: unknown[] = [];
+  const commands: Record<string, unknown>[] = [];
+  const publish = (next?: { revision?: number; config?: Record<string, unknown>; rows?: Record<string, unknown>[]; sessionId?: string }) => {
+    const nextRevision = next?.revision ?? revision;
+    cursor = nextRevision;
+    emit({ topic, subscriptionId, wireVersion: 3, kind: 'complete', frame: { topic, subscriptionId, fromSeq: 0, toSeq: nextRevision, payload: {
+      kind: 'snapshot', snapshot: { sessionId: next?.sessionId ?? threadId, revision: nextRevision, config: next?.config ?? config,
+        rows: { window: next?.rows ?? rows }, pendingInteractions: [] },
+    } } });
+  };
+  const request = vi.fn(async (name: string, arg: Record<string, unknown>) => {
+    if (name === 'session/list') return { sessions: [{ sessionId: threadId, workspace, updatedAt: 1 }] };
+    if (name === 'session/resume') {
+      resumes.push(arg.sessionId);
+      if (control.resume === 'throw') throw new Error('fixture unavailable');
+      if (control.resume === 'mismatch') return { session: { sessionId: 'sess_other' }, settings: { model: { available: [] } } };
+      if (input.available === 'unsupported') return { session: { sessionId: threadId }, settings: {
+        capabilities: { desktopAccount: true, token: fixtureSecret },
+        model: { desktopCatalog: [{ ref: { providerId: 'desktop', modelId: 'desktop-only-model', apiKey: fixtureSecret } }] },
+      } };
+      return { session: { sessionId: threadId }, settings: {
+        capabilities: { desktopAccount: true, token: fixtureSecret },
+        desktopCatalog: [{ ref: { providerId: 'desktop', modelId: 'desktop-only-model' } }],
+        model: { available: input.available },
+      } };
+    }
+    if (name === 'provider/refreshRegistry') {
+      expect(arg).toMatchObject({ reason: 'dovun-model-picker' });
+      if (control.registry === 'throw') throw new Error('registry down');
+      return {};
+    }
+    if (name === 'v4/conversation/subscribe' || name === 'v4/conversation/resync') {
+      publish();
+      return { ack: { subscriptionId } };
+    }
+    expect(name).toBe('v4/command');
+    commands.push(arg);
+    if (control.command === 'reject') return { commandId: arg.commandId, status: 'rejected' };
+    if (control.command === 'accept') {
+      if (arg.type === 'switchModelConfig') {
+        config = { ...config, ...(arg.payload as Record<string, unknown>) };
+        revision += 1;
+      } else if (arg.type === 'switchCollaborationMode') {
+        const requested = String((arg.payload as { mode?: string }).mode ?? '');
+        config = requested === 'plan' ? { ...config, planEnabled: true } : { ...config, planEnabled: false, mode: requested };
+        revision += 1;
+      } else if (arg.type === 'sendText') {
+        const header = { rowId: rows.length + 1, kind: 'turnHeader', turnId: 'turn-1', state: 'running' };
+        const user = { rowId: rows.length + 2, kind: 'userInput', turnId: 'turn-1', text: String((arg.payload as { text?: string }).text ?? ''), sourceCommandId: String(arg.commandId) };
+        rows = [...rows, header, user];
+        const fromSeq = cursor;
+        cursor += 1;
+        emit({ topic, subscriptionId, wireVersion: 3, kind: 'complete', frame: { topic, subscriptionId, fromSeq, toSeq: cursor, payload: {
+          kind: 'deltas', deltas: [{ op: 'row.appended', row: header }, { op: 'row.appended', row: user }],
+        } } });
+      }
+    }
+    return { commandId: arg.commandId, status: 'accepted' };
+  });
+  vi.mocked(openZCode).mockImplementation(async (_cwd, onMessage, _onExit, accountAware) => {
+    expect(accountAware).toBe(false);
+    emit = (wire) => onMessage('v4/conversation/frame', wire);
+    return { request, close: vi.fn(async () => undefined) } as unknown as Awaited<ReturnType<typeof openZCode>>;
+  });
+  const live = await ZCodeLiveConversation.open(cwd, threadId, vi.fn(), vi.fn(), () => true, vi.fn(async () => undefined));
+  return { live, request, resumes, commands, publish, cwd, threadId, state: { get config() { return config; }, get rows() { return rows; } } };
+}
+
+it('projects a fresh stock catalogue as partial and re-reads the same session', async () => {
+  const control: FixtureControl = { resume: 'ok', registry: 'ok', command: 'accept' };
+  const { live, resumes, commands } = await openFixture({
+    threadId: 'sess_partial', control,
+    config: { provider: 'glm', model: 'GLM-4.6', thought: 'high', mode: 'guarded', planEnabled: false },
+    available: [fixtureModel('glm', 'GLM-4.6', ['low', 'high'], 'high'), fixtureModel('glm', 'GLM-4.5', ['medium'], 'medium')],
+  });
+  try {
+    expect(vi.mocked(openZCode).mock.calls.at(-1)?.[3]).toBe(false);
+    const initial = live.settings()!;
+    expect(initial).toMatchObject({
+      model: 'glm/GLM-4.6', effort: 'high', mode: 'default', permissionMode: 'guarded', permissionModes: ['build', 'guarded', 'yolo'],
+      models: [
+        { id: 'glm/GLM-4.6', efforts: ['low', 'high'], defaultEffort: 'high' },
+        { id: 'glm/GLM-4.5', efforts: ['medium'], defaultEffort: 'medium' },
+      ],
+      zcodeSession: { sessionId: 'sess_partial', route: 'stock-native', catalog: 'personal-provider', desktopAccountCatalog: 'unavailable',
+        blocker: 'missing-desktop-host-provider-registry', status: 'partial' },
+    });
+    expect(initial.zcodeSession?.status).not.toBe('confirmed');
+    expect(JSON.stringify(initial)).not.toContain(fixtureSecret);
+    expect(JSON.stringify(initial)).not.toContain('desktop-only-model');
+    const refreshed = await live.selectModel(undefined, 'reload', initial.revision);
+    expect(refreshed).toMatchObject({ model: 'glm/GLM-4.6', effort: 'high', revision: initial.revision, zcodeSession: { status: 'partial', sessionId: 'sess_partial' } });
+    expect(resumes).toEqual(['sess_partial', 'sess_partial']);
+    expect(commands.map((command) => command.type)).not.toContain('switchModelConfig');
+  } finally { await live.close(); }
+});
+
+it('confirms model, effort, and mode from the fresh snapshot and lets a later reread clear not-confirmed', async () => {
+  const control: FixtureControl = { resume: 'ok', registry: 'ok', command: 'stall' };
+  const { live } = await openFixture({
+    threadId: 'sess_confirm', control,
+    config: { provider: 'glm', model: 'GLM-4.6', thought: 'high', mode: 'guarded', planEnabled: false },
+    available: [fixtureModel('glm', 'GLM-4.6', ['low', 'high'], 'high'), fixtureModel('glm', 'GLM-4.5', ['medium'], 'medium')],
+  });
+  try {
+    const before = live.settings()!;
+    await expect(live.selectModel('glm/GLM-4.5', 'stall-model', before.revision, 'medium')).rejects.toThrow('操作结果待核实');
+    expect(live.settings()).toMatchObject({ model: 'glm/GLM-4.6', effort: 'high', mode: 'default', permissionMode: 'guarded' });
+    expect(live.settings()?.zcodeSession?.status).toBe('not-confirmed');
+    expect(live.settings()?.permissionModes).toBeUndefined();
+    control.resume = 'mismatch';
+    await expect(live.selectModel(undefined, 'mismatch', before.revision)).rejects.toThrow('ZCode 返回了不同的会话');
+    expect(live.settings()?.zcodeSession?.status).toBe('not-confirmed');
+    expect(live.settings()?.model).toBe('glm/GLM-4.6');
+    control.resume = 'ok';
+    const reread = (await live.selectModel(undefined, 'reread', before.revision))!;
+    expect(reread).toMatchObject({ model: 'glm/GLM-4.6', effort: 'high', permissionModes: ['build', 'guarded', 'yolo'], zcodeSession: { status: 'partial' } });
+    control.command = 'accept';
+    const picked = (await live.selectModel('glm/GLM-4.5', 'pick', reread.revision, 'medium'))!;
+    expect(picked).toMatchObject({ model: 'glm/GLM-4.5', effort: 'medium', mode: 'default', permissionMode: 'guarded', zcodeSession: { status: 'partial' } });
+    control.command = 'stall';
+    await expect(live.selectPermission({ mode: 'plan' }, 'stall-mode', picked.revision)).rejects.toThrow('操作结果待核实');
+    expect(live.settings()).toMatchObject({ mode: 'default', permissionMode: 'guarded', model: 'glm/GLM-4.5', effort: 'medium' });
+    expect(live.settings()?.zcodeSession?.status).toBe('not-confirmed');
+    control.command = 'accept';
+    const cleared = (await live.selectModel(undefined, 'reread-mode', live.settings()!.revision))!;
+    expect(cleared).toMatchObject({ mode: 'default', permissionMode: 'guarded', model: 'glm/GLM-4.5', zcodeSession: { status: 'partial' } });
+    const plan = await live.selectPermission({ mode: 'plan' }, 'plan', cleared.revision);
+    expect(plan).toMatchObject({ mode: 'plan', permissionMode: 'guarded', model: 'glm/GLM-4.5', effort: 'medium', zcodeSession: { status: 'partial' } });
+    control.command = 'reject';
+    await expect(live.selectModel('glm/GLM-4.6', 'reject-model', plan.revision, 'high')).rejects.toThrow('本机 ZCode 拒绝了会话操作');
+    expect(live.settings()).toMatchObject({ model: 'glm/GLM-4.5', effort: 'medium', mode: 'plan', permissionMode: 'guarded' });
+    expect(live.settings()?.zcodeSession?.status).toBe('partial');
+    await expect(live.selectModel('glm/GLM-4.6', 'stale', picked.revision, 'high')).rejects.toThrow('会话设置已变更');
+    expect(live.settings()?.model).toBe('glm/GLM-4.5');
+  } finally { await live.close(); }
+});
+
+it('keeps history and the previous selection when a change is rejected, stale, offline, unsupported, or from an old snapshot', async () => {
+  const control: FixtureControl = { resume: 'ok', registry: 'ok', command: 'accept' };
+  const config = { provider: 'glm', model: 'GLM-4.6', thought: 'high', mode: 'guarded', planEnabled: false };
+  const available = [fixtureModel('glm', 'GLM-4.6', ['low', 'high'], 'high'), fixtureModel('glm', 'GLM-4.5', ['medium'], 'medium')];
+  const first = await openFixture({ threadId: 'sess_history', control, config, available });
+  try {
+    await first.live.send('keep this history', 'message-1');
+    const texts = async () => (await first.live.view()).view.messages.map((message) => message.text);
+    expect(await texts()).toContain('keep this history');
+    control.command = 'reject';
+    await expect(first.live.selectModel('glm/GLM-4.5', 'reject', first.live.settings()!.revision, 'medium')).rejects.toThrow('本机 ZCode 拒绝了会话操作');
+    expect(first.live.settings()).toMatchObject({ model: 'glm/GLM-4.6', effort: 'high', zcodeSession: { status: 'partial' } });
+    expect(await texts()).toContain('keep this history');
+    first.publish({ revision: 10, config: { provider: 'glm', model: 'OTHER', thought: 'low', mode: 'yolo', planEnabled: true }, rows: [] });
+    expect(first.live.settings()).toMatchObject({ model: 'glm/GLM-4.6', effort: 'high', mode: 'default', permissionMode: 'guarded' });
+    expect(first.live.settings()?.zcodeSession?.status).toBe('old-snapshot');
+    expect(first.live.settings()?.permissionModes).toBeUndefined();
+    expect(await texts()).toContain('keep this history');
+    first.publish({ revision: 11, config, rows: first.state.rows });
+    expect(first.live.settings()?.zcodeSession?.status).toBe('partial');
+    expect(await texts()).toContain('keep this history');
+    control.command = 'accept';
+    const changed = await first.live.selectModel('glm/GLM-4.5', 'apply', first.live.settings()!.revision, 'medium');
+    expect(changed).toMatchObject({ model: 'glm/GLM-4.5', effort: 'medium', zcodeSession: { status: 'partial' } });
+    expect(await texts()).toContain('keep this history');
+    expect(JSON.stringify(first.live.settings())).not.toContain(fixtureSecret);
+  } finally { await first.live.close(); }
+
+  const offlineControl: FixtureControl = { resume: 'ok', registry: 'ok', command: 'stall' };
+  const second = await openFixture({ threadId: 'sess_offline', control: offlineControl, config, available });
+  try {
+    const before = second.live.settings()!;
+    await expect(second.live.selectModel('glm/GLM-4.5', 'stall', before.revision, 'medium')).rejects.toThrow('操作结果待核实');
+    expect(second.live.settings()?.zcodeSession?.status).toBe('not-confirmed');
+    offlineControl.registry = 'throw';
+    const offline = await second.live.selectModel(undefined, 'offline', before.revision);
+    expect(offline).toMatchObject({ model: 'glm/GLM-4.6', effort: 'high', models: [], catalogAvailable: false, permissionMode: 'guarded' });
+    expect(offline?.permissionModes).toBeUndefined();
+    expect(offline?.zcodeSession).toMatchObject({ status: 'offline', catalog: 'unavailable', desktopAccountCatalog: 'unavailable', blocker: 'missing-desktop-host-provider-registry' });
+  } finally { await second.live.close(); }
+
+  const unsupported = await openFixture({
+    threadId: 'sess_unsupported', control: { resume: 'ok', registry: 'ok', command: 'accept' }, config, available: 'unsupported',
+  });
+  try {
+    const settings = unsupported.live.settings()!;
+    expect(settings.models).toEqual([]);
+    expect(settings.permissionModes).toBeUndefined();
+    expect(settings.permissionMode).toBe('guarded');
+    expect(settings.model).toBe('glm/GLM-4.6');
+    expect(settings.zcodeSession).toMatchObject({ status: 'not-supported', catalog: 'unavailable', desktopAccountCatalog: 'unavailable', blocker: 'missing-desktop-host-provider-registry', route: 'stock-native' });
+    expect(JSON.stringify(settings)).not.toContain(fixtureSecret);
+    expect(JSON.stringify(settings)).not.toContain('desktop-only-model');
+    await expect(unsupported.live.selectPermission({ permissionMode: 'guarded' }, 'modes', settings.revision)).rejects.toThrow('本机不支持这个会话操作');
+  } finally { await unsupported.live.close(); }
+});
