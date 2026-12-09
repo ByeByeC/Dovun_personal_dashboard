@@ -87,7 +87,7 @@ export async function captureMemoryGolden({ app, prisma }) {
     ];
     await chat('work-tools', { message: '数据库备份窗口在几点' });
     // 清单范围：清单里有一条自己的记忆。
-    await world.db.topic.create({ data: { id: 'syn-topic-a', name: '合成清单', createdAt: STAMP, updatedAt: STAMP } });
+    await world.db.topic.upsert({ where: { id: 'syn-topic-a' }, create: { id: 'syn-topic-a', name: '合成清单', createdAt: STAMP, updatedAt: STAMP }, update: {} });
     await world.db.memory.create({ data: { id: 'syn-wm-topic', identityId: 'work', topicId: 'syn-topic-a', kind: 'fact', title: '清单内约定', content: '这个清单的任务每周三评审', importance: 3, status: 'active', origin: 'manual', createdAt: STAMP, updatedAt: STAMP } });
     await chat('work-topic', { message: '这个清单的方案怎么评审', topicId: 'syn-topic-a' });
     // 学习助手。

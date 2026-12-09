@@ -67,9 +67,11 @@ export function parseSse(text: string) {
   return events;
 }
 
-export async function startMemoryWorld(options: { app: Express; prisma: any; script?: (view: any) => any }) {
+export async function startMemoryWorld(options: { app: Express; prisma: any; script?: (view: any) => any; /** Sign-in, capture model and an empty timeline only; the caller seeds its own data. */ empty?: boolean }) {
   const db = options.prisma;
   const capture = await startCaptureModel({ script: options.script ?? (() => ({ text: '收到。' })) });
+  // A failed setup must not leave the capture server's handle behind: it would keep the test process alive.
+  try {
   await db.appSetting.upsert({
     where: { id: 'default' },
     create: { id: 'default', openaiBaseUrl: capture.baseUrl, openaiApiKey: 'capture-fake-key', openaiModel: 'capture-model', openaiContextWindow: 128_000, mobileNavigationJson: '[]', createdAt: STAMP, updatedAt: STAMP },
@@ -93,7 +95,7 @@ export async function startMemoryWorld(options: { app: Express; prisma: any; scr
   await db.personalTimeline.deleteMany({});
   const timelineId = (await http('GET', '/api/personal', undefined, true)).body.data.timelineId as string;
   const facts: FactRecord[] = [];
-  for (const fact of PERSONAL_FACTS) {
+  for (const fact of options.empty ? [] : PERSONAL_FACTS) {
     const response = await http('POST', '/api/personal/facts', { requestKey: randomUUID(), action: 'remember', content: fact.content, audiences: [...fact.audiences] }, true);
     if (response.status !== 200) throw new Error(`记住个人事实失败：${response.status} ${response.text}`);
   }
@@ -113,8 +115,11 @@ export async function startMemoryWorld(options: { app: Express; prisma: any; scr
     facts.push({ key, id: row.id, content: row.content, revision: row.revision, work: Boolean(row.work), study: Boolean(row.study) });
   }
   // Fixed IDs make requests comparable across runs; each world starts from the same three rows.
-  const workMemories = [...Object.values(WORK_MEMORIES), ...bulkMemories()];
-  await db.memory.deleteMany({ where: { id: { in: workMemories.map((memory) => memory.id) } } });
+  const workMemories = options.empty ? [] : [...Object.values(WORK_MEMORIES), ...bulkMemories()];
+  // Also what earlier worlds added under the synthetic prefix (scenario-specific rivals, list memories),
+  // with the versions a retirement through the route leaves behind.
+  await db.memoryVersion.deleteMany({ where: { memoryId: { startsWith: 'syn-wm-' } } });
+  await db.memory.deleteMany({ where: { id: { startsWith: 'syn-wm-' } } });
   await db.memory.createMany({ data: workMemories.map((memory) => ({ ...memory, identityId: 'work', status: 'active', origin: 'manual', createdAt: STAMP, updatedAt: STAMP })) });
 
   return {
@@ -124,13 +129,13 @@ export async function startMemoryWorld(options: { app: Express; prisma: any; scr
     facts,
     fact: (key: string) => { const fact = facts.find((item) => item.key === key); if (!fact) throw new Error(`没有个人事实 ${key}`); return fact; },
     /** Send through the mounted chat route; resolves when the run's event stream ends. */
-    async chat(input: { message: string; identityId?: 'work' | 'study'; conversationId?: string; topicId?: string | null }) {
+    async chat(input: { message: string; identityId?: 'work' | 'study'; conversationId?: string; topicId?: string | null; page?: string }) {
       const before = capture.requests.length;
       const response = await http('POST', '/api/chat', {
         message: input.message,
         ...(input.identityId ? { identityId: input.identityId } : {}),
         ...(input.conversationId ? { conversationId: input.conversationId } : {}),
-        ...(input.topicId ? { pageContext: { page: 'board', topicId: input.topicId } } : {}),
+        ...(input.page || input.topicId ? { pageContext: { page: input.page ?? 'board', ...(input.topicId ? { topicId: input.topicId } : {}) } } : {}),
       });
       const events = parseSse(response.text);
       const run = events.find((item) => item.event === 'run_state')?.data as { runId: string; conversationId: string } | undefined;
@@ -153,8 +158,14 @@ export async function startMemoryWorld(options: { app: Express; prisma: any; scr
       return response.body.data as { estimatedInputTokens: number };
     },
     async post(path: string) { return http('POST', path); },
+    /** Any method, with the signed-in owner session (used for the memory routes). */
+    request: (method: string, path: string, body?: unknown) => http(method, path, body),
     async close() { await capture.close(); },
   };
+  } catch (error) {
+    await capture.close();
+    throw error;
+  }
 }
 
 export type MemoryWorld = Awaited<ReturnType<typeof startMemoryWorld>>;

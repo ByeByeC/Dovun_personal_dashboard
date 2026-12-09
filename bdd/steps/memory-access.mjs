@@ -3,10 +3,12 @@ import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { After, AfterAll, Before, Given, When, Then } from '@cucumber/cucumber';
 import { memoryAccessFlags, setMemoryAccessFlags } from '../../server/src/memory-access/flags.ts';
+import { disableAdjustment, listAdjustments, listPending, rollbackAdjustment } from '../../server/src/memory-access/adjustment.ts';
+import { readShadowRecords } from '../../server/src/memory-access/shadow.ts';
 import { purgeMemoryTraces, readMemoryAccessTrace, readMemoryTraceRows } from '../../server/src/memory-access/trace.ts';
 import {
   allFactTexts, allWorkMemoryTexts, assertRequestContains, assertRequestLacks, chatRequests, countMemoryReads, factTexts, firstDifference, requestText, stableRequest, TITLE_OF_WORK_MEMORY,
-  WORK_MEMORIES,
+  PERSONAL_FACTS, WORK_MEMORIES,
   lastChatRequest, openWorld, sharedFactKeysIn, startMemoryReadCounter, stopMemoryReadCounter, workMemoryIdsIn, workMemoryTexts,
 } from '../support/memory-access.mjs';
 
@@ -287,12 +289,14 @@ Then('实际发送的请求含工作记忆「{}」「{}」', function (first, se
   assertRequestContains(request, workMemoryTexts(workMemoryKeyOf(this, first), workMemoryKeyOf(this, second)));
 });
 /** Same identity, not recalled: the body is out. Its title may still be listed in the recall index. */
-Then('不含工作记忆「{}」的正文', function (title) {
+function assertBodyAbsent(self, title) {
   const memory = WORK_MEMORY_BY_TITLE[title];
   assert.ok(memory, `没有工作记忆「${title}」`);
-  assert.ok(!requestText(requestOf(this)).includes(memory.content), `请求不应含工作记忆「${title}」的正文`);
-  assert.ok(!workMemoryIdsIn(requestOf(this)).includes(memory.id), `「${title}」不应以正文条目出现`);
-});
+  assert.ok(!requestText(requestOf(self)).includes(memory.content), `请求不应含工作记忆「${title}」的正文`);
+  assert.ok(!workMemoryIdsIn(requestOf(self)).includes(memory.id), `「${title}」不应以正文条目出现`);
+}
+Then('不含工作记忆「{}」的正文', function (title) { assertBodyAbsent(this, title); });
+Then('实际发送的请求不含工作记忆「{}」的正文', function (title) { assertBodyAbsent(this, title); });
 function assertSharedFacts(self, factA, factB) {
   const keys = sharedFactKeysIn(world(self), requestOf(self));
   assert.deepEqual([...keys].sort(), [factA, factB].sort(), '共享事实按授权出现');
@@ -437,3 +441,213 @@ Then('这一轮对话不进入自动提炼，提炼读不到它', async function
   assert.equal(await readTurnSource(db, turn.id), null);
 });
 
+// ---- stage 3: natural correction and the shadow policy ---------------------------------------------
+const SIMILAR_QUESTION = '下个月的改造事项怎么排';
+
+/** Sends `message` in a new conversation and returns the run's shadow records. */
+async function askInNewConversation(self, message, input = {}) {
+  const sent = await world(self).chat({ message, ...input });
+  assert.equal(sent.status, 200, '工作助手应当接受这条消息');
+  world(self).sends.push({ message, conversationId: sent.conversationId, runId: sent.runId, requests: sent.requests, events: sent.events });
+  await settled(self, sent.runId);
+  return readShadowRecords(sent.runId);
+}
+
+Then('没有生成调整建议', async function () { assert.deepEqual(await listAdjustments(), []); });
+Then('没有待诊断记录', function () { assert.deepEqual(listPending(), []); });
+function assertPending(self, reason) {
+  const rows = listPending();
+  assert.equal(rows.length, 1, '应恰好有一条待诊断记录');
+  assert.equal(rows[0].reason, reason);
+  // Identifiers and a reason only: no question, no memory text, no request.
+  assert.deepEqual(Object.keys(rows[0]).sort(), ['conversationId', 'correctionUserMessageId', 'createdAt', 'expiresAt', 'id', 'originalUserMessageId', 'reason']);
+  const correction = world(self).sends.at(-1);
+  assert.ok(!JSON.stringify(rows).includes(correction.message), '待诊断记录不应保存纠正内容');
+}
+Then('有一条待诊断记录，原因是没有当时的召回记录', function () { assertPending(this, 'no_recall_record'); });
+Then('有一条待诊断记录，原因是来源已不可访问', function () { assertPending(this, 'source_unavailable'); });
+Then('有一条待诊断记录，原因是当时就在请求里', function () { assertPending(this, 'already_in_request'); });
+
+const targetOf = (self, title) => WORK_MEMORY_BY_TITLE[title].id;
+function assertGenerated(self, title, kind) {
+  return (async () => {
+    const adjustments = (await listAdjustments()).filter((item) => item.targetId === targetOf(self, title));
+    assert.equal(adjustments.length, 1, `应恰好生成一条针对「${title}」的建议`);
+    const adjustment = adjustments[0];
+    assert.equal(adjustment.kind, kind);
+    assert.equal(adjustment.status, 'shadow');
+    assert.equal(adjustment.version, 1);
+    assert.deepEqual(adjustment.scenario, { identityId: 'work', topicId: null, page: self.page ?? 'inbox', section: null });
+    assert.ok(adjustment.terms.length >= 2 && adjustment.terms.length <= 8, '扩展词数量有上下限');
+  })();
+}
+Then('生成了针对「{}」的查询扩展建议', function (title) { return assertGenerated(this, title, 'query_expansion'); });
+Then('生成了针对「{}」的重排建议', function (title) { return assertGenerated(this, title, 'rerank'); });
+
+Then('建议带原问题、当时的召回记录和当前有权访问的来源三样证据', async function () {
+  const [adjustment] = await listAdjustments();
+  const [original, correction] = world(this).sends;
+  const originalRun = await db.agentRun.findUniqueOrThrow({ where: { id: original.runId } });
+  const correctionRun = await db.agentRun.findUniqueOrThrow({ where: { id: correction.runId } });
+  const { evidence } = adjustment;
+  // 1. The question that was being corrected.
+  assert.equal(evidence.originalUserMessageId, originalRun.sourceUserMessageId);
+  assert.equal(evidence.correctionUserMessageId, correctionRun.sourceUserMessageId);
+  assert.equal(evidence.conversationId, original.conversationId);
+  // 2. The recall record of the request that answered it: the very model attempt, and the target was not in it.
+  const trace = await readMemoryAccessTrace(original.runId);
+  assert.equal(evidence.originalAttemptId, trace.attempts[0].attemptId);
+  assert.ok(!trace.attempts[0].sent.items.some((item) => item.id === adjustment.targetId), '那条记忆当时没有进入请求');
+  assert.match(evidence.policyVersion, /^work-recall@\d{4}-\d{2}-\d{2}\+c\.[0-9a-f]{8}$/);
+  // 3. A source the work assistant can read in this situation right now.
+  const target = await db.memory.findUniqueOrThrow({ where: { id: adjustment.targetId } });
+  assert.equal(target.identityId, 'work');
+  assert.equal(target.status, 'active');
+  assert.equal(target.topicId, null);
+  assert.equal(target.revision, adjustment.targetRevision);
+});
+
+Then('这两轮实际发送的请求和未开启时逐字节相同', async function () {
+  const flags = memoryAccessFlags();
+  const [first, second] = world(this).sends;
+  const on = world(this).sends.map((send) => chatRequests(send.requests).map(stableRequest));
+  const off = [];
+  setMemoryAccessFlags(null);
+  const reference = await openWorld();
+  try {
+    const firstSent = await reference.chat({ message: first.message });
+    await settled(this, firstSent.runId);
+    off.push(chatRequests(firstSent.requests).map(stableRequest));
+    const secondSent = await reference.chat({ message: second.message, conversationId: firstSent.conversationId });
+    await settled(this, secondSent.runId);
+    off.push(chatRequests(secondSent.requests).map(stableRequest));
+  } finally {
+    await reference.close();
+    setMemoryAccessFlags(flags);
+  }
+  assert.equal(on.flat().length, off.flat().length);
+  const difference = firstDifference(on.flat(), off.flat());
+  assert.equal(difference.at, JSON.stringify(off.flat()).length, `请求出现差异：${JSON.stringify(difference)}`);
+});
+
+When('工作记忆「{}」被退役', async function (title) {
+  const memory = WORK_MEMORY_BY_TITLE[title];
+  const row = await db.memory.findUniqueOrThrow({ where: { id: memory.id } });
+  const response = await world(this).request('PATCH', `/api/v1/knowledge/memories/${memory.id}`, { expectedVersion: row.revision, status: 'retired' });
+  assert.equal(response.status, 200, `退役失败：${response.text}`);
+  assert.equal((await db.memory.findUniqueOrThrow({ where: { id: memory.id } })).status, 'retired');
+});
+
+// Six memories that match the question better than the target, so the target passes the gate but is cut.
+Given('另有六条都比「{}」更贴合问题的记忆', async function (title) {
+  const target = WORK_MEMORY_BY_TITLE[title];
+  await db.memory.createMany({ data: Array.from({ length: 6 }, (_, index) => ({
+    id: `syn-wm-rival-${index + 1}`, identityId: 'work', kind: 'fact', title: `周方案写法${index + 1}`,
+    content: `这周的方案怎么写：第${index + 1}种，先列提纲再动笔`, importance: 3, topicId: null, status: 'active', origin: 'manual',
+    createdAt: '2026-11-01T00:00:00.000Z', updatedAt: '2026-11-01T00:00:00.000Z',
+  })) });
+  // The target itself stays exactly as the fixture created it.
+  assert.equal((await db.memory.findUniqueOrThrow({ where: { id: target.id } })).content, target.content);
+});
+Then('已选证据里「{}」过了门槛，只是被裁掉', async function (title) {
+  const { selected } = await readMemoryAccessTrace(last(this).runId);
+  // In the pool: the selection ranked it and only a cut kept its body out (the top K, the score floor or the recall budget).
+  const cut = selected.trimmed.find((item) => item.id === targetOf(this, title))?.reason;
+  assert.ok(['top_k', 'score_floor', 'recall_budget'].includes(cut), `目标应过了门槛但被裁掉，实际是 ${cut}`);
+  assert.ok(!selected.items.some((item) => item.id === targetOf(this, title) && item.placement !== 'index'), '目标的正文没有被选中');
+});
+
+Then('「{}」的建议有两版，第二版指向第一版', async function (title) {
+  const chain = (await listAdjustments()).filter((item) => item.targetId === targetOf(this, title)).sort((left, right) => left.version - right.version);
+  assert.equal(chain.length, 2, '同一场景、同一目标的建议应有两版');
+  assert.deepEqual(chain.map((item) => item.version), [1, 2]);
+  assert.equal(chain[1].previousId, chain[0].id);
+  assert.notDeepEqual(chain[0].terms, chain[1].terms, '两次纠正的扩展词不同');
+  assert.deepEqual(chain[0].trigger.anchors, chain[1].trigger.anchors, '原问题相同，触发词相同');
+});
+When('关闭第二版建议', async function () {
+  const latest = (await listAdjustments()).sort((left, right) => right.version - left.version)[0];
+  assert.equal(latest.version, 2);
+  const disabled = await disableAdjustment(latest.id);
+  assert.equal(disabled.status, 'disabled');
+  world(this).closed = latest;
+});
+Then('之后再遇到同类问题时不使用它', async function () {
+  const records = await askInNewConversation(this, SIMILAR_QUESTION);
+  assert.deepEqual(records, [], '关闭之后不再旁路比较');
+  assert.ok(!requestText(lastChatRequest(last(this))).includes(WORK_MEMORIES.style.content));
+});
+When('把第二版退回第一版', async function () {
+  const result = await rollbackAdjustment(world(this).closed.id);
+  assert.equal(result.rolledBack.status, 'rolled_back');
+  assert.equal(result.effective?.version, 1, '退回后生效的是第一版');
+});
+Then('生效的是第一版', async function () {
+  const records = await askInNewConversation(this, SIMILAR_QUESTION);
+  assert.equal(records.length, 1);
+  assert.equal(records[0].version, 1);
+  const first = (await listAdjustments()).find((item) => item.version === 1);
+  assert.equal(records[0].adjustmentId, first.id);
+});
+Then('三条工作记忆和四条个人事实的内容、版本和共享范围都没有变化', async function () {
+  for (const memory of Object.values(WORK_MEMORIES)) {
+    const row = await db.memory.findUniqueOrThrow({ where: { id: memory.id } });
+    assert.equal(row.content, memory.content); assert.equal(row.title, memory.title); assert.equal(row.kind, memory.kind);
+    assert.equal(row.revision, 1); assert.equal(row.status, 'active'); assert.equal(row.importance, memory.importance);
+  }
+  for (const fact of world(this).facts) {
+    const expected = PERSONAL_FACTS.find((item) => item.key === fact.key);
+    const row = await db.memory.findUniqueOrThrow({ where: { id: fact.id } });
+    assert.equal(row.content, expected.content); assert.equal(row.revision, 1); assert.equal(row.status, 'active');
+    const access = await db.personalFactAccess.findUniqueOrThrow({ where: { memoryId: fact.id } });
+    assert.equal(access.work, expected.audiences.includes('work')); assert.equal(access.study, expected.audiences.includes('study'));
+  }
+});
+When('我在学习助手的同一段对话里说“{}”', async function (message) {
+  const conversationId = last(this).conversationId;
+  assert.ok(conversationId, '上一轮应当在一段对话里');
+  const sent = await world(this).chat({ message, conversationId });
+  assert.equal(sent.status, 200, '学习助手应当接受这条消息');
+  assert.equal(await db.conversation.findUniqueOrThrow({ where: { id: conversationId } }).then((row) => row.identityId), 'study');
+  world(this).sends.push({ message, conversationId: sent.conversationId, runId: sent.runId, requests: sent.requests, events: sent.events });
+  await settled(this, sent.runId);
+});
+When('我在另一个页面的新对话里问“{}”', async function (message) {
+  const records = await askInNewConversation(this, message, { page: 'focus' });
+  world(this).pageRecords = records;
+});
+Then('这次运行没有旁路记录', function () { assert.deepEqual(readShadowRecords(last(this).runId), [], '别的场景里的问题不触发这条建议'); });
+Then('旁路记录属于这次运行的同一次尝试', function () {
+  const stats = last(this).events.find((item) => item.event === 'context_stats')?.data?.contextStats;
+  assert.ok(stats?.attemptId, '运行应记录尝试编号');
+  for (const record of readShadowRecords(last(this).runId)) assert.equal(record.attemptId, stats.attemptId);
+});
+
+Then('实际发送的请求里有工作记忆「{}」的正文', function (title) {
+  const memory = WORK_MEMORY_BY_TITLE[title];
+  assert.ok(workMemoryIdsIn(requestOf(this)).includes(memory.id), `请求应含工作记忆「${title}」的正文`);
+  assertRequestContains(requestOf(this), [memory.content]);
+});
+Then('这次运行旁路记录了“基线未命中、候选命中”', function () {
+  const records = readShadowRecords(last(this).runId);
+  assert.equal(records.length, 1, '一条生效的建议对应一条旁路记录');
+  assert.equal(records[0].baselineHit, false, '基线（实际请求）没有命中');
+  assert.equal(records[0].candidateHit, true, '旁路候选命中');
+  assert.equal(records[0].unauthorized, false, '候选没有引入无权访问的来源');
+  assert.equal(records[0].runId, last(this).runId);
+});
+Then('旁路记录的建议类型是重排', function () { assert.equal(readShadowRecords(last(this).runId)[0].kind, 'rerank'); });
+Then('旁路记录只有编号和判断，不含问题、正文和请求', function () {
+  const stored = JSON.stringify(readShadowRecords(last(this).runId));
+  for (const text of [last(this).message, ...allWorkMemoryTexts(), ...allFactTexts(), '【常驻记忆】', '【相关记忆】', '用户明确共享的长期事实']) {
+    assert.ok(!stored.includes(text), `旁路记录不应保存：${text.slice(0, 30)}`);
+  }
+  assert.deepEqual(Object.keys(readShadowRecords(last(this).runId)[0]).sort(), [
+    'adjustmentId', 'attemptId', 'baselineHit', 'candidateAdded', 'candidateAddedCount', 'candidateHit', 'candidateIds', 'createdAt', 'expiresAt', 'id', 'kind', 'ms',
+    'policyVersion', 'runId', 'scenario', 'targetId', 'unauthorized', 'version', 'workspaceId',
+  ]);
+});
+Then('这段对话只调用了一次模型', function () {
+  assert.equal(last(this).requests.length, 1, '旁路比较不调用模型');
+  assert.equal(last(this).requests[0].stream, true);
+});

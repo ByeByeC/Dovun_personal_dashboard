@@ -1,7 +1,5 @@
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { useScratchDatabase } from '../../test/scratch-db.mjs';
 import type { ModelMessage } from '../agent.js';
 import type { ContextRange } from '../personal/context/contracts.js';
 
@@ -10,14 +8,13 @@ import type { ContextRange } from '../personal/context/contracts.js';
  * 独立 scratch 库；个人事实和授权行直接写入，走的是生产读取逻辑。
  */
 
-let scratch = '';
+let scratch: Awaited<ReturnType<typeof useScratchDatabase>>;
 let entry: typeof import('./entry.js');
 let recall: typeof import('../application/memory-recall.js');
 let db: typeof import('../infrastructure/prisma.js')['personalStore'];
 let owner: typeof import('../application/security.js')['ownerActor'];
 let tools: typeof import('../agent/builtin-tools.js');
 let contextFromRequest: typeof import('../agent/chat-context.js')['contextFromRequest'];
-let previous: Record<string, string | undefined> = {};
 
 const stamp = '2026-11-01T00:00:00.000Z';
 const WORKSPACE = 'ws-entry-test';
@@ -68,12 +65,7 @@ async function seed() {
 }
 
 beforeAll(async () => {
-  for (const key of ['DATABASE_URL', 'DOVUN_DATA_DIR'] as const) previous[key] = process.env[key];
-  scratch = mkdtempSync(join(tmpdir(), 'wwa-memory-entry-'));
-  process.env.DATABASE_URL = `file:${join(scratch, 'test.db')}`;
-  process.env.DOVUN_DATA_DIR = join(scratch, 'data');
-  const { migrateDatabase } = await import('../db-migrate.js');
-  await migrateDatabase(process.env.DATABASE_URL);
+  scratch = await useScratchDatabase('wwa-memory-entry-');
   entry = await import('./entry.js');
   recall = await import('../application/memory-recall.js');
   db = (await import('../infrastructure/prisma.js')).personalStore;
@@ -90,10 +82,7 @@ beforeEach(seed);
 
 afterAll(async () => {
   await db?.$disconnect();
-  if (scratch) rmSync(scratch, { recursive: true, force: true });
-  for (const key of ['DATABASE_URL', 'DOVUN_DATA_DIR'] as const) {
-    if (previous[key] === undefined) delete process.env[key]; else process.env[key] = previous[key];
-  }
+  await scratch?.close();
 });
 
 describe('范围只来自服务端', () => {

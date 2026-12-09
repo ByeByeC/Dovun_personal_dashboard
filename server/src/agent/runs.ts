@@ -1,5 +1,8 @@
 import { checkSharedRun } from '../personal/facts.js';
 import { memoryScopeFor, projectSharedFacts, registeredWorkspaceId } from '../memory-access/entry.js';
+import { detectMemoryCorrection, recallScenarioFor } from '../memory-access/adjustment.js';
+import { memoryShadowEnabled } from '../memory-access/flags.js';
+import { maybePurgeShadowState } from '../memory-access/shadow.js';
 import { maybePurgeMemoryTraces, traceMemoryLoaded, traceMemorySelection, traceMemorySent } from '../memory-access/trace.js';
 import { memoryTraceEnabled } from '../memory-access/flags.js';
 import type { MemorySelectionTrace } from '../application/memory-recall.js';
@@ -407,6 +410,9 @@ async function ensureMessages(runId: string, token: string, contextService: Cont
   const summaryCalls: SummaryMetric[] = [];
   // Diagnostics only: the observer receives what the recall selected; it never changes the request.
   const trace = attemptId && memoryTraceApplies(identityId) ? { selection: undefined as MemorySelectionTrace | undefined } : undefined;
+  const context = readContext(run.contextJson);
+  // Shadow policy only: the work assistant's recall suggestions are compared beside the selection this attempt really uses.
+  const scenario = attemptId && memoryShadowEnabled() ? recallScenarioFor({ identityId, page: context.page, section: 'section' in context ? context.section : null, scope: context.scope }) : null;
   const messages = await assembleRunMessages({
     runId,
     conversationId: run.conversationId,
@@ -418,11 +424,12 @@ async function ensureMessages(runId: string, token: string, contextService: Cont
     skills,
     onSummary: async metric => { summaryCalls.push(metric); },
     ...(trace ? { onMemorySelection: (selection: MemorySelectionTrace) => { trace.selection = selection; } } : {}),
+    ...(scenario && attemptId ? { shadow: { runId, attemptId, scenario, workspaceId: await registeredWorkspaceId() } } : {}),
   });
   await ownsLease(runId, token);
   for (const metric of summaryCalls) if (metric.actual) await addRunUsage(runId, token, metric.actual);
   await saveMessages(runId, token, messages);
-  const initialGroups = initialToolGroups(source?.content ?? '', readContext(run.contextJson).page, identityId);
+  const initialGroups = initialToolGroups(source?.content ?? '', context.page, identityId);
   // 会话级联网开关：用户显式开启时 web 组随本轮初始加载，越过身份白名单。
   if (cursor.webEnabled && !initialGroups.includes('web')) initialGroups.push('web');
   await saveCursor(runId, token, { ...cursor, loadSkill: skills.length > 0, toolGroups: initialGroups, summaryCalls });
@@ -975,7 +982,8 @@ export async function startChat(input: { conversationId?: string; message: strin
   }
   const topicId = stored.scope.kind === 'topic' ? stored.scope.topicId : null;
   await checkKnowledgeScope(prisma, ownerActor, stored.scope.kind === 'all' ? null : topicId);
-  return prisma.$transaction(async (tx) => {
+  let createdNow = false;
+  const created = await prisma.$transaction(async (tx) => {
     const existing = await tx.agentRun.findUnique({ where: { requestKey } });
     if (existing) {
       assertReplayScope(existing.cursorJson);
@@ -1015,8 +1023,22 @@ export async function startChat(input: { conversationId?: string; message: strin
     await tx.conversation.update({ where: { id: conversationId }, data: { activeRunId: created.id, updatedAt: timestamp } });
     // 自动记忆提炼只属于工作助手；学习助手的长期记录走 learning_activity。
     if (getAssistantIdentity(identityId).autoMemory) await beginAutoMemoryTurn({ conversationId, userMessageId: user.id, topicId, createdAt: timestamp }, tx);
+    createdNow = true;
     return created;
   });
+  // Natural-correction detection, work assistant only and only while the shadow policy is on. It uses no
+  // model and reads the evidence of the earlier question; it writes a suggestion or a pending diagnosis and
+  // never changes this request. A replayed request is not a new message and is not looked at.
+  const scenario = createdNow && input.conversationId && memoryShadowEnabled()
+    ? recallScenarioFor({ identityId, page: stored.page, section: 'section' in stored ? stored.section : null, scope: stored.scope }) : null;
+  if (scenario) {
+    try {
+      await detectMemoryCorrection({ conversationId, correctionUserMessageId: created.sourceUserMessageId, scenario, workspaceId: await registeredWorkspaceId(), ownerId: ownerActor.id });
+    } catch (error) {
+      console.warn(`[memory-shadow] correction detection failed (${error instanceof Error ? error.name : 'Error'})`);
+    }
+  }
+  return created;
 }
 
 export async function *followRun(runId: string): AsyncGenerator<ChatEvent> {
@@ -1145,6 +1167,7 @@ export async function checkAgentRuns(stream?: ModelStream, contextService?: Cont
   ticking = true;
   try {
     await maybePurgeMemoryTraces();
+  maybePurgeShadowState();
     await cleanupWebResources();
     await recoverExpiredDecisions();
     await pauseExpiredRuns();

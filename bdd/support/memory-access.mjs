@@ -27,8 +27,10 @@ export async function openWorld(script) {
   // database, which is shared by the whole run, and the modules keep small in-process counters.
   const { removeStore } = await import('../../server/src/memory-access/store.ts');
   const { resetMemoryTraceState } = await import('../../server/src/memory-access/trace.ts');
+  const { resetShadowState } = await import('../../server/src/memory-access/shadow.ts');
   removeStore();
   resetMemoryTraceState();
+  resetShadowState();
   const { startMemoryWorld } = await import('../../server/test/memory-fixture.ts');
   return Object.assign(await startMemoryWorld({ app, prisma: db, script }), { sends: [], arms: [] });
 }

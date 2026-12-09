@@ -2,7 +2,9 @@ import { withChatAttachments } from '../application/chat-attachments.js';
 import { appKnowledgePrompt } from './app-knowledge.js';
 import type { ModelMessage } from '../agent.js';
 import type { MemorySelectionTrace } from '../application/memory-recall.js';
+import type { RecallScenario } from '../memory-access/adjustment.js';
 import { memoryScopeFor, projectSharedFacts, selectWorkMemory } from '../memory-access/entry.js';
+import { compareShadowSuggestions } from '../memory-access/shadow.js';
 import { ContextService, replayWindow, type StoredMessage } from '../application/conversation.js';
 import { loadReasoningReplay } from '../application/reasoning-replay-store.js';
 import { KnowledgeService, takeKnowledgeSnapshot } from '../application/knowledge.js';
@@ -103,6 +105,7 @@ export async function assembleRunMessages(input: {
   onSummary?: import('../application/conversation.js').OnSummary;
   /** Diagnostics only: receives what the memory recall selected. Never changes the request. */
   onMemorySelection?: (trace: MemorySelectionTrace) => void;
+  shadow?: ShadowComparison;
   signal?: AbortSignal;
 }): Promise<ModelMessage[]> {
   const conversation = await prisma.conversation.findUnique({ where: { id: input.conversationId } });
@@ -123,7 +126,7 @@ export async function assembleRunMessages(input: {
   }
   // 身份以会话归属为准：新请求显式携带，历史运行回读冻结上下文。
   const identityId = input.identityId ?? (conversation as { identityId?: string | null }).identityId ?? input.context.identityId ?? 'work';
-  const system = await buildSystemPrompt({ conversationId: input.conversationId, context: input.context, identityId, userText: input.userText, skills: input.skills ?? [], onMemorySelection: input.onMemorySelection });
+  const system = await buildSystemPrompt({ conversationId: input.conversationId, context: input.context, identityId, userText: input.userText, skills: input.skills ?? [], onMemorySelection: input.onMemorySelection, shadow: input.shadow });
   return [{ role: 'system', content: system }, ...replay];
 }
 
@@ -159,9 +162,13 @@ export async function assemblePreviewMessages(input: {
   return (await projectSharedFacts(scope, [{ role: 'system', content: system }, ...replay])).messages;
 }
 
+/** Shadow policy only (off by default): recall suggestions are compared beside the real selection. Never changes the request. */
+type ShadowComparison = { runId: string; attemptId: string; scenario: RecallScenario; workspaceId: string | null };
+
 type SystemPromptInput = {
   conversationId: string | null; learningMapId?: string | null; context: StoredChatContext; identityId: string; userText: string;
   skills: Array<{ name: string; description: string }>; onMemorySelection?: (trace: MemorySelectionTrace) => void;
+  shadow?: ShadowComparison;
 };
 async function buildSystemPrompt(input: SystemPromptInput): Promise<string> {
   const contextCleared = input.context.schemaVersion === 3 && input.context.mode === 'cleared';
@@ -201,7 +208,11 @@ async function buildSystemPrompt(input: SystemPromptInput): Promise<string> {
   const [notes, brief, memory] = await Promise.all([
     fixedNotes(input.context),
     briefText(input.context),
-    selectWorkMemory(memoryScope, { userText: input.userText, observe: input.onMemorySelection }),
+    selectWorkMemory(memoryScope, { userText: input.userText, observe: input.onMemorySelection }).then(async (memory) => {
+      // After the real selection, from the same scope. Only the comparison record is written; `memory` is returned untouched.
+      if (input.shadow) await compareShadowSuggestions({ ...input.shadow, scope: memoryScope, question: input.userText, baseline: memory });
+      return memory;
+    }),
   ]);
   const nearbyWhere = input.context.scope.kind === 'all' ? { deletedAt: null } : { deletedAt: null, topicId };
   const nearby = contextCleared ? [] : await prisma.task.findMany({

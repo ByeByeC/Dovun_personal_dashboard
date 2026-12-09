@@ -1,7 +1,9 @@
-import { existsSync, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { existsSync, readdirSync, statSync, writeFileSync } from 'node:fs';
+
 import { join } from 'node:path';
+
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { useScratchDatabase } from '../../test/scratch-db.mjs';
 import { buildMemoryContext, RECALL_TOP_K, type MemorySelectionTrace } from '../application/memory-recall.js';
 
 /**
@@ -9,7 +11,7 @@ import { buildMemoryContext, RECALL_TOP_K, type MemorySelectionTrace } from '../
  * 独立 scratch 库：边界与过期断言不依赖其它套件的数据。
  */
 
-let scratch = '';
+let scratch: Awaited<ReturnType<typeof useScratchDatabase>>;
 let trace: typeof import('./trace.js');
 let flags: typeof import('./flags.js');
 let policy: typeof import('./policy.js');
@@ -27,13 +29,9 @@ async function createMemory(row: { id: string; kind?: string; title: string; con
 }
 
 beforeAll(async () => {
-  for (const key of ['DATABASE_URL', 'DOVUN_DATA_DIR', 'DOVUN_MEMORY_DIAGNOSTICS', 'DOVUN_MEMORY_SHADOW', 'DOVUN_MEMORY_TRACE_TTL_HOURS']) previous[key] = process.env[key];
+  for (const key of ['DOVUN_MEMORY_DIAGNOSTICS', 'DOVUN_MEMORY_SHADOW', 'DOVUN_MEMORY_TRACE_TTL_HOURS']) previous[key] = process.env[key];
   delete process.env.DOVUN_MEMORY_DIAGNOSTICS; delete process.env.DOVUN_MEMORY_SHADOW; delete process.env.DOVUN_MEMORY_TRACE_TTL_HOURS;
-  scratch = mkdtempSync(join(tmpdir(), 'wwa-memory-trace-'));
-  process.env.DATABASE_URL = `file:${join(scratch, 'test.db')}`;
-  process.env.DOVUN_DATA_DIR = join(scratch, 'data');
-  const { migrateDatabase } = await import('../db-migrate.js');
-  await migrateDatabase(process.env.DATABASE_URL);
+  scratch = await useScratchDatabase('wwa-memory-trace-');
   trace = await import('./trace.js');
   flags = await import('./flags.js');
   policy = await import('./policy.js');
@@ -51,7 +49,7 @@ afterEach(async () => {
 afterAll(async () => {
   for (const [key, value] of Object.entries(previous)) { if (value === undefined) delete process.env[key]; else process.env[key] = value; }
   await prisma.$disconnect();
-  rmSync(scratch, { recursive: true, force: true });
+  await scratch?.close();
 });
 
 const write = (overrides: Partial<Parameters<typeof trace.writeMemoryTrace>[0]> = {}) => trace.writeMemoryTrace({
@@ -103,7 +101,7 @@ describe('记录与读取', () => {
     expect(row.trimmed).toEqual([{ id: 'mem_b', revision: 2, reason: 'top_k' }]);
     // The file sits next to the database and holds one JSON object per line with identifiers only.
     const file = join(store.memoryAccessDir()!, 'traces.jsonl');
-    expect(store.memoryAccessDir()).toBe(join(scratch, 'memory-access'));
+    expect(store.memoryAccessDir()).toBe(join(scratch.directory, 'memory-access'));
     const lines = (await import('node:fs')).readFileSync(file, 'utf8').split('\n').filter(Boolean);
     expect(lines).toHaveLength(1);
     expect(Object.keys(JSON.parse(lines[0]!)).sort()).toEqual(['attemptId', 'candidates', 'createdAt', 'dropped', 'expiresAt', 'id', 'identityId', 'items', 'policyVersion', 'round', 'runId', 'skipped', 'stage', 'timelineId', 'trimmed', 'turnId', 'workspaceId'].sort());
