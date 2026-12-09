@@ -24,7 +24,8 @@ import { kimiAvailable } from './harness-kimi-client.js';
 import {
   HARNESS_ADAPTERS_FEATURE, HARNESS_ADVANCED_PERMISSIONS_FEATURE, HARNESS_DSH_FEATURE, HARNESS_DSH_SETTINGS_FEATURE, HARNESS_FEATURE, HARNESS_KIMI_FEATURE, HARNESS_LARGE_IMAGES_FEATURE, HARNESS_LIBRARY_FEATURE, HARNESS_LIBRARY_LEASES, HARNESS_LIBRARY_READS, HARNESS_ORGANIZATION_FEATURE, HARNESS_PERMISSIONS_FEATURE, HARNESS_SETTINGS_FEATURE, HARNESS_OPENCODE_SETTINGS_FEATURE, HARNESS_MODEL_SELECTION_FEATURE, HARNESS_TIMELINE_FEATURE, HARNESS_WORKSPACE_FEATURE, HARNESS_ZCODE_LIVE_FEATURE,
   harnessLeaseSchema, harnessLibraryLeaseSchema, harnessReadTaskSchema, type HarnessKind, type HarnessLease, type HarnessReadTask,
-  HARNESS_MESSAGE_ORIGIN_FEATURE, HARNESS_ZCODE_CREATE_FEATURE, withoutHarnessMessageOrigins, withoutHarnessSyncMessageOrigins,
+  HARNESS_MESSAGE_ORIGIN_FEATURE, HARNESS_ZCODE_CREATE_FEATURE, HARNESS_ZCODE_SESSION_MODEL_FEATURE,
+  withoutHarnessMessageOrigins, withoutHarnessSyncMessageOrigins, withoutHarnessZCodeSessionModel, withoutHarnessSyncZCodeSessionModel,
 } from './harness-protocol.js';
 import { DIRECTORY_FEATURE, directoryTaskSchema, type DirectoryTask } from './directory-protocol.js';
 import { readDirectory } from './directories.js';
@@ -131,6 +132,7 @@ export class NodeAgent {
             'X-Dovun-Harness-Organization': HARNESS_ORGANIZATION_FEATURE,
             'X-Dovun-Harness-Message-Origin': HARNESS_MESSAGE_ORIGIN_FEATURE,
             'X-Dovun-Harness-ZCode-Live': HARNESS_ZCODE_LIVE_FEATURE,
+            'X-Dovun-Harness-ZCode-Session-Model': HARNESS_ZCODE_SESSION_MODEL_FEATURE,
             'X-Dovun-Harness-ZCode-Create': HARNESS_ZCODE_CREATE_FEATURE,
             'X-Dovun-Harness-DSH': HARNESS_DSH_FEATURE,
             'X-Dovun-Harness-DSH-Settings': HARNESS_DSH_SETTINGS_FEATURE,
@@ -167,6 +169,7 @@ export class NodeAgent {
         this.serverAccepts.delete(HARNESS_WORKSPACE_FEATURE);
         this.serverAccepts.delete(HARNESS_LARGE_IMAGES_FEATURE);
         this.serverAccepts.delete(HARNESS_ZCODE_LIVE_FEATURE);
+        this.serverAccepts.delete(HARNESS_ZCODE_SESSION_MODEL_FEATURE);
         this.serverAccepts.delete(HARNESS_ZCODE_CREATE_FEATURE);
         this.serverAccepts.delete(HARNESS_DSH_FEATURE);
         this.serverAccepts.delete(HARNESS_DSH_SETTINGS_FEATURE);
@@ -321,6 +324,10 @@ export class NodeAgent {
     this.serverAccepts = new Set(Array.isArray(lease.accepts) ? lease.accepts.filter((item): item is string => typeof item === 'string') : []);
     if (typeof lease.nodeId === 'string' && lease.nodeId) await this.writeState(lease.nodeId).catch((error) => console.error(`[wwa-node] 无法写入 state.json：${this.summary(error)}`));
     if (this.stopped) return 0;
+    // Idle library sessions may not appear in this lease; their active binding still needs to republish settings.
+    const zcodeSessionModel = this.serverAccepts.has(HARNESS_ZCODE_SESSION_MODEL_FEATURE);
+    await Promise.all([this.harness, ...this.harnesses.values()].map(controller =>
+      controller?.refreshZCodeSessionModel(zcodeSessionModel).catch(error => this.rememberError(error))));
     // Shared roots can change while a lease is waiting on the server.
     if (harnessWaitMs > 0) await this.refreshSharedRoots();
     if (capabilities.harnessSessions && this.serverAccepts.has(HARNESS_FEATURE) && typeof lease.nodeId === 'string') {
@@ -376,9 +383,11 @@ export class NodeAgent {
       // Keep the original storage key for the pre-upgrade conversation and its command receipts.
       const binding = `${this.config.server}/${nodeId}${library ? `/${lease.sessionId}` : ''}`;
       controller = new HarnessController(this.config.dataDir, binding, this.config.roots,
-        (id, payload) => this.api(`/harness-sessions/${encodeURIComponent(id)}/sync`,
-          this.serverAccepts.has(HARNESS_MESSAGE_ORIGIN_FEATURE) ? payload : withoutHarnessSyncMessageOrigins(payload)
-        ) as Promise<{ snapshotRequested?: boolean }>, library, lease.harness);
+        (id, payload) => {
+          const projected = this.serverAccepts.has(HARNESS_ZCODE_SESSION_MODEL_FEATURE) ? payload : withoutHarnessSyncZCodeSessionModel(payload);
+          const wire = this.serverAccepts.has(HARNESS_MESSAGE_ORIGIN_FEATURE) ? projected : withoutHarnessSyncMessageOrigins(projected);
+          return this.api(`/harness-sessions/${encodeURIComponent(id)}/sync`, wire) as Promise<{ snapshotRequested?: boolean }>;
+        }, library, lease.harness, this.serverAccepts.has(HARNESS_ZCODE_SESSION_MODEL_FEATURE));
       if (library) this.harnesses.set(lease.sessionId, controller);
       else this.harness = controller;
     }
@@ -397,9 +406,13 @@ export class NodeAgent {
       const reply = this.config.roots.length
         ? await readHarnessLibrary(task, this.config.roots, this.config.dataDir).catch((error) => ({ error: this.summary(error) || '无法读取 Codex 对话' }))
         : { error: '这台电脑当前没有共享目录' };
-      const body = 'view' in reply && !this.serverAccepts.has(HARNESS_MESSAGE_ORIGIN_FEATURE)
-        ? { ...reply, view: withoutHarnessMessageOrigins(reply.view) } : reply;
-      if (!this.stopped) await this.api('/harness-library/' + task.id, body);
+      if (this.stopped) return;
+      if ('view' in reply) {
+        let view = reply.view;
+        if (!this.serverAccepts.has(HARNESS_ZCODE_SESSION_MODEL_FEATURE)) view = withoutHarnessZCodeSessionModel(view);
+        if (!this.serverAccepts.has(HARNESS_MESSAGE_ORIGIN_FEATURE)) view = withoutHarnessMessageOrigins(view);
+        await this.api('/harness-library/' + task.id, { ...reply, view });
+      } else await this.api('/harness-library/' + task.id, reply);
     } catch (error) { this.rememberError(error); }
     finally { this.readingHarnesses.delete(task.id); }
   }

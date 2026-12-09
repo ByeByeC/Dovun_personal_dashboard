@@ -99,8 +99,20 @@ export class HarnessController {
   private lastWork = Date.now();
 
   constructor(private readonly dataDir: string, nodeKey: string, private readonly roots: string[], private readonly sync: Sync,
-    private readonly library = false, private readonly harness: HarnessKind = 'codex') {
+    private readonly library = false, private readonly harness: HarnessKind = 'codex', private zcodeSessionModel = false) {
     this.directory = resolve(dataDir, 'harness', digest(nodeKey));
+  }
+
+  async refreshZCodeSessionModel(supported: boolean) {
+    if (this.harness !== 'zcode' || this.zcodeSessionModel === supported || this.stopped) return;
+    await this.upload?.catch(() => undefined);
+    if (this.stopped) return;
+    if (this.app && this.binding) {
+      this.seq++;
+      this.snapshotNeeded = true;
+      await this.flush();
+    }
+    this.zcodeSessionModel = supported;
   }
 
   private get bindingPath() { return resolve(this.directory, 'session.json'); }
@@ -117,7 +129,8 @@ export class HarnessController {
     return this.work;
   }
 
-  private async processLease(lease: Assignment, timeline: boolean, settings: boolean, workspace: boolean, permissions: boolean, advancedPermissions: boolean, modelSelection: boolean) {
+  private async processLease(lease: Assignment, timeline: boolean, settings: boolean, workspace: boolean, permissions: boolean,
+    advancedPermissions: boolean, modelSelection: boolean) {
     if (!this.release) this.release = await exclusiveDataGuard([resolve(this.directory, 'owner')]);
     const permissionsChanged = this.permissionsEnabled !== permissions || this.advancedPermissions !== advancedPermissions;
     if (this.timeline !== timeline || this.settingsEnabled !== settings || this.workspace !== workspace || permissionsChanged || this.modelSelection !== modelSelection) {

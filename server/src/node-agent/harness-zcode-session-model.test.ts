@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { zcodeSessionModelSchema } from './harness-protocol.js';
+import { withoutHarnessSyncZCodeSessionModel, zcodeSessionModelSchema, type HarnessSync } from './harness-protocol.js';
 import {
   buildZCodeSessionSettings, deriveZCodeSessionModelStatus, parseZCodeModelCatalogue, zcodeSettingsRevision,
 } from './harness-zcode-session-model.js';
@@ -167,4 +167,31 @@ it('drops secrets and does not turn an unsupported, offline, empty, or unknown m
   expect(deriveZCodeSessionModelStatus({ probe: 'not-confirmed', oldSnapshot: false, unconfirmed: false })).toBe('not-confirmed');
   expect(deriveZCodeSessionModelStatus({ probe: 'offline', oldSnapshot: false, unconfirmed: false })).toBe('offline');
   expect(deriveZCodeSessionModelStatus({ probe: 'read', oldSnapshot: false, unconfirmed: false })).toBe('partial');
+});
+
+it('drops only ZCode session metadata for a strict older relay', () => {
+  const settings = buildZCodeSessionSettings({
+    sessionId: 'sess-original', config: { provider: 'fixture', model: 'model-a', thought: 'high', mode: 'guarded' },
+    models: [], catalogAvailable: true, nativePermissions: true, status: 'partial', offerModes: true,
+  });
+  const message = { id: 'message-a', turnId: 'turn-a', role: 'user' as const, text: 'Continue original chat' };
+  const { zcodeSession, ...legacySettings } = settings;
+  expect(zcodeSession).toMatchObject({ sessionId: 'sess-original', status: 'partial' });
+  const batch = {
+    type: 'events', epoch: 1, events: [
+      { seq: 1, event: { kind: 'message', message } },
+      { seq: 2, event: { kind: 'settings', settings } },
+    ],
+  } satisfies HarnessSync;
+  expect(withoutHarnessSyncZCodeSessionModel(batch)).toEqual({
+    ...batch, events: [batch.events[0], { seq: 2, event: { kind: 'settings', settings: legacySettings } }],
+  });
+  expect(batch.events[1].event).toHaveProperty('settings.zcodeSession', zcodeSession);
+  const snapshot = {
+    type: 'snapshot', epoch: 1, seq: 2, threadId: 'sess-original',
+    view: { messages: [message], approvals: [], turn: null, error: null, settings },
+  } satisfies HarnessSync;
+  expect(withoutHarnessSyncZCodeSessionModel(snapshot)).toEqual({
+    ...snapshot, view: { ...snapshot.view, settings: legacySettings },
+  });
 });

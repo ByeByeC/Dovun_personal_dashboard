@@ -13,6 +13,8 @@ export const HARNESS_ADVANCED_PERMISSIONS_FEATURE = 'harness_advanced_permission
 export const HARNESS_WORKSPACE_FEATURE = 'harness_workspace_v1';
 export const HARNESS_LARGE_IMAGES_FEATURE = 'harness_large_images_v1';
 export const HARNESS_ZCODE_LIVE_FEATURE = 'harness_zcode_live_v1';
+/** Strict older relays understand live ZCode settings but cannot parse this metadata. */
+export const HARNESS_ZCODE_SESSION_MODEL_FEATURE = 'harness_zcode_session_model_v1';
 export const HARNESS_ZCODE_CREATE_FEATURE = 'harness_zcode_create_v1';
 export const HARNESS_ORGANIZATION_FEATURE = 'harness_organization_v1';
 export const HARNESS_MESSAGE_ORIGIN_FEATURE = 'harness_message_origin_v1';
@@ -328,6 +330,23 @@ export function withoutHarnessSyncMessageOrigins(sync: HarnessSync): HarnessSync
     ? { ...entry, event: { ...entry.event, message: withoutMessageOrigin(entry.event.message) } }
     : entry) };
 }
+function withoutZCodeSessionModel(settings: HarnessSettingsView): HarnessSettingsView {
+  const { zcodeSession: _session, ...legacy } = settings;
+  return legacy;
+}
+
+export function withoutHarnessZCodeSessionModel(view: HarnessView): HarnessView {
+  return view.settings?.zcodeSession ? { ...view, settings: withoutZCodeSessionModel(view.settings) } : view;
+}
+
+export function withoutHarnessSyncZCodeSessionModel(sync: HarnessSync): HarnessSync {
+  if (sync.type === 'snapshot') return { ...sync, view: withoutHarnessZCodeSessionModel(sync.view) };
+  if (sync.type !== 'events') return sync;
+  return { ...sync, events: sync.events.map((entry) => entry.event.kind === 'settings' && entry.event.settings.zcodeSession
+    ? { ...entry, event: { ...entry.event, settings: withoutZCodeSessionModel(entry.event.settings) } }
+    : entry) };
+}
+
 export function requiresHarnessWorkspace(command: HarnessCommand) {
   return HARNESS_WORKSPACE_OPERATIONS.some((operation) => operation === command.operation)
     || ('attachments' in command && Boolean(command.attachments?.length))
