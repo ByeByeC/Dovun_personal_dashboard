@@ -1,4 +1,7 @@
-import { checkSharedRun, withSharedFacts } from '../personal/facts.js';
+import { checkSharedRun, sharedFactsForRequest } from '../personal/facts.js';
+import { maybePurgeMemoryTraces, traceMemoryLoaded, traceMemorySelection, traceMemorySent } from '../memory-access/trace.js';
+import { memoryTraceEnabled } from '../memory-access/flags.js';
+import type { MemorySelectionTrace } from '../application/memory-recall.js';
 import type { Db } from '../application/workspace-store.js';
 import { requireLiveLearningMap } from '../application/learning.js';
 import { uniqueAssistantSources, type AssistantSource } from '../domain/assistant-source.js';
@@ -387,7 +390,7 @@ async function finishOwned(runId: string, token: string) {
   if (sourceUserMessageId) await completeAutoMemoryTurn(sourceUserMessageId, nowIso());
 }
 
-async function ensureMessages(runId: string, token: string, contextService: ContextService) {
+async function ensureMessages(runId: string, token: string, contextService: ContextService, attemptId?: string) {
   const run = await ownsLease(runId, token);
   const stored = JSON.parse(run.modelMessagesJson) as ModelMessage[];
   const cursor = readCursor(run.cursorJson);
@@ -401,6 +404,8 @@ async function ensureMessages(runId: string, token: string, contextService: Cont
   const skills = await enabledSkillCatalog(identityId);
   const source = await prisma.message.findUnique({ where: { id: run.sourceUserMessageId }, select: { content: true } });
   const summaryCalls: SummaryMetric[] = [];
+  // Diagnostics only: the observer receives what the recall selected; it never changes the request.
+  const trace = attemptId && memoryTraceApplies(identityId) ? { selection: undefined as MemorySelectionTrace | undefined } : undefined;
   const messages = await assembleRunMessages({
     runId,
     conversationId: run.conversationId,
@@ -411,6 +416,7 @@ async function ensureMessages(runId: string, token: string, contextService: Cont
     contextService,
     skills,
     onSummary: async metric => { summaryCalls.push(metric); },
+    ...(trace ? { onMemorySelection: (selection: MemorySelectionTrace) => { trace.selection = selection; } } : {}),
   });
   await ownsLease(runId, token);
   for (const metric of summaryCalls) if (metric.actual) await addRunUsage(runId, token, metric.actual);
@@ -419,7 +425,13 @@ async function ensureMessages(runId: string, token: string, contextService: Cont
   // 会话级联网开关：用户显式开启时 web 组随本轮初始加载，越过身份白名单。
   if (cursor.webEnabled && !initialGroups.includes('web')) initialGroups.push('web');
   await saveCursor(runId, token, { ...cursor, loadSkill: skills.length > 0, toolGroups: initialGroups, summaryCalls });
+  if (trace?.selection) await traceMemorySelection({ runId, turnId: run.sourceUserMessageId, round: cursor.round, attemptId: attemptId!, identityId, selection: trace.selection });
   return messages;
+}
+
+/** Whether request-boundary evidence is recorded for this assistant. Stage 1 covers the work assistant only. */
+function memoryTraceApplies(identityId: string) {
+  return identityId === 'work' && memoryTraceEnabled();
 }
 
 async function modelTurn(runId: string, token: string, stream: ModelStream, contextService: ContextService, subscription?: LiveSubscriptionTurn) {
@@ -429,7 +441,9 @@ async function modelTurn(runId: string, token: string, stream: ModelStream, cont
     await pauseOwned(runId, token, 'round_limit', '这一轮处理已到上限。可以继续此请求。');
     return 'paused' as const;
   }
-  const messages = packModelMessages(await ensureMessages(runId, token, contextService));
+  // One id per model attempt ties the selected, loaded and sent evidence of this call together.
+  const attemptId = randomUUID();
+  const messages = packModelMessages(await ensureMessages(runId, token, contextService, attemptId));
   const owned = await ownsLease(runId, token);
   const cursor = readCursor(owned.cursorJson);
   const identityId = readContext(owned.contextJson).identityId ?? 'work';
@@ -463,9 +477,14 @@ async function modelTurn(runId: string, token: string, stream: ModelStream, cont
   const offered = new Set(tools.map(t => t.function.name));
   if (cursor.toolGroups?.includes('media') && !String(messages[0]?.content).includes('【富媒体表达】\nSVG')) messages.splice(1, 0, { role: 'system', content: `【按需富媒体规则】\n${mediaInstructionsFor(identityId)}\n${htmlBlockPrompt(await htmlBlockPolicy())}` });
   await saveMessages(runId, token, messages.filter(m => !(m.role === 'system' && (String(m.content).startsWith('【本次可引用来源】') || String(m.content).startsWith('【按需富媒体规则】') || String(m.content).startsWith('【本任务联网预算】') || String(m.content).startsWith('【本会话联网搜索已开启】') || String(m.content).startsWith('本次资料检索已进入最后作答轮')))));
+  if (memoryTraceApplies(identityId)) {
+    // Stage "loaded" is read back from the snapshot the run just saved, not from the in-memory value.
+    const saved = await prisma.agentRun.findUniqueOrThrow({ where: { id: runId }, select: { modelMessagesJson: true } });
+    await traceMemoryLoaded({ runId, turnId: owned.sourceUserMessageId, round: cursor.round, attemptId, identityId, request: JSON.parse(saved.modelMessagesJson) as ModelMessage[] });
+  }
   const earlier = await prisma.agentRunEvent.findMany({ where: { runId, type: 'context_stats' }, orderBy: { seq: 'asc' }, select: { dataJson: true } });
   const previousAttempts = earlier.map(event => (JSON.parse(event.dataJson) as { contextStats: ContextStats }).contextStats);
-  const stats = buildContextStats({ runId, round: cursor.round, attemptId: randomUUID(), messages, tools, fullTools: identityId === 'work' ? builtinToolDefinitions({ loadSkill: cursor.loadSkill }) : toolsForGroups(scopeGroupsFor(identityId, [...toolGroupNames]), cursor.loadSkill, identityId), loadedGroups: cursor.toolGroups ?? ['legacy-all'], summaryCalls: cursor.summaryCalls, contextWindow: cursor.modelPin ? cursor.modelPin.contextWindow : cursor.contextWindowPin !== undefined ? cursor.contextWindowPin : subscription ? subscription.contextWindow : await modelSettings.contextWindow(identityId), previousAttempts });
+  const stats = buildContextStats({ runId, round: cursor.round, attemptId, messages, tools, fullTools: identityId === 'work' ? builtinToolDefinitions({ loadSkill: cursor.loadSkill }) : toolsForGroups(scopeGroupsFor(identityId, [...toolGroupNames]), cursor.loadSkill, identityId), loadedGroups: cursor.toolGroups ?? ['legacy-all'], summaryCalls: cursor.summaryCalls, contextWindow: cursor.modelPin ? cursor.modelPin.contextWindow : cursor.contextWindowPin !== undefined ? cursor.contextWindowPin : subscription ? subscription.contextWindow : await modelSettings.contextWindow(identityId), previousAttempts });
   stats.totals = contextTotals([...previousAttempts, stats], cursor.summaryCalls);
   await recordEvent(runId, token, { type: 'context_stats', contextStats: stats });
   const modelStarted = Date.now();
@@ -503,9 +522,12 @@ async function modelTurn(runId: string, token: string, stream: ModelStream, cont
     () => controller.abort(),
   );
   try {
-    const callMessages = await withSharedFacts(messages, identityId, owned.sourceUserMessageId);
+    const outbound = await sharedFactsForRequest(messages, identityId, owned.sourceUserMessageId);
+    const callMessages = outbound.messages;
     // Shared reference material must not be promoted by the legacy automatic extractor.
     if (callMessages !== messages) await failAutoMemoryTurn(owned.sourceUserMessageId, nowIso());
+    // Last outbound position: evidence is taken from the exact request that is about to be sent.
+    await traceMemorySent({ runId, turnId: owned.sourceUserMessageId, round: cursor.round, attemptId, identityId, request: callMessages, sharedFacts: outbound.facts });
     for await (const chunk of stream(callMessages, controller.signal, !cursor.pluginResultReceived, tools, identityId, trace, cursor.modelPin)) {
       if (controller.signal.aborted) throw new DomainError('LEASE_LOST', '请求已停止', 409);
       if (chunk.reasoning) {
@@ -1117,6 +1139,7 @@ export async function checkAgentRuns(stream?: ModelStream, contextService?: Cont
   if (ticking) return;
   ticking = true;
   try {
+    await maybePurgeMemoryTraces();
     await cleanupWebResources();
     await recoverExpiredDecisions();
     await pauseExpiredRuns();

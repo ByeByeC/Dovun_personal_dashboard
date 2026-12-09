@@ -2,7 +2,7 @@ import { withSharedFacts } from '../personal/facts.js';
 import { withChatAttachments } from '../application/chat-attachments.js';
 import { appKnowledgePrompt } from './app-knowledge.js';
 import type { ModelMessage } from '../agent.js';
-import { buildMemoryContext } from '../application/memory-recall.js';
+import { buildMemoryContext, type MemorySelectionTrace } from '../application/memory-recall.js';
 import { ContextService, replayWindow, type StoredMessage } from '../application/conversation.js';
 import { loadReasoningReplay } from '../application/reasoning-replay-store.js';
 import { KnowledgeService, takeKnowledgeSnapshot } from '../application/knowledge.js';
@@ -101,6 +101,8 @@ export async function assembleRunMessages(input: {
   contextService: ContextService;
   skills?: Array<{ name: string; description: string }>;
   onSummary?: import('../application/conversation.js').OnSummary;
+  /** Diagnostics only: receives what the memory recall selected. Never changes the request. */
+  onMemorySelection?: (trace: MemorySelectionTrace) => void;
   signal?: AbortSignal;
 }): Promise<ModelMessage[]> {
   const conversation = await prisma.conversation.findUnique({ where: { id: input.conversationId } });
@@ -121,7 +123,7 @@ export async function assembleRunMessages(input: {
   }
   // 身份以会话归属为准：新请求显式携带，历史运行回读冻结上下文。
   const identityId = input.identityId ?? (conversation as { identityId?: string | null }).identityId ?? input.context.identityId ?? 'work';
-  const system = await buildSystemPrompt({ conversationId: input.conversationId, context: input.context, identityId, userText: input.userText, skills: input.skills ?? [] });
+  const system = await buildSystemPrompt({ conversationId: input.conversationId, context: input.context, identityId, userText: input.userText, skills: input.skills ?? [], onMemorySelection: input.onMemorySelection });
   return [{ role: 'system', content: system }, ...replay];
 }
 
@@ -154,7 +156,11 @@ export async function assemblePreviewMessages(input: {
   return withSharedFacts([{ role: 'system', content: system }, ...replay], input.identityId);
 }
 
-async function buildSystemPrompt(input: { conversationId: string | null; learningMapId?: string | null; context: StoredChatContext; identityId: string; userText: string; skills: Array<{ name: string; description: string }> }): Promise<string> {
+type SystemPromptInput = {
+  conversationId: string | null; learningMapId?: string | null; context: StoredChatContext; identityId: string; userText: string;
+  skills: Array<{ name: string; description: string }>; onMemorySelection?: (trace: MemorySelectionTrace) => void;
+};
+async function buildSystemPrompt(input: SystemPromptInput): Promise<string> {
   const contextCleared = input.context.schemaVersion === 3 && input.context.mode === 'cleared';
   const topicId = !contextCleared && input.context.scope.kind === 'topic' ? input.context.scope.topicId : null;
   const time = getCurrentTime({}, input.context);
@@ -190,7 +196,7 @@ async function buildSystemPrompt(input: { conversationId: string | null; learnin
   const [notes, brief, memory] = await Promise.all([
     fixedNotes(input.context),
     briefText(input.context),
-    buildMemoryContext({ topicId, identityId, userText: input.userText }),
+    buildMemoryContext({ topicId, identityId, userText: input.userText }, input.onMemorySelection),
   ]);
   const nearbyWhere = input.context.scope.kind === 'all' ? { deletedAt: null } : { deletedAt: null, topicId };
   const nearby = contextCleared ? [] : await prisma.task.findMany({

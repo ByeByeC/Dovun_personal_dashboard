@@ -250,8 +250,72 @@ export function renderIndex(entries: MemoryCandidateRow[], budget = RECALL_INDEX
   return { text: lines.length ? [RECALL_INDEX_HEADER, ...lines].join('\n') : '', includedIds };
 }
 
+/** 诊断用：每个范围内候选的去向。只在调用方传入 observe 时计算，选择逻辑不读它。 */
+export type MemoryTrimReason =
+  | 'core_budget' // 够格进常驻，但常驻预算已满
+  | 'recall_budget' // 已选入相关记忆，但相关记忆预算已满
+  | 'top_k' // 过了分数下限，但排在 Top K 之外
+  | 'score_floor' // 排序得分低于首条的 RECALL_MIN_SCORE_RATIO
+  | 'below_gate' // 没过相关度门槛，只以标题出现在索引里
+  | 'index_budget' // 正文和相关记忆索引里都没有位置
+  | 'trivial'; // 简单回复不检索
+export type MemoryTraceRef = { id: string; revision: number };
+export type MemoryTraceEntry = MemoryTraceRef & { clipped: boolean };
+export type MemorySelectionTrace = {
+  core: MemoryTraceEntry[];
+  recall: MemoryTraceEntry[];
+  index: MemoryTraceRef[];
+  trimmed: Array<MemoryTraceRef & { reason: MemoryTrimReason }>;
+  skipped: 'trivial' | 'all-fit' | null;
+  candidates: number;
+};
+
+const wasClipped = (entry: MemoryCandidateRow, titleClip: number, contentClip: number) =>
+  codePointLength(entry.title) > titleClip || codePointLength(entry.content) > contentClip;
+
+/** 把一次选择里的中间结果翻译成每个候选的去向。纯函数，不参与任何选择。 */
+function selectionTrace(
+  candidates: MemoryCandidateRow[],
+  core: { includedIds: string[] },
+  outcome:
+    | { kind: 'trivial' | 'all-fit'; pool: MemoryCandidateRow[]; included: string[] }
+    | { kind: 'ranked'; pool: MemoryCandidateRow[]; included: string[]; top: string[]; ranked: string[]; belowFloor: Set<string>; index: string[] },
+): MemorySelectionTrace {
+  const byId = new Map(candidates.map((entry) => [entry.id, entry]));
+  const entry = (id: string): MemoryTraceEntry => {
+    const row = byId.get(id)!;
+    return { id, revision: row.revision, clipped: wasClipped(row, RECALL_TITLE_CLIP, RECALL_CONTENT_CLIP) };
+  };
+  const trimmed: MemorySelectionTrace['trimmed'] = [];
+  const seen = new Set(core.includedIds);
+  for (const row of candidates) {
+    if (seen.has(row.id)) continue;
+    if (row.kind === 'constraint' || row.importance >= 5) trimmed.push({ id: row.id, revision: row.revision, reason: 'core_budget' });
+  }
+  const coreSet = new Set(candidates.filter((row) => row.kind === 'constraint' || row.importance >= 5).map((row) => row.id));
+  const indexIds = outcome.kind === 'ranked' ? outcome.index : [];
+  const recalled = new Set(outcome.included);
+  for (const row of outcome.pool) {
+    if (coreSet.has(row.id) || recalled.has(row.id)) continue;
+    // A chosen entry that did not fit still shows as a title; its body was cut by the recall budget.
+    if (outcome.kind === 'ranked' && outcome.top.includes(row.id)) trimmed.push({ id: row.id, revision: row.revision, reason: 'recall_budget' });
+    else if (outcome.kind === 'ranked' && outcome.belowFloor.has(row.id)) trimmed.push({ id: row.id, revision: row.revision, reason: 'score_floor' });
+    else if (outcome.kind === 'ranked' && outcome.ranked.includes(row.id)) trimmed.push({ id: row.id, revision: row.revision, reason: 'top_k' });
+    else if (indexIds.includes(row.id)) trimmed.push({ id: row.id, revision: row.revision, reason: 'below_gate' });
+    else trimmed.push({ id: row.id, revision: row.revision, reason: outcome.kind === 'ranked' ? 'index_budget' : 'trivial' });
+  }
+  return {
+    core: core.includedIds.map((id) => ({ ...entry(id), clipped: wasClipped(byId.get(id)!, CORE_TITLE_CLIP, CORE_CONTENT_CLIP) })),
+    recall: outcome.included.map(entry),
+    index: indexIds.map((id) => ({ id, revision: byId.get(id)!.revision })),
+    trimmed,
+    skipped: outcome.kind === 'trivial' ? 'trivial' : outcome.kind === 'all-fit' ? 'all-fit' : null,
+    candidates: candidates.length,
+  };
+}
+
 /** 读取并组装常驻记忆与相关记忆。范围与旧 formatMemoryReference 一致：收集箱始终在内，清单范围再加当前清单。 */
-export async function buildMemoryContext(input: { topicId: string | null; identityId: string; userText: string }): Promise<MemoryContext> {
+export async function buildMemoryContext(input: { topicId: string | null; identityId: string; userText: string }, observe?: (trace: MemorySelectionTrace) => void): Promise<MemoryContext> {
   const rows = await prisma.memory.findMany({
     where: {
       status: 'active',
@@ -268,6 +332,7 @@ export async function buildMemoryContext(input: { topicId: string | null; identi
   const pool = candidates.filter((entry) => !coreIdSet.has(entry.id));
 
   if (isTrivialPrompt(input.userText)) {
+    observe?.(selectionTrace(candidates, core, { kind: 'trivial', pool, included: [] }));
     return {
       coreText: core.text,
       recallText: EMPTY_RECALL_TEXT,
@@ -278,6 +343,7 @@ export async function buildMemoryContext(input: { topicId: string | null; identi
   // 全部放得下就全放：候选池整体渲染后仍在预算内时，跳过排序，按常驻排序规则全部注入。
   const rendered = renderRecall(pool);
   if (rendered.includedIds.length === pool.length) {
+    observe?.(selectionTrace(candidates, core, { kind: 'all-fit', pool, included: rendered.includedIds }));
     const recallText = rendered.text || EMPTY_RECALL_TEXT;
     return {
       coreText: core.text,
@@ -295,6 +361,10 @@ export async function buildMemoryContext(input: { topicId: string | null; identi
   const recalledIds = new Set(recall.includedIds);
   // 标题索引按常驻排序规则（候选已按 importance desc, updatedAt desc, id asc 取数）。
   const index = renderIndex(pool.filter((entry) => !recalledIds.has(entry.id)));
+  observe?.(selectionTrace(candidates, core, {
+    kind: 'ranked', pool, included: recall.includedIds, top: top.map((entry) => entry.id),
+    ranked: ranked.map((item) => item.id), belowFloor: new Set(ranked.filter((item) => item.score < floor).map((item) => item.id)), index: index.includedIds,
+  }));
   const remaining = pool.length - recall.includedIds.length - index.includedIds.length;
   const parts = [recall.text, index.text, remaining > 0 ? RECALL_REMAINING_NOTE(remaining) : ''].filter(Boolean);
   const recallText = parts.length ? parts.join('\n') : EMPTY_RECALL_TEXT;

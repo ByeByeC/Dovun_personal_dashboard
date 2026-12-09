@@ -194,7 +194,8 @@ export async function checkSharedRun(sourceUserMessageId: string, identity: stri
     await checkRevisions(JSON.parse(user.partsJson), identity);
 }
 
-export async function withSharedFacts(
+/** The request with shared facts projected in, plus the IDs and revisions read for it. Diagnostics only reads the result. */
+export async function sharedFactsForRequest(
   messages: ModelMessage[],
   identity: string,
   sourceUserMessageId?: string,
@@ -218,7 +219,17 @@ export async function withSharedFacts(
     }
   }
   // Never persist the projected facts in the run's replayable message snapshot.
-  return facts.length
-    ? [messages[0], { role: 'system' as const, content: sharedText(facts) }, ...messages.slice(1)]
-    : messages;
+  return {
+    facts,
+    messages: facts.length
+      ? [messages[0], { role: 'system' as const, content: sharedText(facts) }, ...messages.slice(1)]
+      : messages,
+  };
+}
+export async function withSharedFacts(
+  messages: ModelMessage[],
+  identity: string,
+  sourceUserMessageId?: string,
+) {
+  return (await sharedFactsForRequest(messages, identity, sourceUserMessageId)).messages;
 }
