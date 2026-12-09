@@ -94,7 +94,8 @@ describe('model settings route policy', () => {
       ['POST', '/api/settings/profiles'], ['PATCH', '/api/settings/profiles/profile-1'], ['DELETE', '/api/settings/profiles/profile-1'],
       ['POST', '/api/settings/profiles/profile-1/activate'], ['POST', '/api/settings/profiles/profile-1/copy'],
       ['POST', '/api/settings/models'], ['POST', '/api/settings/context-window/probe'], ['DELETE', '/api/settings/api-key'],
-      ['PATCH', '/API/Settings/'], ['POST', '/API/Settings/Profiles/'],
+      ['PUT', '/api/settings/model-selection/work'], ['PUT', '/api/settings/model-selection/study'],
+      ['PATCH', '/API/Settings/'], ['POST', '/API/Settings/Profiles/'], ['PUT', '/API/Settings/Model-Selection/Study/'],
     ];
     for (const [method, path] of allowed) {
       expect(modelSettingsRoutePolicy(method, path), `${method} ${path}`).toBe('hub');
@@ -106,16 +107,18 @@ describe('model settings route policy', () => {
       ['POST', '/api/settings/profiles/profile-1/activate/extra'], ['POST', '/api/settings/profiles/profile%2F1/activate'],
       ['GET', '/api/settings/models'], ['POST', '/api/settings/models/extra'], ['GET', '/api/settings/context-window/probe'],
       ['POST', '/api/settings/api-key'], ['DELETE', '/api/settings/api-key/extra'],
+      ['GET', '/api/settings/model-selection/work'], ['POST', '/api/settings/model-selection/study'], ['DELETE', '/api/settings/model-selection/work'],
     ];
     for (const [method, path] of unsupported) {
       expect(modelSettingsRoutePolicy(method, path), `${method} ${path}`).toBe('unsupported');
       expect(relayPathAllowed(path, method), `${method} ${path}`).toBe(false);
     }
-    for (const path of ['/api/settings/cli', '/api/settings/cli/discover', '/api/settings/cli/codex', '/api/settings/reply-style']) {
+    for (const path of ['/api/settings/cli', '/api/settings/cli/discover', '/api/settings/cli/codex', '/api/settings/reply-style', '/api/settings/model-selection/personal', '/api/settings/model-selection/work/extra']) {
       expect(modelSettingsRoutePolicy('PUT', path), path).toBeNull();
     }
     expect(relayPathAllowed('/api/settings/cli', 'PUT')).toBe(false);
     expect(relayPathAllowed('/api/settings/cli/discover', 'POST')).toBe(false);
+    expect(relayPathAllowed('/api/settings/model-selection/personal', 'PUT')).toBe(false);
   });
 });
 

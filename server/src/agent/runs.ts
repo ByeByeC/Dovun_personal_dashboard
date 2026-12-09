@@ -22,6 +22,7 @@ import { DomainError } from '../domain/task.js';
 import { prisma } from '../infrastructure/prisma.js';
 import { enabledSkillCatalog } from '../application/skills.js';
 import { SettingsService } from '../application/settings.js';
+import { runModelPinSchema, type RunModelPin } from './model-target.js';
 import { assembleRunMessages, assemblePreviewMessages } from './assemble.js';
 import { buildContextStats, contextTotals, type ContextStats } from './context-stats.js';
 import { packModelMessages, textTokens } from './context-budget.js';
@@ -58,6 +59,10 @@ const expiry = () => new Date(clock().getTime() + LEASE_MS).toISOString();
 export const runCursorSchema = z.object({
   schemaVersion: z.literal(1),
   subscriptionTurnId: z.string().optional(),
+  contextWindowPin: z.number().int().nullable().optional(),
+  modelPin: runModelPinSchema.optional(),
+  modelPinRejected: z.literal(true).optional(),
+  requestSubscriptionProfileId: z.string().nullable().optional(),
   phase: z.enum(['model', 'tools']),
   round: z.number().int().min(0),
   budgetEndRound: z.number().int().min(0),
@@ -81,22 +86,22 @@ export const runCursorSchema = z.object({
 });
 export type RunCursor = z.infer<typeof runCursorSchema>;
 
-export type ModelStream = (messages: ModelMessage[], signal?: AbortSignal, includeTools?: boolean, tools?: ModelToolDefinition[], identityId?: string, trace?: ModelCallTrace) => AsyncIterable<ModelDelta>;
+export type ModelStream = (messages: ModelMessage[], signal?: AbortSignal, includeTools?: boolean, tools?: ModelToolDefinition[], identityId?: string, trace?: ModelCallTrace, pin?: RunModelPin) => AsyncIterable<ModelDelta>;
 
 type LiveSubscriptionTurn = { profileId: string; contextWindow: number | null; stream: ModelStream; signal: AbortSignal };
 // A durable run keeps only the turn ID. Its authority to call Kimi expires with the owner's HTTP stream.
 const liveSubscriptionTurns = new Map<string, LiveSubscriptionTurn>();
 const subscriptionExpired = () => new DomainError('KIMI_INTERACTIVE_ONLY', '套餐回合已结束，请在助手中重新选择套餐并发送消息', 409);
 
-export async function* streamChatRun(input: Parameters<typeof startChat>[0], stream: ModelStream, contextService: ContextService, actor?: Actor, turn?: LiveSubscriptionTurn) {
+export async function* streamChatRun(input: Parameters<typeof startChat>[0], stream: ModelStream, contextService: ContextService, actor?: Actor, turn?: LiveSubscriptionTurn, modelPin?: RunModelPin, requestSubscriptionProfileId?: string | null) {
   const selection = turn ? { id: randomUUID(), profileId: turn.profileId } : undefined;
   if (turn && selection) {
     turn.signal.throwIfAborted();
     liveSubscriptionTurns.set(selection.id, turn);
   }
   try {
-    const run = await startChat(input, actor, selection);
-    if (run.state === 'queued') scheduleRun(run.id, stream, contextService);
+    const run = await startChat(input, actor, selection, modelPin, requestSubscriptionProfileId);
+    if (run.state === 'queued') scheduleRun(run.id, stream, modelPin ? new ContextService() : contextService);
     yield* followRun(run.id);
   } finally {
     if (selection) liveSubscriptionTurns.delete(selection.id);
@@ -124,7 +129,21 @@ function isLeaseLoss(error: unknown) {
 }
 
 function readCursor(raw: string): RunCursor {
-  return runCursorSchema.parse(JSON.parse(raw));
+  const value = JSON.parse(raw) as { modelPin?: unknown };
+  // A pre-release pin may still contain a raw URL. Drop that payload; do not treat the run as unpinned.
+  if (value && typeof value === 'object' && value.modelPin !== undefined && !runModelPinSchema.safeParse(value.modelPin).success) {
+    delete value.modelPin;
+    return { ...runCursorSchema.parse(value), modelPinRejected: true };
+  }
+  return runCursorSchema.parse(value);
+}
+
+/** Whether an accepted run actually executed against a Kimi subscription, independent of today's saved choice. */
+export function runUsesKimiSubscription(cursorJson: string) {
+  try {
+    const cursor = readCursor(cursorJson);
+    return Boolean(cursor.subscriptionTurnId) || cursor.modelPin?.source === 'kimi-code';
+  } catch { return false; }
 }
 
 async function interruptReasoning(tx: Db, runId: string, messageId: string, endedAt: string) {
@@ -414,6 +433,7 @@ async function modelTurn(runId: string, token: string, stream: ModelStream, cont
   const owned = await ownsLease(runId, token);
   const cursor = readCursor(owned.cursorJson);
   const identityId = readContext(owned.contextJson).identityId ?? 'work';
+  if (cursor.modelPinRejected && !subscription) throw new DomainError('MODEL_TARGET_UNCONFIRMED', '无法确认这次请求原来的模型配置，已停止，没有改用其它账号', 409);
   let tools = cursor.toolGroups ? toolsForGroups(cursor.toolGroups, cursor.loadSkill, identityId, cursor.webEnabled ?? false) : builtinToolDefinitions({ loadSkill: cursor.loadSkill });
   // 工作助手的能力边界写死了“不能联网”；会话开关开启时在这里显式覆盖，避免工具与提示词自相矛盾。
   if (cursor.webEnabled && identityId === 'work') messages.splice(1, 0, { role: 'system', content: WEB_ENABLED_PROMPT });
@@ -445,7 +465,7 @@ async function modelTurn(runId: string, token: string, stream: ModelStream, cont
   await saveMessages(runId, token, messages.filter(m => !(m.role === 'system' && (String(m.content).startsWith('【本次可引用来源】') || String(m.content).startsWith('【按需富媒体规则】') || String(m.content).startsWith('【本任务联网预算】') || String(m.content).startsWith('【本会话联网搜索已开启】') || String(m.content).startsWith('本次资料检索已进入最后作答轮')))));
   const earlier = await prisma.agentRunEvent.findMany({ where: { runId, type: 'context_stats' }, orderBy: { seq: 'asc' }, select: { dataJson: true } });
   const previousAttempts = earlier.map(event => (JSON.parse(event.dataJson) as { contextStats: ContextStats }).contextStats);
-  const stats = buildContextStats({ runId, round: cursor.round, attemptId: randomUUID(), messages, tools, fullTools: identityId === 'work' ? builtinToolDefinitions({ loadSkill: cursor.loadSkill }) : toolsForGroups(scopeGroupsFor(identityId, [...toolGroupNames]), cursor.loadSkill, identityId), loadedGroups: cursor.toolGroups ?? ['legacy-all'], summaryCalls: cursor.summaryCalls, contextWindow: subscription ? subscription.contextWindow : await modelSettings.contextWindow(identityId), previousAttempts });
+  const stats = buildContextStats({ runId, round: cursor.round, attemptId: randomUUID(), messages, tools, fullTools: identityId === 'work' ? builtinToolDefinitions({ loadSkill: cursor.loadSkill }) : toolsForGroups(scopeGroupsFor(identityId, [...toolGroupNames]), cursor.loadSkill, identityId), loadedGroups: cursor.toolGroups ?? ['legacy-all'], summaryCalls: cursor.summaryCalls, contextWindow: cursor.modelPin ? cursor.modelPin.contextWindow : cursor.contextWindowPin !== undefined ? cursor.contextWindowPin : subscription ? subscription.contextWindow : await modelSettings.contextWindow(identityId), previousAttempts });
   stats.totals = contextTotals([...previousAttempts, stats], cursor.summaryCalls);
   await recordEvent(runId, token, { type: 'context_stats', contextStats: stats });
   const modelStarted = Date.now();
@@ -486,7 +506,7 @@ async function modelTurn(runId: string, token: string, stream: ModelStream, cont
     const callMessages = await withSharedFacts(messages, identityId, owned.sourceUserMessageId);
     // Shared reference material must not be promoted by the legacy automatic extractor.
     if (callMessages !== messages) await failAutoMemoryTurn(owned.sourceUserMessageId, nowIso());
-    for await (const chunk of stream(callMessages, controller.signal, !cursor.pluginResultReceived, tools, identityId, trace)) {
+    for await (const chunk of stream(callMessages, controller.signal, !cursor.pluginResultReceived, tools, identityId, trace, cursor.modelPin)) {
       if (controller.signal.aborted) throw new DomainError('LEASE_LOST', '请求已停止', 409);
       if (chunk.reasoning) {
         if (trace.reasoningReplay === true) replayReasoning += chunk.reasoning;
@@ -789,6 +809,9 @@ async function runLoop(runId: string, stream: ModelStream, contextService: Conte
       stream = subscription.stream;
       // Keep the usual memory/history assembly, using local compaction when necessary.
       contextService = new ContextService();
+    } else if (cursor.modelPin) {
+      // A pinned generic run must not compact through the identity-less global model.
+      contextService = new ContextService();
     }
     let phase: 'model' | 'tools' = cursor.phase;
     while (phase) {
@@ -821,10 +844,15 @@ export async function previewChatContext(input: { conversationId?: string; messa
   if (input.conversationId) {
     const existing = await prisma.conversation.findUnique({ where: { id: input.conversationId }, select: { identityId: true, webSearchEnabled: true } });
     if (!existing) throw new DomainError('NOT_FOUND', '会话不存在', 404);
+    // The persisted conversation owns its role. A stale composer hint must not
+    // redirect this read-only preview or block it; actual sends still reject a
+    // mismatched explicit identity in startChat.
     identityId = existing.identityId;
     webEnabled = existing.webSearchEnabled;
   }
   if (!isAssistantIdentityId(identityId) || identityId === 'personal') throw new DomainError('INVALID_IDENTITY', '未知的助手身份', 400);
+  const target = await modelSettings.resolveAssistantTarget(identityId === 'study' ? 'study' : 'work');
+  // Any saved choice, including explicit {source:'api'} inherit, wins over this request's old subscription id. Only a never-saved identity may use that id, read locally.
   const stored = await validateScopeAndResolveIds({ ...contextFromRequest({ context: input.context }), identityId });
   if (currentLocale() === 'en') stored.language = 'en';
   const skills = await enabledSkillCatalog(identityId);
@@ -835,15 +863,33 @@ export async function previewChatContext(input: { conversationId?: string; messa
   const loadSkill = skills.length > 0;
   if (webEnabled && identityId === 'work') messages.splice(1, 0, { role: 'system', content: WEB_ENABLED_PROMPT });
   const tools = toolsForGroups(groups, loadSkill, identityId, webEnabled);
-  if (!input.subscriptionProfileId && input.conversationId && actor?.kind === 'user') {
+  const explicitTarget = target.savedSelection !== null;
+  const claimedKimiId = explicitTarget ? undefined : input.subscriptionProfileId;
+  const kimiPreview = explicitTarget ? target.description.source === 'kimi-code' : Boolean(claimedKimiId);
+  if (!kimiPreview && input.conversationId && actor?.kind === 'user') {
     const workspaceId = await pluginWorkspaceId();
     if (workspaceId) tools.push(...await assistantGrants(identityId, input.conversationId, workspaceId));
   }
   const fullTools = identityId === 'work' ? builtinToolDefinitions({ loadSkill }) : toolsForGroups(scopeGroupsFor(identityId, [...toolGroupNames]), loadSkill, identityId);
-  return buildContextStats({ runId: 'preview', round: 0, messages, tools, fullTools, loadedGroups: groups, contextWindow: input.subscriptionProfileId ? (await modelSettings.subscriptionProfile(input.subscriptionProfileId)).contextWindow : await modelSettings.contextWindow(identityId), kind: 'preview' });
+  const contextWindow = claimedKimiId
+    ? (await modelSettings.subscriptionProfile(claimedKimiId)).contextWindow
+    : target.description.contextWindow;
+  return buildContextStats({ runId: 'preview', round: 0, messages, tools, fullTools, loadedGroups: groups, contextWindow, kind: 'preview' });
 }
 
-export async function startChat(input: { conversationId?: string; message: string; pageContext?: PageContext; context?: unknown; requestKey?: string; identityId?: string; learningMapId?: string | null }, actor?: Actor, subscription?: { id: string; profileId: string }) {
+export async function resolveChatIdentity(input: { conversationId?: string; identityId?: string }): Promise<'work' | 'study'> {
+  let identityId: string = input.identityId ?? 'work';
+  if (input.conversationId) {
+    const existing = await prisma.conversation.findUnique({ where: { id: input.conversationId }, select: { identityId: true } });
+    if (!existing) throw Object.assign(new Error('会话不存在'), { status: 404 });
+    if (input.identityId && input.identityId !== existing.identityId) throw new DomainError('IDENTITY_MISMATCH', '这个会话属于另一位助手，请切换到对应身份或新开一个会话', 409);
+    identityId = existing.identityId;
+  }
+  if (!isAssistantIdentityId(identityId) || identityId === 'personal') throw new DomainError('INVALID_IDENTITY', '未知的助手身份', 400);
+  return identityId === 'study' ? 'study' : 'work';
+}
+
+export async function startChat(input: { conversationId?: string; message: string; pageContext?: PageContext; context?: unknown; requestKey?: string; identityId?: string; learningMapId?: string | null }, actor?: Actor, subscription?: { id: string; profileId: string }, modelPin?: RunModelPin, requestSubscriptionProfileId?: string | null, replayOnly = false) {
   const message = input.message.trim();
   if (!message) throw new DomainError('INVALID_MESSAGE', '消息不能为空', 400);
   if (input.requestKey !== undefined && (input.requestKey.trim().length < 1 || input.requestKey.length > 200)) throw new DomainError('INVALID_REQUEST', 'requestKey 无效', 400);
@@ -867,14 +913,21 @@ export async function startChat(input: { conversationId?: string; message: strin
     }
   };
   // Hash the stable request, not the resolved data revisions, so a reconnect reuses
-  // the first snapshot even when the underlying objects have since changed.
-  const requestHash = createHash('sha256').update(canonical({ message, identityId, context: requestedContext, ...(subscription ? { subscriptionProfileId: subscription.profileId } : {}) })).digest('hex');
+  // the first snapshot even when the underlying objects have since changed. The
+  // caller's subscription input shape is hashed separately from the effective
+  // plan resolved for execution, so a saved server-selected plan cannot make an
+  // omitted retry look explicit (or vice versa).
+  const requestSubscription = requestSubscriptionProfileId !== undefined ? requestSubscriptionProfileId : subscription?.profileId;
+  const requestHash = createHash('sha256').update(canonical({ message, identityId, context: requestedContext, ...(requestSubscription ? { subscriptionProfileId: requestSubscription } : {}) })).digest('hex');
   const accepted = await prisma.agentRun.findUnique({ where: { requestKey } });
   if (accepted) {
     assertReplayScope(accepted.cursorJson);
     if (accepted.requestHash !== requestHash || (input.conversationId && input.conversationId !== accepted.conversationId)) throw new DomainError('IDEMPOTENCY_CONFLICT', '相同请求标识不能提交不同内容', 409);
     return accepted;
   }
+  // A replay must not fall back to creating a fresh (possibly unpinned) run if
+  // the row found by the caller disappears before this lookup.
+  if (replayOnly) throw new DomainError('IDEMPOTENCY_CONFLICT', '相同请求标识不能提交不同内容', 409);
   let conversationId = input.conversationId;
   if (conversationId) {
     const existingConversation = await prisma.conversation.findUnique({ where: { id: conversationId }, select: { id: true } });
@@ -922,6 +975,8 @@ export async function startChat(input: { conversationId?: string; message: strin
         cursorJson: JSON.stringify({
           ...initialCursor(),
           ...(subscription ? { subscriptionTurnId: subscription.id } : {}),
+          ...(requestSubscriptionProfileId !== undefined ? { requestSubscriptionProfileId } : {}),
+          ...(modelPin ? { modelPin, contextWindowPin: modelPin.contextWindow } : {}),
           ...(pluginWorkspace ? { pluginIdentity: conversation.identityId, pluginWorkspace } : {}),
           ...(conversation.webSearchEnabled ? { webEnabled: true } : {}),
         }),
@@ -961,6 +1016,15 @@ export async function *followRun(runId: string): AsyncGenerator<ChatEvent> {
 }
 
 export async function resumeRun(runId: string, stream: ModelStream, contextService: ContextService) {
+  const existing = await prisma.agentRun.findUnique({ where: { id: runId } });
+  if (!existing) throw new DomainError('NOT_FOUND', '请求不存在', 404);
+  if (existing.state !== 'paused' || !existing.pauseReason || !['new_user_message', 'interrupted', 'round_limit'].includes(existing.pauseReason)) {
+    throw new DomainError('RUN_NOT_RESUMABLE', '这个请求不能继续', 409);
+  }
+  const peeked = readCursor(existing.cursorJson);
+  if (peeked.subscriptionTurnId) throw subscriptionExpired();
+  if (peeked.modelPinRejected) throw new DomainError('MODEL_TARGET_UNCONFIRMED', '无法确认这次请求原来的模型配置，已停止，没有改用其它账号', 409);
+  if (peeked.modelPin) await modelSettings.confirmPinnedTarget(peeked.modelPin);
   const run = await prisma.$transaction(async (tx) => {
     const current = await tx.agentRun.findUnique({ where: { id: runId } });
     if (!current) throw new DomainError('NOT_FOUND', '请求不存在', 404);
@@ -978,7 +1042,7 @@ export async function resumeRun(runId: string, stream: ModelStream, contextServi
     await appendRunEvent(tx, current.id, 'run_state', { type: 'run_state', runId: current.id, conversationId: current.conversationId, state: 'queued' });
     return current;
   });
-  scheduleRun(run.id, stream, contextService);
+  scheduleRun(run.id, stream, peeked.modelPin ? new ContextService() : contextService);
   return run;
 }
 

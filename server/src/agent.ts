@@ -24,7 +24,8 @@ import { readStoredApproval, type TaskBatchPreview } from './domain/task-batch-t
 import { approveTaskBatch, prepareTaskBatch, rejectTaskBatch, taskBatchCommitError } from './application/chat-task-batch.js';
 import { builtinToolDefinitions } from './agent/capabilities.js';
 import { approveAppChanges, readEnvelope, rejectAppChanges, repreviewApproval, undoPreview, type DecisionInput } from './agent/decision.js';
-import { activeRunView, streamChatRun, resumeRun, runEvents, runView, scheduleRun, startRunScheduler, stopRun, type ModelStream } from './agent/runs.js';
+import { resolveLiveSendTarget, type RunModelPin } from './agent/model-target.js';
+import { activeRunView, resolveChatIdentity, streamChatRun, followRun, startChat, runUsesKimiSubscription, resumeRun, runEvents, runView, scheduleRun, startRunScheduler, stopRun, type ModelStream } from './agent/runs.js';
 import { approvalView } from './agent/views.js';
 import { mergeModelUsage, readOpenAIUsage, type ModelUsage, type ModelUsageFrame } from './agent/model-usage.js';
 import { prepareReplayForUpstream, officialReasoningRoute } from './agent/reasoning-replay.js';
@@ -199,6 +200,38 @@ export class ModelAdapter {
     if (!config) throw modelError('未配置模型服务，请先在设置页填写接口地址、API Key 和模型名称', 'MODEL_NOT_CONFIGURED');
     assertGenericModelTarget(config.baseUrl, config.apiKey);
     yield* this.streamConfig(config, messages, signal, includeTools, tools, identityId, trace);
+  }
+
+  /** One confirmed generic account. The key stays in this closure, not on the run row. */
+  preparedStream(config: ModelConfig): ModelStream {
+    assertGenericModelTarget(config.baseUrl, config.apiKey);
+    const snapshot: ModelConfig = { baseUrl: config.baseUrl, apiKey: config.apiKey, model: config.model, contextWindow: config.contextWindow ?? null };
+    return (messages, signal, includeTools = true, tools, identityId, trace) => this.streamConfig(snapshot, messages, signal, includeTools, tools, identityId, trace);
+  }
+
+  /** Resume, restart, and later tool rounds. Refuses a changed or deleted account instead of billing another. */
+  streamPinned(pin: RunModelPin, messages: ModelMessage[], signal?: AbortSignal, includeTools = true, tools?: ModelToolDefinition[], identityId?: string, trace?: ModelCallTrace) {
+    if (identityId && identityId !== pin.identityId) return this.refusePinned();
+    if (pin.source === 'kimi-code') return this.refuseKimi();
+    return this.continuePinned(pin, messages, signal, includeTools, tools, identityId, trace);
+  }
+
+  private async *refusePinned(): AsyncGenerator<ModelDelta> {
+    throw new DomainError('MODEL_TARGET_UNCONFIRMED', '无法确认这次请求原来的模型配置，已停止，没有改用其它账号', 409);
+  }
+
+  private async *refuseKimi(): AsyncGenerator<ModelDelta> {
+    throw new DomainError('KIMI_INTERACTIVE_ONLY', '套餐回合已结束，请在助手中重新选择套餐并发送消息', 409);
+  }
+
+  private async *continuePinned(pin: RunModelPin, messages: ModelMessage[], signal: AbortSignal | undefined, includeTools: boolean, tools: ModelToolDefinition[] | undefined, identityId: string | undefined, trace: ModelCallTrace | undefined) {
+    const config = await this.settings.confirmPinnedTarget(pin);
+    if (config.source === 'kimi-code') throw new DomainError('KIMI_INTERACTIVE_ONLY', '套餐回合已结束，请在助手中重新选择套餐并发送消息', 409);
+    yield* this.preparedStream(config)(messages, signal, includeTools, tools, identityId, trace);
+  }
+
+  resolveLiveSend(identityId: 'work' | 'study', claimedProfileId?: string) {
+    return resolveLiveSendTarget(this.settings, identityId, claimedProfileId);
   }
 
   async personalTurn() {
@@ -381,9 +414,12 @@ export class AgentService {
 
   constructor(model: ModelAdapter | undefined = undefined, tools = new ToolService()) { this.tools = tools; this.model = model ?? new ModelAdapter(new SettingsService(), () => builtinToolDefinitions()); this.context = new ContextService(this.model); }
 
-  private streamModel(messages: ModelMessage[], signal?: AbortSignal, includeTools = true, tools?: ModelToolDefinition[], identityId?: string, trace?: ModelCallTrace) { return this.model.stream(messages, signal, includeTools, tools, identityId, trace); }
+  private streamModel(messages: ModelMessage[], signal?: AbortSignal, includeTools = true, tools?: ModelToolDefinition[], identityId?: string, trace?: ModelCallTrace, pin?: RunModelPin) {
+    if (pin) return this.model.streamPinned(pin, messages, signal, includeTools, tools, identityId, trace);
+    return this.model.stream(messages, signal, includeTools, tools, identityId, trace);
+  }
 
-  private readonly runStream: ModelStream = (messages, signal, includeTools, tools, identityId, trace) => this.streamModel(messages, signal, includeTools ?? true, tools, identityId, trace);
+  private readonly runStream: ModelStream = (messages, signal, includeTools, tools, identityId, trace, pin) => this.streamModel(messages, signal, includeTools ?? true, tools, identityId, trace, pin);
 
   async boot() {
     this.stopRuns?.();
@@ -392,10 +428,42 @@ export class AgentService {
 
   stopScheduler() { this.stopRuns?.(); this.stopRuns = null; }
 
-  async *chatStream(input: { conversationId?: string; message: string; learningMapId?: string | null; pageContext?: PageContext; context?: unknown; requestKey?: string; identityId?: string; signal?: AbortSignal }, actor?: Actor, selection?: { profileId: string; signal: AbortSignal }): AsyncGenerator<ChatEvent> {
-    if (selection && actor?.kind !== 'user') throw new DomainError('KIMI_INTERACTIVE_ONLY', '请直接登录工作区，在助手中使用个人套餐', 409);
-    const turn = selection ? await this.model.subscriptionTurn(selection.profileId, selection.signal) : undefined;
-    yield* streamChatRun(input, this.runStream, this.context, actor, turn);
+  async *chatStream(input: { conversationId?: string; message: string; learningMapId?: string | null; pageContext?: PageContext; context?: unknown; requestKey?: string; identityId?: string; signal?: AbortSignal }, actor?: Actor, selection?: { profileId: string; signal: AbortSignal }, transport?: { lockTarget?: boolean; replica?: boolean; signal?: AbortSignal }): AsyncGenerator<ChatEvent> {
+    if (!transport?.lockTarget) {
+      if (selection && actor?.kind !== 'user') throw new DomainError('KIMI_INTERACTIVE_ONLY', '请直接登录工作区，在助手中使用个人套餐', 409);
+      const turn = selection ? await this.model.subscriptionTurn(selection.profileId, selection.signal) : undefined;
+      yield* streamChatRun(input, this.runStream, this.context, actor, turn, undefined, selection?.profileId ?? null);
+      return;
+    }
+    const identityId = await resolveChatIdentity(input);
+    // An accepted requestKey is served from its stored run before any send or
+    // creation. The replay hash uses the caller's subscription input shape, and
+    // the Kimi gate uses the accepted run's own effective target, so neither a
+    // changed saved choice nor an omitted/unrelated subscription can reattach.
+    const accepted = input.requestKey ? await prisma.agentRun.findUnique({ where: { requestKey: input.requestKey.trim() } }) : null;
+    if (accepted) {
+      // Replay uses the accepted run's own effective target for the Kimi gate
+      // and the caller's subscription input shape for the hash. Today's saved
+      // choice must not change either outcome.
+      const replaySignal = selection?.signal ?? transport.signal;
+      if (runUsesKimiSubscription(accepted.cursorJson) && (transport.replica || actor?.kind !== 'user' || !replaySignal)) throw new DomainError('KIMI_INTERACTIVE_ONLY', '请直接登录工作区，在助手中使用个人套餐', 409);
+      replaySignal?.throwIfAborted();
+      const requestSubscriptionProfileId = selection?.profileId ?? null;
+      const run = await startChat(input, actor, undefined, undefined, requestSubscriptionProfileId, true);
+      yield* followRun(run.id);
+      return;
+    }
+    const live = await this.model.resolveLiveSend(identityId, selection?.profileId);
+    if (live.kind === 'passthrough') throw modelError('未配置模型服务，请先在设置页填写接口地址、API Key 和模型名称', 'MODEL_NOT_CONFIGURED');
+    if (live.kind === 'kimi') {
+      const signal = selection?.signal ?? transport.signal;
+      if (transport.replica || actor?.kind !== 'user' || !signal) throw new DomainError('KIMI_INTERACTIVE_ONLY', '请直接登录工作区，在助手中使用个人套餐', 409);
+      signal.throwIfAborted();
+      const turn = await this.model.subscriptionTurn(live.profileId, signal);
+      yield* streamChatRun(input, this.runStream, new ContextService(), actor, turn, live.pin, selection?.profileId ?? null);
+      return;
+    }
+    yield* streamChatRun(input, this.runStream, new ContextService(), actor, undefined, live.pin, null);
   }
 
   async chat(input: { conversationId?: string; message: string; learningMapId?: string | null; pageContext?: PageContext; context?: unknown; requestKey?: string; identityId?: string; signal?: AbortSignal }) { const events: ChatEvent[] = []; for await (const event of this.chatStream(input)) events.push(event); return { conversationId: events.find((event) => event.conversationId)?.conversationId, events }; }
@@ -469,7 +537,7 @@ export class AgentService {
   async previewApproval(approvalId: string) { return this.approvals.preview(approvalId); }
   async getRun(runId: string) { const run = await runView(runId); if (!run) throw Object.assign(new Error('请求不存在'), { status: 404 }); return run; }
   async listRunEvents(runId: string, after = 0) { return runEvents(runId, after); }
-  async resume(runId: string) { const run = await resumeRun(runId, (messages, signal, includeTools, tools, _identityId, trace) => this.streamModel(messages, signal, includeTools ?? true, tools, undefined, trace), this.context); return runView(run.id); }
+  async resume(runId: string) { const run = await resumeRun(runId, (messages, signal, includeTools, tools, identityId, trace, pin) => this.streamModel(messages, signal, includeTools ?? true, tools, identityId, trace, pin), this.context); return runView(run.id); }
   async stop(runId: string) { const run = await stopRun(runId); return runView(run.id); }
   async getApproval(approvalId: string) { const approval = await approvalView(approvalId); if (!approval) throw Object.assign(new Error('审核记录不存在'), { status: 404 }); return { approval, run: approval.runId ? await runView(approval.runId) : null }; }
   async repreview(approvalId: string, input: { requestKey?: string } = {}) { return repreviewApproval(approvalId, input); }

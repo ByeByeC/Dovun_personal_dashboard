@@ -294,8 +294,9 @@ app.post('/api/settings/profiles/:id/activate', async (req, res, next) => {
 app.post('/api/settings/profiles/:id/copy', async (req, res, next) => {
   try { send(res, await settings.copyProfile(String(req.params.id))); } catch (error) { next(error); }
 });
-// 工作/学习助手各自记住用户显式选择的通用 API 或 Kimi Code 套餐；只保存选择，不写默认凭据。
-const modelSelectionBody = z.discriminatedUnion('source', [
+// 工作/学习助手各自记住下一次目标。旧 {source:'api'} 仍按身份继承；新的通用目标必须同时带已保存的通用 profileId 和 model。不改全局默认，也不写另一身份。
+const modelSelectionBody = z.union([
+  z.object({ source: z.literal('api'), profileId: z.string().trim().min(1).max(80), model: z.string().trim().min(1).max(200) }).strict(),
   z.object({ source: z.literal('api') }).strict(),
   z.object({ source: z.literal('kimi-code'), profileId: z.string().trim().min(1).max(80) }).strict(),
 ]);
@@ -407,7 +408,7 @@ app.post('/api/chat', schema(chatBody), async (req, res) => {
       throw Object.assign(new Error('请直接登录工作区，在助手中使用个人套餐'), { code: 'KIMI_INTERACTIVE_ONLY' });
     }
     const selection = subscriptionProfileId ? { profileId: subscriptionProfileId, signal: live.signal } : undefined;
-    for await (const event of agent.chatStream(input, getActor(req), selection)) {
+    for await (const event of agent.chatStream(input, getActor(req), selection, { lockTarget: true, replica: isReplicaRequest(req), signal: live.signal })) {
       if (closed) return;
       sse(res, event.type, event);
     }

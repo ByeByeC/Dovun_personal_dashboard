@@ -50,22 +50,25 @@ export function canApplyContextStats(stats: Pick<ContextUsage, 'runId'>, owner: 
 }
 /**
  * Window of the model this send will actually use, or null when it cannot be known client-side.
- * The server resolves every send through settings.credentials(identityId): the work identity uses the
- * public global config, but a non-work identity can be overridden to another model, which never
- * inherits the global window. Only an explicit subscription profile (the user's current-model choice)
- * or a server-recorded window for the exact identity+subscription scope (draft preview stats) may
- * back an estimate; anything else must show tokens only instead of inventing a denominator.
+ * When the server publishes `assistantTargets`, that identity's window is the only denominator.
+ * Null is unknown and must not fall back to a cached, global, or previous model's window.
+ * Servers that omit `assistantTargets` keep the previous subscription and work-global behavior.
  */
 export function sendContextWindow(input: {
   /** Kimi Code subscription profile chosen for this send; empty/null when the identity uses its configured model. */
   subscriptionProfileId?: string | null;
   /** Identity of this send; only the work identity is guaranteed to use the public global model config. */
   identityId?: string | null;
-  /** Public settings (global model config and saved profiles). */
-  settings?: { contextWindow?: number | null; activeProfileId?: string; profiles?: Array<{ id: string; contextWindow: number | null }> } | null;
+  /** Public settings (global model config, saved profiles, and the server next-target when present). */
+  settings?: { contextWindow?: number | null; activeProfileId?: string; profiles?: Array<{ id: string; contextWindow: number | null }>; assistantTargets?: Record<'work' | 'study', { contextWindow: number | null }> } | null;
   /** Server-recorded window for the exact identity+subscription scope of this send, when one is cached. */
   cachedWindow?: number | null;
 }): number | null {
+  if (input.settings?.assistantTargets && input.identityId !== 'personal') {
+    const identity = input.identityId === 'study' ? 'study' : 'work';
+    const window = input.settings.assistantTargets[identity]?.contextWindow;
+    return typeof window === 'number' && window > 0 ? window : null;
+  }
   if (input.subscriptionProfileId) {
     const profile = input.settings?.profiles?.find(item => item.id === input.subscriptionProfileId);
     return profile?.contextWindow ?? null;

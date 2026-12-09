@@ -45,8 +45,18 @@ export type TaskActivityEvent = { id: string; at: string; actor: { kind: 'user' 
 export type CliCommandSetting = { command: string; source: 'manual' | 'auto' | 'none'; version: string; checkedAt: string; manualCommand: string; autoCommand: string; discoveredCommand: string; discoveredVersion: string; applied: boolean; message: string };
 /** 一套已保存的模型配置档案；Key 只以掩码出现，原始值留在服务端。 */
 export type ModelProfile = { source?: import('../../../server/src/domain/kimi-code.js').ModelSource; id: string; name: string; baseUrl: string; model: string; contextWindow: number | null; apiKeyConfigured: boolean; apiKeyMasked: string | null };
-export type PublicModelSelection = { source: 'api' } | { source: 'kimi-code'; profileId: string };
-export type Settings = { baseUrl: string; model: string; contextWindow?: number | null; apiKeyConfigured: boolean; apiKeyMasked: string | null; profiles?: ModelProfile[]; activeProfileId?: string; identityModels?: Record<'work' | 'study', { model: string } | null>; modelSelections?: Record<'work' | 'study', PublicModelSelection | null>; cli?: { codex: CliCommandSetting; claude: CliCommandSetting }; discovered?: Record<string, CliCommandSetting> };
+export type PublicModelSelection = { source: 'api' } | { source: 'api'; profileId: string; model: string } | { source: 'kimi-code'; profileId: string };
+/** Non-secret next target. Older servers omit `assistantTargets`. */
+export type PublicAssistantTarget = {
+  source: 'api' | 'kimi-code';
+  profileId: string | null;
+  profileName: string | null;
+  model: string | null;
+  contextWindow: number | null;
+  available: boolean;
+  inherited: boolean;
+};
+export type Settings = { baseUrl: string; model: string; contextWindow?: number | null; apiKeyConfigured: boolean; apiKeyMasked: string | null; profiles?: ModelProfile[]; activeProfileId?: string; identityModels?: Record<'work' | 'study', { model: string } | null>; modelSelections?: Record<'work' | 'study', PublicModelSelection | null>; assistantTargets?: Record<'work' | 'study', PublicAssistantTarget>; cli?: { codex: CliCommandSetting; claude: CliCommandSetting }; discovered?: Record<string, CliCommandSetting> };
 export type ModelCatalogEntry = { id: string; contextWindow?: number };
 /** 服务端代理供应商 GET /models 的结果；读不到时给 reason 而不回传上游响应体。 */
 export type ModelCatalog = { models: ModelCatalogEntry[] } | { reason: 'unreachable' | 'http_error'; status?: number };

@@ -271,6 +271,7 @@
     "modelFetchHint": "fetched from the endpoint",
     "modelPickerHint": "The model list comes from the endpoint's /models; type an id directly when it is unavailable.",
     "modelSearchPlaceholder": "Search or type a model id…",
+    "modelSearchCatalogPlaceholder": "Search listed models…",
     "customModel": "Use custom model \"{{id}}\"",
     "modelEmpty": "No models fetched yet; you can also type an id directly",
     "modelNoMatch": "No models match \"{{query}}\"",

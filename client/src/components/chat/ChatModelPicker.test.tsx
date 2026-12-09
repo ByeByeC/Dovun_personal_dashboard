@@ -19,12 +19,27 @@ const settings = {
 
 function render(identityId: 'work' | 'study', subscriptionProfileId: string | null, value: Settings = settings, compact = false) {
   return renderToStaticMarkup(<QueryClientProvider client={new QueryClient()}>
-    <ChatModelPicker compact={compact} settings={value} identityId={identityId} subscriptionProfileId={subscriptionProfileId} onSubscriptionPick={() => {}} />
+    <ChatModelPicker compact={compact} settings={value} identityId={identityId} subscriptionProfileId={subscriptionProfileId} onSubscriptionPick={() => {}} onGenericPick={() => {}} />
   </QueryClientProvider>);
 }
 
 describe('chat next-turn model status', () => {
   beforeEach(async () => { await i18n.changeLanguage('zh-CN'); });
+
+  it('shows the server assistant target instead of a cached global or identity model', () => {
+    const targets = {
+      work: { source: 'api' as const, profileId: 'work-profile', profileName: 'Work', model: 'server-work-model', contextWindow: 64000, available: true, inherited: false },
+      study: { source: 'api' as const, profileId: 'missing-profile', profileName: 'Missing', model: 'cached-study-model', contextWindow: null, available: false, inherited: false },
+    };
+    const html = render('work', '', { ...settings, model: 'cached-global-model', identityModels: { work: { model: 'cached-work-model' }, study: { model: 'cached-study-model' } }, assistantTargets: targets });
+    expect(html).toContain('server-work-model');
+    expect(html).not.toContain('cached-global-model');
+    expect(html).not.toContain('cached-work-model');
+    const unavailable = render('study', '', { ...settings, model: 'cached-global-model', identityModels: { work: { model: 'cached-work-model' }, study: { model: 'cached-study-model' } }, assistantTargets: targets });
+    expect(unavailable).not.toContain('cached-study-model');
+    expect(unavailable).not.toContain('cached-global-model');
+    expect(unavailable).not.toContain('cached-work-model');
+  });
 
   it('shares exact next-turn labels across identity overrides, missing models and subscription reset', () => {
     expect(chatNextModelStatus(settings, 'work', '', i18n.t).label).toBe('下一条会用：通用 API（按量） · global-model');

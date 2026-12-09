@@ -67,7 +67,8 @@ export function ChatPanel({ chat, identityId, visibleHost, onSwitchIdentity, onC
     loadFailed: chat.settingsLoadFailed,
     selectionError: chat.modelSelectionError,
   });
-  const configured = chat.modelSelectionBlocked ? false : chat.subscriptionProfileId === null ? false : chat.subscriptionProfileId ? Boolean(selectedSubscription) : Boolean(nextModelStatus.resolved);
+  const serverTarget = settings.data?.assistantTargets?.[modelIdentity];
+  const configured = chat.modelSelectionBlocked ? false : serverTarget ? Boolean(serverTarget.available && serverTarget.model) : chat.subscriptionProfileId === null ? false : chat.subscriptionProfileId ? Boolean(selectedSubscription) : Boolean(nextModelStatus.resolved);
   const [drafting, setDrafting] = useState(false);
   const workV7 = chat.identityReady && identityId === 'work';
   const anchoredTools = workV7 && !mobile;
