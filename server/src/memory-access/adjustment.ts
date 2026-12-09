@@ -69,7 +69,13 @@ export const ADJUSTMENT_LIMITS = Object.freeze({
   termsPerAdjustment: 8,
   termLength: 8,
   anchorsPerTrigger: 24,
-  minTriggerHits: 1,
+  /**
+   * A later question is "the same kind" when it shares this many trigger words with the original one. One
+   * shared word is not enough: pieces like 帮我 or 准备 are in questions of every kind, and a suggestion that
+   * fires on them is compared on questions it has nothing to do with. Two is the evidence the correction
+   * itself needs (minSharedTerms) and the recall gate needs (RECALL_MIN_HITS).
+   */
+  minTriggerHits: 2,
   /** Distinct words the correction must share with a memory before it counts as evidence. */
   minSharedTerms: 2,
   adjustmentsStored: 500,

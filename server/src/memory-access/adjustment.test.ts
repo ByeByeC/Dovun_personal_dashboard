@@ -133,7 +133,8 @@ describe('纠正检测', () => {
     // 触发词是原问题里目标标题之外的词。
     expect(created.trigger.anchors).toContain('改造');
     expect(created.trigger.anchors).not.toContain('习惯');
-    expect(created.trigger.minHits).toBe(1);
+    // 一个共用的词不够：「帮我」出现在各种问题里。
+    expect(created.trigger.minHits).toBe(2);
     expect(adjustment.listPending()).toEqual([]);
   });
 
@@ -244,6 +245,9 @@ describe('版本化', () => {
     const created = suggestion((await corrected()).outcome);
     expect(adjustment.triggeredBy(created, '下个月的改造事项怎么排')).toBe(true);
     expect(adjustment.triggeredBy(created, '今天天气怎么样')).toBe(false);
+    // 只共用「帮我」的问题不是同类；共用「帮我」「安排」的才是。
+    expect(adjustment.triggeredBy(created, '帮我订一间会议室')).toBe(false);
+    expect(adjustment.triggeredBy(created, '帮我安排下周的旅行')).toBe(true);
   });
 });
 
