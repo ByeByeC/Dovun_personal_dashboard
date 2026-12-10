@@ -65,3 +65,20 @@ describe('paired browser entries for chat navigation', () => {
     expect(readChatHistory({ dovunChatReturn: { phase: 'source', record: {} } })).toBeNull();
   });
 });
+
+it('keeps the plan selection and restores panel state only for the original task', () => {
+  const history = new HistoryFixture();
+  const journey: ChatReturn = {
+    ...record, taskId: 'task-a', sourceScroll: 280,
+    sourceTaskPanel: { taskId: 'task-a', section: 'materials', scrollTop: 60 },
+    destination: 'plan', destinationTaskId: 'task-b',
+    destinationPlan: { anchor: '2026-12-17', mode: 'week', trayOpen: true, stagedIds: ['task-b'],
+      scroll: { 'timeline-scroll': { top: 300, left: 120 } } },
+  };
+  pushChatHistory(history, '/', journey);
+  expect(read(history)?.record).toEqual(journey);
+  history.back();
+  expect(read(history)?.record.sourceTaskPanel).toEqual(journey.sourceTaskPanel);
+  replaceChatHistory(history, { phase: 'source', record: { ...journey, taskId: 'task-c' } });
+  expect(read(history)).toBeNull();
+});

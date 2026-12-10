@@ -1,14 +1,35 @@
-export type ChatSourceTarget = { scope: string; conversationId: string; messageId?: string };
-export type ChatSourceResult = 'opened' | 'cancelled' | 'unavailable';
+export type ChatSourceTarget = { scope: string; conversationId: string; messageId: string };
+export type ChatSourceResult = 'opened' | 'cancelled' | 'unavailable' | 'timed-out';
 
 export const chatSourceEvent = 'dovun-open-chat-source';
-export type ChatSourceRequest = { target: ChatSourceTarget; finish: (result: ChatSourceResult) => void };
+const maxSourceDuration = 15_000;
+export type ChatSourceRequest = { target: ChatSourceTarget; signal: AbortSignal; finish: (result: ChatSourceResult) => void };
 
 /** The request belongs to the App mounted in this window. */
-export function requestChatSource(target: ChatSourceTarget, host: EventTarget = window): Promise<ChatSourceResult> {
+export function requestChatSource(target: ChatSourceTarget, host: EventTarget = window, options: { signal?: AbortSignal; timeoutMs?: number } = {}): Promise<ChatSourceResult> {
   return new Promise(resolve => {
-    const event = new CustomEvent<ChatSourceRequest>(chatSourceEvent, { cancelable: true, detail: { target, finish: resolve } });
-    if (host.dispatchEvent(event)) resolve('cancelled');
+    if (options.signal?.aborted) { resolve('cancelled'); return; }
+    if (!target.scope || !target.conversationId || !target.messageId || ['.', '..'].includes(target.conversationId)) {
+      resolve('unavailable');
+      return;
+    }
+    const operation = new AbortController();
+    const cancel = () => finish('cancelled');
+    const finish: ChatSourceRequest['finish'] = (result) => {
+      if (operation.signal.aborted) return;
+      clearTimeout(timer);
+      options.signal?.removeEventListener('abort', cancel);
+      resolve(result);
+      operation.abort();
+    };
+    const configured = options.timeoutMs ?? maxSourceDuration;
+    const duration = Number.isFinite(configured) ? Math.min(maxSourceDuration, Math.max(1, configured)) : maxSourceDuration;
+    const timer = setTimeout(() => finish('timed-out'), duration);
+    options.signal?.addEventListener('abort', cancel, { once: true });
+    const event = new CustomEvent<ChatSourceRequest>(chatSourceEvent, {
+      cancelable: true, detail: { target: { ...target }, signal: operation.signal, finish },
+    });
+    if (host.dispatchEvent(event)) finish('cancelled');
   });
 }
 

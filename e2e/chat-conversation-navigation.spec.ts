@@ -52,6 +52,9 @@ async function seed(page: Page, request: APIRequestContext) {
   await page.route(url => url.pathname === '/api/conversations/conversation-b/snapshot', route => route.fulfill({ json: { data: {
     ...snapshot, messages: [{ id: 'b-turn-1', role: 'user', status: 'completed', content: '这是乙会话的消息。', createdAt: stamp }], approvals: [],
   } } }));
+  await page.route(url => url.pathname === '/api/agent/approvals/approval-a', route => route.fulfill({
+    json: { data: { approval: { id: 'approval-a', conversationId: 'conversation-a', status: 'pending', capabilityRemoved: false, envelope: { review } } } },
+  }));
   const unintendedWrites: string[] = [];
   const taskWrites: unknown[] = [];
   page.on('request', request => {

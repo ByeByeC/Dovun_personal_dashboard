@@ -1,7 +1,8 @@
 import { TagChip } from '@/components/ui/tag-chip.js';
 import { Checkbox } from '@/components/ui/checkbox.js';
 import { askAssistant, usePageContext } from '@/lib/assistant-context.js';
-import { createContext, forwardRef, useCallback, useContext, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type KeyboardEvent, type MutableRefObject, type ReactNode } from 'react';
+import { createContext, forwardRef, useCallback, useContext, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type KeyboardEvent, type MutableRefObject, type ReactNode, type Ref } from 'react';
+import type { JourneyTaskPanel } from '@/lib/chat-return.js';
 import { useTranslation } from 'react-i18next';
 import { useQuery } from '@tanstack/react-query';
 import { BodyText } from '@/components/shared/BodyText.js';
@@ -35,7 +36,7 @@ import { TaskMaterials } from '@/components/library/TaskMaterials.js';
 import { TaskDescription } from './TaskDescription.js';
 import { SubtasksSection } from './TaskSubtasks.js';
 import { saveStatusLabel, SaveStatusRow } from './task-save-status.js';
-import { decideQueuedLeave, editingAfterSuccessfulSave, isMetaDirty, metaFields, type MetaDraft, type MetaEditing } from './task-leave.js';
+import { decideQueuedLeave, editingAfterSuccessfulSave, isMetaDirty, metaFields, saveTaskBeforeLeaving, type MetaDraft, type MetaEditing } from './task-leave.js';
 import { cn } from '@/lib/utils.js';
 import { PanelNav } from '@/components/ui/panel-header.js';
 
@@ -126,7 +127,8 @@ export const TaskExpand = forwardRef<TaskDetailHandle, Props>(function TaskExpan
   const coordinator = useEditorRuntime()?.coordinator ?? null;
   const [editing, setEditing] = useState<Editing | null>(null);
   const [saving, setSaving] = useState(false);
-  const [leaveAction, setLeaveAction] = useState<(() => void) | null>(null);
+  const [leaveAction, setLeaveAction] = useState<{ id: number; accept: () => void; reject: () => void } | null>(null);
+  const leaveDialogId = useRef(0);
   const [acknowledgeConflict, setAcknowledgeConflict] = useState(false);
   const [textRecord, setTextRecord] = useState<TaskTextDraftV1 | null>(null);
   const [textStatus, setTextStatus] = useState<SaveStatus>('clean');
@@ -138,7 +140,7 @@ export const TaskExpand = forwardRef<TaskDetailHandle, Props>(function TaskExpan
   const savedVersions = useRef(new Map<number, number>());
   const pending = useRef<(() => void) | null>(null);
   const rejectTransition = useRef<(() => void) | null>(null);
-  useEffect(() => () => rejectTransition.current?.(), []);
+  useLayoutEffect(() => () => rejectTransition.current?.(), []);
   const leaveSaveFailed = useRef(false);
   const editingRef = useRef(editing);
   const taskRef = useRef(query.data ?? fallback);
@@ -266,17 +268,20 @@ export const TaskExpand = forwardRef<TaskDetailHandle, Props>(function TaskExpan
   };
   const flushMeta = async () => {
     const current = editingRef.current;
-    if (!current || readonly) return;
-    if (current.conflicts.length && !acknowledgeConflict) return;
+    if (!current || !isMetaDirty(current)) return true;
+    if (readonly || current.conflicts.length && !acknowledgeConflict) return false;
     const patch: Partial<TaskDraft> = {};
     for (const field of metaFields) if (!sameField(current.base[field], current.draft[field])) Object.assign(patch, { [field]: current.draft[field] });
-    if (!Object.keys(patch).length) return;
-    try { await runSave(patch); }
-    catch { /* The shared mutation already reports the failure and the draft stays. */ }
+    if (!Object.keys(patch).length) return true;
+    try { return Boolean(await runSave(patch)); }
+    catch { return false; /* The shared mutation already reports the failure. */ }
   };
 
   const ensureSaved = async () => {
-    await flushMeta();
+    if (!await flushMeta()) return false;
+    return ensureTextSaved();
+  };
+  const ensureTextSaved = async () => {
     await idle();
     if (!coordinator) return true;
     return coordinator.ensureSaved(id);
@@ -285,6 +290,9 @@ export const TaskExpand = forwardRef<TaskDetailHandle, Props>(function TaskExpan
     await idle();
     if (!coordinator) return true;
     return coordinator.prepareLeave(id);
+  };
+  const confirmLeave = (accept: () => void, reject: (() => void) | null) => {
+    if (reject && rejectTransition.current === reject) setLeaveAction({ id: ++leaveDialogId.current, accept, reject });
   };
   const finishPending = () => {
     // 必须等 setEditing 提交后再看元数据。finally 里读的是渲染前的草稿，会把已经保存成功的标签当成未保存，
@@ -302,20 +310,22 @@ export const TaskExpand = forwardRef<TaskDetailHandle, Props>(function TaskExpan
     leaveSaveFailed.current = false;
     if (!next) return;
     const reject = rejectTransition.current;
-    if (decision === 'confirm') setLeaveAction(() => next);
+    if (decision === 'confirm') confirmLeave(next, reject);
     else void prepareLeave().then((safe) => {
       if (rejectTransition.current !== reject) return;
       if (safe) next();
-      else setLeaveAction(() => next);
+      else confirmLeave(next, reject);
     }, () => reject?.());
   };
   useLayoutEffect(() => { finishPending(); }, [editing, dirty, saving]);
-  const cancelLeave = () => {
-    rejectTransition.current?.();
+  const cancelLeave = (reject: () => void) => {
+    if (rejectTransition.current !== reject) return;
+    reject();
     setLeaveAction(null);
   };
   const requestTransition = (action: () => void, onCancel?: () => void) => {
     rejectTransition.current?.();
+    setLeaveAction(null);
     const reject = () => {
       if (rejectTransition.current !== reject) return;
       rejectTransition.current = null;
@@ -325,16 +335,18 @@ export const TaskExpand = forwardRef<TaskDetailHandle, Props>(function TaskExpan
     const accept = () => {
       if (rejectTransition.current !== reject) return;
       rejectTransition.current = null;
+      setLeaveAction(null);
       action();
     };
     rejectTransition.current = reject;
-    if (savingCount.current) { pending.current = accept; return; }
-    if (metaDirty) { setLeaveAction(() => accept); return; }
-    void prepareLeave().then((safe) => {
+    if (savingCount.current) pending.current = accept;
+    else if (metaDirty) confirmLeave(accept, reject);
+    else void prepareLeave().then((safe) => {
       if (rejectTransition.current !== reject) return;
       if (safe) accept();
-      else setLeaveAction(() => accept);
+      else confirmLeave(accept, reject);
     }, reject);
+    return () => cancelLeave(reject);
   };
   const transitionRef = useRef(requestTransition);
   const ensureRef = useRef(ensureSaved);
@@ -439,7 +451,31 @@ export const TaskExpand = forwardRef<TaskDetailHandle, Props>(function TaskExpan
   };
 
   const blocked = Boolean(editing?.conflicts.length && !acknowledgeConflict) || !fullDraft.title.trim();
-  const leaveDialog = leaveAction && <Dialog open onOpenChange={(open) => { if (!open) cancelLeave(); }}><DialogContent surface="glass"><DialogHeader><DialogTitle>{translate('tasks:taskExpand.saveChangesTitle')}</DialogTitle><DialogDescription>{translate('tasks:taskExpand.saveChangesDescription')}</DialogDescription></DialogHeader><div className="flex flex-wrap justify-end gap-2"><Button variant="outline" onClick={cancelLeave}>{translate('tasks:taskExpand.keepEditing')}</Button><Button variant="outline" onClick={() => { const action = leaveAction; resetDraft(); setLeaveAction(null); action(); }}>{translate('tasks:taskExpand.discard')}</Button><Button disabled={saving || blocked} onClick={() => { void flushMeta().then(() => prepareLeave()).then((safe) => { if (!safe) return; const action = leaveAction; setLeaveAction(null); action?.(); }); }}>{translate('tasks:taskExpand.saveAndContinue')}</Button></div></DialogContent></Dialog>;
+  const savingLeave = useRef(false);
+  const saveAndContinue = async (dialog: NonNullable<typeof leaveAction>) => {
+    const transition = dialog.reject;
+    if (rejectTransition.current !== transition || savingLeave.current) return;
+    savingLeave.current = true;
+    try {
+      const safe = await saveTaskBeforeLeaving(flushMeta, ensureTextSaved, () => rejectTransition.current === transition);
+      if (safe) dialog.accept();
+    } catch { /* Keep this editor and its draft available. */ }
+    finally { savingLeave.current = false; }
+  };
+  const leaveDialog = leaveAction && <Dialog key={leaveAction.id} open onOpenChange={(open) => { if (!open) cancelLeave(leaveAction.reject); }}>
+    <DialogContent surface="glass">
+      <DialogHeader><DialogTitle>{translate('tasks:taskExpand.saveChangesTitle')}</DialogTitle><DialogDescription>{translate('tasks:taskExpand.saveChangesDescription')}</DialogDescription></DialogHeader>
+      <div className="flex flex-wrap justify-end gap-2">
+        <Button variant="outline" onClick={() => cancelLeave(leaveAction.reject)}>{translate('tasks:taskExpand.keepEditing')}</Button>
+        <Button variant="outline" disabled={saving} onClick={() => {
+          if (rejectTransition.current !== leaveAction.reject) return;
+          resetDraft();
+          leaveAction.accept();
+        }}>{translate('tasks:taskExpand.discard')}</Button>
+        <Button disabled={saving || blocked} onClick={() => { void saveAndContinue(leaveAction); }}>{translate('tasks:taskExpand.saveAndContinue')}</Button>
+      </div>
+    </DialogContent>
+  </Dialog>;
 
   return <EditContext.Provider value={value}>{children}
     {staleBranches.length > 1 && <StaleBranchDialog taskId={id} branches={staleBranches} onResolved={() => setStaleBranches([])} />}
@@ -800,9 +836,24 @@ function TaskAssistantActions({ showAssistant = true, menu }: { showAssistant?: 
 /** 详情页「任务操作」菜单的接线：处理函数与任务行相同，group/index 是它在当前列表里的同级分组与位置。 */
 export type TaskDetailMenu = TaskActionProps & { group: Task[]; index: number };
 
-export const TaskDetailPane = forwardRef<TaskDetailHandle, Omit<Props, 'children' | 'fallback'> & { fallback?: Task; presentation: 'panel' | 'modal' | 'retained'; panelSlot: HTMLElement | null; showClose?: boolean; menu: TaskDetailMenu }>(function TaskDetailPane({ presentation, panelSlot, fallback, showClose = true, menu, ...props }, ref) {
+export const TaskDetailPane = forwardRef<TaskDetailHandle, Omit<Props, 'children' | 'fallback'> & { fallback?: Task; presentation: 'panel' | 'modal' | 'retained'; panelSlot: HTMLElement | null; showClose?: boolean; menu: TaskDetailMenu; journeyRef?: Ref<() => JourneyTaskPanel>; restoredPanel?: JourneyTaskPanel & { key: string } }>(function TaskDetailPane({ presentation, panelSlot, fallback, showClose = true, menu, journeyRef, restoredPanel, ...props }, ref) {
   const [activity, setActivity] = useState(false);
   const [section, setSection] = useState<DetailSection>('details');
+  const panel = useRef<HTMLDivElement>(null);
+  const appliedPanel = useRef('');
+  useImperativeHandle(journeyRef, () => () => ({ taskId: props.id, section, scrollTop: Math.max(0, panel.current?.scrollTop ?? 0) }));
+  useLayoutEffect(() => {
+    if (restoredPanel?.taskId === props.id) setSection(restoredPanel.section);
+  }, [restoredPanel?.key, props.id]);
+  useLayoutEffect(() => {
+    if (restoredPanel?.taskId !== props.id || restoredPanel.section !== section || presentation === 'retained' || appliedPanel.current === restoredPanel.key) return;
+    const frame = requestAnimationFrame(() => {
+      if (!panel.current) return;
+      panel.current.scrollTop = restoredPanel.scrollTop;
+      appliedPanel.current = restoredPanel.key;
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [restoredPanel?.key, props.id, section, presentation]);
   const { t } = useTranslation('app');
   const placeholder: Task = fallback ?? { id: props.id, title: '', description: '', status: 'todo', priority: 'none', dueDate: null, estimatedMinutes: null, scheduledStart: null, scheduledEnd: null, resultSummary: '', recurrenceRule: '', topicId: null, parentId: null, tagIds: [], allowedTransitions: [] };
   return <TaskExpand ref={ref} {...props} fallback={placeholder} fallbackKnown={fallback !== undefined}>
@@ -835,7 +886,7 @@ export const TaskDetailPane = forwardRef<TaskDetailHandle, Omit<Props, 'children
           <ParentTaskLink />
           <div data-testid="task-detail-title-row" className="flex min-w-0 items-start gap-2">{showClose && <CloseDetailButton />}<TaskStatusCheckbox /><TaskTitleSlot /><ActivityButton onOpen={() => setActivity(true)} /></div>
         </header>
-        <div role="tabpanel" id={`detail-panel-${props.id}`} aria-labelledby={`detail-tab-${props.id}-${section}`} className="min-h-0 flex-1 overflow-y-auto px-5 pb-5"><TaskExpandBody fill section={section} /></div>
+        <div ref={panel} role="tabpanel" id={`detail-panel-${props.id}`} aria-labelledby={`detail-tab-${props.id}-${section}`} className="min-h-0 flex-1 overflow-y-auto px-5 pb-5"><TaskExpandBody fill section={section} /></div>
         {presentation === 'panel' && <footer className="dovun-task-assistant-footer"><Button onClick={() => askAssistant()}>{t('workRail.askAssistant')}</Button></footer>}
       </div>
     </DetailFrame>

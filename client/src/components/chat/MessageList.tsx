@@ -18,7 +18,7 @@ import { firstVisibleTurn, hasChatTurn, readChatPosition, restoreChatPosition, t
 export type ChatPositionHandle = {
   read: () => ChatReadingPosition | null;
   restore: (position: ChatReadingPosition) => boolean;
-  locateMessage: (id: string) => boolean;
+  locateMessage: (id: string) => 'focused' | 'missing' | 'pending';
 };
 
 type MessageListProps = {
@@ -66,14 +66,21 @@ export function MessageList({ messages, activeRunId, emptyState, notice, approva
     locateMessage: (id) => {
       const view = scroller.current;
       const scroll = view?.element();
-      if (!view || !scroll?.clientHeight) return false;
+      if (!visible || !view || !scroll?.clientHeight) return 'pending';
       const message = scroll.querySelector<HTMLElement>(`[data-chat-message="${CSS.escape(id)}"]`);
-      if (!message) return false;
+      if (!message) return 'missing';
+      if (!message.getClientRects().length || message.closest('[inert], [hidden]') || getComputedStyle(message).visibility !== 'visible'
+        || message.checkVisibility?.({ checkOpacity: true, checkVisibilityCSS: true }) === false) return 'pending';
       scroll.scrollTop += message.getBoundingClientRect().top - scroll.getBoundingClientRect().top - scroll.clientHeight / 3;
       view.settle();
       message.tabIndex = -1;
       message.focus({ preventScroll: true });
-      return true;
+      const bounds = message.getBoundingClientRect();
+      const viewport = scroll.getBoundingClientRect();
+      const focused = document.activeElement === message && bounds.bottom > Math.max(0, viewport.top)
+        && bounds.top < Math.min(window.innerHeight, viewport.bottom)
+        && bounds.right > Math.max(0, viewport.left) && bounds.left < Math.min(window.innerWidth, viewport.right);
+      return focused ? 'focused' : 'pending';
     },
     restore: (position) => {
       const view = scroller.current;

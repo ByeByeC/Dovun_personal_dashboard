@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useRef, useState, type RefObject } from 'react';
-import { readChatHistory } from '../lib/chat-return.js';
+import { useCallback, useEffect, useState, type RefObject } from 'react';
+import { pushRouteState, readChatHistory, routePosition } from '../lib/chat-return.js';
+import { createGuardedHistory } from '../lib/guarded-history.js';
 import type { View } from '../lib/api.js';
 import { parseSettingsCategory, settingsHash, type SettingsCategory } from '../components/settings/settings-categories.js';
 import { harnessSessionsHash, type HarnessSessionTarget } from '../lib/harness-navigation.js';
@@ -60,33 +61,33 @@ function applyHash(next: string, mode: 'push' | 'replace') {
   const hash = next.startsWith('/') ? next : `/${next}`;
   if (window.location.hash.replace(/^#/, '') === hash) return;
   if (mode === 'replace') {
-    history.replaceState(null, '', `${window.location.pathname}${window.location.search}#${hash}`);
-    window.dispatchEvent(new HashChangeEvent('hashchange'));
-    return;
-  }
-  window.location.hash = hash;
+    history.replaceState(history.state, '', `${window.location.pathname}${window.location.search}#${hash}`);
+  } else pushRouteState(history, `${window.location.pathname}${window.location.search}#${hash}`);
+  window.dispatchEvent(new HashChangeEvent('hashchange'));
 }
 
 export function readHashLocation() {
-  return { ...parseHash(hashPath(), hashQuery()), hash: window.location.hash, chatEntry: readChatHistory(window.history.state) };
+  return { ...parseHash(hashPath(), hashQuery()), hash: window.location.hash, chatEntry: readChatHistory(window.history.state), position: routePosition(window.history.state) };
 }
 
 type HashLocation = ReturnType<typeof readHashLocation>;
+export type HashGuard = (previous: HashLocation, next: HashLocation) => ((accept: () => void) => void) | undefined;
 
-export function useHashRoute(guard?: RefObject<(previous: HashLocation, next: HashLocation) => boolean>) {
+export function useHashRoute(guard?: RefObject<HashGuard>) {
   const [state, setState] = useState(readHashLocation);
-  const current = useRef(state);
   useEffect(() => {
-    const sync = () => {
-      const next = readHashLocation();
-      if (guard?.current(current.current, next) === false) return;
-      current.current = next;
-      setState(next);
-    };
+    const controller = guard && createGuardedHistory({
+      history: window.history, read: readHashLocation, publish: setState,
+      same: (a, b) => a.position === b.position && a.hash === b.hash,
+      protect: (previous, next) => guard.current(previous, next),
+      url: hash => window.location.pathname + window.location.search + hash,
+    });
+    const sync = controller ? controller.sync : () => setState(readHashLocation());
     sync();
     window.addEventListener('hashchange', sync);
     window.addEventListener('popstate', sync);
     return () => {
+      controller?.dispose();
       window.removeEventListener('hashchange', sync);
       window.removeEventListener('popstate', sync);
     };

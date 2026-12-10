@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { decideQueuedLeave, editingAfterSuccessfulSave, isMetaDirty, type MetaDraft, type MetaEditing } from './task-leave.js';
+import { decideQueuedLeave, editingAfterSuccessfulSave, isMetaDirty, saveTaskBeforeLeaving, type MetaDraft, type MetaEditing } from './task-leave.js';
 
 function meta(patch: Partial<MetaDraft> = {}): MetaDraft {
   return {
@@ -56,4 +56,21 @@ describe('decideQueuedLeave', () => {
     expect(decideQueuedLeave({ hasPending: true, savingCount: 1, dirty: false, saveFailed: false })).toBe('wait');
     expect(decideQueuedLeave({ hasPending: false, savingCount: 0, dirty: true, saveFailed: true })).toBe('wait');
   });
+});
+
+it('stays in the active editor after a failed metadata save', async () => {
+  let persisted = false;
+  const saveText = async () => { persisted = true; return true; };
+  expect(await saveTaskBeforeLeaving(async () => false, saveText, () => true)).toBe(false);
+  expect(persisted).toBe(false);
+});
+
+it('does not apply a saved result to a superseding leave dialog', async () => {
+  let active = true;
+  let finishDraft!: (ok: boolean) => void;
+  const result = saveTaskBeforeLeaving(async () => true, () => new Promise(resolve => { finishDraft = resolve; }), () => active);
+  await Promise.resolve();
+  active = false;
+  finishDraft(true);
+  expect(await result).toBe(false);
 });

@@ -1,11 +1,11 @@
-import type { PlanView } from '@/lib/chat-return.js';
+import { planScrollRegions, type PlanView } from '@/lib/chat-return.js';
 import { GroupedFilterMenu } from '@/components/ui/filter-menu.js';
 import { Surface } from '@/components/ui/surface.js';
 import { Checkbox } from '@/components/ui/checkbox.js';
 import { NativeSelect } from '@/components/ui/native-select.js';
 import { useTranslation } from 'react-i18next';
 import { usePageContext } from '@/lib/assistant-context.js';
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
+import { useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type Ref } from 'react';
 import { createPortal } from 'react-dom';
 import { DndContext, DragOverlay, MouseSensor, TouchSensor, useDraggable, useDroppable, useSensor, useSensors, type DragEndEvent, type DragMoveEvent, type DragStartEvent, type DragOverEvent, type CollisionDetection } from '@dnd-kit/core';
 import type { Tag, Task, Topic } from '@/lib/api.js';
@@ -90,6 +90,7 @@ type Props = {
   onReturnToChat?: () => void;
   restoredView?: PlanView & { key: string };
   onViewChange?: (view: PlanView) => void;
+  journeyRef?: Ref<() => PlanView>;
 };
 const hourHeight = PLAN_HOUR_HEIGHT;
 const timelineHeight = hourHeight * 24;
@@ -346,7 +347,7 @@ function PlanAgendaList({ tasks, day, today, now, focus, label, onOpen, onShowGr
   </>;
 }
 
-export function PlanPage({ topics, onOpen, onToggle, onSave, onCreate, busy, visible, detailOpen, onReturnToChat, restoredView, onViewChange }: Props) {
+export function PlanPage({ topics, onOpen, onToggle, onSave, onCreate, busy, visible, detailOpen, onReturnToChat, restoredView, onViewChange, journeyRef }: Props) {
   const { t } = useTranslation('plan');
   const today = useLocalDate();
   const timeBands = usePlanTimeBands();
@@ -358,12 +359,10 @@ export function PlanPage({ topics, onOpen, onToggle, onSave, onCreate, busy, vis
     view.current = { ...view.current, mode: next };
     setMode(next);
     localStorage.setItem('dovun.plan.mode', next);
-    onViewChange?.(view.current);
   };
   const chooseAnchor = (next: string) => {
     view.current = { ...view.current, anchor: next };
     setAnchor(next);
-    onViewChange?.(view.current);
   };
   const wasVisible = useRef(visible);
   useLayoutEffect(() => {
@@ -402,6 +401,54 @@ export function PlanPage({ topics, onOpen, onToggle, onSave, onCreate, busy, vis
   const [laneDrop, setLaneDrop] = useState<PlanLaneDrop | null>(null);
   const [preview, setPreview] = useState<{ task: Task; patch: SchedulePatch } | null>(null);
   const [creating, setCreating] = useState<ScheduleValue | null>(null);
+  const readJourney = (): PlanView => {
+    const scroll: PlanView['scroll'] = {};
+    for (const region of planScrollRegions) {
+      const node = planRoot.current?.querySelector(`[data-testid="${region}"]`);
+      if (node) scroll[region] = { top: Math.max(0, node.scrollTop), left: node.scrollLeft };
+    }
+    return { ...view.current, completed: showCompleted, trayOpen, mobileTrayOpen, dockHidden, trayFilter, stagedIds, scroll };
+  };
+  useImperativeHandle(journeyRef, () => readJourney);
+  const restoringJourney = useRef<PlanView | null>(null);
+  useLayoutEffect(() => {
+    restoringJourney.current = restoredView ?? null;
+    if (!restoredView) return;
+    if (restoredView.completed !== undefined) setShowCompleted(restoredView.completed);
+    setTrayOpen(restoredView.trayOpen ?? false);
+    setMobileTrayOpen(restoredView.mobileTrayOpen ?? false);
+    setDockHidden(restoredView.dockHidden ?? false);
+    setTrayFilter(restoredView.trayFilter ?? 'unplanned');
+    setStagedIds(restoredView.stagedIds ?? []);
+  }, [restoredView?.key]);
+  useLayoutEffect(() => {
+    const restored = restoringJourney.current;
+    if (!restored || !visible || anchor !== restored.anchor || mode !== restored.mode) return;
+    const frame = requestAnimationFrame(() => {
+      if (restoringJourney.current !== restored) return;
+      restoringJourney.current = null;
+      for (const region of planScrollRegions) {
+        const point = restored.scroll?.[region];
+        const node = planRoot.current?.querySelector(`[data-testid="${region}"]`);
+        if (node && point) { node.scrollTop = point.top; node.scrollLeft = point.left; }
+      }
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [anchor, mode, restoredView?.key, visible]);
+  useLayoutEffect(() => {
+    if (visible && !restoringJourney.current) onViewChange?.(readJourney());
+  }, [anchor, mode, showCompleted, trayOpen, mobileTrayOpen, dockHidden, trayFilter, stagedIds]);
+  const journeyScrollTimer = useRef<number | undefined>(undefined);
+  const publishJourney = useRef(() => {});
+  publishJourney.current = () => { if (visible && !restoringJourney.current) onViewChange?.(readJourney()); };
+  useEffect(() => () => window.clearTimeout(journeyScrollTimer.current), []);
+  const recordJourneyScroll = () => {
+    if (!onViewChange || journeyScrollTimer.current !== undefined) return;
+    journeyScrollTimer.current = window.setTimeout(() => {
+      journeyScrollTimer.current = undefined;
+      publishJourney.current();
+    }, 450);
+  };
   // Intent and source group are frozen per drag; collision detection updates intent so it matches the same frame's handlers.
   const dragSession = useRef(createPlanDragSession());
   const collisionDetection = useMemo<CollisionDetection>(() => {
@@ -575,7 +622,7 @@ export function PlanPage({ topics, onOpen, onToggle, onSave, onCreate, busy, vis
   const overlayDate = dragging ? (preview?.patch.dueDate ?? scheduleDateKey(dragging)) : null;
   const overlayDetail = !dragging ? null : narrow ? (overlayDate ? t('plan.movePreview', { date: formatPlanDay(overlayDate, intlLocale()), weekday: t(`weekday.${weekdayIdOf(overlayDate)}.short`) }) : null) : scheduleLabel({ ...dragging, ...preview?.patch });
   return <DndContext sensors={sensors} autoScroll={planAutoScroll(mode, narrow, dragging)} collisionDetection={collisionDetection} onDragStart={onDragStart} onDragMove={onDragMove} onDragOver={showCandidate} onDragEnd={onDragEnd} onDragCancel={onDragCancel}>
-    <div ref={planRoot} data-testid="plan-page" data-staging={dockVisible || undefined} style={dockVisible ? { '--plan-dock-rows': dockRows } as CSSProperties : undefined} className="plan-page plan-v2 mx-auto p-4 pb-10 sm:p-6">
+    <div ref={planRoot} onScrollCapture={recordJourneyScroll} data-testid="plan-page" data-staging={dockVisible || undefined} style={dockVisible ? { '--plan-dock-rows': dockRows } as CSSProperties : undefined} className="plan-page plan-v2 mx-auto p-4 pb-10 sm:p-6">
       {/* v2 (page-visual-hierarchy-v2, variant "new"): focus line, then the navigation row, then one notice. */}
       <header className="plan-focus" data-testid="plan-focus">
         <div className="flex min-w-0 items-start gap-2">

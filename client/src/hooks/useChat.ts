@@ -121,6 +121,8 @@ export function useChat({ pageContext, selectedTopicId, taskId = '', view, ident
     visitRef.current = crypto.randomUUID();
     setConversationVisit(visitRef.current);
   };
+  const restoreAttempt = useRef('');
+  const readOnlyActivation = useRef('');
   const [conversationIdentityKnown, setConversationIdentityKnown] = useState(!conversationId);
   const [identityLoadFailed, setIdentityLoadFailed] = useState(false);
   const [resolvingAdjustment, setResolvingAdjustment] = useState(false);
@@ -284,7 +286,7 @@ export function useChat({ pageContext, selectedTopicId, taskId = '', view, ident
     try { await persistWebSearch(enabled, id); } catch (reason) { if(conversationRef.current!==id||!scopeCurrent())return;setWebSearchEnabled(!enabled); onErrorRef.current(reason instanceof Error ? reason.message : tRef.current('errors.webSearchToggleFailed')); }
   };
   useEffect(() => {
-    if (!conversationId || !webSearchPendingRef.current) return;
+    if (!conversationId || !webSearchPendingRef.current || readOnlyActivation.current === visitRef.current) return;
     webSearchPendingRef.current = false;
     void persistWebSearch(webSearchEnabledRef.current, conversationId).catch((reason) => onErrorRef.current(reason instanceof Error ? reason.message : tRef.current('errors.webSearchToggleFailed')));
   }, [conversationId]);
@@ -1091,45 +1093,62 @@ export function useChat({ pageContext, selectedTopicId, taskId = '', view, ident
     openConversation(id);
   };
   const sourceRequest = useRef(0);
-  const openChatSource = async (target: ChatSourceTarget, outsideCurrent: () => boolean): Promise<
-    { status: 'opened'; visit: string } | { status: Exclude<ChatSourceResult, 'opened'> }
+  const openChatSource = async (target: ChatSourceTarget, signal: AbortSignal, outsideCurrent: () => boolean): Promise<
+    { status: 'ready'; commit: () => string | null } | { status: Extract<ChatSourceResult, 'cancelled' | 'unavailable'> }
   > => {
     const selection = ++sourceRequest.current;
     const originalVisit = visitRef.current;
-    const current = () => outsideCurrent() && scopeCurrent() && instanceScope.current === target.scope
+    const current = () => !signal.aborted && outsideCurrent() && scopeCurrent() && instanceScope.current === target.scope
       && selection === sourceRequest.current && originalVisit === visitRef.current
       && !busyRef.current && !mutatingRef.current && !pendingRequest.current?.key && !switchingBlockedRef.current;
     if (!current()) return { status: 'cancelled' };
     const id = target.conversationId;
     try {
       const endpoint = `/api/conversations/${encodeURIComponent(id)}`;
-      const snapshot = await api<{ identityId?: string; messages: ChatMessage[]; approvals: unknown[];
-        history?: { startCursor: string | null; hasOlder: boolean; reset?: boolean } }>(`${endpoint}/snapshot?limit=${HISTORY_PAGE_SIZE}`);
+      const snapshot = await liveRead<{ identityId?: string; messages: ChatMessage[]; approvals: unknown[];
+        webSearchEnabled?: boolean; learningMapId?: string | null;
+        history?: { startCursor: string | null; hasOlder: boolean; reset?: boolean } }>(`${endpoint}/snapshot?limit=${HISTORY_PAGE_SIZE}`, signal);
       if (!current()) return { status: 'cancelled' };
       if (snapshot.identityId !== 'work' && snapshot.identityId !== 'study') return { status: 'unavailable' };
       const initial = applyWindow(emptyHistory(id), id, snapshot.messages.map(storedRow), snapshot.history);
-      const history = target.messageId ? await findChatSourceWindow(
+      const history = await findChatSourceWindow(
         initial,
         (window) => loadedRows(window).some(message => message.id === target.messageId && (message.role === 'assistant' || message.role === 'user')),
         async (window, cursor) => {
-          const page = await api<{ messages: ChatMessage[]; approvals: unknown[]; startCursor: string | null; hasOlder: boolean }>(
-            `${endpoint}/history?before=${encodeURIComponent(cursor)}&limit=${HISTORY_PAGE_SIZE}`);
+          const page = await liveRead<{ messages: ChatMessage[]; approvals: unknown[]; startCursor: string | null; hasOlder: boolean }>(
+            `${endpoint}/history?before=${encodeURIComponent(cursor)}&limit=${HISTORY_PAGE_SIZE}`, signal);
           return applyOlderPage(window, cursor, page.messages.map(storedRow), page.approvals.map(parseApproval), page);
         },
         current,
-      ) : initial;
+      );
       if (!current()) return { status: 'cancelled' };
       if (!history) return { status: 'unavailable' };
-      if (snapshot.identityId !== currentIdentity()) {
-        if (!switchIdentity(snapshot.identityId, id)) return { status: 'cancelled' };
-      } else if (!openConversation(id)) return { status: 'cancelled' };
-      resetHistory(id, history);
-      const approvals = mergeApprovals(snapshot.approvals.map(parseApproval), history.olderApprovals);
-      setApprovals(approvals);
-      setMessages(pairToolMessages(loadedRows(history), approvals));
-      setLoadedConversation(id);
-      setConversationIdentityKnown(true);
-      return { status: 'opened', visit: visitRef.current };
+      const identity = snapshot.identityId;
+      return { status: 'ready', commit: () => {
+        if (!current()) return null;
+        const changesConversation = id !== conversationRef.current || identity !== currentIdentity();
+        if (identity !== currentIdentity()) {
+          if (!switchIdentity(identity, id)) return null;
+        } else if (!openConversation(id)) return null;
+        loadGeneration.current++;
+        if (changesConversation) {
+          // Opening a source is read-only, including when the target has a local pending send.
+          restoreAttempt.current = visitRef.current;
+          readOnlyActivation.current = visitRef.current;
+          newConversationRef.current = id;
+          setConversationTopic(snapshot.learningMapId ?? '');
+          if (identity === 'study') writeCurrentTopic(instanceScope.current, snapshot.learningMapId ?? '');
+          if (!webSearchPendingRef.current) setWebSearchEnabled(snapshot.webSearchEnabled ?? false);
+        }
+        resetHistory(id, history);
+        const approvals = mergeApprovals(snapshot.approvals.map(parseApproval), history.olderApprovals);
+        setApprovals(approvals);
+        setMessages(pairToolMessages(loadedRows(history), approvals));
+        setLoadedConversation(id);
+        setConversationIdentityKnown(true);
+        setIdentityLoadFailed(false);
+        return visitRef.current;
+      } };
     } catch {
       return { status: current() ? 'unavailable' : 'cancelled' };
     }
@@ -1155,7 +1174,6 @@ export function useChat({ pageContext, selectedTopicId, taskId = '', view, ident
     setPinnedContext({ ...structuredClone(base), mode: 'pinned', selectedMaterialIds: ids });
   };
   useEffect(() => { if (historyEnabled && messages.some((message) => message.needsSnapshot)) void reloadConversation(conversationRef.current, true); }, [messages, historyEnabled]);
-  const restoreAttempt = useRef('');
   const retryRef = useRef<() => Promise<void>>(async () => {});
   const verifyPendingConversation = async (id: string, identity: AssistantIdentity) => {
     const snapshot = await liveRead<{ identityId?: string }>(`/api/conversations/${encodeURIComponent(id)}/snapshot?limit=1`);

@@ -32,4 +32,22 @@ describe('public chat source navigation', () => {
     }, () => current)).resolves.toBeNull();
     await expect(findChatSourceWindow(first, contains, async () => first, () => true)).resolves.toBeNull();
   });
+
+  it('settles timeout and cancellation once and aborts the receiving window read', async () => {
+    const host = new EventTarget();
+    let request: ChatSourceRequest | undefined;
+    host.addEventListener(chatSourceEvent, (event) => {
+      event.preventDefault();
+      request = (event as CustomEvent<ChatSourceRequest>).detail;
+    });
+    await expect(requestChatSource(target, host, { timeoutMs: 1 })).resolves.toBe('timed-out');
+    expect(request?.signal.aborted).toBe(true);
+    request?.finish('opened');
+    const caller = new AbortController();
+    const opening = requestChatSource(target, host, { signal: caller.signal });
+    caller.abort();
+    await expect(opening).resolves.toBe('cancelled');
+    expect(request?.signal.aborted).toBe(true);
+    await expect(requestChatSource({ ...target, messageId: '' }, host)).resolves.toBe('unavailable');
+  });
 });
