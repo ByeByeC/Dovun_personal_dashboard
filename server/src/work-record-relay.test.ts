@@ -10,10 +10,12 @@ import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from 'vite
 import { app } from './app.js';
 import { migrateDatabase } from './db-migrate.js';
 import { pairSyncDevice } from './application/sync-log.js';
-import { ownerActor, requireOwner } from './application/security.js';
+import { identityMiddleware, ownerActor, requireOwner } from './application/security.js';
 import { isReplicaRequest } from './application/replica-identity.js';
 import { activeSyncBinding, workRecordBinding } from './application/sync-replica.js';
-import { acceptReplicaRelay } from './application/workspace-relay.js';
+import { acceptReplicaRelay, relayBoundWorkspace } from './application/workspace-relay.js';
+import { workActivitiesRouter } from './routes/work-activities.js';
+import { workRequestsRouter } from './routes/work-requests.js';
 import type { DomainError } from './domain/task.js';
 
 type Workspace = { db: PrismaClient; dataDir: string; hub: boolean };
@@ -43,31 +45,15 @@ vi.mock('./application/desktop-paths.js', async (original) => {
   };
 });
 
-// Mount the future local-history route ahead of the activity ID route without
-// depending on the activity branch or importing its history adapter.
-vi.mock('./routes/work-activities.js', async (original) => {
-  const { Router } = await import('express');
-  const { ownerMiddleware } = await import('./application/security.js');
-  const { workRecordRoute } = await import('./routes/work-record-route.js');
-  const { prisma } = await import('./infrastructure/prisma.js');
-  const { workActivitiesRouter } = await original<typeof import('./routes/work-activities.js')>();
-  const fixtureRouter = Router();
-  fixtureRouter.get('/legacy-history', ownerMiddleware, workRecordRoute(async () => ({
-    requests: await prisma.workRequest.findMany({ select: { id: true } }),
-  })));
-  fixtureRouter.use(workActivitiesRouter);
-  return { workActivitiesRouter: fixtureRouter };
-});
-
 const hubUrl = 'https://work-hub.example.test';
 const requests = '/api/v1/work-requests';
 const activities = '/api/v1/work-activities';
-const legacyHistory = activities + '/legacy-history';
 const relay = '/api/v1/sync/relay';
 const sync = '/api/v1/sync';
 const scope = 'x-dovun-workspace-id';
 const sameRequest = 'shared-request';
 const sameActivity = 'shared-activity';
+const legacyHistory = activities + '/' + sameActivity + '/legacy-history';
 const localOnly = 'local-frozen-history';
 const timestamp = '2025-01-01T00:00:00.000Z';
 const workspaceId = (fixture: Workspace) => fixture.hub ? 'hub-scope' : 'desktop-scope';
@@ -196,7 +182,14 @@ afterAll(async () => {
   if (root) await rm(root, { recursive: true, force: true });
 });
 
-it('reads all five owner resources from their authoritative fixture, with equivalent GET and HEAD routing', async () => {
+it('combination: reads all five resources through the real mounted router and both owner paths', async () => {
+  const handlers = (app.router.stack as Array<{ handle: unknown }>).map((layer) => layer.handle);
+  expect(handlers.filter((handler) => handler === workRequestsRouter)).toHaveLength(1);
+  expect(handlers.filter((handler) => handler === workActivitiesRouter)).toHaveLength(0);
+  expect(workRequestsRouter.stack.filter((layer) => layer.handle === workActivitiesRouter)).toHaveLength(1);
+  expect(handlers.indexOf(acceptReplicaRelay)).toBeLessThan(handlers.indexOf(relayBoundWorkspace));
+  expect(handlers.indexOf(relayBoundWorkspace)).toBeLessThan(handlers.indexOf(identityMiddleware));
+  expect(handlers.indexOf(identityMiddleware)).toBeLessThan(handlers.indexOf(workRequestsRouter));
   const cases = [
     [requests + '?tracking=direct&limit=1', 'desktop-scope-shared-request', 'hub-scope-shared-request'],
     [`${requests}/${sameRequest}`, 'desktop-scope-shared-request', 'hub-scope-shared-request'],
@@ -205,16 +198,18 @@ it('reads all five owner resources from their authoritative fixture, with equiva
     [`${activities}/${sameActivity}`, 'desktop-scope-shared-activity', 'hub-scope-shared-activity'],
   ];
   for (const [path, localMarker] of cases) {
-    const local = await request(desktop, path, 'GET', { ...owner(desktop), [scope]: workspaceId(desktop) });
+    const desktopRead = { cookie: owner(desktop).cookie, [scope]: workspaceId(desktop) };
+    const local = await request(desktop, path, 'GET', desktopRead);
     expect(local.response.status).toBe(200);
     expect(JSON.stringify(local.json)).toContain(localMarker);
+    expect((await request(desktop, path, 'HEAD', desktopRead)).response.status).toBe(200);
   }
   expect((await request(desktop, `${activities}/${localOnly}`)).response.status).toBe(200);
   expect(fetchHub).not.toHaveBeenCalled();
   await bind();
   for (const [path, localMarker, hubMarker] of cases) {
-    const paired = await request(desktop, path, 'GET', { ...owner(desktop), [scope]: workspaceId(hub), 'x-request-id': 'fixture-correlation' });
-    const direct = await request(hub, path);
+    const paired = await request(desktop, path, 'GET', { cookie: owner(desktop).cookie, [scope]: workspaceId(hub), 'x-request-id': 'fixture-correlation' });
+    const direct = await request(hub, path, 'GET', { cookie: owner(hub).cookie, [scope]: workspaceId(hub) });
     expect(direct.response.status).toBe(200);
     expect(paired.response.status).toBe(200);
     expect(paired.json).toEqual(direct.json);
@@ -232,10 +227,57 @@ it('reads all five owner resources from their authoritative fixture, with equiva
     expect(await head.response.text()).toBe('');
     expect(head.response.headers.get('cache-control')).toBe('no-store');
     expect(fetchHub.mock.lastCall?.[1].method).toBe('HEAD');
+    expect((await request(hub, path, 'HEAD', { cookie: owner(hub).cookie })).response.status).toBe(200);
   }
   const missing = await request(desktop, `${activities}/${localOnly}`);
   expect(missing.response.status).toBe(404);
   expect(missing.json.code).toBe('WORK_ACTIVITY_NOT_FOUND');
+});
+
+it('combination: preserves both pagination contracts on the authoritative side', async () => {
+  const olderDirect = 'older-direct';
+  const olderActivity = 'older-activity';
+  try {
+    for (const fixture of [desktop, hub]) {
+      for (const [id, from] of [[olderDirect, sameRequest], [olderActivity, sameActivity]]) {
+        const row = await fixture.db.workRequest.findUniqueOrThrow({ where: { id: from } });
+        const marker = workspaceId(fixture) + '-' + id;
+        await fixture.db.workRequest.create({ data: { ...row, id, requestId: marker, groupId: marker, createdAt: '2024-12-31T00:00:00.000Z' } });
+      }
+    }
+    const localQuery = 'sourceTaskId=desktop-scope-task&limit=1';
+    const local = await request(desktop, activities + '?' + localQuery);
+    expect(local.json.data.items).toMatchObject([{ groupId: 'desktop-scope-shared-activity' }]);
+    expect(local.json.data.nextCursor).toEqual(expect.any(String));
+    await bind();
+
+    const hubScope = { cookie: owner(desktop).cookie, [scope]: workspaceId(hub) };
+    const hubQuery = 'sourceTaskId=hub-scope-task&limit=1';
+    for (const [family, firstId, secondId, filter] of [
+      [requests, sameRequest, olderDirect, '&tracking=direct'],
+      [activities, sameActivity, olderActivity, ''],
+    ]) {
+      const firstPath = family + '?' + hubQuery + filter;
+      const first = await request(desktop, firstPath, 'GET', hubScope);
+      expect(first.response.status).toBe(200);
+      expect(first.json).toEqual((await request(hub, firstPath)).json);
+      expect(first.json.data.items).toMatchObject([{ id: firstId, groupId: 'hub-scope-' + firstId }]);
+      const cursor = first.json.data.nextCursor;
+      expect(cursor).toEqual(expect.any(String));
+      const secondPath = firstPath + '&cursor=' + encodeURIComponent(cursor);
+      const second = await request(desktop, secondPath, 'GET', hubScope);
+      expect(second.response.status).toBe(200);
+      expect(second.json).toEqual((await request(hub, secondPath)).json);
+      expect(second.json.data).toMatchObject({ items: [{ id: secondId, groupId: 'hub-scope-' + secondId }], nextCursor: null });
+      expect((await request(desktop, secondPath, 'GET', { ...hubScope, [scope]: workspaceId(desktop) })).json.code).toBe('WORKSPACE_CHANGED');
+    }
+    const crossFilter = activities + '?' + hubQuery + '&cursor=' + encodeURIComponent(local.json.data.nextCursor);
+    expect((await request(desktop, crossFilter, 'GET', hubScope)).json.code).toBe('INVALID_CURSOR');
+  } finally {
+    for (const { db } of [desktop, hub]) {
+      await db.workRequest.deleteMany({ where: { id: { in: [olderDirect, olderActivity] } } });
+    }
+  }
 });
 
 it('rejects unavailable and malformed bindings without returning historical local records', async () => {
@@ -274,12 +316,18 @@ it('rejects unavailable and malformed bindings without returning historical loca
   expect(fetchHub).not.toHaveBeenCalled();
 });
 
-it('persists first pairing before synchronization and stays closed after losing its file', async () => {
+it('combination: persists first pairing and keeps authority through file loss, rebind and offline failure', async () => {
   const path = requests + '/' + sameRequest;
+  const queries = [requests, path, path + '/receipt', activities, activities + '/' + sameActivity];
   expect(await desktop.db.syncState.count()).toBe(0);
   expect(JSON.stringify((await request(desktop, path)).json)).toContain('desktop-scope-shared-request');
 
-  const pair = () => request(desktop, sync + '/bind', 'POST', owner(desktop), { url: hubUrl, token: deviceToken });
+  const credentials = { url: hubUrl, token: deviceToken };
+  const denied = await request(desktop, sync + '/bind', 'POST', { cookie: owner(desktop).cookie }, credentials);
+  expect(denied.json.code).toBe('CSRF_REQUIRED');
+  expect(await desktop.db.syncState.count()).toBe(0);
+  expect(fetchHub).not.toHaveBeenCalled();
+  const pair = () => request(desktop, sync + '/bind', 'POST', owner(desktop), credentials);
   expect((await pair()).json).toEqual({ data: { url: hubUrl }, error: null });
   expect((await stat(bindingFile)).mode & 0o777).toBe(0o600);
   expect(fetchHub.mock.calls.map(([url]) => new URL(String(url)).pathname)).toEqual([sync + '/pull', sync + '/identity']);
@@ -290,9 +338,11 @@ it('persists first pairing before synchronization and stays closed after losing 
   // Reopen the same SQLite file through a new client to verify durable authority.
   const reopened = { ...desktop, db: new PrismaClient({ datasourceUrl: 'file:' + join(desktop.dataDir, 'fixture.db') }) };
   try {
-    const lost = await request(reopened, path);
-    expect(lost.response.status).toBe(409);
-    expect(lost.json).toMatchObject({ code: 'WORK_BINDING_INVALID', data: null });
+    for (const query of queries) {
+      const lost = await request(reopened, query);
+      expect(lost.response.status).toBe(409);
+      expect(lost.json).toMatchObject({ code: 'WORK_BINDING_INVALID', data: null });
+    }
     expect(await reopened.db.syncState.findUnique({ where: { id: 'local' } })).toMatchObject({ baselineReady: false, appliedHubSeq: 0 });
     expect((await request(reopened, legacyHistory, 'HEAD')).response.status).toBe(409);
     expect(fetchHub).not.toHaveBeenCalled();
@@ -302,13 +352,24 @@ it('persists first pairing before synchronization and stays closed after losing 
 
   expect((await pair()).response.status).toBe(200);
   expect(JSON.stringify((await request(desktop, path)).json)).toContain('hub-scope-shared-request');
+  const paired = await request(hub, relay + path, 'GET', { authorization: 'Bearer ' + deviceToken, [scope]: workspaceId(hub) });
+  expect(paired.replica).toBe(true);
 
   const alternate = await workspace.run(hub, () => pairSyncDevice('synthetic replacement'));
   const state = await desktop.db.syncState.update({ where: { id: 'local' }, data: { baselineReady: true, appliedHubSeq: 37 } });
   const replacement = await request(desktop, sync + '/bind', 'POST', owner(desktop), { url: hubUrl, token: alternate.token });
   expect(replacement.json.code).toBe('SYNC_ALREADY_BOUND');
   expect(await desktop.db.syncState.findUnique({ where: { id: 'local' } })).toEqual(state);
-  expect(JSON.stringify((await request(desktop, path)).json)).toContain('hub-scope-shared-request');
+  for (const query of queries) {
+    const authoritative = await request(hub, query);
+    expect(authoritative.response.status).toBe(200);
+    expect((await request(desktop, query)).json).toEqual(authoritative.json);
+    fetchHub.mockRejectedValueOnce(new Error('fixture network is offline'));
+    const offline = await request(desktop, query);
+    expect(offline.response.status).toBe(502);
+    expect(offline.json).toMatchObject({ code: 'SYNC_UNAVAILABLE', data: null });
+    expect(offline.response.headers.get('x-dovun-offline')).toBeNull();
+  }
 });
 
 it('fails closed during pairing, after rejected credentials, and after a partial write failure', async () => {
@@ -330,26 +391,67 @@ it('fails closed during pairing, after rejected credentials, and after a partial
   expect(JSON.stringify((await request(desktop, requests)).json)).toContain('hub-scope-shared-request');
 });
 
-it('keeps the legacy-history GET and HEAD local to a never-paired desktop owner', async () => {
-  const path = legacyHistory.toUpperCase() + '/?limit=1';
+it('combination: real activity legacy-history reads stored history only for a local owner', async () => {
+  const path = activities.toUpperCase() + '/' + sameActivity + '/LEGACY-HISTORY/';
   const pair = { authorization: 'Bearer ' + deviceToken, [scope]: workspaceId(hub) };
-  const local = await request(desktop, path);
-  expect(local.response.status).toBe(200);
-  expect(local.json.data.requests).toContainEqual({ id: localOnly });
-  expect((await request(desktop, path, 'HEAD')).response.status).toBe(200);
-  expect((await request(desktop, path, 'GET', {})).response.status).toBe(401);
-  expect((await request(desktop, path, 'GET', { authorization: 'Bearer ' + connection(desktop) })).response.status).toBe(403);
-  await bind();
-  for (const method of ['GET', 'HEAD']) {
-    expect((await request(desktop, path, method)).response.status).toBe(403);
-    expect((await request(hub, path, method)).response.status).toBe(403);
-    expect((await request(hub, relay + path, method, pair)).response.status).toBe(403);
+  const taskId = (fixture: Workspace) => workspaceId(fixture) + '-task';
+  const readRows = (fixture: Workspace) => fixture.db.$transaction([
+    fixture.db.task.findUnique({ where: { id: taskId(fixture) } }),
+    fixture.db.handoff.findMany({ where: { taskId: taskId(fixture) }, include: { runs: true } }),
+    fixture.db.orchestration.findMany({ where: { taskId: taskId(fixture) } }),
+    fixture.db.workRequest.findUnique({ where: { id: sameActivity } }),
+  ]);
+  try {
+    for (const fixture of [desktop, hub]) {
+      await fixture.db.task.create({ data: { id: taskId(fixture), title: workspaceId(fixture) + '-source' } });
+      await fixture.db.handoff.create({ data: {
+        id: 'old-handoff', taskId: taskId(fixture), provider: 'codex', mode: 'local', status: 'running',
+        instruction: workspaceId(fixture) + '-brief', inputSnapshot: '{}', inputHash: 'fixture',
+        createdAt: timestamp, updatedAt: timestamp,
+        runs: { create: { id: 'old-run', mode: 'local', provider: 'codex', status: 'running', createdAt: timestamp, updatedAt: timestamp } },
+      } });
+      await fixture.db.orchestration.create({ data: {
+        id: 'old-round', taskId: taskId(fixture), round: 1, projectId: 'fixture', integrationBranch: 'fixture/legacy',
+        status: 'accepted', acceptanceNote: workspaceId(fixture) + '-accepted', createdAt: timestamp, updatedAt: timestamp,
+      } });
+    }
+    const before = await Promise.all([readRows(desktop), readRows(hub)]);
+    const local = await request(desktop, path, 'GET', { cookie: owner(desktop).cookie });
+    expect(local.response.status).toBe(200);
+    expect(local.json.data).toMatchObject({
+      rounds: [{ id: 'old-round', originKind: 'orchestration', acceptanceNote: 'desktop-scope-accepted' }],
+      legacy: [{ id: 'old-handoff', originKind: 'handoff', runs: [{ id: 'old-run', originKind: 'run', status: 'running' }] }],
+    });
+    const original = await request(desktop, '/api/tasks/' + taskId(desktop) + '/ai-history');
+    expect(original.json.data).toEqual(local.json.data);
+    const head = await request(desktop, path, 'HEAD', { cookie: owner(desktop).cookie });
+    expect(head.response.status).toBe(200);
+    expect(await head.response.text()).toBe('');
+    expect(head.response.headers.get('cache-control')).toBe('no-store');
+    expect((await request(desktop, path + '?limit=1')).response.status).toBe(400);
+    expect((await request(desktop, activities + '/' + sameRequest + '/legacy-history')).response.status).toBe(404);
+    expect((await request(desktop, path, 'GET', {})).response.status).toBe(401);
+    expect((await request(desktop, path, 'GET', { authorization: 'Bearer ' + connection(desktop) })).response.status).toBe(403);
+    await bind();
+    for (const method of ['GET', 'HEAD']) {
+      expect((await request(desktop, path, method)).response.status).toBe(403);
+      expect((await request(hub, path, method)).response.status).toBe(403);
+      expect((await request(hub, relay + path, method, pair)).response.status).toBe(403);
+    }
+    expect((await request(hub, relay + legacyHistory, 'POST', pair, {})).json.code).toBe('SCOPE_DENIED');
+    expect(fetchHub).not.toHaveBeenCalled();
+    expect(await Promise.all([readRows(desktop), readRows(hub)])).toEqual(before);
+  } finally {
+    for (const { db, ...fixture } of [desktop, hub]) {
+      await db.run.deleteMany({ where: { id: 'old-run' } });
+      await db.handoff.deleteMany({ where: { id: 'old-handoff' } });
+      await db.orchestration.deleteMany({ where: { id: 'old-round' } });
+      await db.task.deleteMany({ where: { id: taskId({ db, ...fixture }) } });
+    }
   }
-  expect((await request(hub, relay + legacyHistory, 'POST', pair, {})).json.code).toBe('SCOPE_DENIED');
-  expect(fetchHub).not.toHaveBeenCalled();
 });
 
-it('checks original owner identity, audits connections, and validates the paired Hub scope independently', async () => {
+it('combination: checks original owner identity, trusted provenance and Hub scope', async () => {
   const path = `${requests}/${sameRequest}/receipt`;
   await bind();
   expect((await request(desktop, path, 'GET', {})).response.status).toBe(401);
@@ -382,6 +484,9 @@ it('checks original owner identity, audits connections, and validates the paired
   expect((await request(desktop, path)).json.code).toBe('WORKSPACE_CHANGED');
   await bind({ token: 'invalid-synthetic-device-token' });
   expect((await request(desktop, path)).json.code).toBe('SYNC_AUTH_FAILED');
+  expect((await request(desktop, requests, 'POST', { cookie: owner(desktop).cookie }, {})).json.code).toBe('CSRF_REQUIRED');
+  expect((await request(desktop, requests, 'POST', owner(desktop), {})).json.code).toBe('WORK_RECORDS_READ_ONLY');
+  expect((await request(hub, relay + requests, 'POST', pair, {})).json.code).toBe('SCOPE_DENIED');
 });
 
 it('preserves authenticated replica provenance through the Hub owner check on the chat path', async () => {

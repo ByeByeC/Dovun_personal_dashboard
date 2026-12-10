@@ -33,7 +33,7 @@
 #### Scenario: 旧历史适配器只读原本机工作区
 
 - **GIVEN** 阶段 4 接入旧历史适配器
-- **WHEN** owner 查询 `GET /api/v1/work-activities/legacy-history` 或对应 HEAD
+- **WHEN** owner 查询 `GET /api/v1/work-activities/:id/legacy-history` 或对应 HEAD
 - **THEN** 仅明确未绑定的桌面读取本机旧记录，配对桌面、Hub 直登和设备 relay 均拒绝该入口
 
 #### Scenario: 配对查询入口拒绝写入

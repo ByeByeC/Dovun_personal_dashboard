@@ -7,7 +7,8 @@ const workReads = /^\/api\/v1\/(?:work-requests(?:\/([\w.~\-]+)(?:\/receipt)?)?|
 export function isWorkRecordPath(path: string) { return workFamily.test(path); }
 
 export function isLocalWorkHistoryPath(path: string) {
-  return /^\/api\/v1\/work-activities\/legacy-history\/?$/i.test(path);
+  const id = /^\/api\/v1\/work-activities\/([\w.~\-]+)\/legacy-history\/?$/i.exec(path)?.[1];
+  return id !== undefined && id !== '.' && id !== '..';
 }
 
 export function isWorkRecordRead(method: string, path: string) {

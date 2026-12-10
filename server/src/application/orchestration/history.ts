@@ -1,4 +1,5 @@
 /** Read-only history for AI rounds. The server only reads the database; it never runs git or opens a worktree. */
+import type { Prisma } from '@prisma/client';
 import { prisma } from '../../infrastructure/prisma.js';
 
 const CLIP = 2000;
@@ -183,28 +184,28 @@ function totalsOf(jobs: JobRow[], steps: Array<{ kind: string; continueCount: nu
   };
 }
 
-export async function aiHistory(taskId: string) {
-  const mainRows = await prisma.orchestration.findMany({
+export async function aiHistory(taskId: string, db: Prisma.TransactionClient = prisma) {
+  const mainRows = await db.orchestration.findMany({
     where: { taskId },
     orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
   });
   const mainIds = new Set(mainRows.map((row) => row.id));
-  const subLinks = await prisma.orchestrationStep.findMany({
+  const subLinks = await db.orchestrationStep.findMany({
     where: { subtaskId: taskId, ...(mainIds.size ? { orchestrationId: { notIn: [...mainIds] } } : {}) },
     select: { orchestrationId: true },
   });
   const subIds = [...new Set(subLinks.map((row) => row.orchestrationId))];
-  const subRows = subIds.length ? await prisma.orchestration.findMany({ where: { id: { in: subIds } } }) : [];
+  const subRows = subIds.length ? await db.orchestration.findMany({ where: { id: { in: subIds } } }) : [];
   const tagged = [
     ...mainRows.map((row) => ({ row, role: 'main' as const })),
     ...subRows.map((row) => ({ row, role: 'subtask' as const })),
   ].sort((a, b) => b.row.createdAt.localeCompare(a.row.createdAt) || b.row.id.localeCompare(a.row.id));
   const ids = tagged.map((item) => item.row.id);
   const [steps, jobs, events, handoffs] = await Promise.all([
-    ids.length ? prisma.orchestrationStep.findMany({ where: { orchestrationId: { in: ids } }, orderBy: [{ position: 'asc' }, { id: 'asc' }] }) : Promise.resolve([]),
-    ids.length ? prisma.nodeJob.findMany({ where: { orchestrationId: { in: ids }, stepId: { not: null } }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }], select: jobSelect }) : Promise.resolve([]),
-    ids.length ? prisma.orchestrationEvent.findMany({ where: { orchestrationId: { in: ids }, type: { in: [...EVENT_TYPES] } }, orderBy: { seq: 'asc' }, select: { orchestrationId: true, seq: true, type: true, stepId: true, payload: true } }) : Promise.resolve([]),
-    prisma.handoff.findMany({
+    ids.length ? db.orchestrationStep.findMany({ where: { orchestrationId: { in: ids } }, orderBy: [{ position: 'asc' }, { id: 'asc' }] }) : Promise.resolve([]),
+    ids.length ? db.nodeJob.findMany({ where: { orchestrationId: { in: ids }, stepId: { not: null } }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }], select: jobSelect }) : Promise.resolve([]),
+    ids.length ? db.orchestrationEvent.findMany({ where: { orchestrationId: { in: ids }, type: { in: [...EVENT_TYPES] } }, orderBy: { seq: 'asc' }, select: { orchestrationId: true, seq: true, type: true, stepId: true, payload: true } }) : Promise.resolve([]),
+    db.handoff.findMany({
       where: { taskId },
       orderBy: { createdAt: 'desc' },
       select: {
@@ -226,8 +227,8 @@ export async function aiHistory(taskId: string) {
   for (const row of tagged) if (row.row.nodeId) nodeIds.add(row.row.nodeId);
   for (const job of jobs) nodeIds.add(job.nodeId);
   const [tasks, nodes] = await Promise.all([
-    prisma.task.findMany({ where: { id: { in: [...taskIds] } }, select: { id: true, title: true } }),
-    nodeIds.size ? prisma.agentNode.findMany({ where: { id: { in: [...nodeIds] } }, select: { id: true, name: true } }) : Promise.resolve([]),
+    db.task.findMany({ where: { id: { in: [...taskIds] } }, select: { id: true, title: true } }),
+    nodeIds.size ? db.agentNode.findMany({ where: { id: { in: [...nodeIds] } }, select: { id: true, name: true } }) : Promise.resolve([]),
   ]);
   const taskTitle = new Map(tasks.map((task) => [task.id, task.title]));
   const nodeName = new Map(nodes.map((node) => [node.id, node.name]));
@@ -287,6 +288,7 @@ export async function aiHistory(taskId: string) {
     });
     return {
       id: row.id,
+      originKind: 'orchestration' as const,
       taskId: row.taskId,
       taskTitle: taskTitle.get(row.taskId) ?? snap.mainTitle,
       role,
@@ -310,6 +312,7 @@ export async function aiHistory(taskId: string) {
 
   const legacy = handoffs.map((handoff) => ({
     id: handoff.id,
+    originKind: 'handoff' as const,
     status: handoff.status,
     provider: handoff.provider,
     mode: handoff.mode,
@@ -318,6 +321,7 @@ export async function aiHistory(taskId: string) {
       const summary = asRecord(parseJson(run.resultJson))?.summary;
       return {
         id: run.id,
+        originKind: 'run' as const,
         status: run.status,
         provider: run.provider,
         mode: run.mode,

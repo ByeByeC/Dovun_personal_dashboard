@@ -31,7 +31,7 @@
 ## 合入顺序
 
 1. 以 `ef8d7fb` 的合并路由为底座。`app.ts` 中设备验证和桌面转发须先于 `/api/v1` 身份中间件，`workRequestsRouter` 须位于身份中间件之后。该 router 已挂 `workActivitiesRouter`，阶段 4 的注册位置继续只保留一次。
-2. 先合入 `9b4bf57` 的共享 `workRecordRoute` 和只读 relay，再合入本次配对持久化与旧历史入口规则。阶段 4 在 `workActivitiesRouter` 的 `ownerMiddleware` 之后、`GET /:id` 之前注册 `GET /legacy-history`，用同一个 `workRecordRoute` 包裹阶段 4 的本机只读处理器，由 GET 路由同时处理 HEAD。`isLocalWorkHistoryPath` 允许该处理器进入未绑定本机检查，`isWorkRecordRead` 将其排除在设备 relay 白名单之外。原 Handoff、Run、Orchestration 和 Harness 深链沿用原路由。
+2. 以 `df12438` 的 `workRecordRoute`、只读 relay 和配对持久化为准。阶段 4 的 `1f51f4e` 增加 `readWorkActivityLegacyHistory`、事务内的 `aiHistory` 读取和 `GET /:id/legacy-history`。由 `workActivitiesRouter` 在 `ownerMiddleware` 之后及 `GET /:id` 之前注册该入口。保留现有 `workRecordRoute` 和对写入的 `localWriteOnly` 设置，阶段 4 原先的整组本机限制会误拒绝 Hub 的五条正常查询。`isLocalWorkHistoryPath` 匹配 `/api/v1/work-activities/:id/legacy-history`，将 GET 和 HEAD 交本机权威检查；设备 relay 白名单维持五条查询。原 Handoff、Run、Orchestration 和 Harness 深链沿用原路由。
 3. 独立 authority validator 在合并树复跑合成用例。给两库的同 ID 写入不同内容，核对原五条 GET／HEAD 使用各自权威库。给本机旧历史夹具放一条只存在本机的记录，核对 owner 的 GET／HEAD 成功，缺身份和外部连接被拒，配对桌面、直登 Hub 和设备 relay 均拒绝，且没有请求被发到 Hub。把配对和首次同步拆开验证，检查成功后删合成绑定、重新打开 SQLite、认证失败与配对写入失败，以及重试恢复查询。
 4. 保留 `acceptReplicaRelay` 在设备认证之后调用 `markReplicaRequest(req)` 的顺序。普通 owner 认证会把设备 relay 映射到 owner 身份；直登 Hub 和转发的聊天在 Hub 上均无 `activeSyncBinding()`，由同一请求上的 `isReplicaRequest(req)` 识别已验证的转发来源。合成检查在聊天处理前结束，并验证客户端标头无法伪造该身份。合入阶段 3C 时保留这个来源，并保持已绑定的内置助手写入及工作记录 relay POST 禁止。绑定写入待 C 冻结派发、幂等和尝试归属合同后单独验收；客户端回执缓存和作用域留给后继改动。
 

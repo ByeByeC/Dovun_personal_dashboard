@@ -768,6 +768,7 @@ export const en: Record<string, string> = {
   "交代摘要与提交内容不一致，请重新核对": "The brief digest does not match the submitted content. Review it again.",
   "相同请求 ID 不能对应不同内容": "The same request ID cannot map to different content",
   "找不到要返工的原工作请求": "The original work request to rework could not be found",
+  "活动来源任务已不可用": "The activity source task is unavailable",
   "Harness 会话不存在": "The Harness session does not exist",
   "Harness 会话不属于这次工作的目标电脑和项目位置": "The Harness session does not belong to this work's target computer and project location",
   "未找到这次 Harness 命令": "The Harness command was not found",
