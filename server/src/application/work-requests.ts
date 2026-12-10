@@ -10,7 +10,7 @@ import { takeKnowledgeSnapshot } from './knowledge.js';
 import { canonical, runSerializedCommand } from './commands.js';
 import { HARNESS_TEXT_LIMIT, harnessKind, type HarnessKind } from '../node-agent/harness-protocol.js';
 import { dispatchCommandIds } from './work-dispatch-ids.js';
-import { isSettledTurnStatus, pickAttemptEvidence, readAttemptEvidence, recordWorkAttemptEvidence, type AttemptEvidence } from './work-attempt-evidence.js';
+import { isSettledTurnStatus, pickAttemptEvidence, readAttemptEvidence, recordWorkAttemptEvidence, evidenceResultId, type AttemptEvidence } from './work-attempt-evidence.js';
 
 /**
  * Work requests are the immutable server-side record of a dispatch: the source it came
@@ -449,7 +449,7 @@ async function attemptDto(attempt: WorkAttempt): Promise<Record<string, unknown>
   return {
     id: attempt.id, sequence: attempt.sequence, sessionId: attempt.sessionId, commandId: attempt.commandId,
     nativeThreadId: attempt.nativeThreadId, nativeTurnId: attempt.nativeTurnId, createdAt: attempt.createdAt,
-    evidence: evidence ? { epoch: evidence.epoch, nativeTurnId: evidence.nativeTurnId, turnStatus: evidence.turnStatus, observedAt: evidence.observedAt, source: evidence.source } : null,
+    evidence: evidence ? { epoch: evidence.epoch, nativeTurnId: evidence.nativeTurnId, turnStatus: evidence.turnStatus, observedAt: evidence.observedAt, source: evidence.source, resultId: evidenceResultId(attempt.id, evidence) } : null,
     receipt: { ...receipt, attemptId: attempt.id },
   };
 }

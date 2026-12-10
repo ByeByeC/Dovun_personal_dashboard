@@ -208,6 +208,7 @@ describe('direct work dispatch outbox', () => {
     expect((await readWorkReceipt(ownerActor, first.workRequestId!)).receipt).toMatchObject({ status: 'completed', turnId: 'native-turn' });
     dropHarnessCacheForTest();
     const afterRestart = await readWorkReceipt(ownerActor, first.workRequestId!);
+    expect((afterRestart.attempts[0] as { evidence?: { resultId?: string } })?.evidence?.resultId).toMatch(/^[a-f0-9]{64}$/);
     expect(afterRestart.receipt).toMatchObject({ status: 'completed', commandId: intent.sendCommandId, turnStatus: 'completed' });
   });
 
