@@ -454,7 +454,11 @@ async function modelTurn(runId: string, token: string, stream: ModelStream, cont
   const messages = packModelMessages(await ensureMessages(runId, token, contextService, attemptId));
   const owned = await ownsLease(runId, token);
   const cursor = readCursor(owned.cursorJson);
-  const identityId = readContext(owned.contextJson).identityId ?? 'work';
+  const storedContext = readContext(owned.contextJson);
+  const identityId = storedContext.identityId ?? 'work';
+  // The list this run reads its work memories from, the one the selection used (assemble.ts): evidence
+  // read back from the request is checked against it.
+  const memoryTopicId = storedContext.schemaVersion === 3 && storedContext.mode === 'cleared' ? null : storedContext.scope.kind === 'topic' ? storedContext.scope.topicId : null;
   if (cursor.modelPinRejected && !subscription) throw new DomainError('MODEL_TARGET_UNCONFIRMED', '无法确认这次请求原来的模型配置，已停止，没有改用其它账号', 409);
   let tools = cursor.toolGroups ? toolsForGroups(cursor.toolGroups, cursor.loadSkill, identityId, cursor.webEnabled ?? false) : builtinToolDefinitions({ loadSkill: cursor.loadSkill });
   // 工作助手的能力边界写死了“不能联网”；会话开关开启时在这里显式覆盖，避免工具与提示词自相矛盾。
@@ -490,7 +494,7 @@ async function modelTurn(runId: string, token: string, stream: ModelStream, cont
   if (memoryTraceApplies(identityId)) {
     // Stage "loaded" is read back from the snapshot the run just saved, not from the in-memory value.
     const saved = await prisma.agentRun.findUniqueOrThrow({ where: { id: runId }, select: { modelMessagesJson: true } });
-    await traceMemoryLoaded({ runId, turnId: owned.sourceUserMessageId, round: cursor.round, attemptId, identityId, request: JSON.parse(saved.modelMessagesJson) as ModelMessage[], workspaceId });
+    await traceMemoryLoaded({ runId, turnId: owned.sourceUserMessageId, round: cursor.round, attemptId, identityId, topicId: memoryTopicId, request: JSON.parse(saved.modelMessagesJson) as ModelMessage[], workspaceId });
   }
   const earlier = await prisma.agentRunEvent.findMany({ where: { runId, type: 'context_stats' }, orderBy: { seq: 'asc' }, select: { dataJson: true } });
   const previousAttempts = earlier.map(event => (JSON.parse(event.dataJson) as { contextStats: ContextStats }).contextStats);
@@ -539,7 +543,7 @@ async function modelTurn(runId: string, token: string, stream: ModelStream, cont
     // Shared reference material must not be promoted by the legacy automatic extractor.
     if (callMessages !== messages) await failAutoMemoryTurn(owned.sourceUserMessageId, nowIso());
     // Last outbound position: evidence is taken from the exact request that is about to be sent.
-    await traceMemorySent({ runId, turnId: owned.sourceUserMessageId, round: cursor.round, attemptId, identityId, request: callMessages, sharedFacts: outbound.facts, workspaceId });
+    await traceMemorySent({ runId, turnId: owned.sourceUserMessageId, round: cursor.round, attemptId, identityId, topicId: memoryTopicId, request: callMessages, sharedFacts: outbound.facts, workspaceId });
     for await (const chunk of stream(callMessages, controller.signal, !cursor.pluginResultReceived, tools, identityId, trace, cursor.modelPin)) {
       if (controller.signal.aborted) throw new DomainError('LEASE_LOST', '请求已停止', 409);
       if (chunk.reasoning) {

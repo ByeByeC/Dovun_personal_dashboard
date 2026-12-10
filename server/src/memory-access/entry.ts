@@ -48,13 +48,16 @@ function requireScope(scope: MemoryAccessScope, identityId: AssistantIdentityId)
   if (scope.identityId !== identityId || scope.ownerId !== ownerActor.id) throw scopeError();
 }
 
-/** Stage "selected" for the work assistant. The study assistant has no Memory recall and must not reach this. */
+/**
+ * Stage "selected" for the work assistant. The study assistant has no Memory recall and must not reach this.
+ * `promoteFirst` is for the shadow policy's rerank candidate only: one entry that passed the gate goes first, the rest is unchanged. The request never passes it.
+ */
 export async function selectWorkMemory(
   scope: MemoryAccessScope,
-  input: { userText: string; observe?: (trace: MemorySelectionTrace) => void },
+  input: { userText: string; observe?: (trace: MemorySelectionTrace) => void; promoteFirst?: string },
 ): Promise<MemoryContext> {
   requireScope(scope, 'work');
-  return buildMemoryContext({ topicId: scope.topicId, identityId: scope.identityId, userText: input.userText }, input.observe);
+  return buildMemoryContext({ topicId: scope.topicId, identityId: scope.identityId, userText: input.userText, promoteFirst: input.promoteFirst }, input.observe);
 }
 
 /**

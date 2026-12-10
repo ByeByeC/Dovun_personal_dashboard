@@ -6,7 +6,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { useScratchDatabase } from '../../test/scratch-db.mjs';
 import type { Prisma } from '@prisma/client';
 import type { MemoryTrimReason } from '../application/memory-recall.js';
-import type { RecallScenario } from './adjustment.js';
+import type { RecallAdjustment, RecallScenario } from './adjustment.js';
 
 /**
  * 自然纠正 → 版本化调整建议（规格 §7）。证据行直接写入观测存储，模拟“原问题出站时留下的召回记录”。
@@ -138,10 +138,11 @@ describe('纠正检测', () => {
     expect(adjustment.listPending()).toEqual([]);
   });
 
-  it.each(['recall_budget', 'top_k', 'score_floor'] as const)('目标已在候选池里、只因 %s 没进请求时生成重排建议，扩展词取目标的标题', async (reason) => {
+  it.each(['recall_budget', 'top_k', 'score_floor'] as const)('目标已在候选池里、只因 %s 没进请求时生成重排建议，不带任何扩展词', async (reason) => {
     const created = suggestion((await corrected({ trimmed: [{ id: 'adj-style', reason }] })).outcome);
     expect(created).toMatchObject({ kind: 'rerank', targetId: 'adj-style' });
-    expect(created.terms).toEqual(['方案', '案呈', '呈现', '现习', '习惯']);
+    // 重排只把目标排到前面，不往查询里加词：加词会把标题相近的别的记忆一起带进来。
+    expect(created.terms).toEqual([]);
   });
 
   it('只以标题出现在索引里的目标不算在候选池里', async () => {
@@ -236,9 +237,10 @@ describe('版本化', () => {
 
   it('建议只在做出它的场景里生效', async () => {
     const created = suggestion((await corrected()).outcome);
-    expect(await adjustment.effectiveAdjustments(SCENARIO)).toEqual([created]);
-    expect(await adjustment.effectiveAdjustments(OTHER_PAGE)).toEqual([]);
-    expect(await adjustment.effectiveAdjustments({ ...SCENARIO, topicId: 'adj-other-list' })).toEqual([]);
+    const mine = (scenario: Scenario) => ({ ownerId: owner.id, workspaceId: null, scenario });
+    expect(await adjustment.effectiveAdjustments(mine(SCENARIO))).toEqual([created]);
+    expect(await adjustment.effectiveAdjustments(mine(OTHER_PAGE))).toEqual([]);
+    expect(await adjustment.effectiveAdjustments(mine({ ...SCENARIO, topicId: 'adj-other-list' }))).toEqual([]);
   });
 
   it('与原问题有共同词的后续问题才触发', async () => {
@@ -264,23 +266,24 @@ describe('关闭与退回', () => {
     const before = await db.memory.findMany({ where: { id: { startsWith: 'adj-' } }, orderBy: { id: 'asc' } });
     const versionsBefore = await db.memoryVersion.count();
 
-    expect(await adjustment.disableAdjustment(second.id)).toMatchObject({ status: 'disabled' });
-    expect(await adjustment.effectiveAdjustments(SCENARIO)).toEqual([]);
+    const mine = { ownerId: owner.id, workspaceId: null, scenario: SCENARIO };
+    expect(await adjustment.disableAdjustment(second.id, mine)).toMatchObject({ status: 'disabled' });
+    expect(await adjustment.effectiveAdjustments(mine)).toEqual([]);
     // 关闭不是退回：更早的版本还在，但也不生效。
     expect(await adjustment.findAdjustment(first.id)).toMatchObject({ status: 'shadow' });
 
-    const rolled = await adjustment.rollbackAdjustment(second.id);
+    const rolled = await adjustment.rollbackAdjustment(second.id, mine);
     expect(rolled?.rolledBack).toMatchObject({ status: 'rolled_back' });
     expect(rolled?.effective).toMatchObject({ id: first.id, version: 1 });
-    expect(await adjustment.effectiveAdjustments(SCENARIO)).toEqual([first]);
+    expect(await adjustment.effectiveAdjustments(mine)).toEqual([first]);
 
-    expect((await adjustment.rollbackAdjustment(first.id))?.effective).toBe(null);
-    expect(await adjustment.effectiveAdjustments(SCENARIO)).toEqual([]);
+    expect((await adjustment.rollbackAdjustment(first.id, mine))?.effective).toBe(null);
+    expect(await adjustment.effectiveAdjustments(mine)).toEqual([]);
 
     expect(await db.memory.findMany({ where: { id: { startsWith: 'adj-' } }, orderBy: { id: 'asc' } })).toEqual(before);
     expect(await db.memoryVersion.count()).toBe(versionsBefore);
-    expect(await adjustment.disableAdjustment('missing')).toBe(null);
-    expect(await adjustment.rollbackAdjustment('missing')).toBe(null);
+    expect(await adjustment.disableAdjustment('missing', mine)).toBe(null);
+    expect(await adjustment.rollbackAdjustment('missing', mine)).toBe(null);
   });
 });
 
@@ -323,5 +326,75 @@ describe('有界，不保存正文', () => {
     expect(readdirSync(store.memoryAccessDir()!)).toContain('adjustments.json');
     store.removeStore();
     expect(await adjustment.listAdjustments()).toEqual([]);
+  });
+});
+
+// ---- CR 回归（MEMORY-CR-4f4975a）-------------------------------------------------------------------
+describe('CR-2 版本链和召回按所有者、工作区、身份和场景分开', () => {
+  type Who = { ownerId: string; workspaceId: string | null | undefined; scenario: Scenario };
+  const for_ = (who: Who) => adjustment.effectiveAdjustments(who);
+  const detectAs = (talk: { id: string }, reply: { id: string }, over: Partial<Parameters<typeof adjustment.detectMemoryCorrection>[0]> = {}) =>
+    adjustment.detectMemoryCorrection({ conversationId: talk.id, correctionUserMessageId: reply.id, scenario: SCENARIO, workspaceId: null, ownerId: owner.id, ...over });
+  /** Another correction of the same question in `talk`. */
+  async function correctAgain(talk: { id: string }, over: Partial<Parameters<typeof adjustment.detectMemoryCorrection>[0]> = {}) {
+    const reply = await say(talk.id, SECOND_CORRECTION);
+    return suggestion(await detectAs(talk, reply, over));
+  }
+
+  it('别的所有者在同一场景、同一目标上的建议：不生效，也不接成同一条版本链', async () => {
+    const { talk } = await corrected();
+    const mine = await correctAgain(talk);
+    expect(mine).toMatchObject({ ownerId: owner.id, version: 2 });
+    const theirTalk = await conversation();
+    await answeredTurn(theirTalk.id, QUESTION);
+    const theirReply = await say(theirTalk.id, CORRECTION);
+    const theirs = suggestion(await detectAs(theirTalk, theirReply, { ownerId: 'someone-else' }));
+    // 同一个场景、同一个目标，但不是同一个人：从第一版起算，不指向本机所有者的任何一版。
+    expect(theirs).toMatchObject({ ownerId: 'someone-else', version: 1, previousId: null, targetId: mine.targetId });
+    expect(await for_({ ownerId: owner.id, workspaceId: null, scenario: SCENARIO })).toEqual([mine]);
+    expect(await for_({ ownerId: 'someone-else', workspaceId: null, scenario: SCENARIO })).toEqual([theirs]);
+    expect(await for_({ ownerId: 'unknown-owner', workspaceId: null, scenario: SCENARIO })).toEqual([]);
+  });
+
+  it('本机未绑定和已绑定是两个状态：一边留下的建议不在另一边生效，也不接成同一条链', async () => {
+    const unbound = suggestion((await corrected()).outcome);
+    const boundTalk = await conversation();
+    await answeredTurn(boundTalk.id, QUESTION);
+    const boundReply = await say(boundTalk.id, CORRECTION);
+    const bound = suggestion(await detectAs(boundTalk, boundReply, { workspaceId: 'ws-bound' }));
+    expect(bound).toMatchObject({ workspaceId: 'ws-bound', version: 1, previousId: null });
+    expect(unbound).toMatchObject({ workspaceId: null, version: 1, previousId: null });
+    expect(await for_({ ownerId: owner.id, workspaceId: null, scenario: SCENARIO })).toEqual([unbound]);
+    expect(await for_({ ownerId: owner.id, workspaceId: 'ws-bound', scenario: SCENARIO })).toEqual([bound]);
+    // 没有说明本机是否绑定了工作区：什么都不生效。
+    expect(await for_({ ownerId: owner.id, workspaceId: undefined, scenario: SCENARIO })).toEqual([]);
+  });
+
+  it('文件里身份不是工作助手、或所有者缺失的建议不生效', async () => {
+    const created = suggestion((await corrected()).outcome);
+    const document = store.openDocument<{ schemaVersion: 1; adjustments: RecallAdjustment[] }>('adjustments.json', { schemaVersion: 1, adjustments: [] })!;
+    const write = (adjustments: unknown) => document.write({ schemaVersion: 1, adjustments } as { schemaVersion: 1; adjustments: RecallAdjustment[] });
+    write([{ ...created, scenario: { ...SCENARIO, identityId: 'study' } } as unknown as RecallAdjustment]);
+    expect(await for_({ ownerId: owner.id, workspaceId: null, scenario: SCENARIO })).toEqual([]);
+    write([{ ...created, ownerId: undefined } as unknown as RecallAdjustment]);
+    expect(await for_({ ownerId: owner.id, workspaceId: null, scenario: SCENARIO })).toEqual([]);
+    write([{ ...created, workspaceId: undefined } as unknown as RecallAdjustment]);
+    expect(await for_({ ownerId: owner.id, workspaceId: null, scenario: SCENARIO })).toEqual([]);
+    write([created]);
+    expect(await for_({ ownerId: owner.id, workspaceId: null, scenario: SCENARIO })).toEqual([created]);
+  });
+
+  it('关闭和退回只作用于本机所有者、当前工作区的那一版', async () => {
+    const { talk } = await corrected();
+    const latest = await correctAgain(talk);
+    const theirTalk = await conversation();
+    await answeredTurn(theirTalk.id, QUESTION);
+    const theirReply = await say(theirTalk.id, CORRECTION);
+    const theirs = suggestion(await detectAs(theirTalk, theirReply, { ownerId: 'someone-else' }));
+    expect(await adjustment.disableAdjustment(theirs.id, { ownerId: owner.id, workspaceId: null })).toBeNull();
+    expect(await adjustment.rollbackAdjustment(theirs.id, { ownerId: owner.id, workspaceId: null })).toBeNull();
+    expect((await adjustment.findAdjustment(theirs.id))?.status).toBe('shadow');
+    expect(await adjustment.disableAdjustment(latest.id, { ownerId: owner.id, workspaceId: 'ws-bound' })).toBeNull();
+    expect(await adjustment.disableAdjustment(latest.id, { ownerId: owner.id, workspaceId: null })).toMatchObject({ id: latest.id, status: 'disabled' });
   });
 });

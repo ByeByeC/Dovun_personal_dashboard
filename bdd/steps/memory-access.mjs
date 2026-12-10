@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { After, AfterAll, Before, Given, When, Then } from '@cucumber/cucumber';
 import { memoryAccessFlags, setMemoryAccessFlags } from '../../server/src/memory-access/flags.ts';
@@ -102,6 +102,7 @@ Then('召回观测处于关闭状态', function () { assert.equal(memoryAccessFl
 Given('开启召回观测', function () { setMemoryAccessFlags({ ...memoryAccessFlags(), diagnostics: true }); world(this).arms.push({ requests: [], memoryReads: 0 }); });
 Given('关闭召回观测', function () { setMemoryAccessFlags({ ...memoryAccessFlags(), diagnostics: false }); });
 Given('开启召回观测和影子评测', function () { setMemoryAccessFlags({ ...memoryAccessFlags(), diagnostics: true, shadow: true }); });
+Given('关闭召回观测和影子评测', function () { setMemoryAccessFlags({ ...memoryAccessFlags(), diagnostics: false, shadow: false }); });
 
 Then('这次运行没有留下召回证据', async function () {
   const runId = last(this).runId;
@@ -176,7 +177,7 @@ Then('留下的召回证据不包含我的问题、任何记忆正文和整份�
 });
 Then('只包含允许的字段', async function () {
   const rows = await readMemoryTraceRows(last(this).runId);
-  const columns = ['id', 'runId', 'turnId', 'round', 'attemptId', 'stage', 'identityId', 'policyVersion', 'items', 'trimmed', 'dropped', 'skipped', 'candidates', 'workspaceId', 'timelineId', 'createdAt', 'expiresAt'];
+  const columns = ['id', 'runId', 'turnId', 'round', 'attemptId', 'stage', 'identityId', 'policyVersion', 'items', 'trimmed', 'dropped', 'skipped', 'candidates', 'verified', 'withheld', 'workspaceId', 'timelineId', 'createdAt', 'expiresAt'];
   for (const row of rows) {
     assert.deepEqual(Object.keys(row).sort(), [...columns].sort());
     const items = { items: row.items };
@@ -217,10 +218,20 @@ Then('两次的模型调用次数相同', function () {
   assert.equal(on.requests.length, off.requests.length);
   assert.equal(world(this).capture.requests.filter((item) => item.stream).length, on.requests.length + off.requests.length, '两次合计没有多出模型调用');
 });
-Then('两次运行期间记忆表的读取次数相同', function () {
+Then('开启观测多出的记忆表读取，恰好是每份带记忆行的证据核对一次授权', async function () {
   const [off, on] = world(this).arms;
   assert.ok(off.memoryReads > 0, '关闭时工作助手本来就会读记忆表');
-  assert.equal(on.memoryReads, off.memoryReads);
+  // Evidence taken from a request costs one indexed read per record, to confirm that what the request
+  // still carries is readable now. Nothing else reads: the difference is exactly the number of such records.
+  const sends = world(this).sends.slice(2);
+  assert.equal(sends.length, 2, '开启之后发出两轮');
+  let checked = 0;
+  for (const send of sends) {
+    const rows = (await readMemoryTraceRows(send.runId)).filter((row) => row.stage !== 'selected');
+    assert.equal(rows.length, 2, '每轮各有一条「装入请求」和一条「提交给模型」');
+    for (const row of rows) { assert.equal(row.withheld, 0, '这个场景里没有被扣下的编号'); assert.ok(row.verified >= 1, '请求里有记忆行，就核对过'); checked += 1; }
+  }
+  assert.equal(on.memoryReads - off.memoryReads, checked, '多出的读取恰好是核对授权的次数');
 });
 
 Then('证据到期后被清理', async function () {
@@ -229,6 +240,21 @@ Then('证据到期后被清理', async function () {
 });
 Then('这次运行的证据是 unknown', async function () {
   assert.deepEqual(await readMemoryAccessTrace(last(this).runId), { evidence: 'unknown', runId: last(this).runId });
+});
+Then('用刚才那份请求再记一次提交给模型的证据，里面没有它的编号', async function () {
+  const { memoryAccessDir } = await import('../../server/src/memory-access/store.ts');
+  const { traceMemorySent } = await import('../../server/src/memory-access/trace.ts');
+  const target = WORK_MEMORY_BY_TITLE['数据库备份窗口'];
+  const runId = `bdd-withheld-${randomUUID()}`;
+  // The request was assembled while the memory was active; the record is written after it was retired.
+  await traceMemorySent({ runId, turnId: 'turn_1', round: 0, attemptId: 'attempt_1', identityId: 'work', topicId: null, workspaceId: null, request: lastChatRequest(last(this)).messages, sharedFacts: [] });
+  const stored = readFileSync(`${memoryAccessDir()}/traces.jsonl`, 'utf8').split('\n').filter((line) => line.includes(runId));
+  assert.equal(stored.length, 1, '应当恰好写入一条出站证据');
+  assert.ok(!stored[0].includes(target.id), '被退役的记忆的编号不应落盘');
+  const [row] = await readMemoryTraceRows(runId);
+  assert.equal(row.withheld, 1, '被扣下的只记数量');
+  assert.equal(row.verified, 1, '常驻的「改动先确认」核对后保留');
+  assert.deepEqual(row.items.map((item) => item.id), [WORK_MEMORY_BY_TITLE['改动先确认'].id]);
 });
 
 // ---- stage 2: the shared entry -------------------------------------------------------------------
@@ -478,7 +504,10 @@ function assertGenerated(self, title, kind) {
     assert.equal(adjustment.status, 'shadow');
     assert.equal(adjustment.version, 1);
     assert.deepEqual(adjustment.scenario, { identityId: 'work', topicId: null, page: self.page ?? 'inbox', section: null });
-    assert.ok(adjustment.terms.length >= 2 && adjustment.terms.length <= 8, '扩展词数量有上下限');
+    assert.equal(adjustment.ownerId, 'local-owner', '建议属于本机所有者');
+    assert.equal(adjustment.workspaceId, await registeredWorkspace(), '建议记下做出它的那个已登记的工作区');
+    if (kind === 'rerank') assert.deepEqual(adjustment.terms, [], '重排建议不带扩展词');
+    else assert.ok(adjustment.terms.length >= 2 && adjustment.terms.length <= 8, '扩展词数量有上下限');
   })();
 }
 Then('生成了针对「{}」的查询扩展建议', function (title) { return assertGenerated(this, title, 'query_expansion'); });
@@ -538,16 +567,46 @@ When('工作记忆「{}」被退役', async function (title) {
   assert.equal((await db.memory.findUniqueOrThrow({ where: { id: memory.id } })).status, 'retired');
 });
 
-// Six memories that match the question better than the target, so the target passes the gate but is cut.
-Given('另有六条都比「{}」更贴合问题的记忆', async function (title) {
+const RIVALS = Array.from({ length: 6 }, (_, index) => `syn-wm-rival-${index + 1}`);
+const TWIN = 'syn-wm-twin';
+/** Six memories that match the question better than the target, so the target passes the gate but is cut; and one that only shares the words of the target's title. Adding the title's words to the query brings this one in; moving the target up does not. */
+Given('另有六条都比「{}」更贴合问题的记忆，还有一条只和它标题相近', async function (title) {
   const target = WORK_MEMORY_BY_TITLE[title];
-  await db.memory.createMany({ data: Array.from({ length: 6 }, (_, index) => ({
-    id: `syn-wm-rival-${index + 1}`, identityId: 'work', kind: 'fact', title: `周方案写法${index + 1}`,
-    content: `这周的方案怎么写：第${index + 1}种，先列提纲再动笔`, importance: 3, topicId: null, status: 'active', origin: 'manual',
-    createdAt: '2026-11-01T00:00:00.000Z', updatedAt: '2026-11-01T00:00:00.000Z',
-  })) });
+  await db.memory.createMany({ data: [
+    ...RIVALS.map((id, index) => ({
+      id, identityId: 'work', kind: 'fact', title: `周方案写法${index + 1}`,
+      content: `这周的方案怎么写：第${index + 1}种，先列提纲再动笔`, importance: 3, topicId: null, status: 'active', origin: 'manual',
+      createdAt: '2026-11-01T00:00:00.000Z', updatedAt: '2026-11-01T00:00:00.000Z',
+    })),
+    { id: TWIN, identityId: 'work', kind: 'fact', title: '汇报呈现习惯', content: '汇报材料要先列要点，再展开说明', importance: 3, topicId: null, status: 'active', origin: 'manual', createdAt: '2026-11-01T00:00:00.000Z', updatedAt: '2026-11-01T00:00:00.000Z' },
+  ] });
   // The target itself stays exactly as the fixture created it.
   assert.equal((await db.memory.findUniqueOrThrow({ where: { id: target.id } })).content, target.content);
+});
+Then('实际请求里的相关记忆依次是那六条里贴合问题的前五条', function () {
+  const ids = workMemoryIdsIn(lastChatRequest(last(this)));
+  assert.deepEqual(ids.slice(1), RIVALS.slice(0, 5), '相关记忆按贴合程度排序，目标、标题相近的那条和第六条都不在请求里');
+});
+Then('这组样例分得开两种做法：把目标标题词拼进查询会带进标题相近的那条，重排不会', async function () {
+  // A property of this sample, checked on the selection itself: with the target's title words added to the
+  // question, the memory that only shares that title gets in; with the target moved up, it does not.
+  const { memoryScopeFor, selectWorkMemory } = await import('../../server/src/memory-access/entry.ts');
+  const { termsOf } = await import('../../server/src/memory-access/lexicon.ts');
+  const target = WORK_MEMORY_BY_TITLE['方案呈现习惯'];
+  const question = last(this).message;
+  const scope = memoryScopeFor({ identityId: 'work' });
+  const ids = (memory) => memory.stats.recallIds;
+  const byWords = await selectWorkMemory(scope, { userText: `${question} ${termsOf(target.title).join(' ')}` });
+  const byRerank = await selectWorkMemory(scope, { userText: question, promoteFirst: target.id });
+  assert.ok(ids(byWords).includes(TWIN), '把目标标题词拼进查询，会带进标题相近的那条');
+  assert.ok(!ids(byRerank).includes(TWIN), '重排只把目标排到最前，不带进标题相近的那条');
+  assert.deepEqual(ids(byRerank), [target.id, ...RIVALS.slice(0, 4)]);
+});
+Then('旁路候选只把目标排到最前、挤掉原本的最后一条，没有带进标题相近的那条', function () {
+  const [record] = readShadowRecords(last(this).runId);
+  assert.deepEqual(record.candidateIds, [WORK_MEMORY_BY_TITLE['改动先确认'].id, WORK_MEMORY_BY_TITLE['方案呈现习惯'].id, ...RIVALS.slice(0, 4)]);
+  assert.deepEqual(record.candidateAdded, [WORK_MEMORY_BY_TITLE['方案呈现习惯'].id]);
+  assert.ok(!JSON.stringify(record).includes(TWIN), '把目标排到前面，不会把标题相近的那条带进来');
 });
 Then('已选证据里「{}」过了门槛，只是被裁掉', async function (title) {
   const { selected } = await readMemoryAccessTrace(last(this).runId);
@@ -568,7 +627,9 @@ Then('「{}」的建议有两版，第二版指向第一版', async function (ti
 When('关闭第二版建议', async function () {
   const latest = (await listAdjustments()).sort((left, right) => right.version - left.version)[0];
   assert.equal(latest.version, 2);
-  const disabled = await disableAdjustment(latest.id);
+  const { ownerActor } = await import('../../server/src/application/security.ts');
+  const { registeredWorkspaceId } = await import('../../server/src/memory-access/entry.ts');
+  const disabled = await disableAdjustment(latest.id, { ownerId: ownerActor.id, workspaceId: await registeredWorkspaceId() });
   assert.equal(disabled.status, 'disabled');
   world(this).closed = latest;
 });
@@ -578,7 +639,9 @@ Then('之后再遇到同类问题时不使用它', async function () {
   assert.ok(!requestText(lastChatRequest(last(this))).includes(WORK_MEMORIES.style.content));
 });
 When('把第二版退回第一版', async function () {
-  const result = await rollbackAdjustment(world(this).closed.id);
+  const { ownerActor } = await import('../../server/src/application/security.ts');
+  const { registeredWorkspaceId } = await import('../../server/src/memory-access/entry.ts');
+  const result = await rollbackAdjustment(world(this).closed.id, { ownerId: ownerActor.id, workspaceId: await registeredWorkspaceId() });
   assert.equal(result.rolledBack.status, 'rolled_back');
   assert.equal(result.effective?.version, 1, '退回后生效的是第一版');
 });
@@ -644,10 +707,108 @@ Then('旁路记录只有编号和判断，不含问题、正文和请求', funct
   }
   assert.deepEqual(Object.keys(readShadowRecords(last(this).runId)[0]).sort(), [
     'adjustmentId', 'attemptId', 'baselineHit', 'candidateAdded', 'candidateAddedCount', 'candidateHit', 'candidateIds', 'createdAt', 'expiresAt', 'id', 'kind', 'ms',
-    'policyVersion', 'runId', 'scenario', 'targetId', 'unauthorized', 'version', 'workspaceId',
+    'policyVersion', 'reason', 'runId', 'scenario', 'targetId', 'unauthorized', 'version', 'withheld', 'workspaceId',
   ]);
 });
 Then('这段对话只调用了一次模型', function () {
   assert.equal(last(this).requests.length, 1, '旁路比较不调用模型');
   assert.equal(last(this).requests[0].stream, true);
+});
+
+// ---- stage 3, review MEMORY-CR-4f4975a: ownership, unavailable targets, expiry while off -----------------
+const SUGGESTION_STAMP = '2026-11-01T00:00:00.000Z';
+/** The workspace registered on this machine, as the run pipeline reads it. */
+async function registeredWorkspace() {
+  const { registeredWorkspaceId } = await import('../../server/src/memory-access/entry.ts');
+  return registeredWorkspaceId();
+}
+/** Writes suggestions straight into the store, as a correction would have left them, with the ownership each one was made under. */
+async function leaveSuggestions(adjustments) {
+  const { openDocument } = await import('../../server/src/memory-access/store.ts');
+  const base = {
+    scenario: { identityId: 'work', topicId: null, page: 'inbox', section: null }, targetId: WORK_MEMORY_BY_TITLE['方案呈现习惯'].id, targetRevision: 1,
+    kind: 'query_expansion', terms: ['结论', '习惯', '先给'], trigger: { anchors: ['改造', '事项'], minHits: 2 },
+    evidence: { conversationId: 'conversation', originalUserMessageId: 'question', correctionUserMessageId: 'correction', originalAttemptId: 'attempt', policyVersion: 'policy' },
+    version: 1, previousId: null, status: 'shadow', createdAt: SUGGESTION_STAMP, updatedAt: SUGGESTION_STAMP,
+  };
+  openDocument('adjustments.json', { schemaVersion: 1, adjustments: [] }).write({ schemaVersion: 1, adjustments: adjustments.map((adjustment) => ({ ...base, ...adjustment })) });
+}
+Given('建议文件里有别的所有者和别的工作区留下的建议', async function () {
+  await leaveSuggestions([{ id: 'bdd-other-owner', ownerId: 'someone-else', workspaceId: null }, { id: 'bdd-other-workspace', ownerId: 'local-owner', workspaceId: 'ws-not-this-machine' }]);
+  assert.equal((await listAdjustments()).length, 2);
+});
+Given('建议文件里再留一条本机所有者、在这个工作区留下的建议', async function () {
+  const { ownerActor } = await import('../../server/src/application/security.ts');
+  const workspaceId = await registeredWorkspace();
+  assert.ok(workspaceId && workspaceId !== 'ws-not-this-machine', '这个工作区登记的编号与前面两条建议的都不同');
+  await leaveSuggestions([
+    { id: 'bdd-other-owner', ownerId: 'someone-else', workspaceId }, { id: 'bdd-other-workspace', ownerId: ownerActor.id, workspaceId: 'ws-not-this-machine' },
+    { id: 'bdd-mine', ownerId: ownerActor.id, workspaceId },
+  ]);
+  assert.equal((await listAdjustments()).length, 3);
+});
+Then('这次运行的旁路记录只记原因，没有目标的编号', async function () {
+  const { memoryAccessDir } = await import('../../server/src/memory-access/store.ts');
+  const target = WORK_MEMORY_BY_TITLE['方案呈现习惯'];
+  const records = readShadowRecords(last(this).runId);
+  assert.equal(records.length, 1, '建议本身仍然生效，留下一条记录');
+  assert.equal(records[0].reason, 'target_unavailable', '记录只说明目标现在不可用');
+  assert.equal(records[0].targetId, null);
+  assert.equal(records[0].candidateHit, false);
+  assert.equal(records[0].baselineHit, false);
+  assert.deepEqual(records[0].candidateIds, []);
+  assert.deepEqual(records[0].candidateAdded, []);
+  // Read the file itself: a retired memory's identifier is nowhere in what was persisted.
+  const stored = readFileSync(`${memoryAccessDir()}/shadow.jsonl`, 'utf8').split('\n').filter((line) => line.includes(last(this).runId));
+  assert.equal(stored.length, 1);
+  assert.ok(!stored[0].includes(target.id), '已退役的目标不记编号');
+});
+
+/** State files as they are on disk: contents, or null when the file does not exist. */
+async function stateFiles() {
+  const { memoryAccessDir } = await import('../../server/src/memory-access/store.ts');
+  const read = (name) => { const file = `${memoryAccessDir()}/${name}`; return existsSync(file) ? readFileSync(file, 'utf8') : null; };
+  return { traces: read('traces.jsonl'), shadow: read('shadow.jsonl'), adjustments: read('adjustments.json') };
+}
+const DAY = 24 * 3_600_000;
+When('调度清理在记录到期前跑过', async function () {
+  const { maybePurgeMemoryTraces } = await import('../../server/src/memory-access/trace.ts');
+  const { maybePurgeShadowState } = await import('../../server/src/memory-access/shadow.ts');
+  const at = new Date(Date.now() + 1 * DAY);
+  maybePurgeMemoryTraces(at);
+  maybePurgeShadowState(at);
+  world(this).kept = await stateFiles();
+});
+Then('已有的证据、建议和旁路记录一条不少', async function () {
+  assert.equal(memoryAccessFlags().diagnostics, false); assert.equal(memoryAccessFlags().shadow, false);
+  const before = world(this).kept;
+  assert.equal(before.traces.split('\n').filter(Boolean).length, 9, '三轮各三条证据');
+  assert.equal(before.shadow.split('\n').filter(Boolean).length, 1, '一条旁路记录');
+  assert.equal(JSON.parse(before.adjustments).adjustments.length, 1, '一条建议');
+  assert.deepEqual(await stateFiles(), before, '到期之前，清理不动任何文件');
+});
+When('调度清理在证据到期之后、旁路记录到期之前跑过', async function () {
+  const { maybePurgeMemoryTraces } = await import('../../server/src/memory-access/trace.ts');
+  const { maybePurgeShadowState } = await import('../../server/src/memory-access/shadow.ts');
+  const at = new Date(Date.now() + 8 * DAY);
+  maybePurgeMemoryTraces(at);
+  maybePurgeShadowState(at);
+});
+Then('到期的证据从文件里删除，旁路记录和建议还在', async function () {
+  const after = await stateFiles();
+  assert.equal(after.traces, null, '到期的证据被物理删除');
+  assert.equal(after.shadow, world(this).kept.shadow, '旁路记录还没到期，原样保留');
+  assert.equal(after.adjustments, world(this).kept.adjustments, '建议文件不动');
+});
+When('调度清理在旁路记录到期之后跑过', async function () {
+  const { maybePurgeMemoryTraces } = await import('../../server/src/memory-access/trace.ts');
+  const { maybePurgeShadowState } = await import('../../server/src/memory-access/shadow.ts');
+  const at = new Date(Date.now() + 31 * DAY);
+  maybePurgeMemoryTraces(at);
+  maybePurgeShadowState(at);
+});
+Then('旁路记录从文件里删除，建议文件一个字节都没变', async function () {
+  const after = await stateFiles();
+  assert.equal(after.shadow, null, '到期的旁路记录被物理删除');
+  assert.equal(after.adjustments, world(this).kept.adjustments, '建议文件一个字节都没变');
 });

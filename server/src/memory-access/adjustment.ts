@@ -13,11 +13,24 @@ import { readMemoryAccessTrace } from './trace.js';
 // source the user can still read today. Only then does it write a suggestion. Anything short of that
 // is recorded as "pending diagnosis" and nothing else happens. A suggestion never edits a memory, its
 // text or its permissions, and never widens identity, list or audience: both kinds are evaluated by
-// running the ordinary selection again on an extended query, inside the same scope and budgets.
+// running the ordinary selection again inside the same scope and budgets.
+//
+//   query_expansion   the question with the suggestion's words added
+//   rerank            the same question, with the target put first among the entries the ranking chose
+//
+// A suggestion belongs to whoever made it: the owner, the workspace registered on this machine when it
+// was made, the assistant and the situation. Versions chain, and suggestions come into force, only
+// within exactly that; a file copied from another owner, workspace or assistant carries nothing.
 //
 // Off by default. State lives in files next to the database (store.ts), bounded; pending rows expire.
 
 export type RecallScenario = { identityId: 'work'; topicId: string | null; page: string; section: string | null };
+/**
+ * Who a suggestion belongs to. `workspaceId` is the workspace registered on this machine when it was
+ * made: null while the machine is bound to none, which is a state of its own and not "any workspace".
+ * A caller that cannot say passes undefined and gets nothing.
+ */
+export type AdjustmentOwner = { ownerId: string; workspaceId: string | null | undefined };
 export type AdjustmentKind = 'query_expansion' | 'rerank';
 export type AdjustmentStatus = 'shadow' | 'disabled' | 'rolled_back';
 export type PendingReason =
@@ -37,7 +50,7 @@ export type RecallAdjustment = {
   targetId: string;
   targetRevision: number;
   kind: AdjustmentKind;
-  /** Words added to the query when the suggestion is evaluated. Never the question or the correction itself. */
+  /** Words added to the query when the suggestion is evaluated. Empty for a rerank, which adds nothing to the query. Never the question or the correction itself. */
   terms: string[];
   /** Applies to later questions in this scenario that share at least minHits of these words with the original question. */
   trigger: { anchors: string[]; minHits: number };
@@ -94,8 +107,20 @@ type Document = { schemaVersion: 1; adjustments: RecallAdjustment[] };
 
 const PENDING_REASONS: PendingReason[] = ['no_original_question', 'no_recall_record', 'no_matching_source', 'ambiguous_target', 'already_in_request', 'source_unavailable', 'out_of_scope'];
 
-const scenarioKey = (scenario: RecallScenario) => JSON.stringify([scenario.topicId, scenario.page, scenario.section]);
-const keyOf = (scenario: RecallScenario, targetId: string) => `${scenarioKey(scenario)}\n${targetId}`;
+const scenarioKey = (scenario: RecallScenario) => JSON.stringify([scenario.identityId, scenario.topicId, scenario.page, scenario.section]);
+/** Whose suggestion it is, or null when the row does not say: no owner, or no statement about the workspace. Such a row is nobody's. */
+const ownerKeyOf = (who: AdjustmentOwner): string | null => (typeof who.ownerId === 'string' && who.ownerId && (typeof who.workspaceId === 'string' || who.workspaceId === null) ? JSON.stringify([who.ownerId, who.workspaceId]) : null);
+const statesWorkspace = (who: AdjustmentOwner): who is { ownerId: string; workspaceId: string | null } => ownerKeyOf(who) !== null;
+/** One owner, one workspace, one assistant and situation: the suggestions that belong together. Null when the row does not say whose it is. */
+const situationKeyOf = (who: AdjustmentOwner & { scenario: RecallScenario }): string | null => {
+  const owner = ownerKeyOf(who);
+  return owner && who.scenario?.identityId === 'work' ? `${owner}\n${scenarioKey(who.scenario)}` : null;
+};
+/** A version chain is one such situation and one target. */
+const keyOf = (adjustment: AdjustmentOwner & { scenario: RecallScenario; targetId: string }): string | null => {
+  const situation = situationKeyOf(adjustment);
+  return situation ? `${situation}\n${adjustment.targetId}` : null;
+};
 const clipTerms = (terms: string[]) => [...new Set(terms)].filter((term) => term.length <= ADJUSTMENT_LIMITS.termLength).slice(0, ADJUSTMENT_LIMITS.termsPerAdjustment);
 const clip = (value: string, max: number) => (value.length <= max ? value : value.slice(0, max));
 const newestFirst = (left: RecallAdjustment, right: RecallAdjustment) => right.version - left.version;
@@ -138,12 +163,13 @@ export function listPending(): RecallPending[] {
 
 type Chain = RecallAdjustment[];
 
-/** Chains of versions of one suggestion (same situation and target), each newest first. */
+/** Chains of versions of one suggestion (same owner, workspace, situation and target), each newest first. */
 function chains(adjustments: RecallAdjustment[]): Chain[] {
   const groups = new Map<string, RecallAdjustment[]>();
   for (const adjustment of adjustments) {
-    const key = keyOf(adjustment.scenario, adjustment.targetId);
-    groups.set(key, [...(groups.get(key) ?? []), adjustment]);
+    // A row that says whose it is not forms no chain: it is left alone and never read.
+    const key = keyOf(adjustment);
+    if (key) groups.set(key, [...(groups.get(key) ?? []), adjustment]);
   }
   return [...groups.values()].map((chain) => [...chain].sort(newestFirst));
 }
@@ -160,10 +186,16 @@ function effective(chain: Chain): RecallAdjustment | null {
   return null;
 }
 
-/** Suggestions in force for one situation, at most one per target. */
-export async function effectiveAdjustments(scenario: RecallScenario): Promise<RecallAdjustment[]> {
+/**
+ * Suggestions in force for one owner, one workspace and one situation, at most one per target. A
+ * suggestion must match all of it: another owner, another workspace (or none stated), another
+ * assistant, list, page or section shares nothing.
+ */
+export async function effectiveAdjustments(for_: AdjustmentOwner & { scenario: RecallScenario }): Promise<RecallAdjustment[]> {
+  const situation = situationKeyOf(for_);
+  if (!situation) return [];
   return chains(await listAdjustments())
-    .filter((chain) => scenarioKey(chain[0]!.scenario) === scenarioKey(scenario))
+    .filter((chain) => situationKeyOf(chain[0]!) === situation)
     .map(effective)
     .filter((adjustment): adjustment is RecallAdjustment => Boolean(adjustment));
 }
@@ -240,15 +272,18 @@ export async function detectMemoryCorrection(input: {
   const inPool = Boolean(selection && (selection.items.some((item) => item.id === target.id && item.placement !== 'index')
     || selection.trimmed.some((item) => item.id === target.id && IN_POOL_TRIM.has(item.reason))));
   const kind: AdjustmentKind = inPool ? 'rerank' : 'query_expansion';
-  const terms = clipTerms(kind === 'query_expansion' ? best.terms : termsOf(target.title));
+  // A rerank puts the target, which passed the gate, first among what the ranking chose, and adds
+  // nothing to the query: its title's words would bring in other memories that merely share them.
+  const terms = kind === 'query_expansion' ? clipTerms(best.terms) : [];
   const targetTerms = new Set(termsOf(target.title));
   const anchors = termsOf(original.content).filter((term) => !targetTerms.has(term)).slice(0, ADJUSTMENT_LIMITS.anchorsPerTrigger);
-  const key = keyOf(input.scenario, target.id);
+  // A suggestion without an owner, or without a statement about the workspace, could never come into force.
+  const key = keyOf({ ...input, targetId: target.id });
   const store = document();
-  if (!store) return { kind: 'none' };
+  if (!key || !store) return { kind: 'none' };
   type Created = { kind: 'adjustment'; adjustment: RecallAdjustment; created: boolean };
   return store.update((current): { value: Document; result: Created } => {
-    const previous = current.adjustments.filter((adjustment) => keyOf(adjustment.scenario, adjustment.targetId) === key).sort(newestFirst)[0];
+    const previous = current.adjustments.filter((adjustment) => keyOf(adjustment) === key).sort(newestFirst)[0];
     // An identical suggestion that is already in force is not versioned again.
     if (previous && previous.status === 'shadow' && previous.kind === kind && previous.terms.join('\n') === terms.join('\n')) {
       return { value: current, result: { kind: 'adjustment', adjustment: previous, created: false } };
@@ -271,29 +306,35 @@ export async function detectMemoryCorrection(input: {
   });
 }
 
-/** Switch one version off. Memory, versions and sharing grants are not touched. */
-export async function disableAdjustment(id: string): Promise<RecallAdjustment | null> {
+/**
+ * Switch one version off. Memory, versions and sharing grants are not touched. Only the owner of the
+ * suggestion, in the workspace it was made in, can: for anyone else it is as if there were none.
+ */
+export async function disableAdjustment(id: string, who: AdjustmentOwner): Promise<RecallAdjustment | null> {
   const store = document();
   if (!store) return null;
   return store.update((current) => {
     const target = current.adjustments.find((adjustment) => adjustment.id === id);
-    if (!target) return { value: current, result: null };
+    if (!target || !statesWorkspace(who) || !statesWorkspace(target) || ownerKeyOf(target) !== ownerKeyOf(who)) return { value: current, result: null };
     const updated = { ...target, status: 'disabled' as const, updatedAt: new Date().toISOString() };
     return { value: { schemaVersion: 1, adjustments: current.adjustments.map((adjustment) => (adjustment.id === id ? updated : adjustment)) }, result: updated as RecallAdjustment | null };
   });
 }
 
-/** Roll one version back to the version before it and return the version now in force (null when none is). */
-export async function rollbackAdjustment(id: string): Promise<{ rolledBack: RecallAdjustment; effective: RecallAdjustment | null } | null> {
+/**
+ * Roll one version back to the version before it and return the version now in force (null when none
+ * is). As with disabling, only the owner of the suggestion, in the workspace it was made in, can.
+ */
+export async function rollbackAdjustment(id: string, who: AdjustmentOwner): Promise<{ rolledBack: RecallAdjustment; effective: RecallAdjustment | null } | null> {
   const store = document();
   if (!store) return null;
   return store.update((current) => {
     const target = current.adjustments.find((adjustment) => adjustment.id === id);
-    if (!target) return { value: current, result: null };
+    if (!target || !statesWorkspace(who) || !statesWorkspace(target) || ownerKeyOf(target) !== ownerKeyOf(who)) return { value: current, result: null };
     const updated = { ...target, status: 'rolled_back' as const, updatedAt: new Date().toISOString() };
     const adjustments = current.adjustments.map((adjustment) => (adjustment.id === id ? updated : adjustment));
-    const key = keyOf(target.scenario, target.targetId);
-    const chain = chains(adjustments).find((group) => keyOf(group[0]!.scenario, group[0]!.targetId) === key) ?? [];
+    const key = keyOf(target);
+    const chain = chains(adjustments).find((group) => key && keyOf(group[0]!) === key) ?? [];
     const result = { rolledBack: updated as RecallAdjustment, effective: effective(chain) };
     return { value: { schemaVersion: 1, adjustments }, result: result as { rolledBack: RecallAdjustment; effective: RecallAdjustment | null } | null };
   });
@@ -305,10 +346,13 @@ export function triggeredBy(adjustment: RecallAdjustment, question: string) {
   return adjustment.trigger.anchors.filter((anchor) => terms.has(anchor)).length >= adjustment.trigger.minHits;
 }
 
-/** Drop expired pending rows, then the oldest rows above the file bound. */
+/**
+ * Drop expired pending rows, then the oldest rows above the file bound. A file that has not changed
+ * since the last pass and holds nothing expired is not read: the check is one stat call.
+ */
 export function purgePending(now = new Date()) {
   const store = openJournal<RecallPending>(PENDING);
-  if (!store) return { removed: 0 };
+  if (!store || !store.due(now)) return { removed: 0 };
   const kept = store.compact((row) => row.expiresAt > now.toISOString(), ADJUSTMENT_LIMITS.pendingFileBytes);
   return { removed: kept.removed };
 }

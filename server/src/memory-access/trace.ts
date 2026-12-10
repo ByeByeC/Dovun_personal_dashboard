@@ -3,14 +3,17 @@ import type { MemorySelectionTrace, MemoryTraceRef, MemoryTrimReason } from '../
 import { memoryAccessFlags, memoryTraceEnabled } from './flags.js';
 import { policyVersionFor } from './policy.js';
 import { randomUUID } from 'node:crypto';
-import { openJournal, type Journal } from './store.js';
+import { readableWorkMemoryIds } from './readable.js';
+import { openJournal } from './store.js';
 
 // Evidence of which long-term memories reached a model request, recorded at three stages:
 //   selected  what the recall chose (core, recall and title-index entries, plus why the rest did not fit);
 //   loaded    what is literally present in the request the run saved;
 //   sent      what is present at the outbound boundary, right before the model adapter is called.
 // Rows carry identifiers, revisions and reasons only. Never the question, memory text or a full
-// request. Off by default; bounded per run and in file size; expiring. Reading never touches Memory.
+// request. Off by default; bounded per run and in file size; expiring. Reading evidence never touches
+// Memory. Writing a loaded or sent record makes one indexed read, because the request of a run is the
+// snapshot of its first round: an identifier the scope can no longer read is counted, not named.
 // Stored in a journal file next to the database (see store.ts for why it is not a table).
 
 export const MEMORY_TRACE_LIMITS = Object.freeze({
@@ -46,6 +49,14 @@ export type MemoryTraceRecord = {
   dropped: number;
   skipped: 'trivial' | 'all-fit' | null;
   candidates: number | null;
+  /**
+   * Distinct work-memory identifiers in this record that were checked against what the scope may read
+   * when it was written, and were. `selected` records and the personal assistant's are readable by
+   * construction and are not checked: 0 there.
+   */
+  verified: number;
+  /** Distinct identifiers the request still carried but the scope may no longer read. Counted, never named. */
+  withheld: number;
   /** Correlation only: the registered sync workspace and, for the personal assistant, the timeline. */
   workspaceId: string | null;
   timelineId: string | null;
@@ -69,22 +80,14 @@ export type MemoryTraceWrite = {
   trimmed: MemoryTraceTrim[];
   skipped?: 'trivial' | 'all-fit' | null;
   candidates?: number;
+  verified?: number;
+  withheld?: number;
   workspaceId?: string | null;
   timelineId?: string | null;
   now?: Date;
 };
 
-const journals = new Map<string, Journal<MemoryTraceRecord>>();
-function journal(): Journal<MemoryTraceRecord> | null {
-  const file = `${process.env.DATABASE_URL ?? ''}\n${JOURNAL}`;
-  let open = journals.get(file);
-  if (!open) {
-    open = openJournal<MemoryTraceRecord>(JOURNAL) ?? undefined;
-    if (!open) return null;
-    journals.set(file, open);
-  }
-  return open;
-}
+const journal = () => openJournal<MemoryTraceRecord>(JOURNAL);
 
 /** Records per run in this process. A run resumed after a restart may add up to the bound once more. */
 const perRun = new Map<string, number>();
@@ -108,6 +111,7 @@ export async function writeMemoryTrace(input: MemoryTraceWrite): Promise<boolean
       policyVersion: policyVersionFor(input.identityId),
       items: items.rows, trimmed: trimmed.rows, dropped: items.dropped + trimmed.dropped,
       skipped: input.skipped ?? null, candidates: input.candidates ?? null,
+      verified: input.verified ?? 0, withheld: input.withheld ?? 0,
       workspaceId: validId(input.workspaceId) ? input.workspaceId : null, timelineId: validId(input.timelineId) ? input.timelineId : null,
       createdAt: stamp,
       expiresAt: new Date(now.getTime() + memoryAccessFlags().traceTtlHours * 3_600_000).toISOString(),
@@ -195,22 +199,44 @@ export async function traceMemorySelection(input: {
   });
 }
 
-/** Stage "loaded": the work memories literally present in the request the run saved. */
+/**
+ * Evidence read back from a request, against what the scope may read now. The request of a run is the
+ * snapshot of its first round, so a memory retired, moved to another list or edited out of reach since
+ * then can still be in it. Its identifier is not written; the number of such identifiers is. One
+ * indexed read when there is anything to check, none otherwise. A failed check, or a caller that does
+ * not say which list it reads from, withholds everything.
+ */
+async function readableNow(identityId: string, topicId: string | null | undefined, refs: MemoryTraceRef[]) {
+  const ids = [...new Set(refs.map((ref) => ref.id))];
+  let readable = new Set<string>();
+  if (ids.length) {
+    try { readable = await readableWorkMemoryIds(identityId, topicId, ids); }
+    catch (error) {
+      // The name only, never the message or any content.
+      console.warn(`${TRACE_LOG_TAG} authorize failed (${error instanceof Error ? error.name : 'Error'})`);
+    }
+  }
+  return { readable, verified: ids.filter((id) => readable.has(id)).length, withheld: ids.filter((id) => !readable.has(id)).length };
+}
+
+const inRequest = (lines: ReturnType<typeof memoryLinesInPrompt>): MemoryTraceItem[] => [
+  ...lines.core.map((entry) => ({ ...entry, source: 'work-memory' as const, placement: 'core' as const })),
+  ...lines.recall.map((entry) => ({ ...entry, source: 'work-memory' as const, placement: 'recall' as const })),
+];
+
+/** Stage "loaded": the work memories literally present in the request the run saved. `topicId` is the list the run reads from: null for the inbox, undefined when the caller cannot say. */
 export async function traceMemoryLoaded(input: {
-  runId: string; turnId: string; round: number; attemptId: string; identityId: string; request: ModelMessage[];
+  runId: string; turnId: string; round: number; attemptId: string; identityId: string; topicId?: string | null; request: ModelMessage[];
   workspaceId?: string | null; timelineId?: string | null; now?: Date;
 }) {
   if (!memoryTraceEnabled()) return;
-  const lines = memoryLinesInPrompt(systemText(input.request));
+  const items = inRequest(memoryLinesInPrompt(systemText(input.request)));
+  const checked = await readableNow(input.identityId, input.topicId, items);
   await writeMemoryTrace({
     runId: input.runId, turnId: input.turnId, round: input.round, attemptId: input.attemptId, identityId: input.identityId, now: input.now,
     workspaceId: input.workspaceId, timelineId: input.timelineId,
-    stage: 'loaded',
-    items: [
-      ...lines.core.map((entry) => ({ ...entry, source: 'work-memory' as const, placement: 'core' as const })),
-      ...lines.recall.map((entry) => ({ ...entry, source: 'work-memory' as const, placement: 'recall' as const })),
-    ],
-    trimmed: [],
+    stage: 'loaded', items: items.filter((item) => checked.readable.has(item.id)), trimmed: [],
+    verified: checked.verified, withheld: checked.withheld,
   });
 }
 
@@ -219,11 +245,13 @@ export type SharedFactEvidence = { id: string; revision: number; content: string
 /**
  * The outbound boundary. Work memories come from the system prompt of the request that is about to be
  * sent. A shared fact counts only when its content is at its position in the shared system message,
- * so the record can never list a fact that is not in this request. Trim reasons are copied from the
- * run's own selection record when it exists; they are not recomputed.
+ * so the record can never list a fact that is not in this request; the entry authorized those facts on
+ * this very call. Trim reasons are copied from the run's own selection record when it exists; they are
+ * not recomputed. Work-memory identifiers, in the request and in the copied trim reasons, are checked
+ * against what the scope may read now (`readableNow`).
  */
 export async function traceMemorySent(input: {
-  runId: string; turnId: string; round: number; attemptId: string; identityId: string; request: ModelMessage[];
+  runId: string; turnId: string; round: number; attemptId: string; identityId: string; topicId?: string | null; request: ModelMessage[];
   sharedFacts: SharedFactEvidence[]; workspaceId?: string | null; timelineId?: string | null; now?: Date;
 }) {
   if (!memoryTraceEnabled()) return;
@@ -233,9 +261,9 @@ export async function traceMemorySent(input: {
   if (sharedText.startsWith(SHARED_HEADER)) {
     try { contents = JSON.parse(sharedText.slice(SHARED_HEADER.length)) as unknown[]; } catch { contents = []; }
   }
+  const inPrompt = inRequest(lines);
   const items: MemoryTraceItem[] = [
-    ...lines.core.map((entry) => ({ ...entry, source: 'work-memory' as const, placement: 'core' as const })),
-    ...lines.recall.map((entry) => ({ ...entry, source: 'work-memory' as const, placement: 'recall' as const })),
+    ...inPrompt,
     ...input.sharedFacts
       .filter((fact, index) => contents[index] === fact.content)
       .map((fact) => ({ id: fact.id, revision: fact.revision, source: 'personal-fact' as const, placement: 'shared' as const })),
@@ -243,9 +271,14 @@ export async function traceMemorySent(input: {
   const selected = input.sharedFacts.length || lines.core.length || lines.recall.length
     ? recordsOf(input.runId).filter((row) => row.stage === 'selected').at(-1) ?? null
     : null;
+  const copied = selected?.trimmed ?? [];
+  const checked = await readableNow(input.identityId, input.topicId, [...inPrompt, ...copied]);
   await writeMemoryTrace({
     runId: input.runId, turnId: input.turnId, round: input.round, attemptId: input.attemptId, identityId: input.identityId,
-    workspaceId: input.workspaceId, timelineId: input.timelineId, stage: 'sent', items, trimmed: selected?.trimmed ?? [], now: input.now,
+    workspaceId: input.workspaceId, timelineId: input.timelineId, stage: 'sent', now: input.now,
+    items: items.filter((item) => item.source !== 'work-memory' || checked.readable.has(item.id)),
+    trimmed: copied.filter((item) => checked.readable.has(item.id)),
+    verified: checked.verified, withheld: checked.withheld,
   });
 }
 
@@ -280,25 +313,26 @@ export async function purgeMemoryTraces(now = new Date()) {
 }
 
 let nextPurgeAt = 0;
-let purgedAtStartup = false;
 
-/** Called from the existing scheduler tick: once after boot whatever the switches say, then only while tracing is on, at most every ten minutes. */
+/**
+ * Called from the existing scheduler tick: once after boot, then at most every ten minutes, whatever
+ * the switches say. Evidence that expired does not wait for tracing to be switched on again, and no
+ * restart is needed for it to go. While nothing is being recorded a pass costs one stat call: the file
+ * is read again only when it changed or holds something that has expired, and it is never created here.
+ */
 export async function maybePurgeMemoryTraces(now = new Date()) {
-  if (purgedAtStartup && !memoryTraceEnabled()) return;
   if (now.getTime() < nextPurgeAt) return;
   nextPurgeAt = now.getTime() + MEMORY_TRACE_PURGE_INTERVAL_MS;
-  purgedAtStartup = true;
-  try { await purgeMemoryTraces(now); } catch (error) { console.warn(`${TRACE_LOG_TAG} purge failed (${error instanceof Error ? error.name : 'Error'})`); }
+  try { const store = journal(); if (store?.due(now)) await purgeMemoryTraces(now); }
+  catch (error) { console.warn(`${TRACE_LOG_TAG} purge failed (${error instanceof Error ? error.name : 'Error'})`); }
 }
 
 export function resetMemoryTracePurgeState() {
   nextPurgeAt = 0;
-  purgedAtStartup = false;
 }
 
 export function resetMemoryTraceState() {
   perRun.clear();
   appends = 0;
-  journals.clear();
   resetMemoryTracePurgeState();
 }

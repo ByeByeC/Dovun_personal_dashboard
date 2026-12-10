@@ -62,7 +62,11 @@ const ANCHORS = {
     'if (rendered.includedIds.length === pool.length) {',
     'const ranked = rankMemories(input.userText, pool);',
     'const floor = ranked.length ? ranked[0].score * RECALL_MIN_SCORE_RATIO : 0;',
-    'const top = ranked.filter((item) => item.score >= floor).slice(0, RECALL_TOP_K)',
+    // The cut is still top K after the relative floor. `promoteFirst` is only ever passed by the shadow
+    // policy's bypass; the request's own selection (assemble.ts anchor below) never passes it.
+    'const aboveFloor = ranked.filter((item) => item.score >= floor);',
+    'const chosen = input.promoteFirst ? promoteFirst(ranked, aboveFloor, input.promoteFirst) : aboveFloor;',
+    'const top = chosen.slice(0, RECALL_TOP_K).map((item) => rankedById.get(item.id)).filter((entry): entry is MemoryCandidateRow => Boolean(entry));',
     'const index = renderIndex(pool.filter((entry) => !recalledIds.has(entry.id)));',
   ],
   text: [
@@ -94,7 +98,7 @@ const ANCHORS = {
     "import { buildMemoryContext, type MemoryContext, type MemorySelectionTrace } from '../application/memory-recall.js';",
     'function requireScope(scope: MemoryAccessScope, identityId: AssistantIdentityId) {',
     "  requireScope(scope, 'work');",
-    'return buildMemoryContext({ topicId: scope.topicId, identityId: scope.identityId, userText: input.userText }, input.observe);',
+    'return buildMemoryContext({ topicId: scope.topicId, identityId: scope.identityId, userText: input.userText, promoteFirst: input.promoteFirst }, input.observe);',
   ],
 };
 

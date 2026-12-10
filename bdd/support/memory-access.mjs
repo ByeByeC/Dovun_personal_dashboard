@@ -6,7 +6,8 @@ import { PERSONAL_FACTS, requestText, WORK_MEMORIES } from '../../server/test/me
 // World helpers for bdd/memory-access.feature. Every scenario gets a fresh synthetic workspace and a
 // fresh capture model; assertions read the captured wire requests and the trace store only.
 
-const isMemoryRead = (query) => /^\s*(?:PRAGMA|SELECT|WITH)/i.test(query) && /(?:FROM|JOIN)\s+"?Memory"?\b/.test(query);
+// Prisma's SQLite quoting is `FROM `main`.`Memory``; a pattern written for double quotes only never matches the recall's own read.
+const isMemoryRead = (query) => /^\s*(?:PRAGMA|SELECT|WITH)/i.test(query) && /(?:FROM|JOIN)\s+(?:`[^`]+`\.)?`?Memory`?\b/.test(query);
 // The Prisma client exposes $on but no $off, so one listener forwards to the counter that is active now.
 let activeCounter = null;
 if (process.env.NODE_ENV === 'test') db.$on('query', (event) => { if (activeCounter) activeCounter(event.query); });

@@ -314,8 +314,22 @@ function selectionTrace(
   };
 }
 
-/** 读取并组装常驻记忆与相关记忆。范围与旧 formatMemoryReference 一致：收集箱始终在内，清单范围再加当前清单。 */
-export async function buildMemoryContext(input: { topicId: string | null; identityId: string; userText: string }, observe?: (trace: MemorySelectionTrace) => void): Promise<MemoryContext> {
+/**
+ * 影子评测的重排候选：把一条过了相关度门槛的条目排到最前，其余保持原顺序，照常受分数下限和前 K 条约束，
+ * 所以它挤掉的是原本的最后一条。门槛和排序都不变，不多带任何条目：没过门槛（不在排好序的条目里）的不会被提上来。
+ */
+function promoteFirst(ranked: RankedMemory[], aboveFloor: RankedMemory[], id: string): RankedMemory[] {
+  const target = ranked.find((item) => item.id === id);
+  if (!target) return aboveFloor;
+  return [target, ...aboveFloor.filter((item) => item.id !== id)];
+}
+
+/**
+ * 读取并组装常驻记忆与相关记忆。范围与旧 formatMemoryReference 一致：收集箱始终在内，清单范围再加当前清单。
+ * `promoteFirst` 只给影子评测的旁路候选用：门槛和排序照常，把这一条过了门槛的排到最前，再取前 K 条，
+ * 所以它挤掉的是原本的最后一条。实际请求从不传它。
+ */
+export async function buildMemoryContext(input: { topicId: string | null; identityId: string; userText: string; promoteFirst?: string }, observe?: (trace: MemorySelectionTrace) => void): Promise<MemoryContext> {
   const rows = await prisma.memory.findMany({
     where: {
       status: 'active',
@@ -356,7 +370,9 @@ export async function buildMemoryContext(input: { topicId: string | null; identi
   // 相对分数截断：得分低于首条 RECALL_MIN_SCORE_RATIO 倍的条目只进标题索引，避免高频词拖进无关正文。
   const floor = ranked.length ? ranked[0].score * RECALL_MIN_SCORE_RATIO : 0;
   const rankedById = new Map(candidates.map((entry) => [entry.id, entry]));
-  const top = ranked.filter((item) => item.score >= floor).slice(0, RECALL_TOP_K).map((item) => rankedById.get(item.id)).filter((entry): entry is MemoryCandidateRow => Boolean(entry));
+  const aboveFloor = ranked.filter((item) => item.score >= floor);
+  const chosen = input.promoteFirst ? promoteFirst(ranked, aboveFloor, input.promoteFirst) : aboveFloor;
+  const top = chosen.slice(0, RECALL_TOP_K).map((item) => rankedById.get(item.id)).filter((entry): entry is MemoryCandidateRow => Boolean(entry));
   const recall = renderRecall(top);
   const recalledIds = new Set(recall.includedIds);
   // 标题索引按常驻排序规则（候选已按 importance desc, updatedAt desc, id asc 取数）。

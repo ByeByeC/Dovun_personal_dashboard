@@ -74,15 +74,20 @@ it('同一组合成输入下，三类助手实际发送的请求与抽共用入�
 
 it('观测和影子评测开启、并且有一条建议被触发时，实际发送的请求仍然逐字节相同', async () => {
   const stamp = '2026-11-01T00:00:00.000Z';
+  // In force only for the owner and the workspace the run pipeline reports on this machine.
+  const { registeredWorkspaceId } = await import('./entry.js');
+  const workspaceId = await registeredWorkspaceId();
   const suggestion: RecallAdjustment = {
-    id: 'equivalence-suggestion', ownerId: 'owner', workspaceId: null, scenario: { identityId: 'work', topicId: null, page: 'inbox', section: null },
+    id: 'equivalence-suggestion', ownerId: 'local-owner', workspaceId, scenario: { identityId: 'work', topicId: null, page: 'inbox', section: null },
     targetId: 'syn-wm-style', targetRevision: 1, kind: 'query_expansion', terms: ['结论', '习惯', '先给'], trigger: { anchors: ['改造', '事项'], minHits: 1 },
     evidence: { conversationId: 'conversation', originalUserMessageId: 'question', correctionUserMessageId: 'correction', originalAttemptId: 'attempt', policyVersion: 'policy' },
     version: 1, previousId: null, status: 'shadow', createdAt: stamp, updatedAt: stamp,
   };
   const { openDocument } = await import('./store.js');
+  // A rerank suggestion beside the query expansion: same trigger, so both bypass selections run on the same requests.
+  const rerank: RecallAdjustment = { ...suggestion, id: 'equivalence-rerank', kind: 'rerank', terms: [], targetId: 'syn-wm-backup' };
   const document = openDocument<{ schemaVersion: 1; adjustments: RecallAdjustment[] }>('adjustments.json', { schemaVersion: 1, adjustments: [] })!;
-  document.write({ schemaVersion: 1, adjustments: [suggestion] });
+  document.write({ schemaVersion: 1, adjustments: [suggestion, rerank] });
   // The personal assistant numbers its turns with an autoincrement counter, which a fresh database starts
   // at 1. Replaying in the same database, restart it, so the second run is what a fresh one would be.
   await personalStore.$executeRawUnsafe('DELETE FROM sqlite_sequence');
@@ -92,15 +97,19 @@ it('观测和影子评测开启、并且有一条建议被触发时，实际发�
     expectSameAsGolden(cases);
     // The bypass ran exactly where it should have: beside the two requests that share a word with the original question.
     const records = readShadowRecords();
-    expect(records.every((record) => record.adjustmentId === suggestion.id && record.candidateHit && !record.baselineHit && !record.unauthorized)).toBe(true);
-    expect(records.length).toBeGreaterThanOrEqual(1);
+    expect(records.length).toBeGreaterThanOrEqual(2);
+    // Both kinds were compared, each on the same requests, and none of them put an unreadable memory in its candidate.
+    expect(new Set(records.map((record) => record.adjustmentId))).toEqual(new Set([suggestion.id, rerank.id]));
+    expect(records.filter((record) => record.adjustmentId === suggestion.id).every((record) => record.candidateHit && !record.baselineHit)).toBe(true);
+    expect(records.every((record) => !record.unauthorized && record.withheld === 0)).toBe(true);
+    expect(records.find((record) => record.kind === 'rerank')).toMatchObject({ kind: 'rerank' });
     expect(cases.find((item) => item.name === 'work-after-revoke')).toBeDefined();
   } finally {
     setMemoryAccessFlags(null);
     removeStore();
   }
   // Evidence of the shadow run is evidence only: nothing of it is left next to the database.
-  expect(memoryAccessDir()).toBe(join(scratch.directory, 'memory-access'));
+  expect(memoryAccessDir()).toBe(join(scratch.directory, 'memory-access', 'test.db'));
 }, 120_000);
 
 it('基准覆盖了三类助手的长期记忆，不是一份空请求', () => {
