@@ -30,7 +30,7 @@ type Db = Prisma.TransactionClient;
 type ActivitySource = Pick<WorkRequest, 'sourceKind' | 'sourceTaskId' | 'sourceConversationId' | 'sourceMessageId'>;
 type ActivityHead = ActivitySource & Pick<WorkRequest, 'id' | 'groupId' | 'createdAt'>;
 
-function groupWhere(ownerId: string, request: ActivityHead) {
+export function workActivityGroupWhere(ownerId: string, request: ActivityHead) {
   return {
     ownerId,
     groupId: request.groupId,
@@ -127,7 +127,7 @@ async function readActivity(db: Db, actor: Actor, requestId: string) {
   const request = await db.workRequest.findFirst({ where: { id: requestId, ownerId: actor.id, tracking: 'activity' } });
   if (!request) throw notFound();
   const rows = await db.workRequest.findMany({
-    where: { ...groupWhere(actor.id, request), tracking: 'activity' },
+    where: { ...workActivityGroupWhere(actor.id, request), tracking: 'activity' },
     orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
     include: { attempts: { orderBy: { sequence: 'asc' } } },
   });
@@ -202,7 +202,7 @@ export function promoteWorkActivity(actor: Actor, requestId: string) {
     // The original request hash includes the requested tracking mode. Keep it intact
     // when changing visibility so replaying the original POST still finds its receipt.
     const promoted = await db.workRequest.updateMany({
-      where: { ...groupWhere(actor.id, request), tracking: 'direct' },
+      where: { ...workActivityGroupWhere(actor.id, request), tracking: 'direct' },
       data: { tracking: 'activity' },
     });
     return { ...await readActivity(db, actor, requestId), replayed: promoted.count === 0 };

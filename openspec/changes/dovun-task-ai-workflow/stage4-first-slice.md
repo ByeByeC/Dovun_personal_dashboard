@@ -102,3 +102,29 @@ npm run controls:check
 npm run i18n:check
 openspec validate dovun-task-ai-workflow --type change --strict --no-interactive
 ```
+
+## 4.3 人工验收事务检查点
+
+基于 `f43eae1`、Orca 接缝复核 `ctx_825a8b21514a` 和冻结的 `2d29a0f`。阶段 C 已持久化与 command 绑定的终态观察，`work_attempt_evidence` 保存 attempt/session/command/native thread/native turn/epoch。该行 ID 标识一次终态观察。冻结的 `WorkReceipt` 和 `readAttemptEvidence` 都没有可重新读取并验证的结果 ID 或内容身份，`WorkReceipt.epoch` 还可能来自当前会话。验收路由、UI 和现有活动结果投影保持关闭。
+
+`recordWorkActivityReview(actor, expectedWorkspaceId, input, readResultEvidence)` 是内部应用服务。它在现有本机命令事务中比较认证时的工作区 ID 与本机 `sync_workspace` 身份，检查活动 owner、精确来源分组、最新冻结版本和版本内最新尝试。绑定桌面与 Hub 不进入此本机写入。已接受的 `send/enqueue` 命令保存的 `expectedEpoch`、尝试原生链接和两份独立证据必须全部相符。来自旧直派升级的历史链接也需要同样的独立证据。终态观察、旧链接、会话现状和调用方看到的结果 ID 均无法单独放行。
+
+拒绝要求非空理由。记录保存验证通过的结果 ID、工作区、操作者、时间和操作 ID。同一工作区和 owner 下，原操作同内容返回原记录，改内容冲突。每个当前尝试只追加一个决定。后续尝试和冻结交代保留旧意见，迟到的新决定不覆盖旧记录。默认验收与打回都只写 `work_activity_reviews`，来源任务、命令和尝试保持原样。迁移只追加该表的可空字段和唯一索引，旧行不回填、不作为已核实结果对外显示。
+
+接入时，用真实命令归属和可重新核实的持久结果实现 `readResultEvidence`，在同一事务内读取原 command/turn/epoch 与实际结果。待核实、过期、换轮或失去权限时返回空。结果 ID 可来自已有持久结果记录或能回读验证的原生结果引用。禁止用终态事件 ID、当前会话的 latest turn、普通接收回执或从这些字段拼接的 ID 代替。真实 UI 应先通过 owner 查询拿到待验收的确切结果 ID。接入审批写路由时，沿用实际 owner/CSRF 与认证时工作区校验，活动详情仅投影同组、同 attempt 的已证实结果和 review。Hub 写入仍待权威链和授权确认。
+
+### 显式验收并完成任务
+
+当前严格输入拒绝 `completeTask`。接入时从冻结活动的真实 `sourceTaskId` 派生任务目标，任务必须仍有效且未删除、清单未归档，使用现有 owner、工作区和任务清单权限。聊天活动的任务附件和旧交接关联都不能成为目标。把验收意图、结果身份、明确的任务完成范围、父任务 revision 和全部有效子任务的 ID/revision 放入同一份原业务预览。沿用 `CommandService` 的 owner 确认、预览读集检查和需要时的 Proposal 审批。审批的执行事务内重验真实来源、结果、当前尝试、父子版本及完整集合，然后通过现有 `task.update` 命令写入并与 Review 一起提交。预览过期、未批准、父子增删或版本变化、来源关闭、任一写入失败时两者均不落库。禁止先调用普通验收再发独立任务命令，也不要从已经打开的事务嵌套调用 `CommandService.submit`。原 Handoff 与 Orchestration 的验收及任务状态规则继续走原服务。
+
+合成 SQLite 的 22 项聚焦验证通过，其中人工验收 12 项、只读活动兼容 8 项、增量迁移 2 项。另有 3 项旧 Handoff 聚焦回归通过。断言覆盖另一轮的命令、turn 或 epoch、绑定变化、缺少结果证据、旧意见保留、并发重放、插入失败后的重试，以及默认验收后父子任务和出站命令保持原样。通过服务端类型、i18n 与 OpenSpec 严格校验。未运行全量、浏览器、E2E、HTTP 服务或真实 Harness。4.3 仍待真实结果、显式完成及对应验收，应用手册继续描述当前的只读入口。
+
+复跑使用上面合成库命令和匹配当前 schema 的 Prisma Client。
+
+```sh
+(cd server && ../node_modules/.bin/vitest run src/work-activity-review.test.ts src/work-activity.test.ts src/work-request-migration.test.ts)
+(cd server && ../node_modules/.bin/vitest run src/application/handoff.test.ts -t 'freezes context|rejects stale acceptance|checks the complete child revision set')
+node_modules/.bin/tsc --noEmit -p server/tsconfig.json
+npm run i18n:check
+openspec validate dovun-task-ai-workflow --type change --strict --no-interactive
+```
