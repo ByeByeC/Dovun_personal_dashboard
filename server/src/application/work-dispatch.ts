@@ -94,7 +94,7 @@ function targetView(target: DispatchTarget) {
   return { ...target, label: `${target.nodeName} · ${target.projectName}` };
 }
 
-export async function workDispatchTargetCandidates(harness?: HarnessKind, nodeId?: string): Promise<DispatchTarget[]> {
+export async function workDispatchTargetCandidates(harness?: HarnessKind, nodeId?: string, locationId?: string): Promise<DispatchTarget[]> {
   const nodes = await prisma.agentNode.findMany({
     where: { status: 'active', deletedAt: null, ...(nodeId ? { id: nodeId } : {}) },
     orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
@@ -105,22 +105,25 @@ export async function workDispatchTargetCandidates(harness?: HarnessKind, nodeId
   for (const kind of kinds) {
     for (const node of online) {
       if (!supportsHarness(node, kind)) continue;
-      // A verified project location is the normal target. A picked harness folder is only used
-      // when the node has no verified project on the same computer.
+      // A verified project location is the normal target. A picked harness folder is used when
+      // the node has no verified project, or when the user explicitly selected that folder.
       const locations = await prisma.projectLocation.findMany({
         where: { nodeId: node.id, status: 'verified', project: { archivedAt: null } },
         include: { project: true }, orderBy: [{ updatedAt: 'desc' }, { id: 'asc' }],
       });
-      const rows: DispatchTarget[] = locations.length
-        ? locations.map((location) => ({
+      const directories = locationId
+        ? await prisma.harnessDirectory.findMany({ where: { nodeId: node.id, id: locationId }, orderBy: { id: 'asc' } })
+        : locations.length ? [] : await prisma.harnessDirectory.findMany({ where: { nodeId: node.id }, orderBy: { id: 'asc' } });
+      targets.push(
+        ...locations.map((location) => ({
           nodeId: node.id, nodeName: node.name, locationId: location.id, path: location.path,
           kind: 'project' as const, projectId: location.projectId, projectName: location.project.name, harness: kind,
-        }))
-        : (await prisma.harnessDirectory.findMany({ where: { nodeId: node.id }, orderBy: { id: 'asc' } })).map((directory) => ({
+        })),
+        ...directories.map((directory) => ({
           nodeId: node.id, nodeName: node.name, locationId: directory.id, path: directory.path,
           kind: 'directory' as const, projectId: null, projectName: directory.name, harness: kind,
-        }));
-      targets.push(...rows);
+        })),
+      );
     }
   }
   const seen = new Set<string>();
@@ -142,7 +145,7 @@ function mentionedInUserTurn(target: DispatchTarget, text: string) {
 }
 
 export async function resolveWorkDispatchTarget(input: WorkDispatchInput, userText: string, boundProjectId: string | null = null): Promise<DispatchTargetResult> {
-  const candidates = await workDispatchTargetCandidates(input.harness, input.nodeId);
+  const candidates = await workDispatchTargetCandidates(input.harness, input.nodeId, input.locationId);
   const filtered = candidates.filter((target) =>
     (!input.nodeId || target.nodeId === input.nodeId)
     && (!input.locationId || target.locationId === input.locationId)

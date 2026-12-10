@@ -220,6 +220,24 @@ describe('direct work dispatch outbox', () => {
     expect(await processWorkDispatch(intent.id)).toBe('waiting');
   });
 
+  it('accepts an explicitly selected harness folder even when the node has a project', async () => {
+    const src = await source();
+    const where = await target();
+    const directoryId = `wd-directory-${randomUUID()}`;
+    await prisma.harnessDirectory.create({ data: { id: directoryId, nodeId: where.nodeId, path: '/tmp/work-dispatch-folder', name: '派发文件夹' } });
+    try {
+      const result = await startWorkDispatch(ownerActor, {
+        conversationId: src.conversationId, messageId: src.messageId, harness: 'codex', nodeId: where.nodeId, locationId: directoryId,
+      }, { identityId: 'work' });
+      expect(result.status).not.toBe('needs_target');
+      const request = await prisma.workRequest.findUniqueOrThrow({ where: { id: result.workRequestId! } });
+      expect(request.targetLocationId).toBe(directoryId);
+      expect(request.targetJson).toContain('"kind":"directory"');
+    } finally {
+      await prisma.harnessDirectory.deleteMany({ where: { id: directoryId } });
+    }
+  });
+
   it('uses the source task project binding when the user did not choose a target', async () => {
     const src = await source();
     const first = await target({ name: '另一台电脑', path: '/tmp/work-dispatch-other' });
