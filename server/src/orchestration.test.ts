@@ -12,6 +12,7 @@ import ownerRequest from './test-auth.js';
 import { NodeAgent } from './node-agent/agent.js';
 import { setOrchestratorModel, type OrchestratorModel } from './application/orchestration/planner.js';
 import { tickAllOrchestrations, tickOrchestration } from './application/orchestration/service.js';
+import { driveLocationProbes, requireProbeVolumeCapacity, type LocationProbe } from './orchestration-location.test-helper.js';
 
 const stub = fileURLToPath(new URL('../test/stub-orchestration-cli.mjs', import.meta.url));
 const previous = { runner: process.env.DOVUN_RUNNER_DIR, codex: process.env.DOVUN_CODEX_BIN, log: process.env.STUB_LOG };
@@ -82,6 +83,7 @@ afterAll(async () => {
 
 describe('orchestration through a local executor', () => {
   it('runs two parallel subtasks and one dependent subtask, merges serially, verifies independently and waits for acceptance', async () => {
+    await requireProbeVolumeCapacity(root);
     const code = join(root, 'code'); const repo = join(code, 'repo'); const remote = join(root, 'remote.git');
     await mkdir(repo, { recursive: true });
     git(root, 'init', '--bare', '-b', 'main', remote);
@@ -91,15 +93,15 @@ describe('orchestration through a local executor', () => {
     // Binding: the node verifies a path; a path outside its roots is refused locally.
     const project = data(await owner().post('/api/projects').send({ name: 'demo', defaultBranch: 'main', defaultProvider: 'codex' }));
     created.projects.push(project.id);
-    const outside = await mkdtemp(join(tmpdir(), 'wwa-outside-')); git(outside, 'init', '-b', 'main');
-    data(await owner().post(`/api/projects/${project.id}/locations`).send({ nodeId: node.id, path: outside }));
-    await drive(node.agent, async () => (await prisma.projectLocation.findFirst({ where: { projectId: project.id } }))?.status !== 'pending', 15_000);
+    const outside = await mkdtemp(join(root, 'wwa-outside-')); git(outside, 'init', '-b', 'main');
+    const outsideProbe: LocationProbe = data(await owner().post(`/api/projects/${project.id}/locations`).send({ nodeId: node.id, path: outside }));
+    await driveLocationProbes(prisma, [outsideProbe], (until) => drive(node.agent, until, 15_000), 'settled');
     await node.agent.idle(); await node.agent.pollOnce();
-    expect((await prisma.projectLocation.findFirstOrThrow({ where: { projectId: project.id } })).error).toContain('PATH_NOT_ALLOWED');
+    expect((await prisma.projectLocation.findUniqueOrThrow({ where: { id: outsideProbe.location.id } })).error).toContain('PATH_NOT_ALLOWED');
     await rm(outside, { recursive: true, force: true });
-    data(await owner().post(`/api/projects/${project.id}/locations`).send({ nodeId: node.id, path: repo, replace: true }));
-    await drive(node.agent, async () => (await prisma.projectLocation.findFirst({ where: { projectId: project.id } }))?.status === 'verified', 15_000);
-    const location = await prisma.projectLocation.findFirstOrThrow({ where: { projectId: project.id } });
+    const repoProbe: LocationProbe = data(await owner().post(`/api/projects/${project.id}/locations`).send({ nodeId: node.id, path: repo, replace: true }));
+    await driveLocationProbes(prisma, [repoProbe], (until) => drive(node.agent, until, 15_000));
+    const location = await prisma.projectLocation.findUniqueOrThrow({ where: { id: repoProbe.location.id } });
     expect(JSON.parse(location.fingerprintJson).branches).toContain('main');
 
     const topic = await prisma.topic.create({ data: { name: 'orch topic', createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() } });
@@ -167,14 +169,15 @@ describe('orchestration through a local executor', () => {
   }, 180_000);
 
   it('pauses when the independent verify run disagrees, and a re-verify compares HEAD instead of trusting the AI', async () => {
+    await requireProbeVolumeCapacity(root);
     const code = join(root, 'code2'); const repo = join(code, 'repo');
     await mkdir(repo, { recursive: true });
     git(repo, 'init', '-b', 'main'); await writeFile(join(repo, 'README.md'), '# two\n'); git(repo, 'add', '-A'); git(repo, 'commit', '-m', 'init');
     const node = await makeNode('desk', [code]);
     const project = data(await owner().post('/api/projects').send({ name: 'two' })); created.projects.push(project.id);
-    data(await owner().post(`/api/projects/${project.id}/locations`).send({ nodeId: node.id, path: repo }));
-    await drive(node.agent, async () => (await prisma.projectLocation.findFirst({ where: { projectId: project.id } }))?.status === 'verified', 15_000);
-    const location = await prisma.projectLocation.findFirstOrThrow({ where: { projectId: project.id } });
+    const repoProbe: LocationProbe = data(await owner().post(`/api/projects/${project.id}/locations`).send({ nodeId: node.id, path: repo }));
+    await driveLocationProbes(prisma, [repoProbe], (until) => drive(node.agent, until, 15_000));
+    const location = await prisma.projectLocation.findUniqueOrThrow({ where: { id: repoProbe.location.id } });
     const main = await prisma.task.create({ data: { title: '验证失败', createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() } }); created.tasks.push(main.id);
     await prisma.task.create({ data: { title: 'Task A', description: 'write A', parentId: main.id, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() } });
     data(await owner().put(`/api/project-bindings/task/${main.id}`).send({ projectId: project.id }));
@@ -345,15 +348,16 @@ describe('node protocol', () => {
   });
 
   it('rejects a round, keeps the task open, and feeds the reason into the next two rounds only', async () => {
+    await requireProbeVolumeCapacity(root);
     const reason = '范围不符合验收标准';
     const code = join(root, 'code-reject'); const repo = join(code, 'repo');
     await mkdir(repo, { recursive: true });
     git(repo, 'init', '-b', 'main'); await writeFile(join(repo, 'README.md'), '# reject\n'); git(repo, 'add', '-A'); git(repo, 'commit', '-m', 'init');
     const node = await makeNode('reject', [code]);
     const project = data(await owner().post('/api/projects').send({ name: 'reject' })); created.projects.push(project.id);
-    data(await owner().post(`/api/projects/${project.id}/locations`).send({ nodeId: node.id, path: repo }));
-    await drive(node.agent, async () => (await prisma.projectLocation.findFirst({ where: { projectId: project.id } }))?.status === 'verified', 15_000);
-    const location = await prisma.projectLocation.findFirstOrThrow({ where: { projectId: project.id } });
+    const repoProbe: LocationProbe = data(await owner().post(`/api/projects/${project.id}/locations`).send({ nodeId: node.id, path: repo }));
+    await driveLocationProbes(prisma, [repoProbe], (until) => drive(node.agent, until, 15_000));
+    const location = await prisma.projectLocation.findUniqueOrThrow({ where: { id: repoProbe.location.id } });
     const main = await prisma.task.create({ data: { title: '打回再派', createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() } });
     created.tasks.push(main.id);
     await prisma.task.create({ data: { title: 'Task A', description: 'write A', parentId: main.id, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() } });
