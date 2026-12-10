@@ -1,0 +1,44 @@
+# 第 4 阶段首个切片
+
+基于 `21af0ec` 和 Orca 工作项 23 接缝复核回执 `ctx_825a8b21514a`。本切片允许未绑定的本机 owner 创建、查询工作活动，并显式把同一来源的一组既有工作请求升级为活动。创建保存已发送聊天消息或已保存任务的冻结交代。升级在事务中只改同组记录的跟踪标记，保留原请求、brief/hash、创建时间、尝试和命令身份。
+
+## API
+
+路径均位于 `/api/v1`，沿用 owner 会话和写入 CSRF 校验。连接凭据返回 403，已绑定桌面和服务器模式上的活动入口返回 `WORK_ACTIVITY_LOCAL_ONLY`。同一 workspace 的活动权威落点与 owner relay 待确认。
+
+| 路径 | 行为 |
+| --- | --- |
+| `POST /work-activities` | 提交工作请求的 `requestId`、`source`、`brief`、`target` 和可选 `briefHash`。任务按已保存 ID 和当前 revision 冻结。聊天要求同会话的已发送用户消息，显式附件按该消息保存的页面上下文查验。同一请求和内容重放返回现有活动。 |
+| `GET /work-activities` | 可按 `sourceTaskId` 或 `sourceConversationId` 查询，聊天还可带 `sourceMessageId`。按 owner、组和精确来源聚合，再按组首请求的原始 `createdAt` 和 ID 倒序分页，返回 `items` 和 `nextCursor`。 |
+| `GET /work-activities/:id` | 传已开启跟踪的工作请求 ID，返回组首 ID、来源是否仍可用，以及本组同来源的冻结请求和已存尝试链接。列表返回的 ID 可直接打开详情。 |
+| `POST /work-activities/:id/promote` | 空请求体。显式开启原组同一来源的跟踪，返回详情及 `replayed`。同组中另一来源和另一 owner 的记录不参与。已经升级的原 direct POST 可按原请求继续重放。 |
+
+活动服务复用阶段 2 的 `WorkRequest` 与 `WorkAttempt`，无需新增迁移。来源删除后 owner 仍可查看冻结交代。活动详情的尝试暂只提供已存的 request/attempt/session/command 链接。已有 Harness 最新轮和已受理状态都不能证明同一次尝试返回了结果。旧任务 Activity、Handoff、Run、Orchestration 和 Task 仍从原入口访问。应用内手册核对了现有页面和助手工具文案，活动卡与操作接入时再同步。
+
+## 隔离验证
+
+- Node 22.17.1，采用新建临时目录、合成 SQLite 和冻结工作树的 Prisma schema。以本机已有依赖的符号链接复用，无依赖安装或手工复制。Server 类型校验使用锁定的 `server/node_modules/@xmldom/xmldom` 0.9.12。
+- `work-activity.test.ts` 7 项通过。覆盖本机 owner、连接拒绝、CSRF、已绑定桌面、任务与聊天冻结、草稿与跨会话拒绝、附件范围、来源删除、幂等冲突、升级并发和尝试保留、旧跨来源组隔离、时间相同时分页、跨筛选游标拒绝。进程内请求直接执行 Express 路由。
+- `work-request-migration.test.ts` 1 项通过。阶段 2 的合成旧数据迁移、外键和回滚兼容得到复核。
+- `tsc --noEmit -p server/tsconfig.json`、OpenSpec 严格校验和 `git diff --check` 通过。阶段任务要求的全量测试、应用构建、浏览器与真实 Harness 验收待后续接线。
+
+同一工作树具备匹配锁文件的已有依赖和当前 schema 的 Prisma Client 时，可从仓库根目录创建一份新的合成库复跑。
+
+```sh
+activity_scratch=$(mktemp -d)
+export NODE_ENV=test DATABASE_URL="file:$activity_scratch/fixture.db"
+export DOVUN_DATA_DIR="$activity_scratch" AGENT_WORKSPACE_ROOT="$activity_scratch"
+export DOVUN_SYNC_URL='' DOVUN_SYNC_TOKEN='' DOVUN_SERVER_MODE=0 CHECKPOINT_DISABLE=1
+node --import tsx server/src/db-migrate.ts
+(cd server && ../node_modules/.bin/vitest run src/work-activity.test.ts src/work-request-migration.test.ts)
+node_modules/.bin/tsc --noEmit -p server/tsconfig.json
+openspec validate dovun-task-ai-workflow --type change --strict --no-interactive
+```
+
+## 需要阶段 3 合同的接线
+
+- 共用改动单独提交 `93cf419`。可能重叠的是 `work-requests.ts` 的创建 schema、requestHash 和冻结写入、详情 DTO、尝试附加保护，以及路由注册 `routes/work-requests.ts`。合入时以阶段 3 对命令、授权与回执的实现为准，保留同一身份重放、精确来源隔离与升级只写 tracking 的行为。原卡通过原请求 ID 查同一记录，不能只用可变的 tracking 或裸 groupId 定位。
+- 阶段 3 提供 attempt/session/command/native thread/native turn/epoch 的持久归属和可验证结果身份后，把新活动创建接既有真实派发入口，再接进度、取消、续跑、返工、结果和产物。取消应复用对应原生命令和确认。回执未知的尝试沿原身份查询。
+- 4.3 的审核测试输入为两个共享原生会话、命令和 turn 不同的已存尝试，以及可独立核实的回执。只有当前活动中精确归属、已完成且有结果的尝试能审核。构造晚到旧轮、缓存中最新 completed、不同 epoch、unknown、仅 accepted、纯 direct、异源和异 owner 作为负例。分别核对拒绝空理由、同决定重放、并发冲突、旧意见保留，以及默认验收前后来源任务 status 和 revision 相同。
+- 显式完成任务使用现有命令预览和审批，确认来源为活跃任务、父 task revision 和预览时完整有效子任务的 ID 与 revision。正例在一个事务内写入验收和任务完成。负例覆盖父子版本变化、子任务增删、来源删除、未审批，并验证验收记录和任务均无半写。旧 Handoff 的 completeTask 和旧 Orchestration 的 doing/done 回归沿旧用例验证。
+- 接入 4.4 时再从原聊天消息、任务与共同详情显示同一活动，验证返回和草稿恢复，同步应用内手册。接通真实派发及相应回归后再勾选 4.1。4.2–4.4 当前待接线。

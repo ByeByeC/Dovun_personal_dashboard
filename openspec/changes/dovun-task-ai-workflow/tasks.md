@@ -32,6 +32,8 @@
 - [ ] 4.3 实现人工验收、打回理由及显式 `completeTask`，复用 expectedTaskRevision、子任务预览和审批；测试覆盖执行完成未验收、验收不完成任务、显式完成、版本冲突及旧 Handoff／Orchestration 原状态行为，运行 `npm test` 和 `npx playwright test e2e/platform.spec.ts e2e/orchestration-history.e2e.ts --project=chromium`。
 - [ ] 4.4 实现来源活动卡、进度／产物／历史详情和返工操作，Playwright 覆盖聊天／任务来源、执行中、失败、unknown、打回返工、验收和返回；运行主配置受影响 E2E，并同步应用内手册及 `npm run build`。
 
+本阶段首个切片已通过本机 owner 活动 API 与合成数据隔离验证。真实派发、审核、来源卡与全量验收仍待接线，见 [阶段 4 首个切片](stage4-first-slice.md)。
+
 ## 5. UI 主线与跨模块小交互收敛
 
 - [ ] 5.1 先调用 `dovun-frontend-design` 并用真实公共组件完成三入口走查，再实现来源工作现场恢复；测试覆盖会话、路由、视图、滚动、展开、输入与任务草稿，刷新和草稿升级不丢较新输入，运行客户端单测及 `npx playwright test e2e/global-assistant.spec.ts e2e/task-editor-lightweight.spec.ts e2e/schedule.spec.ts --project=chromium --project=mobile`。
