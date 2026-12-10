@@ -458,7 +458,7 @@
     }
   },
   "harnessDispatch": {
-    "title": "Handed to Harness",
+    "title": "Harness dispatch record",
     "target": "Target: {{target}}",
     "targetPending": "Waiting for a target",
     "instruction": "Brief: {{instruction}}",

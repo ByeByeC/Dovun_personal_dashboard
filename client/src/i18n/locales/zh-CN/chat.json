@@ -444,7 +444,7 @@
     }
   },
   "harnessDispatch": {
-    "title": "已交给 Harness",
+    "title": "Harness 派发记录",
     "target": "目标：{{target}}",
     "targetPending": "等待选择目标",
     "instruction": "交代：{{instruction}}",

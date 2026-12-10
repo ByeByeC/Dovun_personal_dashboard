@@ -48,7 +48,7 @@ export function HarnessDispatchCard({ part }: { part: HarnessDispatchPart }) {
       <p className="task-batch-summary">{t('harnessDispatch.target', { target: part.targetLabel || t('harnessDispatch.targetPending') })}</p>
       {part.instruction && <p className="task-batch-summary">{t('harnessDispatch.instruction', { instruction: part.instruction })}</p>}
       <div role="status" className="task-batch-summary">
-        {status ? <span className="font-medium">{t(`harnessDispatch.status.${status}`)}</span> : <span>{t('harnessDispatch.loading')}</span>}
+        {status ? <span className="font-medium">{t(`harnessDispatch.status.${status}`)}</span> : query.error ? null : <span>{t('harnessDispatch.loading')}</span>}
         {receipt?.detail ? <span> · {receipt.detail}</span> : null}
       </div>
       {query.error ? <p role="alert" className="task-batch-summary text-destructive">{t('harnessDispatch.loadFailed')}</p> : null}
