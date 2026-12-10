@@ -156,6 +156,20 @@ node --test e2e/harness-node-process.test.mjs
 
 真实签收前，每个客户端都要用其实际启动方式复验进程树和退出行为。浏览器需要独立临时配置和全新进程，HTTP/SSE 共享式 Harness 需要本轮专用实例，stdio 类 Harness 要从本轮执行器启动并验证后代约束。Dovun 业务只走本轮回环中继。未来如获授权使用真实模型，供应商出站需要独立的、按协议和目标限定的网关，不能复用 Dovun 业务中继。当前测试无供应商出站通道。Seatbelt 不可用、策略无法加载或探针未返回系统拒绝时终止。其他平台可先实现并复验独立网络命名空间或隔离虚拟机，关闭默认出站并用本轮监听地址和端口跑同样的正反探针。
 
+### Chromium 启动前置检查
+
+```sh
+node --test e2e/run-harness-chromium-preflight.mjs
+```
+
+这条命令使用 macOS arm64 上已有的 Playwright `chromium-1243` 完整缓存。它在本轮 `0700` 目录中创建空白 `user-data-dir`、临时 HOME 和本轮固定 HTTP 代理，以现有 Seatbelt 策略约束 Chromium 及其后代，并保留 Chromium 自己的进程沙箱。命令显式运行，启动失败时返回非零并打印原生退出状态、监听统计、进程组和清理结果。执行完毕会移除本轮临时目录。
+
+本机 macOS 26.4、Node 22.17.1、Chromium 153.0.8010.12 实测在请求前收到 `SIGABRT`。Chromium 未向本轮页面、代理或假服务发出请求。单独的 Node 内核探针确认三个 TCP 连接都被拒绝，驱动对合成代理做了两次控制请求，确认外来目的和重定向都未到达假端。清理后未发现本轮进程组或携带本轮路径的进程。前置失败发生在启动 Dovun、建 SQLite 和启用调度之前，普通产品流、Harness SSE、后台调度和关联回归均待执行。
+
+下一轮可使用已经准备好的隔离 VM 或 Linux 网络命名空间，让全部浏览器和辅助进程留在同一隔离环境，保留 Chromium 自带沙箱。关闭默认出站，给本轮代理和 Dovun 分配独占地址及端口，并用真浏览器同时验证允许的 HTTP 与 SSE 流、被拒绝的合成目标与重定向，以及后代退出。浏览器过闸后再启动独立 SQLite，先实测无同步绑定，再跑普通产品写入和后台调度接到 Harness SSE 的用例，然后复跑 `79c705f` 的两项用例和既有九项。临时卷只用于合成小样本，卷内的 `freeBytes` 和宿主物理磁盘可用空间分别记录。
+
+[Chromium 的 macOS 子进程沙箱设计](https://chromium.googlesource.com/chromium/src/+/main/sandbox/mac/seatbelt_sandbox_design.md)
+
 ## ZCode 本机账号模型
 
 Mac 执行器仍使用 ZCode 的 V4 会话协议、原生会话 ID 和原会话占用检查。恢复会话时，执行器可启动与本机 ZCode 版本匹配的账号宿主。宿主自行解析 ZCode 当前版本的模型目录、检查 CLI 账号授权，并在本机完成模型请求鉴权。手机模型列表取原生会话返回的可选项。通过原生刷新入口可以重新读取目录与授权。
