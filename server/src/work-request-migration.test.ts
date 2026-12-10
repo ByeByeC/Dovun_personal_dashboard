@@ -134,6 +134,8 @@ describe('work execution additive migration', () => {
         VALUES ('dispatch-row', 'dispatch-request', 'local-owner', 'dispatch-conversation', 'dispatch-message',
         '{"nodeId":"dispatch-node"}', 'brief-hash', 'dispatch-start', 'dispatch-send', '2026-01-04', '2026-01-04')`);
       expect(db.prepare('SELECT state, attempt_count FROM harness_dispatches WHERE id = ?').get('dispatch-row')).toEqual({ state: 'pending_session', attempt_count: 0 });
+      migrate(db, '20261211030000_dispatch_pinned_session');
+      expect(db.prepare('SELECT pinned_session FROM harness_dispatches WHERE id = ?').get('dispatch-row')).toEqual({ pinned_session: 0 });
       expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
       const sql = readFileSync(join(migrationRoot, dispatchMigration, 'migration.sql'), 'utf8');
       expect(sql).not.toMatch(/^\s*(?:ALTER|DROP|DELETE|UPDATE)\b/im);

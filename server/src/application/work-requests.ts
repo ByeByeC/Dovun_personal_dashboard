@@ -612,6 +612,46 @@ export async function attachWorkAttempt(actor: Actor, requestId: string, raw: un
 }
 
 /**
+ * Reserve the WorkAttempt before the send command is queued. The attempt owns the stable
+ * command id without requiring the HarnessCommand row to exist yet, so a crash or a later
+ * visibility/promote change cannot leave a sent command without its original attempt.
+ */
+export async function reserveWorkAttempt(actor: Actor, requestId: string, raw: unknown) {
+  assertOwner(actor);
+  const input = attemptInput.parse(raw);
+  if (!input.commandId) throw new DomainError('HARNESS_COMMAND_NOT_FOUND', '派发必须先确定稳定命令 ID', 400);
+  const commandId = input.commandId;
+  const result = await runSerializedCommand(async (tx) => {
+    const request = await ownedRequest(tx, actor, requestId);
+    const session = await tx.harnessSession.findUnique({ where: { id: input.sessionId } });
+    if (!session) throw new DomainError('HARNESS_NOT_FOUND', 'Harness 会话不存在', 404);
+    const existing = await tx.workAttempt.findFirst({ where: { requestId: request.id, sessionId: session.id, commandId } });
+    if (existing) {
+      const other = await tx.workAttempt.findFirst({ where: { sessionId: session.id, commandId, NOT: { id: existing.id } } });
+      if (other) throw new DomainError('ATTEMPT_CONFLICT', '这个 Harness 命令已关联到另一次工作请求', 409);
+      return { id: existing.id, replayed: true, sessionId: session.id, epoch: session.epoch, seq: null, evidence: null };
+    }
+    const other = await tx.workAttempt.findFirst({ where: { sessionId: session.id, commandId } });
+    if (other) throw new DomainError('ATTEMPT_CONFLICT', '这个 Harness 命令已关联到另一次工作请求', 409);
+    await assertTargetBinding(tx, actor, request, session, null);
+    const native = harnessCommandTurn(session.id, commandId, session.epoch);
+    const max = await tx.workAttempt.aggregate({ where: { requestId: request.id }, _max: { sequence: true } });
+    const attempt = await tx.workAttempt.create({ data: {
+      requestId: request.id, sequence: (max._max.sequence ?? 0) + 1, sessionId: session.id,
+      commandId, nativeThreadId: native?.threadId ?? session.threadId,
+      nativeTurnId: native?.turnId ?? null, createdAt: now(),
+    } });
+    return { id: attempt.id, replayed: false, evidence: native && native.turnStatus ? {
+      commandId, nativeThreadId: native.threadId, nativeTurnId: native.turnId, turnStatus: native.turnStatus,
+    } : null, sessionId: session.id, epoch: session.epoch, seq: native?.seq ?? null };
+  });
+  if ('evidence' in result && result.evidence) {
+    await recordWorkAttemptEvidence(result.sessionId, result.epoch, result.seq ?? null, 'snapshot', [result.evidence]);
+  }
+  return { id: result.id, replayed: result.replayed };
+}
+
+/**
  * Last executable boundary before the dispatch outbox queues a send. It re-runs the same
  * owner, pairing, path, attachment and brief checks used by attach; a changed target stops the
  * send instead of trusting the frozen ids alone.

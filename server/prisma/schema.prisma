@@ -697,6 +697,7 @@ model HarnessDispatch {
   targetJson     String   @map("target_json")
   briefHash      String   @map("brief_hash")
   sessionId      String?  @map("session_id")
+  pinnedSession  Boolean  @default(false) @map("pinned_session")
   startCommandId String   @map("start_command_id")
   sendCommandId  String   @map("send_command_id")
   state          String   @default("pending_session")

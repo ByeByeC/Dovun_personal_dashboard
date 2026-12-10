@@ -7,7 +7,8 @@ import { syncHarness, dropHarnessCacheForTest, queueHarnessCommand, createHarnes
 import {
   dispatchCommandIds, hasExplicitDispatchIntent, processWorkDispatch, runWorkDispatchOnce, startWorkDispatch,
 } from './application/work-dispatch.js';
-import { readWorkReceipt, attachWorkAttempt } from './application/work-requests.js';
+import { readWorkReceipt, attachWorkAttempt, reserveWorkAttempt } from './application/work-requests.js';
+import { recordWorkAttemptEvidence } from './application/work-attempt-evidence.js';
 import { executeBuiltinTool } from './agent/builtin-tools.js';
 
 const now = () => new Date().toISOString();
@@ -304,6 +305,84 @@ describe('direct work dispatch outbox', () => {
     const intent = await prisma.harnessDispatch.findUniqueOrThrow({ where: { workRequestId: started.workRequestId! } });
     expect(intent.sessionId).toBe(created.sessionId);
     expect(await prisma.harnessCommand.count({ where: { sessionId: created.sessionId } })).toBe(2);
+  });
+
+  it('fails when the owner changed before send instead of using another owner request', async () => {
+    const src = await source();
+    await target();
+    const started = await startWorkDispatch(ownerActor, { conversationId: src.conversationId, messageId: src.messageId, harness: 'codex' }, { identityId: 'work' });
+    const intent = await prisma.harnessDispatch.findUniqueOrThrow({ where: { workRequestId: started.workRequestId! } });
+    await readySession(intent.sessionId!);
+    await prisma.workRequest.update({ where: { id: started.workRequestId! }, data: { ownerId: 'another-owner' } });
+    expect(await processWorkDispatch(intent.id)).toBe('failed');
+    expect(await prisma.harnessCommand.count({ where: { commandId: intent.sendCommandId } })).toBe(0);
+    expect(await prisma.workAttempt.count({ where: { requestId: started.workRequestId! } })).toBe(0);
+  });
+
+  it('recovers when the process dies after reserving the attempt before the queue', async () => {
+    const src = await source();
+    await target();
+    const started = await startWorkDispatch(ownerActor, { conversationId: src.conversationId, messageId: src.messageId, harness: 'codex' }, { identityId: 'work' });
+    const intent = await prisma.harnessDispatch.findUniqueOrThrow({ where: { workRequestId: started.workRequestId! } });
+    await readySession(intent.sessionId!);
+    const reserved = await reserveWorkAttempt(ownerActor, started.workRequestId!, { sessionId: intent.sessionId!, commandId: intent.sendCommandId });
+    await prisma.harnessDispatch.update({ where: { id: intent.id }, data: { state: 'sending', leaseUntil: '2000-01-01T00:00:00.000Z', attemptCount: 1 } });
+    expect(await runWorkDispatchOnce()).toMatchObject({ sent: 1 });
+    expect(await prisma.harnessCommand.count({ where: { commandId: intent.sendCommandId } })).toBe(1);
+    expect(await prisma.workAttempt.count({ where: { requestId: started.workRequestId! } })).toBe(1);
+    expect((await prisma.workAttempt.findUniqueOrThrow({ where: { id: reserved.id } })).commandId).toBe(intent.sendCommandId);
+  });
+
+  it('finishes a reserved attempt after promote changes only visibility', async () => {
+    const src = await source();
+    await target();
+    const started = await startWorkDispatch(ownerActor, { conversationId: src.conversationId, messageId: src.messageId, harness: 'codex' }, { identityId: 'work' });
+    const intent = await prisma.harnessDispatch.findUniqueOrThrow({ where: { workRequestId: started.workRequestId! } });
+    await readySession(intent.sessionId!);
+    const before = await prisma.workRequest.findUniqueOrThrow({ where: { id: started.workRequestId! } });
+    await prisma.workRequest.update({ where: { id: before.id }, data: { tracking: 'activity' } });
+    expect(await processWorkDispatch(intent.id)).toBe('sent');
+    const after = await prisma.workRequest.findUniqueOrThrow({ where: { id: before.id } });
+    expect(after.tracking).toBe('activity');
+    expect(after.requestHash).toBe(before.requestHash);
+    expect(await prisma.workAttempt.count({ where: { requestId: before.id } })).toBe(1);
+    expect(await prisma.harnessCommand.count({ where: { commandId: intent.sendCommandId } })).toBe(1);
+  });
+
+  it('fails an explicitly pinned session that disappeared instead of creating another', async () => {
+    const src = await source();
+    const where = await target();
+    const selected = await createHarnessSession({ nodeId: where.nodeId, locationId: where.locationId, harness: 'codex', commandId: 'pinned-start' });
+    const started = await startWorkDispatch(ownerActor, {
+      conversationId: src.conversationId, messageId: src.messageId, harness: 'codex', sessionId: selected.sessionId,
+    }, { identityId: 'work' });
+    const intent = await prisma.harnessDispatch.findUniqueOrThrow({ where: { workRequestId: started.workRequestId! } });
+    expect(intent.pinnedSession).toBe(true);
+    await prisma.harnessCommand.deleteMany({ where: { sessionId: selected.sessionId } });
+    await prisma.harnessSession.delete({ where: { id: selected.sessionId } });
+    expect(await processWorkDispatch(intent.id)).toBe('failed');
+    const failed = await prisma.harnessDispatch.findUniqueOrThrow({ where: { id: intent.id } });
+    expect(failed.lastError).toBe('HARNESS_SESSION_RETIRED');
+    expect(await prisma.harnessSession.count({ where: { nodeId: where.nodeId } })).toBe(0);
+    expect(await prisma.harnessCommand.count({ where: { commandId: intent.sendCommandId } })).toBe(0);
+  });
+
+  it('does not let a second terminal turn replace the original native evidence', async () => {
+    const src = await source();
+    await target();
+    const started = await startWorkDispatch(ownerActor, { conversationId: src.conversationId, messageId: src.messageId, harness: 'codex' }, { identityId: 'work' });
+    const intent = await prisma.harnessDispatch.findUniqueOrThrow({ where: { workRequestId: started.workRequestId! } });
+    await readySession(intent.sessionId!);
+    await processWorkDispatch(intent.id);
+    await recordWorkAttemptEvidence(intent.sessionId!, 1, 2, 'events', [{
+      commandId: intent.sendCommandId, nativeThreadId: 'native-thread', nativeTurnId: 'turn-first', turnStatus: 'completed',
+    }]);
+    await recordWorkAttemptEvidence(intent.sessionId!, 1, 3, 'events', [{
+      commandId: intent.sendCommandId, nativeThreadId: 'native-thread', nativeTurnId: 'turn-second', turnStatus: 'completed',
+    }]);
+    const rows = await prisma.workAttemptEvidence.findMany({ where: { commandId: intent.sendCommandId } });
+    expect(rows).toHaveLength(1);
+    expect(rows[0]?.nativeTurnId).toBe('turn-first');
   });
 
   it('enters only through the work assistant owner tool and never creates a task or activity', async () => {

@@ -95,6 +95,7 @@ export async function recordWorkAttemptEvidence(
       // An old guessed nativeTurnId must not block the first authenticated fact for this stable
       // command id. Once evidence exists, a different turn cannot silently replace it.
       if (attempt.nativeTurnId && attempt.nativeTurnId !== fact.nativeTurnId && rows.length) continue;
+      if (rows.length && rows.some((row) => row.nativeTurnId !== fact.nativeTurnId)) continue;
       const current = pickAttemptEvidence(rows);
       if (current && terminal.has(current.turnStatus) && !terminal.has(fact.turnStatus)) continue;
       if (current && current.epoch === epoch && current.nativeTurnId === fact.nativeTurnId && current.turnStatus === fact.turnStatus) continue;

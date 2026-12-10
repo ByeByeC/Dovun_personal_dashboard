@@ -6,7 +6,7 @@ import { DomainError } from '../domain/task.js';
 import { assertOwner, ownerActor, type Actor } from './security.js';
 import { isOnline } from './orchestration/nodes.js';
 import { createHarnessSession, harnessProjection, queueHarnessCommand, supportsHarness } from './harness-sessions.js';
-import { createWorkRequest, readWorkReceipt, assertWorkDispatchBoundary, attachWorkAttempt } from './work-requests.js';
+import { createWorkRequest, readWorkReceipt, assertWorkDispatchBoundary, attachWorkAttempt, reserveWorkAttempt } from './work-requests.js';
 import { withChatAttachments } from './chat-attachments.js';
 import { HARNESS_TEXT_LIMIT, harnessKind, harnessNames, type HarnessKind } from '../node-agent/harness-protocol.js';
 
@@ -199,6 +199,7 @@ async function ensureDispatchSession(intent: HarnessDispatch) {
   return serializedSession(async () => {
     const current = await prisma.harnessDispatch.findUniqueOrThrow({ where: { id: intent.id } });
     if (current.sessionId) return current.sessionId;
+    if (current.pinnedSession) throw new DomainError('HARNESS_SESSION_RETIRED', '明确选择的 Harness 会话已不可用，请重新选择', 409);
     const request = await prisma.workRequest.findUniqueOrThrow({ where: { id: current.workRequestId } });
     const target = JSON.parse(request.targetJson) as { nodeId: string; locationId: string; harness: HarnessKind };
     const created = await createHarnessSession({
@@ -249,6 +250,12 @@ export async function processWorkDispatch(intentId: string): Promise<'sent' | 'w
   if (!claimed.count) return 'skipped';
   const current = await prisma.harnessDispatch.findUniqueOrThrow({ where: { id: intentId } });
   try {
+    // A bound workspace must not fall through to the generic local dispatch path. D owns the
+    // authoritative Hub write; until then a pending local send fails safely without a command.
+    if ((await import('./sync-replica.js')).activeSyncBinding()) {
+      await markFailed(intentId, 'WORKSPACE_BOUND');
+      return 'failed';
+    }
     const request = await prisma.workRequest.findUnique({ where: { id: current.workRequestId } });
     if (!request) {
       await markFailed(intentId, 'WORK_REQUEST_NOT_FOUND');
@@ -256,6 +263,10 @@ export async function processWorkDispatch(intentId: string): Promise<'sent' | 'w
     }
     let sessionId = current.sessionId;
     if (!sessionId) {
+      if (current.pinnedSession) {
+        await markFailed(intentId, 'HARNESS_SESSION_RETIRED');
+        return 'failed';
+      }
       try {
         sessionId = await ensureDispatchSession(current);
       } catch (error) {
@@ -273,17 +284,38 @@ export async function processWorkDispatch(intentId: string): Promise<'sent' | 'w
       }
     }
     const session = await prisma.harnessSession.findUnique({ where: { id: sessionId } });
-    if (!session || session.status !== 'ready' || !harnessProjection(session.id, session.epoch)) {
+    if (!session) {
+      if (current.pinnedSession) {
+        await markFailed(intentId, 'HARNESS_SESSION_RETIRED');
+        return 'failed';
+      }
+      await prisma.harnessDispatch.updateMany({ where: { id: intentId, sessionId }, data: { sessionId: null } });
+      await releaseWaiting(intentId, current.attemptCount, 'HARNESS_NOT_FOUND');
+      return 'waiting';
+    }
+    if (session.status === 'failed' || session.status === 'unavailable') {
+      await markFailed(intentId, 'HARNESS_SESSION_FAILED');
+      return 'failed';
+    }
+    if (session.status !== 'ready' || !harnessProjection(session.id, session.epoch)) {
       await releaseWaiting(intentId, current.attemptCount, 'HARNESS_SESSION_STALE');
       return 'waiting';
     }
     // Last executable boundary: the target, pairing, path, attachment and brief are checked again
     // immediately before the send, not only when the record was frozen.
     const boundary = await assertWorkDispatchBoundary(ownerActor, request.id, sessionId);
+    // Own the stable command id before anything is sent. Even if the queue or the later evidence
+    // backfill dies, the original attempt already exists and a replay reuses it.
+    await reserveWorkAttempt(ownerActor, request.id, { sessionId, commandId: current.sendCommandId });
     await queueHarnessCommand(sessionId, {
       commandId: current.sendCommandId, operation: 'send', text: boundary.text, expectedEpoch: session.epoch,
     });
-    await attachWorkAttempt(ownerActor, request.id, { sessionId, commandId: current.sendCommandId });
+    try {
+      await attachWorkAttempt(ownerActor, request.id, { sessionId, commandId: current.sendCommandId });
+    } catch {
+      // The reserved attempt is already the durable owner of this command; a missing native
+      // message is backfilled by a later replay instead of leaving a sent command unowned.
+    }
     await prisma.harnessDispatch.updateMany({
       where: { id: intentId },
       data: { state: 'sent', sessionId, leaseUntil: null, nextTryAt: null, lastError: null, updatedAt: now() },
@@ -291,7 +323,13 @@ export async function processWorkDispatch(intentId: string): Promise<'sent' | 'w
     return 'sent';
   } catch (error) {
     if (error instanceof DomainError && (transientCodes.has(error.code) || error.code === 'HARNESS_NOT_FOUND')) {
-      if (error.code === 'HARNESS_NOT_FOUND') await prisma.harnessDispatch.updateMany({ where: { id: intentId }, data: { sessionId: null } });
+      if (error.code === 'HARNESS_NOT_FOUND') {
+        if (current.pinnedSession) {
+          await markFailed(intentId, 'HARNESS_SESSION_RETIRED');
+          return 'failed';
+        }
+        await prisma.harnessDispatch.updateMany({ where: { id: intentId }, data: { sessionId: null } });
+      }
       await releaseWaiting(intentId, current.attemptCount, error.code);
       return 'waiting';
     }
@@ -388,6 +426,13 @@ export async function startWorkDispatch(actor: Actor, raw: unknown, authority: W
   const instruction = expanded.content.trim();
   if (!instruction) throw new DomainError('BRIEF_INVALID', '当前用户消息没有可执行内容', 409);
   if (instruction.length > HARNESS_TEXT_LIMIT) throw new DomainError('BRIEF_TOO_LONG', '交代超过 Harness 单次发送上限，请拆分后再派发', 409);
+  if (input.sessionId) {
+    const selected = await prisma.harnessSession.findUnique({ where: { id: input.sessionId }, select: { nodeId: true, locationId: true, harness: true } });
+    if (!selected) throw new DomainError('HARNESS_NOT_FOUND', '选择的 Harness 会话不存在', 404);
+    if (selected.nodeId !== target.nodeId || selected.locationId !== target.locationId || selected.harness !== target.harness) {
+      throw new DomainError('HARNESS_TARGET_MISMATCH', '选择的 Harness 会话不属于这个目标电脑和项目位置', 409);
+    }
+  }
   const requestId = dispatchRequestId(input.conversationId, input.messageId);
   const created = await createWorkRequest(actor, {
     requestId,
@@ -397,10 +442,6 @@ export async function startWorkDispatch(actor: Actor, raw: unknown, authority: W
     tracking: 'direct',
   });
   const request = await prisma.workRequest.findUniqueOrThrow({ where: { id: created.id } });
-  if (input.sessionId) {
-    const selected = await prisma.harnessSession.findUnique({ where: { id: input.sessionId } });
-    if (!selected) throw new DomainError('HARNESS_NOT_FOUND', '选择的 Harness 会话不存在', 404);
-  }
   const { startCommandId, sendCommandId } = dispatchCommandIds(request);
   let intent = await prisma.harnessDispatch.findUnique({ where: { workRequestId: request.id } });
   if (!intent) {
@@ -408,7 +449,7 @@ export async function startWorkDispatch(actor: Actor, raw: unknown, authority: W
       intent = await prisma.harnessDispatch.create({ data: {
         workRequestId: request.id, ownerId: request.ownerId, conversationId: input.conversationId, sourceMessageId: input.messageId,
         targetJson: request.targetJson, briefHash: request.briefHash, sessionId: input.sessionId ?? null,
-        startCommandId, sendCommandId, state: 'pending_session', createdAt: now(), updatedAt: now(),
+        pinnedSession: Boolean(input.sessionId), startCommandId, sendCommandId, state: 'pending_session', createdAt: now(), updatedAt: now(),
       } });
     } catch (error) {
       if (!(error instanceof Error) || !('code' in error) || (error as { code?: string }).code !== 'P2002') throw error;
