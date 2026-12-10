@@ -15,7 +15,7 @@ import { isReplicaRequest, markReplicaRequest } from './replica-identity.js';
 import { canonicalSyncRow, isSyncEntityType, syncRowsEqual, type SyncEntityType } from './sync-merge.js';
 import { readLive } from './sync-log.js';
 import { modelSettingsRoutePolicy } from './model-settings-route-policy.js';
-import { assertWorkWorkspace, isWorkRecordPath, isWorkRecordRead, workRecordsReadOnly } from './work-record-authority.js';
+import { assertWorkWorkspace, isLocalWorkHistoryPath, isWorkRecordPath, isWorkRecordRead, workRecordReadDenied, workRecordsReadOnly } from './work-record-authority.js';
 
 const PREFIX = '/api/v1/sync/relay';
 const hash = (text: string) => createHash('sha256').update(text).digest('hex');
@@ -95,6 +95,7 @@ async function relayWorkRecords(req: Request, res: Response, next: NextFunction,
     await requireOwner(req);
     const expected = req.headers['x-dovun-workspace-id'];
     if (expected !== undefined) assertWorkWorkspace(expected, binding.workspaceId);
+    if (isLocalWorkHistoryPath(path) && (req.method === 'GET' || req.method === 'HEAD')) throw workRecordReadDenied();
     if (!isWorkRecordRead(req.method, path)) throw workRecordsReadOnly();
 
     const headers = new Headers({ authorization: `Bearer ${binding.token}`, 'x-dovun-workspace-id': binding.workspaceId });

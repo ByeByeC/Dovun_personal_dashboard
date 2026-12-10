@@ -6,8 +6,13 @@ const workReads = /^\/api\/v1\/(?:work-requests(?:\/([\w.~\-]+)(?:\/receipt)?)?|
 
 export function isWorkRecordPath(path: string) { return workFamily.test(path); }
 
+export function isLocalWorkHistoryPath(path: string) {
+  return /^\/api\/v1\/work-activities\/legacy-history\/?$/i.test(path);
+}
+
 export function isWorkRecordRead(method: string, path: string) {
   if (method !== 'GET' && method !== 'HEAD') return false;
+  if (isLocalWorkHistoryPath(path)) return false;
   const match = workReads.exec(path);
   const id = match?.[1] ?? match?.[2];
   return Boolean(match) && id !== '.' && id !== '..';
@@ -37,4 +42,8 @@ export async function verifyWorkWorkspace(expected: unknown) {
 
 export function workRecordsReadOnly() {
   return new DomainError('WORK_RECORDS_READ_ONLY', '配对工作区目前只开放工作记录查询', 409);
+}
+
+export function workRecordReadDenied() {
+  return new DomainError('SCOPE_DENIED', '工作记录查询入口无效', 403);
 }

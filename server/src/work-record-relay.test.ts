@@ -1,16 +1,20 @@
 import { PrismaClient } from '@prisma/client';
+import express, { type NextFunction, type Request as ExpressRequest, type Response as ExpressResponse } from 'express';
 import { createHash } from 'node:crypto';
-import { copyFile, mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, mkdtemp, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { IncomingMessage, ServerResponse } from 'node:http';
 import { Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest';
-import type { Request as ExpressRequest, Response as ExpressResponse } from 'express';
 import { app } from './app.js';
 import { migrateDatabase } from './db-migrate.js';
 import { pairSyncDevice } from './application/sync-log.js';
-import { ownerActor } from './application/security.js';
+import { ownerActor, requireOwner } from './application/security.js';
+import { isReplicaRequest } from './application/replica-identity.js';
+import { activeSyncBinding, workRecordBinding } from './application/sync-replica.js';
+import { acceptReplicaRelay } from './application/workspace-relay.js';
+import type { DomainError } from './domain/task.js';
 
 type Workspace = { db: PrismaClient; dataDir: string; hub: boolean };
 const workspace = await vi.hoisted(async () => {
@@ -39,10 +43,28 @@ vi.mock('./application/desktop-paths.js', async (original) => {
   };
 });
 
+// Mount the future local-history route ahead of the activity ID route without
+// depending on the activity branch or importing its history adapter.
+vi.mock('./routes/work-activities.js', async (original) => {
+  const { Router } = await import('express');
+  const { ownerMiddleware } = await import('./application/security.js');
+  const { workRecordRoute } = await import('./routes/work-record-route.js');
+  const { prisma } = await import('./infrastructure/prisma.js');
+  const { workActivitiesRouter } = await original<typeof import('./routes/work-activities.js')>();
+  const fixtureRouter = Router();
+  fixtureRouter.get('/legacy-history', ownerMiddleware, workRecordRoute(async () => ({
+    requests: await prisma.workRequest.findMany({ select: { id: true } }),
+  })));
+  fixtureRouter.use(workActivitiesRouter);
+  return { workActivitiesRouter: fixtureRouter };
+});
+
 const hubUrl = 'https://work-hub.example.test';
 const requests = '/api/v1/work-requests';
 const activities = '/api/v1/work-activities';
+const legacyHistory = activities + '/legacy-history';
 const relay = '/api/v1/sync/relay';
+const sync = '/api/v1/sync';
 const scope = 'x-dovun-workspace-id';
 const sameRequest = 'shared-request';
 const sameActivity = 'shared-activity';
@@ -59,8 +81,8 @@ let hub: Workspace;
 let deviceToken: string;
 let bindingFile: string;
 
-function request(fixture: Workspace, path: string, method = 'GET', headers: Record<string, string> = owner(fixture), body?: unknown) {
-  return workspace.run(fixture, () => new Promise<{ response: Response; json: any }>((resolve, reject) => {
+function request(fixture: Workspace, path: string, method = 'GET', headers: Record<string, string> = owner(fixture), body?: unknown, handler = app) {
+  return workspace.run(fixture, () => new Promise<{ response: Response; json: any; replica: boolean }>((resolve, reject) => {
     const socket = new Socket();
     const req = new IncomingMessage(socket);
     req.method = method;
@@ -82,10 +104,10 @@ function request(fixture: Workspace, path: string, method = 'GET', headers: Reco
       }
       socket.destroy();
       const response = new Response(raw, { status: res.statusCode, headers: responseHeaders });
-      resolve({ response, json: raw ? JSON.parse(raw) : undefined });
+      resolve({ response, json: raw ? JSON.parse(raw) : undefined, replica: isReplicaRequest(req as ExpressRequest) });
       return res;
     }) as typeof res.end;
-    app(req as ExpressRequest, res as ExpressResponse, (error) => {
+    handler(req as ExpressRequest, res as ExpressResponse, (error) => {
       if (error) reject(error);
       else { res.statusCode = 404; res.end(); }
     });
@@ -125,7 +147,8 @@ async function bind(overrides: Record<string, unknown> = {}) {
 const unexpected: string[] = [];
 const fetchHub = vi.fn(async (input: URL | string | Request, init: RequestInit) => {
   const target = new URL(input instanceof Request ? input.url : input);
-  if (target.origin !== hubUrl || !target.pathname.startsWith(relay + '/')) {
+  const pairingRead = [sync + '/pull', sync + '/identity'].includes(target.pathname);
+  if (target.origin !== hubUrl || (!target.pathname.startsWith(relay + '/') && !pairingRead)) {
     unexpected.push(target.origin + target.pathname);
     throw new Error('unexpected fixture fetch');
   }
@@ -152,6 +175,7 @@ beforeAll(async () => {
 
 beforeEach(async () => {
   await rm(bindingFile, { force: true, recursive: true });
+  await desktop.db.syncState.deleteMany();
   vi.stubEnv('DOVUN_SYNC_URL', '');
   vi.stubEnv('DOVUN_SYNC_TOKEN', '');
   vi.stubEnv('CLIENT_ORIGIN', 'http://localhost:5176');
@@ -250,6 +274,81 @@ it('rejects unavailable and malformed bindings without returning historical loca
   expect(fetchHub).not.toHaveBeenCalled();
 });
 
+it('persists first pairing before synchronization and stays closed after losing its file', async () => {
+  const path = requests + '/' + sameRequest;
+  expect(await desktop.db.syncState.count()).toBe(0);
+  expect(JSON.stringify((await request(desktop, path)).json)).toContain('desktop-scope-shared-request');
+
+  const pair = () => request(desktop, sync + '/bind', 'POST', owner(desktop), { url: hubUrl, token: deviceToken });
+  expect((await pair()).json).toEqual({ data: { url: hubUrl }, error: null });
+  expect((await stat(bindingFile)).mode & 0o777).toBe(0o600);
+  expect(fetchHub.mock.calls.map(([url]) => new URL(String(url)).pathname)).toEqual([sync + '/pull', sync + '/identity']);
+  expect(JSON.stringify((await request(desktop, path)).json)).toContain('hub-scope-shared-request');
+  await rm(bindingFile);
+  fetchHub.mockClear();
+
+  // Reopen the same SQLite file through a new client to verify durable authority.
+  const reopened = { ...desktop, db: new PrismaClient({ datasourceUrl: 'file:' + join(desktop.dataDir, 'fixture.db') }) };
+  try {
+    const lost = await request(reopened, path);
+    expect(lost.response.status).toBe(409);
+    expect(lost.json).toMatchObject({ code: 'WORK_BINDING_INVALID', data: null });
+    expect(await reopened.db.syncState.findUnique({ where: { id: 'local' } })).toMatchObject({ baselineReady: false, appliedHubSeq: 0 });
+    expect((await request(reopened, legacyHistory, 'HEAD')).response.status).toBe(409);
+    expect(fetchHub).not.toHaveBeenCalled();
+  } finally {
+    await reopened.db.$disconnect();
+  }
+
+  expect((await pair()).response.status).toBe(200);
+  expect(JSON.stringify((await request(desktop, path)).json)).toContain('hub-scope-shared-request');
+
+  const alternate = await workspace.run(hub, () => pairSyncDevice('synthetic replacement'));
+  const state = await desktop.db.syncState.update({ where: { id: 'local' }, data: { baselineReady: true, appliedHubSeq: 37 } });
+  const replacement = await request(desktop, sync + '/bind', 'POST', owner(desktop), { url: hubUrl, token: alternate.token });
+  expect(replacement.json.code).toBe('SYNC_ALREADY_BOUND');
+  expect(await desktop.db.syncState.findUnique({ where: { id: 'local' } })).toEqual(state);
+  expect(JSON.stringify((await request(desktop, path)).json)).toContain('hub-scope-shared-request');
+});
+
+it('fails closed during pairing, after rejected credentials, and after a partial write failure', async () => {
+  const pair = (token: string) => request(desktop, sync + '/bind', 'POST', owner(desktop), { url: hubUrl, token });
+  fetchHub.mockImplementationOnce(async () => {
+    await expect(workRecordBinding()).rejects.toMatchObject({ code: 'WORK_BINDING_INVALID' });
+    return Response.json({ data: null }, { status: 401 });
+  });
+  expect((await pair('invalid-synthetic-device-token')).json.code).toBe('SYNC_AUTH_FAILED');
+  await expect(stat(bindingFile)).rejects.toMatchObject({ code: 'ENOENT' });
+  expect((await request(desktop, requests)).json.code).toBe('WORK_BINDING_INVALID');
+
+  await mkdir(bindingFile);
+  expect((await pair(deviceToken)).response.status).toBe(500);
+  await rm(bindingFile, { recursive: true });
+  expect((await request(desktop, requests)).json.code).toBe('WORK_BINDING_INVALID');
+  expect((await request(desktop, legacyHistory)).json.code).toBe('WORK_BINDING_INVALID');
+  expect((await pair(deviceToken)).response.status).toBe(200);
+  expect(JSON.stringify((await request(desktop, requests)).json)).toContain('hub-scope-shared-request');
+});
+
+it('keeps the legacy-history GET and HEAD local to a never-paired desktop owner', async () => {
+  const path = legacyHistory.toUpperCase() + '/?limit=1';
+  const pair = { authorization: 'Bearer ' + deviceToken, [scope]: workspaceId(hub) };
+  const local = await request(desktop, path);
+  expect(local.response.status).toBe(200);
+  expect(local.json.data.requests).toContainEqual({ id: localOnly });
+  expect((await request(desktop, path, 'HEAD')).response.status).toBe(200);
+  expect((await request(desktop, path, 'GET', {})).response.status).toBe(401);
+  expect((await request(desktop, path, 'GET', { authorization: 'Bearer ' + connection(desktop) })).response.status).toBe(403);
+  await bind();
+  for (const method of ['GET', 'HEAD']) {
+    expect((await request(desktop, path, method)).response.status).toBe(403);
+    expect((await request(hub, path, method)).response.status).toBe(403);
+    expect((await request(hub, relay + path, method, pair)).response.status).toBe(403);
+  }
+  expect((await request(hub, relay + legacyHistory, 'POST', pair, {})).json.code).toBe('SCOPE_DENIED');
+  expect(fetchHub).not.toHaveBeenCalled();
+});
+
 it('checks original owner identity, audits connections, and validates the paired Hub scope independently', async () => {
   const path = `${requests}/${sameRequest}/receipt`;
   await bind();
@@ -265,7 +364,12 @@ it('checks original owner identity, audits connections, and validates the paired
   expect(fetchHub).not.toHaveBeenCalled();
 
   const pair = { authorization: `Bearer ${deviceToken}`, [scope]: workspaceId(hub) };
-  expect((await request(hub, relay + path, 'GET', pair)).response.status).toBe(200);
+  const paired = await request(hub, relay + path, 'GET', pair);
+  expect(paired.response.status).toBe(200);
+  expect(paired.replica).toBe(true);
+  const direct = await request(hub, path, 'GET', { ...owner(hub), 'x-dovun-replica': '1' });
+  expect(direct.response.status).toBe(200);
+  expect(direct.replica).toBe(false);
   expect((await request(hub, path, 'GET', pair)).response.status).toBe(401);
   expect((await request(hub, relay + path, 'GET', { authorization: pair.authorization })).json.code).toBe('WORKSPACE_CHANGED');
   expect((await request(hub, relay + path, 'GET', { ...pair, [scope]: workspaceId(desktop) })).json.code).toBe('WORKSPACE_CHANGED');
@@ -278,6 +382,27 @@ it('checks original owner identity, audits connections, and validates the paired
   expect((await request(desktop, path)).json.code).toBe('WORKSPACE_CHANGED');
   await bind({ token: 'invalid-synthetic-device-token' });
   expect((await request(desktop, path)).json.code).toBe('SYNC_AUTH_FAILED');
+});
+
+it('preserves authenticated replica provenance through the Hub owner check on the chat path', async () => {
+  const chat = express();
+  chat.use(acceptReplicaRelay);
+  // Stop at the identity boundary without entering the real chat or dispatch service.
+  chat.post('/api/chat', async (req, res) => {
+    const { actor } = await requireOwner(req);
+    res.json({ actor: actor.kind, bound: Boolean(activeSyncBinding()), replica: isReplicaRequest(req) });
+  });
+  chat.use((error: DomainError, _req: ExpressRequest, res: ExpressResponse, _next: NextFunction) => {
+    res.status(error.status).json({ code: error.code });
+  });
+  const pair = { authorization: 'Bearer ' + deviceToken, [scope]: workspaceId(hub) };
+  const forwarded = await request(hub, relay + '/api/chat', 'POST', pair, undefined, chat);
+  expect(forwarded.json).toEqual({ actor: 'user', bound: false, replica: true });
+  const direct = await request(hub, '/api/chat', 'POST', { ...owner(hub), 'x-dovun-replica': '1' }, undefined, chat);
+  expect(direct.json).toEqual({ actor: 'user', bound: false, replica: false });
+  const wrongScope = await request(hub, relay + '/api/chat', 'POST', { ...pair, [scope]: workspaceId(desktop) }, undefined, chat);
+  expect(wrongScope.json.code).toBe('WORKSPACE_CHANGED');
+  expect(wrongScope.replica).toBe(false);
 });
 
 it('keeps the bound and device relay paths read-only and creates no local work or cache state', async () => {

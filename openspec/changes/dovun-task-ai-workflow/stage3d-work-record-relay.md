@@ -14,13 +14,34 @@
 
 绑定桌面和设备 relay 拒绝工作记录写入。本机未绑定时保留已有 owner 和 CSRF 入口。Hub 直登 owner 可查询活动，活动写入仍受原有本机限制。外部连接继续经过现有身份认证与用量审计。
 
+## 复审 P1 配置生命周期
+
+基于 `9b4bf57` 和只读复审 `ctx_59ce1520bb90`。桌面 `POST /api/v1/sync/bind` 在现有配对锁内，先持久化 `SyncState('local')`，再发出首次探测。凭据仍只在通过原有认证、协议、本机历史和执行状态检查后写入 `sync-device.json`。建立记录时保留已有同步游标；新记录从未对齐状态开始。工作记录沿用 `WORK_BINDING_INVALID`（409）；Hub 失联沿用 `SYNC_UNAVAILABLE`（502），查询继续使用 Hub 的 `/api/v1/sync/identity` 返回的标识。
+
+| 桌面状态 | 工作记录行为 |
+| --- | --- |
+| 旧库从未配对，无绑定文件、环境配置和副本状态 | 读取本机记录。 |
+| 配对探测中、认证失败或配置写入中断，未得有效配置 | 保留副本状态，拒绝读取本机工作记录。可用原配对入口重试。 |
+| 配对成功，文件随后缺失或损坏 | 首次同步前后均拒绝回落本机。 |
+| 重配 | 沿用 owner、CSRF 和 Hub 校验。原有效文件仍在时保持凭据替换保护；成功配置后继续查询经核验的 Hub。 |
+| 明确解绑 | 这条基线无解绑入口。后续显式解绑必须在同一配对锁内完成旧绑定配置清理，再提交明确的未绑定状态。文件缺失、配置归档、失败或重配中断都不能当作解绑完成。 |
+
+旧版本已经同时丢失文件且未留下副本状态的库缺少可识别证据。配对补丁从本版本受理配对开始持久化证据，已有副本状态的旧库也受保护。
+
 ## 合入顺序
 
 1. 以 `ef8d7fb` 的合并路由为底座。`app.ts` 中设备验证和桌面转发须先于 `/api/v1` 身份中间件，`workRequestsRouter` 须位于身份中间件之后。该 router 已挂 `workActivitiesRouter`，阶段 4 的注册位置继续只保留一次。
-2. 接入工作记录守卫及只读转发。阶段 3C 可继续改 `application/work-requests.ts` 的写入和回执投影。本切片没有修改该服务；若 `routes/work-requests.ts` 同时增改，合入时保留共享 `workRecordRoute`、既有 owner 守卫及 3C 的参数和回执合同。
-3. 阶段 3C 冻结实际派发、幂等命令与尝试归属后单独联调。已绑定环境的创建、发送、附加、升级写入需要各自的权威合同与验收。完整阶段 3／4 任务继续使用现有任务清单。
+2. 先合入 `9b4bf57` 的共享 `workRecordRoute` 和只读 relay，再合入本次配对持久化与旧历史入口规则。阶段 4 在 `workActivitiesRouter` 的 `ownerMiddleware` 之后、`GET /:id` 之前注册 `GET /legacy-history`，用同一个 `workRecordRoute` 包裹阶段 4 的本机只读处理器，由 GET 路由同时处理 HEAD。`isLocalWorkHistoryPath` 允许该处理器进入未绑定本机检查，`isWorkRecordRead` 将其排除在设备 relay 白名单之外。原 Handoff、Run、Orchestration 和 Harness 深链沿用原路由。
+3. 独立 authority validator 在合并树复跑合成用例。给两库的同 ID 写入不同内容，核对原五条 GET／HEAD 使用各自权威库。给本机旧历史夹具放一条只存在本机的记录，核对 owner 的 GET／HEAD 成功，缺身份和外部连接被拒，配对桌面、直登 Hub 和设备 relay 均拒绝，且没有请求被发到 Hub。把配对和首次同步拆开验证，检查成功后删合成绑定、重新打开 SQLite、认证失败与配对写入失败，以及重试恢复查询。
+4. 保留 `acceptReplicaRelay` 在设备认证之后调用 `markReplicaRequest(req)` 的顺序。普通 owner 认证会把设备 relay 映射到 owner 身份；直登 Hub 和转发的聊天在 Hub 上均无 `activeSyncBinding()`，由同一请求上的 `isReplicaRequest(req)` 识别已验证的转发来源。合成检查在聊天处理前结束，并验证客户端标头无法伪造该身份。合入阶段 3C 时保留这个来源，并保持已绑定的内置助手写入及工作记录 relay POST 禁止。绑定写入待 C 冻结派发、幂等和尝试归属合同后单独验收；客户端回执缓存和作用域留给后继改动。
 
 ## 隔离验证
+
+- P1 回归在原 `9b4bf57` 配对实现上复现。首次配对后未执行同步，移除合成绑定文件并重开 SQLite 客户端，工作记录返回了 200。修复后同一回归返回 409，恢复正确的合成绑定后读到 Hub 记录。
+- 本次用匹配锁文件的已有依赖和当前 schema 的临时 Prisma Client。为测试进程禁用网络连接与监听，配对、认证、路由、旧历史及聊天来源检查均在进程内使用合成数据。`work-record-relay.test.ts` 9 项、`work-activity.test.ts` 7 项、`application/workspace-relay-chat-stop.test.ts` 10 项、`test-isolation.test.ts` 2 项。服务端类型检查、OpenSpec 严格校验和 `git diff --check` 同步检查。
+- 已核对应用内手册。本次沿用现有页面与助手工具，旧历史适配器只有合成路由，正式接口随阶段 4 接线验收。
+
+以下为 `9b4bf57` 的基线验证。
 
 - Node 22.17.1，使用现有依赖、当前 schema 生成的 Prisma 夹具和新建的桌面／Hub SQLite。`work-record-relay.test.ts` 在进程内运行实际 Express `app`，用内存 fetch 投递到合成 Hub。两库同 ID、不同内容，五条 GET／HEAD、配对与直登读值、历史范围、错误绑定、断线、权限与连接审计均通过。两库工作记录及执行行无变化，桌面缓存目录无新增，全部 fetch 留在合成 Hub。
 - `work-record-relay.test.ts` 5 项、`work-request.test.ts` 21 项、`work-activity.test.ts` 7 项、`application/workspace-relay-chat-stop.test.ts` 10 项通过。`tsc --noEmit -p server/tsconfig.json`、OpenSpec 严格校验和 `git diff --check` 通过。

@@ -92,7 +92,7 @@ export async function workRecordBinding(): Promise<(SyncBinding & { workspaceId:
     const path = syncBindingPath();
     const entry = lstatSync(path, { throwIfNoEntry: false });
     if (!entry) {
-      // A previously initialized replica with a missing binding file has uncertain authority.
+      // Pairing and previously initialized replicas both leave durable evidence here.
       const state = await prisma.syncState.findUnique({ where: { id: 'local' }, select: { id: true } });
       if (state) throw new Error();
       return null;
@@ -486,6 +486,9 @@ export async function bindReplica(binding: SyncBinding) {
   if (isServerMode()) throw new DomainError('VALIDATION_ERROR', '服务器不需要绑定到另一台服务器', 400);
   const normalized = { url: assertSyncUrl(binding.url), token: binding.token.trim() };
   return withReplicaLock(prisma, async () => {
+    // Persist pairing intent before the first probe or credential write. Until a
+    // valid binding is present, work records stay unavailable, including after restart.
+    await ensureSyncState(prisma);
     const probe = await httpReplicaTransport(normalized).pull(0, 1);
     if (probe.schemaVersion !== taskSyncSchemaVersion()) throw new DomainError('SCHEMA_MISMATCH', '同步协议版本不一致，请先升级到同一版本', 409);
     // Pairing only probes connectivity; a legacy log can contain historical gaps.
