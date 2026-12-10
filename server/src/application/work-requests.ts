@@ -459,6 +459,8 @@ export type WorkDispatchIntentOptions = {
   workspaceId: string;
   sessionId?: string;
   pinnedSession?: boolean;
+  authorizedAt?: string;
+  authorizationId?: string;
 };
 
 export async function createWorkRequest(actor: Actor, raw: unknown, options: { dispatch?: WorkDispatchIntentOptions } = {}) {
@@ -532,7 +534,9 @@ export async function createWorkRequest(actor: Actor, raw: unknown, options: { d
         targetJson: JSON.stringify(target.snapshot), inputJson: JSON.stringify(inputJson),
         authorizationJson: JSON.stringify(authorization), requestHash, briefHash: digest(frozen),
         workspaceId: options.dispatch.workspaceId, sessionId: options.dispatch.sessionId ?? null,
-        pinnedSession: Boolean(options.dispatch.pinnedSession), startCommandId: ids.startCommandId,
+        pinnedSession: Boolean(options.dispatch.pinnedSession), authorizedAt: options.dispatch.authorizedAt ?? null,
+        authorizationId: options.dispatch.authorizationId ?? null,
+        startCommandId: ids.startCommandId,
         sendCommandId: ids.sendCommandId, state: 'pending_session', createdAt: now(), updatedAt: now(),
       } });
     }

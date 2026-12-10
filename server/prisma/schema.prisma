@@ -685,6 +685,27 @@ model WorkAttempt {
   @@map("work_attempts")
 }
 
+/// A pending direct-dispatch proposal. It is created by the owner chat but creates no WorkRequest
+/// or Harness command until the owner explicitly authorizes this exact plan.
+model HarnessDispatchPlan {
+  id             String   @id @default(cuid())
+  ownerId        String   @map("owner_id")
+  operationId    String   @map("operation_id")
+  conversationId String   @map("conversation_id")
+  sourceMessageId String  @map("source_message_id")
+  workspaceId    String   @map("workspace_id")
+  inputJson      String   @map("input_json")
+  targetJson     String   @map("target_json")
+  planHash       String   @map("plan_hash")
+  createdAt      String   @map("created_at")
+  expiresAt      String   @map("expires_at")
+  usedAt         String?  @map("used_at")
+
+  @@index([ownerId, createdAt])
+  @@index([ownerId, operationId])
+  @@map("harness_dispatch_plans")
+}
+
 /// Durable send intent for a direct work request. The row survives a crash between session
 /// creation, command queueing and attempt attachment; the deterministic command ids make every
 /// retry read the first command instead of sending a second one.
@@ -701,6 +722,8 @@ model HarnessDispatch {
   requestHash    String   @default("") @map("request_hash")
   briefHash      String   @map("brief_hash")
   workspaceId    String?  @map("workspace_id")
+  authorizedAt   String?  @map("authorized_at")
+  authorizationId String? @map("authorization_id")
   sessionId      String?  @map("session_id")
   pinnedSession  Boolean  @default(false) @map("pinned_session")
   startCommandId String   @map("start_command_id")
