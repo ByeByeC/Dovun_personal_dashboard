@@ -464,6 +464,7 @@
     "instruction": "Brief: {{instruction}}",
     "command": "Original command: {{command}}",
     "updated": "Updated {{at}}",
+    "openSession": "Open the Harness session",
     "loading": "Reading the receipt…",
     "loadFailed": "The receipt could not be read. This card does not resend.",
     "status": {

@@ -450,6 +450,7 @@
     "instruction": "交代：{{instruction}}",
     "command": "原命令：{{command}}",
     "updated": "更新于 {{at}}",
+    "openSession": "打开 Harness 会话",
     "loading": "正在读取回执…",
     "loadFailed": "暂时读不到回执；这张卡不会自动重发。",
     "status": {

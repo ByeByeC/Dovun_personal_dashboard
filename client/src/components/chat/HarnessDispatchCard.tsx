@@ -2,7 +2,9 @@ import { useQuery } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 import type { HarnessDispatchPart } from '@/chat.js';
 import { api } from '@/lib/api.js';
+import { harnessSessionsHash } from '@/lib/harness-navigation.js';
 import { browserReplica } from '@/lib/offline-runtime.js';
+import { Button } from '@/components/ui/button.js';
 import { Surface } from '@/components/ui/surface.js';
 
 type Receipt = {
@@ -11,6 +13,7 @@ type Receipt = {
     label: string;
     detail: string;
     commandId?: string;
+    sessionId?: string;
     turnId?: string;
     updatedAt: string;
     error?: string;
@@ -54,6 +57,7 @@ export function HarnessDispatchCard({ part }: { part: HarnessDispatchPart }) {
       {query.error ? <p role="alert" className="task-batch-summary text-destructive">{t('harnessDispatch.loadFailed')}</p> : null}
       {receipt?.commandId ? <p className="task-batch-summary">{t('harnessDispatch.command', { command: receipt.commandId })}</p> : null}
       {receipt?.updatedAt ? <p className="task-batch-summary">{t('harnessDispatch.updated', { at: new Date(receipt.updatedAt).toLocaleString() })}</p> : null}
+      {receipt?.sessionId ? <Button variant="outline" size="sm" asChild><a href={`#${harnessSessionsHash({ id: receipt.sessionId })}`}>{t('harnessDispatch.openSession')}</a></Button> : null}
     </Surface>
   );
 }
