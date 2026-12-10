@@ -771,6 +771,7 @@ export const en: Record<string, string> = {
   "请选择任务来源或聊天来源；消息筛选需要会话 ID": "Choose a task or conversation source. Filtering by message requires a conversation ID.",
   "活动来源任务已不可用": "The activity source task is unavailable",
   "工作活动不存在": "Work activity not found",
+  "尚未核实这次工作的原生轮次": "The native turn for this work attempt has not been verified",
   "操作范围与预览或审批不一致": "The action scope does not match the preview or approval",
   "只能同时完成这项活动的原任务": "Only the activity’s source task can be completed with this review",
   "原任务已完成": "The source task is already complete",

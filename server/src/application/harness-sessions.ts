@@ -14,7 +14,7 @@ import {
   harnessCatalogQuerySchema, harnessFilesQuerySchema, harnessHistoryQuerySchema, harnessIndexQuerySchema, harnessMetadataSchema,
   harnessOpenThreadSchema, harnessStartSchema, harnessKind, harnessNames, harnessOrganizationSchema, harnessProjectPinsSchema,
   harnessEventForClient, harnessSnapshotForClient, HARNESS_WORKSPACE_OPERATIONS, requiresAdvancedPermissions, requiresHarnessWorkspace, requiresNativePermissionSettings,
-  type HarnessDelivery, type HarnessEvent, type HarnessKind, type HarnessLease, type HarnessLibraryLease, type HarnessOrganization, type HarnessReceipt, type HarnessSnapshot,
+  type HarnessCommand, type HarnessDelivery, type HarnessEvent, type HarnessKind, type HarnessLease, type HarnessLibraryLease, type HarnessOrganization, type HarnessReceipt, type HarnessSnapshot,
 } from '../node-agent/harness-protocol.js';
 
 type Frame = { seq: number; event: HarnessEvent };
@@ -408,87 +408,93 @@ function conflict(): never { throw new DomainError('HARNESS_COMMAND_CONFLICT', '
 
 export async function queueHarnessCommand(id: string, body: unknown, advanced = false) {
   const input = harnessCommandSchema.parse(body);
-  const payload = JSON.stringify(input);
-  let recipient: string | null = null;
-  const receipt = await prisma.$transaction(async (tx) => {
-    const prior = await tx.harnessCommand.findUnique({ where: { sessionId_commandId: { sessionId: id, commandId: input.commandId } } });
-    if (prior) {
-      if (prior.payload !== payload) conflict();
-      return commandDto(prior);
-    }
-    const session = await tx.harnessSession.findUnique({ where: { id } });
-    if (!session) throw new DomainError('HARNESS_NOT_FOUND', '会话不存在', 404);
-    const node = await tx.agentNode.findUnique({ where: { id: session.nodeId } });
-    requireAvailable(node, session.harness);
-    const permissions = node && supportsHarnessPermissions(node);
-    const openCode = session.harness === 'opencode';
-    const kimi = session.harness === 'kimi';
-    if (input.operation === 'configure' && input.nativeConfirmed && (!node || !supportsConfirmedSettings(node, session.harness))) {
-      throw new DomainError('HARNESS_SETTINGS_UNSUPPORTED', '请更新 Mac 执行器以使用原生确认的会话设置', 409);
-    }
-    if ((input.operation === 'choosePermission' && (!permissions || session.harness !== 'zcode' && !openCode && !kimi))
-        || openCode && input.operation === 'resolveApproval' && input.decision === 'acceptForSession'
-        || openCode && input.operation === 'configure' && (
-          input.changes.permission !== undefined || requiresNativePermissionSettings(input.changes))
-        || input.operation === 'configure' && requiresNativePermissionSettings(input.changes) && !permissions) {
-      throw new DomainError('HARNESS_WORKSPACE_UNSUPPORTED', '本机不支持这个会话操作', 409);
-    }
-    if (session.harness === 'zcode') {
-      const keys = input.operation === 'configure' ? Object.keys(input.changes) : [];
-      const configure = input.operation === 'configure' && keys.length <= 1
-        && keys.every((key) => key === 'model' || key === 'effort' || permissions && (key === 'mode' || key === 'permissionMode'));
-      const liveOperation = configure || input.operation === 'choosePermission';
-      if (requiresHarnessWorkspace(input)
-          || (liveOperation || 'expectedSettingsRevision' in input) && (!node || !supportsZCodeLive(node))
-          || !liveOperation && input.operation !== 'send' && input.operation !== 'interrupt') {
-        throw new DomainError('HARNESS_WORKSPACE_UNSUPPORTED', '本机不支持这个会话操作', 409);
-      }
-    }
-    if (requiresHarnessWorkspace(input) && (!node || !supportsHarnessWorkspace(node))) {
-      throw new DomainError('HARNESS_WORKSPACE_UNSUPPORTED', '请更新这台电脑的执行器以使用这个会话功能', 409);
-    }
-    if (node && 'attachments' in input && input.attachments?.some((file) =>
-      file.kind === 'imageFile' && imageAttachmentBytes(file.content) > imageLimitForNode(node))) {
-      throw new DomainError('HARNESS_IMAGE_LIMIT', '请更新这台电脑的执行器以发送大图', 409);
-    }
-    const view = cache.get(id);
-    if (!session.activeNodeId || (session.library && (!node || !supportsHarnessLibrary(node)))
-        || session.status !== 'ready' || session.epoch !== input.expectedEpoch || !view || view.stale || view.snapshot.epoch !== session.epoch) {
-      throw new DomainError('HARNESS_SESSION_STALE', '会话正在恢复，请刷新后重试', 409);
-    }
-    const startsWork = ['send', 'steer', 'rerun', 'approvePlan', 'enqueue', 'sendQueuedNow'].includes(input.operation);
-    const queuedSettings = input.operation === 'sendQueuedNow' ? view.snapshot.view.queue?.items.find((item) => item.id === input.itemId)?.settings : undefined;
-    if ((input.operation === 'configure' && requiresAdvancedPermissions(input.changes)
-        || startsWork && (requiresAdvancedPermissions(view.snapshot.view.settings) || requiresAdvancedPermissions(queuedSettings)))
-        && (!advanced || !node || !supportsAdvancedPermissions(node))) {
-      throw new DomainError('HARNESS_ADVANCED_PERMISSIONS_UNSUPPORTED', '此权限模式需要新版页面和电脑执行器，请刷新后重试', 409);
-    }
-    if ('expectedSettingsRevision' in input) {
-      if (!node || !supportsHarnessSettings(node)) throw new DomainError('HARNESS_SETTINGS_UNSUPPORTED', '本机执行器暂不支持会话设置', 409);
-      // A read-only refresh must be able to catch up from an older revision.
-      // Native-confirmed saves still require the exact committed revision.
-      const readOnlyRefresh = input.operation === 'configure' && input.nativeConfirmed && !Object.keys(input.changes).length;
-      if (!readOnlyRefresh && view.snapshot.view.settings?.revision !== input.expectedSettingsRevision) {
-        throw new DomainError('HARNESS_SETTINGS_STALE', '会话设置已变更，请刷新后重试', 409);
-      }
-    }
-    if ('expectedQueueRevision' in input && input.expectedQueueRevision !== view.snapshot.view.queue?.revision) {
-      throw new DomainError('HARNESS_QUEUE_STALE', '消息队列已变化，请刷新后重试', 409);
-    }
-    if (input.operation === 'choosePermission' && !view.snapshot.view.approvals.some((approval) =>
-      approval.id === input.requestId && approval.options?.some((option) => option.id === input.optionId))) {
-      throw new DomainError('HARNESS_PERMISSION_STALE', '这条权限请求已处理或决定无效', 409);
-    }
-    const now = new Date();
-    recipient = session.activeNodeId;
-    return commandDto(await tx.harnessCommand.create({ data: {
-      sessionId: id, commandId: input.commandId, payload, createdAt: now.toISOString(),
-      expiresAt: new Date(now.getTime() + expiresAfter).toISOString(),
-    } }));
-  });
-  if (recipient) notifyHarnessNode(recipient);
+  const { receipt, wakeNodeId } = await prisma.$transaction((tx) => queueHarnessCommandInTransaction(tx, id, input, advanced));
+  if (wakeNodeId) notifyHarnessNode(wakeNodeId);
   return receipt;
 }
+
+// Share native queue validation and its stable command receipt with callers whose
+// authorization and operation receipt need to commit in the same transaction.
+export async function queueHarnessCommandInTransaction(
+  tx: Prisma.TransactionClient, id: string, input: HarnessCommand, advanced = false,
+) {
+  const payload = JSON.stringify(input);
+  const prior = await tx.harnessCommand.findUnique({ where: { sessionId_commandId: { sessionId: id, commandId: input.commandId } } });
+  if (prior) {
+    if (prior.payload !== payload) conflict();
+    return { receipt: commandDto(prior), wakeNodeId: null };
+  }
+  const session = await tx.harnessSession.findUnique({ where: { id } });
+  if (!session) throw new DomainError('HARNESS_NOT_FOUND', '会话不存在', 404);
+  const node = await tx.agentNode.findUnique({ where: { id: session.nodeId } });
+  requireAvailable(node, session.harness);
+  const permissions = node && supportsHarnessPermissions(node);
+  const openCode = session.harness === 'opencode';
+  const kimi = session.harness === 'kimi';
+  if (input.operation === 'configure' && input.nativeConfirmed && (!node || !supportsConfirmedSettings(node, session.harness))) {
+    throw new DomainError('HARNESS_SETTINGS_UNSUPPORTED', '请更新 Mac 执行器以使用原生确认的会话设置', 409);
+  }
+  if ((input.operation === 'choosePermission' && (!permissions || session.harness !== 'zcode' && !openCode && !kimi))
+      || openCode && input.operation === 'resolveApproval' && input.decision === 'acceptForSession'
+      || openCode && input.operation === 'configure' && (
+        input.changes.permission !== undefined || requiresNativePermissionSettings(input.changes))
+      || input.operation === 'configure' && requiresNativePermissionSettings(input.changes) && !permissions) {
+    throw new DomainError('HARNESS_WORKSPACE_UNSUPPORTED', '本机不支持这个会话操作', 409);
+  }
+  if (session.harness === 'zcode') {
+    const keys = input.operation === 'configure' ? Object.keys(input.changes) : [];
+    const configure = input.operation === 'configure' && keys.length <= 1
+      && keys.every((key) => key === 'model' || key === 'effort' || permissions && (key === 'mode' || key === 'permissionMode'));
+    const liveOperation = configure || input.operation === 'choosePermission';
+    if (requiresHarnessWorkspace(input)
+        || (liveOperation || 'expectedSettingsRevision' in input) && (!node || !supportsZCodeLive(node))
+        || !liveOperation && input.operation !== 'send' && input.operation !== 'interrupt') {
+      throw new DomainError('HARNESS_WORKSPACE_UNSUPPORTED', '本机不支持这个会话操作', 409);
+    }
+  }
+  if (requiresHarnessWorkspace(input) && (!node || !supportsHarnessWorkspace(node))) {
+    throw new DomainError('HARNESS_WORKSPACE_UNSUPPORTED', '请更新这台电脑的执行器以使用这个会话功能', 409);
+  }
+  if (node && 'attachments' in input && input.attachments?.some((file) =>
+    file.kind === 'imageFile' && imageAttachmentBytes(file.content) > imageLimitForNode(node))) {
+    throw new DomainError('HARNESS_IMAGE_LIMIT', '请更新这台电脑的执行器以发送大图', 409);
+  }
+  const view = cache.get(id);
+  if (!session.activeNodeId || (session.library && (!node || !supportsHarnessLibrary(node)))
+      || session.status !== 'ready' || session.epoch !== input.expectedEpoch || !view || view.stale || view.snapshot.epoch !== session.epoch) {
+    throw new DomainError('HARNESS_SESSION_STALE', '会话正在恢复，请刷新后重试', 409);
+  }
+  const startsWork = ['send', 'steer', 'rerun', 'approvePlan', 'enqueue', 'sendQueuedNow'].includes(input.operation);
+  const queuedSettings = input.operation === 'sendQueuedNow' ? view.snapshot.view.queue?.items.find((item) => item.id === input.itemId)?.settings : undefined;
+  if ((input.operation === 'configure' && requiresAdvancedPermissions(input.changes)
+      || startsWork && (requiresAdvancedPermissions(view.snapshot.view.settings) || requiresAdvancedPermissions(queuedSettings)))
+      && (!advanced || !node || !supportsAdvancedPermissions(node))) {
+    throw new DomainError('HARNESS_ADVANCED_PERMISSIONS_UNSUPPORTED', '此权限模式需要新版页面和电脑执行器，请刷新后重试', 409);
+  }
+  if ('expectedSettingsRevision' in input) {
+    if (!node || !supportsHarnessSettings(node)) throw new DomainError('HARNESS_SETTINGS_UNSUPPORTED', '本机执行器暂不支持会话设置', 409);
+    // A read-only refresh must be able to catch up from an older revision.
+    // Native-confirmed saves still require the exact committed revision.
+    const readOnlyRefresh = input.operation === 'configure' && input.nativeConfirmed && !Object.keys(input.changes).length;
+    if (!readOnlyRefresh && view.snapshot.view.settings?.revision !== input.expectedSettingsRevision) {
+      throw new DomainError('HARNESS_SETTINGS_STALE', '会话设置已变更，请刷新后重试', 409);
+    }
+  }
+  if ('expectedQueueRevision' in input && input.expectedQueueRevision !== view.snapshot.view.queue?.revision) {
+    throw new DomainError('HARNESS_QUEUE_STALE', '消息队列已变化，请刷新后重试', 409);
+  }
+  if (input.operation === 'choosePermission' && !view.snapshot.view.approvals.some((approval) =>
+    approval.id === input.requestId && approval.options?.some((option) => option.id === input.optionId))) {
+    throw new DomainError('HARNESS_PERMISSION_STALE', '这条权限请求已处理或决定无效', 409);
+  }
+  const now = new Date();
+  const receipt = commandDto(await tx.harnessCommand.create({ data: {
+    sessionId: id, commandId: input.commandId, payload, createdAt: now.toISOString(),
+    expiresAt: new Date(now.getTime() + expiresAfter).toISOString(),
+  } }));
+  return { receipt, wakeNodeId: session.activeNodeId };
+}
+
 export async function readHarnessReceipt(sessionId: string, commandId: string) {
   const row = await prisma.harnessCommand.findUnique({ where: { sessionId_commandId: { sessionId, commandId } }, select: receiptFields });
   if (!row) throw new DomainError('HARNESS_COMMAND_NOT_FOUND', '未找到这次操作', 404);

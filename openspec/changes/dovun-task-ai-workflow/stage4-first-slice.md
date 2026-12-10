@@ -154,3 +154,31 @@ node_modules/.bin/tsc --noEmit -p server/tsconfig.json
 npm run i18n:check
 openspec validate dovun-task-ai-workflow --type change --strict --no-interactive
 ```
+
+## 4.2 同次取消和后续执行约束
+
+基于 `53aae48`。内部 `workActivityCancellationService.request` 接收显式取消的 `activityId / attemptId / operationId`。只有本机 owner 在当前工作区能取消同来源分组的最新尝试。服务校验原已接收的执行命令、精确 session/thread/turn/epoch、原配对和当前绑定，要求经认证的原轮运行证据。同一 session 最新轮缓存只能拦下已失效的请求。发出后，执行器还按既有规则核对 epoch 和当前运行的 turn。
+
+取消复用 Harness 队列的 `interrupt`。应用操作回执与原生命令在同一个 SQLite 事务落库，提交后唤醒原配对执行器。相同操作同内容重新读取原回执，改内容冲突。同次执行重复点击也只对应一条稳定的原生命令。取消不追加打回或审核，不写任务、尝试或产物。关闭活动界面只收起界面。
+
+`read` 复核之前保存的执行绑定和原生取消回执，再按原轮证据投影。设备接收命令时仍是请求中，原轮自然完成与失败按同一轮终态显示。只有原轮确已中断且有归属于该 `interrupt` 的认证证据时才标记取消成功。已知中断但无法确定由谁触发时显示中断，缺证据、失联或交付含糊时显示未知。已拒绝或未送达便过期的命令可显示未生效。读取回执不会过期写库、补发或重放执行。
+
+产品接入条件是阶段 C/D 提供认证 owner、工作区及绑定权威、原命令到原生轮次的可信读回和断线后终态。若原生执行合同无法给出中断与具体命令的因果绑定，产品展示同轮中断。实际写路由和 UI 等这些信号接通后再开放。合成回归覆盖旧交接、编排及 Harness 命令入口。
+
+### 续跑和返工接入契约
+
+后续实际执行只接受 owner 新的明确提交，提交包含稳定操作 ID、同一活动作用域、预期前驱尝试、明确选择续跑或返工，以及此次确认的冻结交代。相同 ID 同内容重放原存储回执，异内容冲突。事务内核对当前组头、前驱身份、当前来源与目标授权及原命令已核状态。前驱仍运行或结果未知时优先查原 command/session/thread/turn/epoch。缺少可信的前驱终态时阻止新发送，断线恢复只补读原回执。打回或取消各自只记录其操作，用户再次提交才进入执行。
+
+续跑保持既有冻结 brief，返工有补充交代时在同一分组关联新冻结版本，原来源锚点和前驱保持可追溯。原尝试、结果、人工意见和产物继续关联原记录。只在核心单一出站队列的事务中登记稳定操作与派发，按已认证原生命令绑定新增 Attempt；并发同输入不产生多次发送，晚到原轮的结果仍只落原尝试。本检查点未写入续跑或返工记录，实际 outbox 接口和前驱终态证据是其执行条件。
+
+52 项合成 SQLite 聚焦测试通过，包含 14 项取消、27 项人工验收及 11 项产物。另有 3 项旧 Handoff 回归通过。取消测试调用现有 Harness 队列、领取和回执函数，使用合成认证节点及原轮证据，覆盖重复请求、异源、旧尝试、epoch 和配对变化、真实终态区分、回执缺失与失败事务回滚。服务端类型、i18n 和 OpenSpec 严格校验通过。4.2 保持未勾选，未运行真实 CLI、浏览器、网络服务、正式数据或全量测试。
+
+使用上面合成库命令和对应 Prisma Client 复跑。
+
+```sh
+(cd server && ../node_modules/.bin/vitest run src/work-activity-cancellation.test.ts src/work-activity-review.test.ts src/work-activity-artifacts.test.ts)
+(cd server && ../node_modules/.bin/vitest run src/application/handoff.test.ts -t 'freezes context|rejects stale acceptance|checks the complete child revision set')
+node_modules/.bin/tsc --noEmit -p server/tsconfig.json
+npm run i18n:check
+openspec validate dovun-task-ai-workflow --type change --strict --no-interactive
+```

@@ -11,7 +11,7 @@ import type { ReceiptStatus } from './work-requests.js';
 
 const id = z.string().min(1).max(200).refine((value) => value.trim() === value);
 
-const executionIdentity = z.object({
+export const workActivityExecutionIdentity = z.object({
   workspaceId: id,
   ownerId: id,
   attemptId: id,
@@ -22,7 +22,7 @@ const executionIdentity = z.object({
   epoch: z.number().int().nonnegative(),
 }).strict();
 
-type ExecutionIdentity = z.infer<typeof executionIdentity>;
+type ExecutionIdentity = z.infer<typeof workActivityExecutionIdentity>;
 export type WorkActivityResultEvidence = {
   execution: ExecutionIdentity;
   result: ExecutionIdentity & { resultId: string; status: ReceiptStatus };
@@ -112,15 +112,22 @@ export async function verifyWorkActivityResult<T extends WorkActivityResultEvide
   resultId: string, readResultEvidence: ReadResultEvidence<T>,
 ) {
   const unverified = () => new DomainError('WORK_ACTIVITY_RESULT_UNVERIFIED', '尚未核实这次工作尝试的完整结果', 409);
-  const { sessionId, commandId, nativeThreadId, nativeTurnId } = attempt;
-  if (!sessionId || !commandId) throw unverified();
-  const scope = { workspaceId, ownerId: actor.id, attemptId: attempt.id, sessionId, commandId };
-  const epoch = await commandEpoch(tx, sessionId, commandId);
-  const binding = executionIdentity.safeParse({ ...scope, nativeThreadId, nativeTurnId, epoch });
+  const binding = await readWorkActivityExecutionBinding(tx, actor, workspaceId, attempt);
   // Stored links only constrain the independent proof. A command receipt alone cannot prove a result.
-  if (!binding.success) throw unverified();
-  const evidence = await readResultEvidence(tx, scope);
-  if (!evidence || !verifiedResult(evidence, binding.data, resultId)) throw unverified();
+  if (!binding) throw unverified();
+  const { ownerId, attemptId, sessionId, commandId } = binding;
+  const evidence = await readResultEvidence(tx, { workspaceId, ownerId, attemptId, sessionId, commandId });
+  if (!evidence || !verifiedResult(evidence, binding, resultId)) throw unverified();
   assertLocalAuthority();
   return evidence;
+}
+
+export async function readWorkActivityExecutionBinding(
+  tx: Prisma.TransactionClient, actor: Actor, workspaceId: string, attempt: WorkAttempt,
+) {
+  const { sessionId, commandId, nativeThreadId, nativeTurnId } = attempt;
+  if (!sessionId || !commandId) return null;
+  const scope = { workspaceId, ownerId: actor.id, attemptId: attempt.id, sessionId, commandId };
+  const epoch = await commandEpoch(tx, sessionId, commandId);
+  return workActivityExecutionIdentity.safeParse({ ...scope, nativeThreadId, nativeTurnId, epoch }).data ?? null;
 }
