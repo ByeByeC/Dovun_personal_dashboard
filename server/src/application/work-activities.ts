@@ -86,11 +86,11 @@ export async function listWorkActivities(actor: Actor, raw: unknown = {}) {
     // Group before paging. The earliest frozen request is the activity's stable address.
     // Legacy requests can share a group ID across sources, so every source ID is part of
     // the partition. New attempts and execution progress cannot reorder the list.
-    const rows = await db.$queryRaw<ActivityHead[]>`
+    const rows = await db.$queryRaw<Array<ActivityHead & { instructionPreview: string }>>`
       WITH activity_groups AS (
         SELECT id, group_id AS groupId, source_kind AS sourceKind, source_task_id AS sourceTaskId,
           source_conversation_id AS sourceConversationId, source_message_id AS sourceMessageId,
-          created_at AS createdAt,
+          created_at AS createdAt, brief_json,
           ROW_NUMBER() OVER (
             PARTITION BY group_id, source_kind, source_task_id, source_conversation_id, source_message_id
             ORDER BY created_at, id
@@ -101,7 +101,10 @@ export async function listWorkActivities(actor: Actor, raw: unknown = {}) {
           ${sourceConversationId ? Prisma.sql`AND source_kind = 'conversation' AND source_conversation_id = ${sourceConversationId}` : Prisma.empty}
           ${sourceMessageId ? Prisma.sql`AND source_message_id = ${sourceMessageId}` : Prisma.empty}
       )
-      SELECT id, groupId, sourceKind, sourceTaskId, sourceConversationId, sourceMessageId, createdAt
+      SELECT id, groupId, sourceKind, sourceTaskId, sourceConversationId, sourceMessageId, createdAt,
+        CASE WHEN json_valid(brief_json)
+          THEN COALESCE(substr(json_extract(brief_json, '$.instruction'), 1, 160), '')
+          ELSE '' END AS instructionPreview
       FROM activity_groups
       WHERE position = 1
         ${after ? Prisma.sql`AND (createdAt, id) < (${after.createdAt}, ${after.id})` : Prisma.empty}

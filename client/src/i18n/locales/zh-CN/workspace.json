@@ -698,6 +698,42 @@
       "identityStudy": "学习助手"
     }
   },
+  "workActivities": {
+    "tab": "工作活动",
+    "detail": "活动详情",
+    "back": "返回工作活动列表",
+    "task": "任务来源",
+    "conversation": "聊天来源",
+    "openTask": "打开原任务",
+    "openConversation": "打开原会话",
+    "sourceUnavailable": "来源已不可用",
+    "frozenBrief": "冻结交代",
+    "sourceMessage": "来源消息 {{id}}",
+    "taskVersion": "{{title}} · 修订 {{revision}}",
+    "scope": "范围",
+    "acceptance": "验收标准",
+    "attachments": "冻结附件",
+    "attachmentsTruncated": "部分附件内容已截断。",
+    "receipt": "记录与回执",
+    "recorded": "请求已记录（{{id}}）",
+    "briefHash": "交代摘要 {{hash}}",
+    "noAttempts": "暂无已记录的执行尝试。",
+    "attempt": "第 {{number}} 次尝试",
+    "attemptId": "尝试编号 {{id}}",
+    "commandId": "已关联命令 {{id}}",
+    "unverified": "结果待核实",
+    "empty": "还没有工作活动。",
+    "loading": "正在加载工作活动…",
+    "loadMore": "加载更多活动",
+    "retry": "重试",
+    "chatBlocked": "请先处理当前会话的待办操作，再打开原会话。",
+    "errors": {
+      "unavailable": "当前工作区暂不提供工作活动。",
+      "permission": "没有权限读取工作活动，请使用本机拥有者会话。",
+      "missing": "找不到这条工作活动。",
+      "failed": "暂时无法读取工作活动，请重试。"
+    }
+  },
   "handoff": {
     "status": {
       "prepared": "待接手",

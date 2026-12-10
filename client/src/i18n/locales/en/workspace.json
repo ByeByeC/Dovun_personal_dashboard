@@ -708,6 +708,42 @@
       "identityStudy": "Learning assistant"
     }
   },
+  "workActivities": {
+    "tab": "Work activities",
+    "detail": "Activity details",
+    "back": "Back to work activities",
+    "task": "Task source",
+    "conversation": "Chat source",
+    "openTask": "Open original task",
+    "openConversation": "Open original conversation",
+    "sourceUnavailable": "Source unavailable",
+    "frozenBrief": "Frozen brief",
+    "sourceMessage": "Source message {{id}}",
+    "taskVersion": "{{title}} · revision {{revision}}",
+    "scope": "Scope",
+    "acceptance": "Acceptance criteria",
+    "attachments": "Frozen attachments",
+    "attachmentsTruncated": "Some attachment content was truncated.",
+    "receipt": "Records and receipts",
+    "recorded": "Request recorded ({{id}})",
+    "briefHash": "Brief hash {{hash}}",
+    "noAttempts": "No execution attempts have been recorded.",
+    "attempt": "Attempt {{number}}",
+    "attemptId": "Attempt ID {{id}}",
+    "commandId": "Linked command {{id}}",
+    "unverified": "Result pending verification",
+    "empty": "No work activities yet.",
+    "loading": "Loading work activities…",
+    "loadMore": "Load more activities",
+    "retry": "Retry",
+    "chatBlocked": "Resolve pending actions in the current conversation before opening the original conversation.",
+    "errors": {
+      "unavailable": "Work activities are currently unavailable in this workspace.",
+      "permission": "Use a local owner session to read work activities.",
+      "missing": "This work activity could not be found.",
+      "failed": "Could not load work activities. Try again."
+    }
+  },
   "handoff": {
     "status": {
       "prepared": "Waiting to be claimed",
