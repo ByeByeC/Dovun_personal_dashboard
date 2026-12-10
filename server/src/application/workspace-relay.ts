@@ -9,12 +9,13 @@ import { DomainError } from '../domain/task.js';
 import { prisma } from '../infrastructure/prisma.js';
 import { syncDevice } from '../routes/sync.js';
 import { connectionConfiguration, requireOwner } from './security.js';
-import { desktopDataDir } from './desktop-paths.js';
-import { activeSyncBinding, syncBoundReplicaNow, type SyncBinding } from './sync-replica.js';
+import { desktopDataDir, isServerMode } from './desktop-paths.js';
+import { activeSyncBinding, syncBoundReplicaNow, workRecordBinding, type SyncBinding } from './sync-replica.js';
 import { isReplicaRequest, markReplicaRequest } from './replica-identity.js';
 import { canonicalSyncRow, isSyncEntityType, syncRowsEqual, type SyncEntityType } from './sync-merge.js';
 import { readLive } from './sync-log.js';
 import { modelSettingsRoutePolicy } from './model-settings-route-policy.js';
+import { assertWorkWorkspace, isLocalWorkHistoryPath, isWorkRecordPath, isWorkRecordRead, workRecordReadDenied, workRecordsReadOnly } from './work-record-authority.js';
 
 const PREFIX = '/api/v1/sync/relay';
 const hash = (text: string) => createHash('sha256').update(text).digest('hex');
@@ -40,6 +41,7 @@ function harnessRelayRoute(method: string, path: string) {
   return method === 'POST' && /^\/api\/v1\/harness-sessions(?:\/(?:directories\/(?:browse|select)|native(?:\/(?:index|open))?|[^/%]+\/(?:history|files|commands)))?\/?$/i.test(path);
 }
 export function relayPathAllowed(path: string, method = 'GET') {
+  if (isWorkRecordPath(path)) return isWorkRecordRead(method, path);
   const modelSettings = modelSettingsRoutePolicy(method, path);
   if (modelSettings) return modelSettings === 'hub';
   return harnessRelayRoute(method, path) || previewAcknowledgement.test(path) || isOwnerRoute(path) || taskExtras.test(path) || /^\/api\/(?:tasks|topics|tags)(?:\/|$)/.test(path);
@@ -65,16 +67,59 @@ const canCache = (path: string) => !/event-stream|\/resources\/receipts\//.test(
 
 /** Pairing grants a full workspace replica, never a computer execution credential.
  * Only this allowlisted namespace can authenticate such a device as its owner. */
-export async function acceptReplicaRelay(req: Request, _res: Response, next: NextFunction) {
+export async function acceptReplicaRelay(req: Request, res: Response, next: NextFunction) {
   if (!req.url.startsWith(PREFIX + '/')) { next(); return; }
   try {
     const path = req.url.slice(PREFIX.length);
-    if (!relayPathAllowed(new URL(path, 'http://replica').pathname, req.method)) throw new DomainError('SCOPE_DENIED', '同步凭据不能访问这个入口', 403);
-    await syncDevice(req);
+    const rawPath = path.split('?', 1)[0];
+    const normalizedPath = new URL(path, 'http://replica').pathname;
+    const workRecord = isWorkRecordPath(rawPath) || isWorkRecordPath(normalizedPath);
+    const allowed = workRecord ? isServerMode() && isWorkRecordRead(req.method, rawPath) : relayPathAllowed(normalizedPath, req.method);
+    if (!allowed) throw new DomainError('SCOPE_DENIED', '同步凭据不能访问这个入口', 403);
+    if (workRecord) res.setHeader('Cache-Control', 'no-store');
+    await syncDevice(req, { readOnlyWorkspace: workRecord });
     markReplicaRequest(req);
     req.url = path;
     next();
   } catch (error) { next(error); }
+}
+
+async function relayWorkRecords(req: Request, res: Response, next: NextFunction, path: string) {
+  res.setHeader('Cache-Control', 'no-store');
+  try {
+    let binding;
+    try { binding = await workRecordBinding(); }
+    catch (error) { await requireOwner(req); throw error; }
+    if (!binding) { next(); return; }
+
+    await requireOwner(req);
+    const expected = req.headers['x-dovun-workspace-id'];
+    if (expected !== undefined) assertWorkWorkspace(expected, binding.workspaceId);
+    if (isLocalWorkHistoryPath(path) && (req.method === 'GET' || req.method === 'HEAD')) throw workRecordReadDenied();
+    if (!isWorkRecordRead(req.method, path)) throw workRecordsReadOnly();
+
+    const headers = new Headers({ authorization: `Bearer ${binding.token}`, 'x-dovun-workspace-id': binding.workspaceId });
+    for (const name of ['accept', 'accept-language', 'x-dovun-language', 'x-request-id']) {
+      const value = req.headers[name];
+      if (typeof value === 'string') headers.set(name, value);
+    }
+    const disconnected = new AbortController();
+    res.once('close', () => disconnected.abort());
+    const signal = AbortSignal.any([disconnected.signal, AbortSignal.timeout(30_000)]);
+    const response = await fetch(new URL(PREFIX + req.url, binding.url), { method: req.method, headers, signal, redirect: 'error' });
+    if (response.status === 401 || response.status === 403) {
+      throw new DomainError('SYNC_AUTH_FAILED', '服务器未接受工作记录查询，请核对同步凭据和服务版本', 502);
+    }
+    const contentType = response.headers.get('content-type');
+    if (response.status >= 500 || (response.status >= 300 && response.status < 400) || !contentType?.startsWith('application/json')) throw new Error();
+    res.status(response.status).setHeader('Content-Type', contentType);
+    if (req.method === 'HEAD') { res.end(); return; }
+    const body = await response.json();
+    if (response.ok && (!body || typeof body !== 'object' || !('data' in body))) throw new Error();
+    res.json(body);
+  } catch (error) {
+    next(error instanceof DomainError ? error : new DomainError('SYNC_UNAVAILABLE', '共享工作区暂不可用，无法查询工作记录', 502));
+  }
 }
 
 async function cloudData(binding: SyncBinding, path: string) {
@@ -115,6 +160,12 @@ function localTaskChange(record:{entityType:string;beforeSnapshot:string|null;af
 
 type CachedResponse = { status: number; type: string; disposition?: string; securityHeaders?: Record<string, string>; body: string };
 export async function relayBoundWorkspace(req: Request, res: Response, next: NextFunction) {
+  const rawPath = req.url.split('?', 1)[0];
+  if (isWorkRecordPath(rawPath)) {
+    if (isReplicaRequest(req)) { next(); return; }
+    await relayWorkRecords(req, res, next, rawPath);
+    return;
+  }
   const binding = activeSyncBinding();
   if (!binding || isReplicaRequest(req)) { next(); return; }
   const path = new URL(req.url, 'http://local').pathname;

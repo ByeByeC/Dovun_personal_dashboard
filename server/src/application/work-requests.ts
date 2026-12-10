@@ -66,10 +66,16 @@ const createInput = z.object({
   source: sourceInput,
   brief: briefInput,
   target: targetInput,
-  tracking: z.literal('direct').default('direct'),
+  tracking: z.literal('direct').optional(),
   previousRequestId: id.optional(),
   briefHash: z.string().length(64).optional(),
 }).strict();
+
+const activityCreateInput = createInput.extend({
+  tracking: z.literal('activity').optional(),
+  previousRequestId: z.never().optional(),
+});
+type WorkTracking = 'direct' | 'activity';
 
 const attemptInput = z.object({ sessionId: id, commandId: id.optional() }).strict();
 
@@ -122,7 +128,7 @@ type FrozenBrief = {
   truncated: boolean; capturedAt: string;
 };
 
-async function resolveSource(tx: Db, input: WorkSourceInput): Promise<ResolvedSource> {
+async function resolveSource(tx: Db, input: WorkSourceInput, tracking: WorkTracking): Promise<ResolvedSource> {
   const capturedAt = now();
   if (input.kind === 'task') {
     const task = await tx.task.findUnique({ where: { id: input.taskId }, include: { topic: true } });
@@ -142,7 +148,11 @@ async function resolveSource(tx: Db, input: WorkSourceInput): Promise<ResolvedSo
   if (!conversation) throw new DomainError('SOURCE_NOT_FOUND', '来源会话不存在', 404);
   const message = await tx.message.findUnique({ where: { id: input.messageId } });
   if (!message || message.conversationId !== conversation.id) throw new DomainError('SOURCE_NOT_FOUND', '来源消息不存在', 404);
-  if (message.role !== 'user') throw new DomainError('SOURCE_NOT_USER', '只有用户发出的消息才能作为派发来源', 409);
+  if (message.role !== 'user') {
+    throw tracking === 'activity'
+      ? new DomainError('SOURCE_NOT_FOUND', '找不到已发送的用户消息', 404)
+      : new DomainError('SOURCE_NOT_USER', '只有用户发出的消息才能作为派发来源', 409);
+  }
   // Reuse the saved assistant page context so explicit attachments are checked against the
   // same topic the user was looking at, rather than guessing from message text.
   const run = await tx.agentRun.findFirst({
@@ -453,16 +463,16 @@ async function attemptDto(attempt: WorkAttempt): Promise<Record<string, unknown>
   };
 }
 
-export async function createWorkRequest(actor: Actor, raw: unknown) {
+export async function persistWorkRequest(actor: Actor, raw: unknown, tracking: WorkTracking) {
   assertOwner(actor);
   assertWorkRequestSafe(raw);
-  const input = createInput.parse(raw);
+  const input = (tracking === 'activity' ? activityCreateInput : createInput).parse(raw);
   if (input.briefHash && input.briefHash !== workBriefDigest(input.brief)) {
     throw new DomainError('BRIEF_HASH_MISMATCH', '交代摘要与提交内容不一致，请重新核对', 409);
   }
   const requestHash = digest({ requestId: input.requestId, source: input.source, brief: input.brief, target: input.target,
-    tracking: input.tracking, previousRequestId: input.previousRequestId ?? null });
-  const result = await runSerializedCommand(async (tx) => {
+    tracking, previousRequestId: input.previousRequestId ?? null });
+  return runSerializedCommand(async (tx) => {
     const prior = await tx.workRequest.findUnique({ where: { ownerId_requestId: { ownerId: actor.id, requestId: input.requestId } } });
     if (prior) {
       if (prior.requestHash !== requestHash) throw new DomainError('REQUEST_CONFLICT', '相同请求 ID 不能对应不同内容', 409);
@@ -472,7 +482,16 @@ export async function createWorkRequest(actor: Actor, raw: unknown) {
       ? await tx.workRequest.findFirst({ where: { id: input.previousRequestId, ownerId: actor.id } })
       : null;
     if (input.previousRequestId && !previous) throw new DomainError('PREVIOUS_REQUEST_NOT_FOUND', '找不到要返工的原工作请求', 404);
-    const source = await resolveSource(tx, input.source);
+    const source = await resolveSource(tx, input.source, tracking);
+    if (previous && (
+      previous.sourceKind !== source.kind || previous.sourceTaskId !== source.sourceTaskId
+      || previous.sourceConversationId !== source.sourceConversationId || previous.sourceMessageId !== source.sourceMessageId
+    )) {
+      throw new DomainError('WORK_SOURCE_MISMATCH', '前序请求与本次交代的来源不一致', 409);
+    }
+    if (previous?.tracking === 'activity') {
+      throw new DomainError('ACTIVITY_ATTEMPT_REQUIRES_DISPATCH', '活动的返工需要通过执行入口创建', 409);
+    }
     const target = await resolveTarget(tx, input.target);
     const knowledge = await takeKnowledgeSnapshot(actor, {
       topicId: source.topicId,
@@ -483,7 +502,7 @@ export async function createWorkRequest(actor: Actor, raw: unknown) {
       attachments: knowledge.sources.map((item) => ({ type: item.type, id: item.id, revision: item.revision, hash: item.hash ?? digest(item.content), title: item.title, content: item.content })),
       truncated: knowledge.truncated, capturedAt: now(),
     };
-    if (workDispatchText(frozen).length > HARNESS_TEXT_LIMIT) {
+    if (tracking === 'direct' && workDispatchText(frozen).length > HARNESS_TEXT_LIMIT) {
       throw new DomainError('BRIEF_TOO_LONG', '交代超过 Harness 单次发送上限，请拆分后再派发', 409);
     }
     const row = await tx.workRequest.create({
@@ -493,32 +512,23 @@ export async function createWorkRequest(actor: Actor, raw: unknown) {
         sourceMessageId: source.sourceMessageId, sourceRevision: source.revision,
         sourceSnapshotJson: JSON.stringify(source.snapshot), briefJson: JSON.stringify(frozen), briefHash: digest(frozen),
         targetNodeId: target.nodeId, targetLocationId: target.locationId, targetHarness: target.harness,
-        targetJson: JSON.stringify(target.snapshot), tracking: input.tracking,
+        targetJson: JSON.stringify(target.snapshot), tracking,
         groupId: previous?.groupId ?? randomUUID(), previousRequestId: previous?.id ?? null, createdAt: now(),
       },
     });
     return { id: row.id, replayed: false };
   });
-  const dto = await readWorkRequest(actor, result.id);
-  return { ...dto, replayed: result.replayed };
 }
 
-export async function readWorkRequest(actor: Actor, requestId: string) {
-  assertOwner(actor);
-  const row = await ownedRequest(prisma, actor, requestId);
+export async function createWorkRequest(actor: Actor, raw: unknown) {
+  const result = await persistWorkRequest(actor, raw, 'direct');
+  return { ...(await readWorkRequest(actor, result.id)), replayed: result.replayed };
+}
+
+export function frozenWorkRequestDto(row: WorkRequest) {
   const brief = JSON.parse(row.briefJson) as FrozenBrief;
   const sourceSnapshot = JSON.parse(row.sourceSnapshotJson) as Record<string, unknown>;
   const target = JSON.parse(row.targetJson) as Record<string, unknown>;
-  const attempts = await prisma.workAttempt.findMany({ where: { requestId: row.id }, orderBy: [{ sequence: 'asc' }, { id: 'asc' }] });
-  const attemptRows = await Promise.all(attempts.map(attemptDto));
-  const dispatch = attemptRows.length ? null : await prisma.harnessDispatch.findUnique({
-    where: { workRequestId: row.id }, select: { state: true, lastError: true, updatedAt: true },
-  });
-  const receipt = attemptRows.length
-    ? attemptRows.at(-1)!.receipt as WorkReceipt
-    : dispatch?.state === 'failed'
-      ? { status: 'failed' as const, label: receiptLabels.failed, detail: dispatch.lastError ?? '派发在发送前停止', source: 'request' as const, updatedAt: dispatch.updatedAt }
-      : requestLevelReceipt(row);
   const sourceDto = sourceSnapshot.kind === 'task'
     ? { kind: 'task', taskId: sourceSnapshot.taskId, topicId: sourceSnapshot.topicId, revision: sourceSnapshot.revision,
       title: sourceSnapshot.title, status: sourceSnapshot.status, dueDate: sourceSnapshot.dueDate,
@@ -535,8 +545,23 @@ export async function readWorkRequest(actor: Actor, requestId: string) {
     source: sourceDto,
     brief: frozenBriefDto(brief), target,
     groupId: row.groupId, previousRequestId: row.previousRequestId, createdAt: row.createdAt,
-    review: null, attempts: attemptRows, receipt,
   };
+}
+
+export async function readWorkRequest(actor: Actor, requestId: string) {
+  assertOwner(actor);
+  const row = await ownedRequest(prisma, actor, requestId);
+  const attempts = await prisma.workAttempt.findMany({ where: { requestId: row.id }, orderBy: [{ sequence: 'asc' }, { id: 'asc' }] });
+  const attemptRows = await Promise.all(attempts.map(attemptDto));
+  const dispatch = attemptRows.length ? null : await prisma.harnessDispatch.findUnique({
+    where: { workRequestId: row.id }, select: { state: true, lastError: true, updatedAt: true },
+  });
+  const receipt = attemptRows.length
+    ? attemptRows.at(-1)!.receipt as WorkReceipt
+    : dispatch?.state === 'failed'
+      ? { status: 'failed' as const, label: receiptLabels.failed, detail: dispatch.lastError ?? '派发在发送前停止', source: 'request' as const, updatedAt: dispatch.updatedAt }
+      : requestLevelReceipt(row);
+  return { ...frozenWorkRequestDto(row), review: null, attempts: attemptRows, receipt };
 }
 
 export async function listWorkRequests(actor: Actor, raw: unknown = {}) {
@@ -584,6 +609,10 @@ export async function attachWorkAttempt(actor: Actor, requestId: string, raw: un
       where: { requestId: request.id, sessionId: session.id, commandId: input.commandId ?? null },
     });
     if (existing) {
+      if (input.commandId) {
+        const other = await tx.workAttempt.findFirst({ where: { sessionId: session.id, commandId: input.commandId, NOT: { id: existing.id } } });
+        if (other) throw new DomainError('ATTEMPT_CONFLICT', '这个 Harness 命令已关联到另一次工作请求', 409);
+      }
       const native = input.commandId ? harnessCommandTurn(session.id, input.commandId, session.epoch) : null;
       return {
         id: existing.id, replayed: true, sessionId: session.id, epoch: session.epoch,
@@ -592,6 +621,9 @@ export async function attachWorkAttempt(actor: Actor, requestId: string, raw: un
         } : null,
         seq: native?.seq ?? null,
       };
+    }
+    if (request.tracking === 'activity') {
+      throw new DomainError('ACTIVITY_ATTEMPT_REQUIRES_DISPATCH', '活动的新尝试需要通过执行入口创建', 409);
     }
     if (input.commandId) {
       const other = await tx.workAttempt.findFirst({ where: { sessionId: session.id, commandId: input.commandId } });
