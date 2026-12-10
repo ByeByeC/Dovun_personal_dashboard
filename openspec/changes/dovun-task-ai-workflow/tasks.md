@@ -18,13 +18,18 @@
 
 ## 3. Bot 直接派发与 Harness 接口
 
-- [ ] 3.1 实现 Bot 明确意图和目标解析，优先级为用户选择、来源项目绑定、唯一授权目标；单测覆盖只读讨论不派、多目标澄清、离线／未验证／不支持目标停止，结束状态是无猜测派发，运行 `npm test`。
+- [x] 3.1 实现 Bot 明确意图和目标解析，优先级为用户选择、来源项目绑定、唯一授权目标；单测覆盖只读讨论不派、多目标澄清、离线／未验证／不支持目标停止，结束状态是无猜测派发，运行 `npm test`。
+  - 证据：`server/src/work-dispatch.test.ts` 覆盖讨论问句拒绝、多目标返回候选、离线／未验证目标不建会话不发命令、并发重复只落一条。清单/资料范围仍由现有 `createWorkRequest` 校验。
 - [ ] 3.2 实现从聊天经现有 HarnessSession／Command 创建或恢复原会话并发送冻结 brief，禁止另一条子进程通道；集成测试覆盖新建、续接、设置 revision、目标路径越界、命令过期和同 commandId 重放，运行 `npm test`。
-  - A/B 检查点（`87988bb`、`61e909e`）已补稳定 commandId 原生证据、重启回读、同会话交错命令及目标／目录／配对／owner／命令类型复核；3.1／3.2 的意图解析、直接派发服务和原子入队仍未完成，见 `stage3-entry-map.md`。
+  - C 检查点：已实现新建会话、显式复用已就绪会话、稳定 start/send commandId、同内容重放、crash 后秒级恢复、发送前 owner／配对／目录／附件／24,000 字符复验，以及路径变更时失败不发命令；命令过期、设置 revision 的完整矩阵和真正的跨进程重启仍未补齐。
 - [ ] 3.3 实现原聊直接结果卡和服务端助手派发工具，直接路径不创建 Task 或可见 Activity；Playwright 覆盖一句话派发、聊清后派发、离开返回、打开原 Harness 详情及 Task／活动数量不变，运行 `npx playwright test e2e/global-assistant.spec.ts e2e/harness-sessions.spec.ts --project=chromium`。
+  - C 检查点：`dispatch_harness` 只在工作助手所有者入口注册，原聊 `harness_dispatch` 卡按请求读取回执；服务测试证明不写 Task／活动。Playwright 与浏览器验收未运行，不能勾选。
 - [ ] 3.4 打通流式进度、原生审批、取消、断线恢复、重复／晚到和 unknown 核实；故障集成测试证明 Bot 不代批、不扩权、不自动重发，结束状态是原卡与同次 Harness 历史一致，运行 `npm test` 和 Harness 核心 E2E。
+  - C 检查点：unknown 结果按原 commandId 只读核对、不自动重发；终端证据重启后仍可读。原生审批、取消和断线恢复的真实 Harness 矩阵未运行。
 - [ ] 3.5 为 `AcpConnection` 及 Codex／Claude 内部异常补独立合约测试，覆盖坏帧、错误响应、spawn 失败、超时、断线和 close 幂等，并明确不支持的操作；运行 `npm test`，Mock 通过只记为桩合约完成。
+  - C 检查点：新增 `server/src/node-agent/harness-acp.test.ts` 覆盖坏帧、错误响应、超时、断线、close 幂等；spawn 失败和 Codex／Claude 内部异常仍未覆盖。
 - [ ] 3.6 更新应用内手册和直接派发任务流 E2E，手册说明实际目标选择、权限、unknown 和不支持项；运行 `npm test`、`npm run build` 及受影响助手／Harness E2E。
+  - C 检查点：`appKnowledge` 已补充明确意图、唯一目标、直接记录不等于验收、unknown 不自动重发；任务流 E2E 和构建未运行。
 
 ## 4. 活动、来源、产物与人工验收
 

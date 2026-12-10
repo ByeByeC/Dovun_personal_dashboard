@@ -2,6 +2,16 @@
 
 Baseline handoff checkpoint: `450817b` (stage-2 checkpoint `334c493` + cherry-picked shadow test fix `063ed30`). Working tree clean before this note.
 
+## Stage 3 checkpoint 3 — owner entry, durable dispatch outbox and chat receipt
+
+- Base `c392161`; local commits `30127c4` (server outbox + owner entry) and `9f5be96` (original-chat receipt card).
+- Entry: `dispatch_harness` is registered only for the work assistant and reached from the saved owner user turn. The saved message is the frozen instruction; the model may propose a target but cannot invent the text or attach sources the user did not select.
+- Target: one explicit target or one unique online/verified target is accepted; multiple/offline/unverified candidates return `needs_target` with choices and create no session or command. A new or explicitly selected ready session uses the existing Harness queue and native approvals.
+- Reliability: `harness_dispatches` is the durable outbox; deterministic start/send command ids, claim/lease, exponential retry, one send, idempotent attach, final owner/pairing/path/attachment/24,000-character recheck, and unknown results are never resent.
+- Receipt: the original assistant message stores a `harness_dispatch` part; the card reads the same WorkRequest receipt by id and never offers a resend. Direct dispatch writes no Task, activity or review row.
+- Evidence: focused server set 74/74 (dispatch, work request, migration, ACP contract, Harness sessions, assistant context, isolation); client receipt test 4/4; tsc, i18n and controls checks clean. Playwright/browser/native Harness and cross-process restart were not run.
+- Still open for stage 3: full native approval/cancel/stream/E2E matrix, exact command-expiry and settings-revision cases, spawn-failure and Codex/Claude internal exception contracts, and the bound-desktop D slice. Stage 3 is not complete.
+
 ## Stage 3 checkpoint 2 — receipt binding and target verification (not stage completion)
 
 - Base `21af0ec`; local commits `87988bb` (blocker A + B) and `61e909e` (owner isolation test).
