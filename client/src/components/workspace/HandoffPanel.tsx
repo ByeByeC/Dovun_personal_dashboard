@@ -3,7 +3,7 @@ import { NativeSelect } from '@/components/ui/native-select.js';
 import { Checkbox } from '@/components/ui/checkbox.js';
 import { Surface } from '@/components/ui/surface.js';
 import { Disclosure, DisclosureTrigger } from '@/components/ui/disclosure.js';
-import { useState } from 'react';
+import { useState, type KeyboardEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
 import { api, type Task } from '@/lib/api.js';
@@ -21,6 +21,8 @@ import { useHashRoute } from '@/hooks/useHashRoute.js';
 import { OrchestrationRunsList } from '@/components/orchestration/OrchestrationRunsList.js';
 import { DispatchStatsView } from '@/components/orchestration/DispatchStatsView.js';
 import { HarnessSessions } from './HarnessSessions.js';
+import { WorkActivities } from './WorkActivities.js';
+import { useWorkActivityList } from './work-activity-api.js';
 
 const acceptancePrefix = '\n\n验收标准与产物：\n'; // i18n-ignore
 const handoffStatusKeys: Record<string, string> = {
@@ -62,21 +64,42 @@ export function HandoffPanel({ task, disabled = false }: { task: Task; disabled?
     {Boolean(list.data?.length) && <Surface tone="sheet" className="workspace-rows">{list.data!.map((handoff) => <HandoffCard key={handoff.id} handoff={handoff} task={task} />)}</Surface>}
   </section>;
 }
-export function RunsPage({ mobileDrawer }: { mobileDrawer?: MobileContextDrawer }) {
+export function RunsPage({ mobileDrawer, onOpenTask, onOpenConversation }: {
+  mobileDrawer?: MobileContextDrawer;
+  onOpenTask: (id: string) => void;
+  onOpenConversation: (id: string) => void;
+}) {
   const [filterTarget, setFilterTarget] = useState<HTMLDivElement | null>(null);
   const { t } = useTranslation('workspace');
   const { query, setQuery } = useHashRoute();
-  const tab = query.tab === 'handoffs' || query.tab === 'stats' || query.tab === 'sessions' ? query.tab : 'orchestrations';
+  const tab = ['handoffs', 'stats', 'sessions', 'activities'].includes(query.tab) ? query.tab : 'orchestrations';
+  const feed = useWorkActivityList();
   const tabs = [
     { id: 'orchestrations', label: t('runs.tabOrchestrations') },
     { id: 'handoffs', label: t('runs.tabHandoffs') },
+    ...(feed.available ? [{ id: 'activities', label: t('workActivities.tab') }] : []),
     ...(!mobileDrawer ? [{ id: 'sessions', label: t('harness.tab') }] : []),
     { id: 'stats', label: t('runs.tabStats') },
   ];
-  const navigation = <div role="tablist" aria-label={t('handoff.runsTitle')} className="flex gap-2 overflow-x-auto">
+  const selectTab = (id: string) => setQuery({ tab: id, sessionId: null, activityId: null });
+  const tabStop = tabs.some(({ id }) => id === tab) ? tab : tabs[0].id;
+  const onTabKey = (event: KeyboardEvent<HTMLDivElement>) => {
+    const buttons = [...event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="tab"]')];
+    const current = buttons.findIndex((button) => button === event.target);
+    if (current < 0) return;
+    const boundary = event.key === 'Home' ? 0 : event.key === 'End' ? buttons.length - 1 : undefined;
+    const step = event.key === 'ArrowLeft' ? -1 : event.key === 'ArrowRight' ? 1 : 0;
+    if (!step && boundary === undefined) return;
+    event.preventDefault();
+    const next = boundary ?? (current + step + buttons.length) % buttons.length;
+    buttons[next]?.focus();
+    buttons[next]?.click();
+  };
+  const navigation = <div role="tablist" aria-label={t('handoff.runsTitle')} className="flex gap-2 overflow-x-auto" onKeyDown={onTabKey}>
     {tabs.map(({ id, label }) => <Button key={id} variant="tab" size="bare" type="button" role="tab"
-      aria-selected={tab === id} data-testid={'runs-tab-' + id} className="shrink-0 px-3 py-1 text-sm"
-      onClick={() => setQuery({ tab: id, sessionId: null })}>{label}</Button>)}
+      aria-selected={tab === id} tabIndex={tabStop === id ? 0 : -1} data-testid={'runs-tab-' + id}
+      aria-controls={id === 'activities' && tab === id ? 'runs-panel-activities' : undefined}
+      className="min-h-11 shrink-0 px-3 py-1 text-sm" onClick={() => { if (tab !== id) selectTab(id); }}>{label}</Button>)}
   </div>;
   if (tab === 'sessions') return <HarnessSessions id={query.sessionId} harness={query.harness} project={query.project} navigation={navigation} mobileDrawer={mobileDrawer}
     open={(sessionId, scope) => setQuery({ sessionId: sessionId ?? null, ...(scope && { harness: scope.harness, project: scope.project ?? null }) }, sessionId && !query.sessionId ? 'push' : 'replace')}
@@ -85,7 +108,12 @@ export function RunsPage({ mobileDrawer }: { mobileDrawer?: MobileContextDrawer 
   return <section className="workspace-page mx-auto max-w-5xl space-y-5 p-5 sm:p-7">
     <header className="flex items-center justify-between gap-2"><h1 className="text-2xl font-semibold">{t('handoff.runsTitle')}</h1><div className="min-w-0" ref={setFilterTarget} /></header>
     {navigation}
-    {tab === 'orchestrations' ? <OrchestrationRunsList filterTarget={filterTarget} /> : tab === 'stats' ? <DispatchStatsView filterTarget={filterTarget} rangeFrom={query.from} rangeTo={query.to} /> : <HandoffRunsList />}
+    {tab === 'orchestrations' && <OrchestrationRunsList filterTarget={filterTarget} />}
+    {tab === 'stats' && <DispatchStatsView filterTarget={filterTarget} rangeFrom={query.from} rangeTo={query.to} />}
+    {tab === 'handoffs' && <HandoffRunsList />}
+    {tab === 'activities' && <WorkActivities feed={feed} activityId={query.activityId}
+      onOpenTask={onOpenTask} onOpenConversation={onOpenConversation}
+      onSelect={(activityId) => setQuery({ activityId }, activityId ? 'push' : 'replace')} />}
   </section>;
 }
 function HandoffRunsList() {
