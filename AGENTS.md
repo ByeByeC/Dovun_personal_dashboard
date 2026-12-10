@@ -39,6 +39,10 @@
 
 内置助手的版本使用手册是 `server/src/agent/app-knowledge.ts` 里的 `appKnowledge`。用户可见的页面、入口、交互或助手工具有变化时，在本次任务的验收标准里加上「应用内手册与实际行为一致」，手册随功能一起交付。手册没跟上就不打包、不部署。具体做法见 `dovun-app-knowledge`。
 
+## OpenSpec 功能行为变更
+
+功能行为变更先读 `openspec/specs/` 中的现行规格，用 OpenSpec 记录提案及规格差异，实现后运行对应验收，验收通过后归档变更。历史设计和变更证据留在各自文档，不并入现行规格。助手记忆样板见 [openspec/specs/assistant-memory/spec.md](openspec/specs/assistant-memory/spec.md)。
+
 ## 工作流程 Skill
 
 以下流程的完整步骤在 `.agents/skills/` 下，执行对应工作前先读：
