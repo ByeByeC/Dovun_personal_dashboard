@@ -219,6 +219,33 @@ describe('direct work dispatch outbox', () => {
     expect(await processWorkDispatch(intent.id)).toBe('waiting');
   });
 
+  it('uses the source task project binding when the user did not choose a target', async () => {
+    const src = await source();
+    const first = await target({ name: '另一台电脑', path: '/tmp/work-dispatch-other' });
+    const bound = await target({ name: '绑定项目电脑', path: '/tmp/work-dispatch-bound' });
+    const topicId = `wd-topic-${randomUUID()}`;
+    const timestamp = now();
+    await prisma.topic.create({ data: { id: topicId, name: '绑定项目清单', createdAt: timestamp, updatedAt: timestamp } });
+    await prisma.projectBinding.create({ data: { scopeType: 'topic', scopeId: topicId, projectId: bound.projectId, updatedAt: timestamp } });
+    await prisma.agentRun.create({ data: {
+      id: `wd-run-${randomUUID()}`, conversationId: src.conversationId, sourceUserMessageId: src.messageId,
+      requestKey: `wd-key-${randomUUID()}`, requestHash: 'hash', state: 'completed',
+      contextJson: JSON.stringify({ schemaVersion: 3, scope: { kind: 'topic', topicId }, taskId: null }),
+      modelMessagesJson: '[]', cursorJson: '{}', createdAt: timestamp, updatedAt: timestamp,
+    } });
+    try {
+      const result = await startWorkDispatch(ownerActor, { conversationId: src.conversationId, messageId: src.messageId, harness: 'codex' }, { identityId: 'work' });
+      expect(result.status).not.toBe('needs_target');
+      const request = await prisma.workRequest.findUniqueOrThrow({ where: { id: result.workRequestId! } });
+      expect(request.targetNodeId).toBe(bound.nodeId);
+      expect(request.targetNodeId).not.toBe(first.nodeId);
+    } finally {
+      await prisma.projectBinding.deleteMany({ where: { scopeType: 'topic', scopeId: topicId } });
+      await prisma.agentRun.deleteMany({ where: { conversationId: src.conversationId } });
+      await prisma.topic.deleteMany({ where: { id: topicId } });
+    }
+  });
+
   it('does not dispatch to an offline or unverified target', async () => {
     const src = await source();
     const offline = await target({ name: '离线电脑' });

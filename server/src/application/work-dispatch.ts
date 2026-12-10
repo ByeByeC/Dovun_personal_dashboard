@@ -46,6 +46,7 @@ export type DispatchTarget = {
   locationId: string;
   path: string;
   kind: 'project' | 'directory';
+  projectId: string | null;
   projectName: string;
   harness: HarnessKind;
 };
@@ -112,11 +113,11 @@ export async function workDispatchTargetCandidates(harness?: HarnessKind, nodeId
       const rows: DispatchTarget[] = locations.length
         ? locations.map((location) => ({
           nodeId: node.id, nodeName: node.name, locationId: location.id, path: location.path,
-          kind: 'project' as const, projectName: location.project.name, harness: kind,
+          kind: 'project' as const, projectId: location.projectId, projectName: location.project.name, harness: kind,
         }))
         : (await prisma.harnessDirectory.findMany({ where: { nodeId: node.id }, orderBy: { id: 'asc' } })).map((directory) => ({
           nodeId: node.id, nodeName: node.name, locationId: directory.id, path: directory.path,
-          kind: 'directory' as const, projectName: directory.name, harness: kind,
+          kind: 'directory' as const, projectId: null, projectName: directory.name, harness: kind,
         }));
       targets.push(...rows);
     }
@@ -139,7 +140,7 @@ function mentionedInUserTurn(target: DispatchTarget, text: string) {
     || value.includes(target.harness);
 }
 
-export async function resolveWorkDispatchTarget(input: WorkDispatchInput, userText: string): Promise<DispatchTargetResult> {
+export async function resolveWorkDispatchTarget(input: WorkDispatchInput, userText: string, boundProjectId: string | null = null): Promise<DispatchTargetResult> {
   const candidates = await workDispatchTargetCandidates(input.harness, input.nodeId);
   const filtered = candidates.filter((target) =>
     (!input.nodeId || target.nodeId === input.nodeId)
@@ -149,9 +150,38 @@ export async function resolveWorkDispatchTarget(input: WorkDispatchInput, userTe
   if (!filtered.length) {
     return { needsTarget: candidates.slice(0, 12), reason: '当前没有唯一可用的已配对目标，请先确认电脑、项目位置和 Harness。' };
   }
+  // A target the user chose explicitly is already represented by args; the source task's
+  // verified project binding is the next priority and must not be guessed around when absent.
+  const explicitChoice = Boolean(input.nodeId || input.locationId);
+  if (!explicitChoice && boundProjectId) {
+    const bound = filtered.filter((target) => target.projectId === boundProjectId);
+    if (bound.length === 1) return { target: bound[0]! };
+    if (!bound.length) {
+      return { needsTarget: filtered.slice(0, 12), reason: '来源任务绑定的项目当前没有可用的已验证位置，请确认目标。' };
+    }
+  }
   const named = filtered.filter((target) => mentionedInUserTurn(target, userText));
   if (named.length === 1) return { target: named[0]! };
   return { needsTarget: filtered.slice(0, 12), reason: '有多个可执行目标，请明确选择电脑和项目位置后再派发。' };
+}
+
+/** Resolve the saved task/topic context of the user turn to one project binding, if any. */
+async function boundProjectForSource(conversationId: string, messageId: string) {
+  const run = await prisma.agentRun.findFirst({
+    where: { conversationId, sourceUserMessageId: messageId }, orderBy: { createdAt: 'desc' }, select: { contextJson: true },
+  });
+  if (!run) return null;
+  try {
+    const context = JSON.parse(run.contextJson) as { taskId?: unknown; scope?: { kind?: string; topicId?: string } };
+    const taskId = typeof context.taskId === 'string' ? context.taskId : null;
+    const topicId = context.scope?.kind === 'topic' && typeof context.scope.topicId === 'string' ? context.scope.topicId : null;
+    for (const [scopeType, scopeId] of [['task', taskId], ['topic', topicId]] as const) {
+      if (!scopeId) continue;
+      const binding = await prisma.projectBinding.findUnique({ where: { scopeType_scopeId: { scopeType, scopeId } } });
+      if (binding) return binding.projectId;
+    }
+  } catch { /* an old or malformed context leaves the source project unresolved */ }
+  return null;
 }
 
 let sessionQueue = Promise.resolve();
@@ -331,7 +361,7 @@ export async function startWorkDispatch(actor: Actor, raw: unknown, authority: W
   if (!hasExplicitDispatchIntent(expanded.content)) {
     throw new DomainError('DISPATCH_NOT_AUTHORIZED', '当前用户消息没有明确要求交给 Harness 执行，未派发', 409);
   }
-  const targetResult = await resolveWorkDispatchTarget(input, expanded.content);
+  const targetResult = await resolveWorkDispatchTarget(input, expanded.content, await boundProjectForSource(input.conversationId, input.messageId));
   if ('needsTarget' in targetResult) {
     return {
       status: 'needs_target',
@@ -358,6 +388,10 @@ export async function startWorkDispatch(actor: Actor, raw: unknown, authority: W
     tracking: 'direct',
   });
   const request = await prisma.workRequest.findUniqueOrThrow({ where: { id: created.id } });
+  if (input.sessionId) {
+    const selected = await prisma.harnessSession.findUnique({ where: { id: input.sessionId } });
+    if (!selected) throw new DomainError('HARNESS_NOT_FOUND', '选择的 Harness 会话不存在', 404);
+  }
   const { startCommandId, sendCommandId } = dispatchCommandIds(request);
   let intent = await prisma.harnessDispatch.findUnique({ where: { workRequestId: request.id } });
   if (!intent) {
