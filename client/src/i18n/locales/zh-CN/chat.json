@@ -453,6 +453,17 @@
     "openSession": "打开 Harness 会话",
     "loading": "正在读取回执…",
     "loadFailed": "暂时读不到回执；这张卡不会自动重发。",
+    "planLoadFailed": "暂时读不到派发方案。",
+    "authorize": "交给 Harness",
+    "authorizing": "正在确认…",
+    "authorizeHint": "这是本次明确的确认动作；确认前不会创建会话或发送命令。",
+    "authorizeFailed": "这次派发没有确认成功。",
+    "authorizeIncomplete": "已确认，但没有建立执行记录，请核对回执。",
+    "plan": {
+      "pending": "等待你确认",
+      "used": "已确认",
+      "expired": "方案已过期"
+    },
     "status": {
       "received": "已保存，尚未关联执行",
       "waiting_device": "等待电脑",

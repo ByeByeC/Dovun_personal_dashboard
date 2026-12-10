@@ -467,6 +467,17 @@
     "openSession": "Open the Harness session",
     "loading": "Reading the receipt…",
     "loadFailed": "The receipt could not be read. This card does not resend.",
+    "planLoadFailed": "The dispatch proposal could not be read.",
+    "authorize": "Hand to Harness",
+    "authorizing": "Authorizing…",
+    "authorizeHint": "This is the explicit confirmation; nothing is queued before it.",
+    "authorizeFailed": "The dispatch was not authorized.",
+    "authorizeIncomplete": "Authorized, but no execution record was created. Check the receipt.",
+    "plan": {
+      "pending": "Waiting for your confirmation",
+      "used": "Confirmed",
+      "expired": "Proposal expired"
+    },
     "status": {
       "received": "Saved, not linked yet",
       "waiting_device": "Waiting for the computer",

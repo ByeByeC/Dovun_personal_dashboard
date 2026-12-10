@@ -37,6 +37,7 @@ describe('harness dispatch receipt card data', () => {
     const messages = applyMessageEvent([{ id: 'm1', role: 'assistant', content: '', status: 'streaming' }], { type: 'external_prompt', messageId: 'm1', part: dispatch });
     expect(messages[0]?.parts).toEqual([dispatch]);
     expect(parseExternalParts(JSON.stringify([dispatch, { type: 'harness_dispatch', id: 'x' }]))).toEqual([dispatch]);
+    expect(parseExternalParts(JSON.stringify([{ schemaVersion: 1, type: 'harness_dispatch', id: 'plan-card', planId: 'plan-1', requestId: 'op', targetLabel: 't', instruction: 'i', status: 'pending_authorization' }]))).toHaveLength(1);
     expect(JSON.stringify(dispatch)).not.toContain('resend');
   });
 });

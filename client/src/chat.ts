@@ -60,7 +60,8 @@ export type HarnessDispatchPart = {
   schemaVersion: 1;
   type: 'harness_dispatch';
   id: string;
-  workRequestId: string;
+  planId?: string;
+  workRequestId?: string;
   requestId: string;
   targetLabel: string;
   instruction: string;
@@ -638,11 +639,11 @@ export function applyMessageEvent(messages: ChatMessage[], event: SseEvent): Cha
 
 function isChatPart(value: unknown): value is ChatPart {
   if (!value || typeof value !== 'object') return false;
-  const part = value as Partial<ExternalPromptPart> & Partial<WorktreeCleanupPart> & Partial<Omit<LearningCardPart, 'type'>> & { type?: string; workRequestId?: string };
+  const part = value as Partial<ExternalPromptPart> & Partial<WorktreeCleanupPart> & Partial<Omit<LearningCardPart, 'type'>> & { type?: string; workRequestId?: string; planId?: string };
   if (typeof part.id !== 'string') return false;
   if (part.type === 'external_prompt') return typeof part.prompt === 'string' && part.prompt.length > 0;
   if (part.type === 'worktree_cleanup') return typeof part.cleanupId === 'string' && part.cleanupId.length > 0;
-  if (part.type === 'harness_dispatch') return typeof part.workRequestId === 'string' && part.workRequestId.length > 0;
+  if (part.type === 'harness_dispatch') return (typeof part.workRequestId === 'string' && part.workRequestId.length > 0) || (typeof part.planId === 'string' && part.planId.length > 0);
   if (part.type === 'learning_card') return typeof part.mapId === 'string' && part.mapId.length > 0 && (part.kind === 'figure' || (part.kind === 'node' && typeof part.nodeId === 'string' && part.nodeId.length > 0) || (part.kind === 'practice' && (typeof part.jobId === 'string' || typeof part.sessionId === 'string')));
   return false;
 }
