@@ -1,8 +1,9 @@
 import { randomUUID } from 'node:crypto';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { CommandService } from './application/commands.js';
 import { OrchestrationService } from './application/orchestration/service.js';
 import { internalActor, ownerActor, type Actor } from './application/security.js';
-import { recordWorkActivityReview, type WorkActivityResultEvidence } from './application/work-activity-review.js';
+import { recordWorkActivityReview, workActivityCompletionService, type WorkActivityResultEvidence } from './application/work-activity-review.js';
 import { prisma } from './infrastructure/prisma.js';
 
 const now = () => new Date().toISOString();
@@ -60,6 +61,26 @@ async function fixture() {
 }
 
 afterEach(() => vi.unstubAllEnvs());
+
+async function completionFixture(approval: 'owner_confirmation' | 'proposal' = 'owner_confirmation') {
+  const f = await fixture();
+  const input = {
+    ...f.input,
+    completeTask: {
+      taskId: f.task.id, expectedTaskRevision: f.task.revision,
+      completeChildren: true, expectedChildRevisions: { [f.child.id]: f.child.revision },
+    },
+  };
+  const completion = workActivityCompletionService(f.workspaceId, f.read, approval);
+  const changes = () => prisma.changeRecord.findMany({ where: { actorId: f.actor.id } });
+  const tasks = () => prisma.task.findMany({ where: { id: { in: [f.task.id, f.child.id] } }, orderBy: { revision: 'desc' } });
+  async function assertUnchanged() {
+    expect(await tasks()).toEqual([f.task, f.child]);
+    expect(await f.reviews()).toEqual([]);
+    expect(await changes()).toEqual([]);
+  }
+  return { ...f, input, completion, tasks, changes, assertUnchanged };
+}
 
 describe('work activity human review', () => {
   it('appends a verified decision without changing the source parent, child or execution', async () => {
@@ -239,7 +260,7 @@ describe('work activity human review', () => {
     expect(await f.reviews()).toEqual([oldReview]);
   });
 
-  it('keeps explicit task completion closed and can retry after a failed review insert', async () => {
+  it('keeps completion out of the default writer and can retry after a failed review insert', async () => {
     const f = await fixture();
     await expect(f.review({ completeTask: true, expectedTaskRevision: f.task.revision }))
       .rejects.toMatchObject({ name: 'ZodError' });
@@ -278,5 +299,199 @@ describe('work activity human review', () => {
         expect(await prisma.task.findUnique({ where: { id: task.id } })).toEqual(task);
       }
     }
+  });
+});
+
+describe('work activity review with explicit task completion', () => {
+  it('requires the exact task impact preview and commits the review and task family once', async () => {
+    const f = await completionFixture();
+    const commands = await f.commands();
+    await expect(f.completion.confirm(f.actor, f.input)).rejects.toMatchObject({ code: 'PREVIEW_REQUIRED' });
+    const preview = await f.completion.preview(f.actor, f.input);
+    expect(preview).toMatchObject({
+      requiresConfirmation: true,
+      preview: [{
+        detail: {
+          kind: 'task.update', targetId: f.task.id,
+          review: { activityId: f.activity.id, attemptId: f.attempt.id, resultId: f.input.resultId },
+          affectedTasks: expect.arrayContaining([{ id: f.task.id, title: f.task.title, status: 'todo', revision: 5, topicId: null },
+            { id: f.child.id, title: f.child.title, status: 'todo', revision: 3, topicId: null }]),
+        },
+      }],
+    });
+    await f.assertUnchanged();
+    await expect(f.completion.confirm(f.actor, { ...f.input, resultId: randomUUID() }, preview.previewToken))
+      .rejects.toMatchObject({ code: 'PREVIEW_EXPIRED' });
+    const first = await f.completion.confirm(f.actor, f.input, preview.previewToken);
+    expect(first).toMatchObject({ status: 'applied', results: [{ review: { decision: 'accept', resultId: f.input.resultId }, task: { id: f.task.id, status: 'done' } }] });
+    expect(await f.completion.confirm(f.actor, f.input)).toEqual(first);
+    await expect(f.completion.confirm(f.actor, { ...f.input, comment: 'another decision' }))
+      .rejects.toMatchObject({ code: 'IDEMPOTENCY_CONFLICT' });
+    await expect(f.review()).rejects.toMatchObject({ code: 'REQUEST_CONFLICT' });
+    expect(await f.tasks()).toMatchObject([{ status: 'done', revision: 6 }, { status: 'done', revision: 4 }]);
+    expect(await f.reviews()).toHaveLength(1);
+    expect(await f.changes()).toMatchObject([{ requestId: f.input.operationId }]);
+    expect(await f.commands()).toEqual(commands);
+  });
+
+  it('requires a live exact task source and rejects task references and review rejection', async () => {
+    const f = await completionFixture();
+    await expect(f.completion.preview(f.actor, { ...f.input, decision: 'reject', comment: 'reason' }))
+      .rejects.toMatchObject({ name: 'ZodError' });
+    await expect(f.completion.preview(f.actor, { ...f.input, completeTask: { ...f.input.completeTask, taskId: f.child.id } }))
+      .rejects.toMatchObject({ code: 'WORK_ACTIVITY_TASK_SOURCE_MISMATCH' });
+    await prisma.workRequest.update({
+      where: { id: f.activity.id },
+      data: { sourceKind: 'conversation', sourceTaskId: null, sourceConversationId: randomUUID(), sourceMessageId: randomUUID(), briefJson: JSON.stringify({ attachments: [{ type: 'task', id: f.task.id }] }) },
+    });
+    await expect(f.completion.preview(f.actor, f.input)).rejects.toMatchObject({ code: 'WORK_ACTIVITY_TASK_SOURCE_MISMATCH' });
+    await f.assertUnchanged();
+  });
+
+  it('fails closed when the owner, workspace, child visibility or authority changes', async () => {
+    const f = await completionFixture();
+    const topic = await prisma.topic.create({ data: { name: 'Child visibility' } });
+    await prisma.task.update({ where: { id: f.child.id }, data: { topicId: topic.id } });
+    const preview = await f.completion.preview(f.actor, f.input);
+    const noChildScope: Actor = { ...f.actor, topicIds: [] };
+    await expect(f.completion.confirm(noChildScope, f.input, preview.previewToken)).rejects.toMatchObject({ code: 'SCOPE_DENIED' });
+    await expect(f.completion.confirm({ ...f.actor, revision: f.actor.revision + 1 }, f.input, preview.previewToken))
+      .rejects.toMatchObject({ code: 'PREVIEW_EXPIRED' });
+    await expect(f.completion.confirm({ ...f.actor, kind: 'connection' }, f.input, preview.previewToken))
+      .rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await expect(workActivityCompletionService(randomUUID(), f.read, 'owner_confirmation').confirm(f.actor, f.input, preview.previewToken))
+      .rejects.toMatchObject({ code: 'WORKSPACE_CHANGED' });
+    vi.stubEnv('DOVUN_SYNC_URL', 'https://review-fixture.invalid');
+    vi.stubEnv('DOVUN_SYNC_TOKEN', 'fixture-token-for-local-gate-only');
+    await expect(f.completion.confirm(f.actor, f.input, preview.previewToken)).rejects.toMatchObject({ code: 'WORK_ACTIVITY_LOCAL_ONLY' });
+    expect(await f.tasks()).toMatchObject([{ status: 'todo', revision: 5 }, { status: 'todo', revision: 3 }]);
+    expect(await f.reviews()).toEqual([]);
+  });
+
+  it.each(['parent-revision', 'child-revision', 'added-child', 'deleted-child', 'moved-child', 'deleted-source'] as const)(
+    'rechecks the source family at commit after %s',
+    async (change) => {
+      const f = await completionFixture();
+      const { previewToken } = await f.completion.preview(f.actor, f.input);
+      if (change === 'parent-revision') await prisma.task.update({ where: { id: f.task.id }, data: { revision: { increment: 1 }, title: 'Replanned' } });
+      if (change === 'child-revision') await prisma.task.update({ where: { id: f.child.id }, data: { revision: { increment: 1 } } });
+      if (change === 'added-child') await prisma.task.create({ data: { title: 'New child', parentId: f.task.id } });
+      if (change === 'deleted-child') await prisma.task.update({ where: { id: f.child.id }, data: { deletedAt: now() } });
+      if (change === 'moved-child') await prisma.task.update({ where: { id: f.child.id }, data: { parentId: null } });
+      if (change === 'deleted-source') await prisma.task.update({ where: { id: f.task.id }, data: { deletedAt: now() } });
+      const changed = await f.tasks();
+      await expect(f.completion.confirm(f.actor, f.input, previewToken))
+        .rejects.toMatchObject({ code: change === 'deleted-source' ? 'TASK_NOT_EDITABLE' : 'VERSION_CONFLICT' });
+      expect(await f.reviews()).toEqual([]);
+      expect(await f.tasks()).toEqual(changed);
+      expect(await f.changes()).toEqual([]);
+    },
+  );
+
+  it('includes a source subtask’s existing parent in the confirmed task read set', async () => {
+    const f = await completionFixture();
+    await prisma.workRequest.update({ where: { id: f.activity.id }, data: { sourceTaskId: f.child.id } });
+    const input = {
+      ...f.input,
+      completeTask: { taskId: f.child.id, expectedTaskRevision: f.child.revision, completeChildren: false, expectedChildRevisions: {} },
+    };
+    const { previewToken } = await f.completion.preview(f.actor, input);
+    await prisma.task.update({ where: { id: f.task.id }, data: { revision: { increment: 1 }, title: 'Parent replanned' } });
+    await expect(f.completion.confirm(f.actor, input, previewToken)).rejects.toMatchObject({ code: 'VERSION_CONFLICT' });
+    expect(await f.tasks()).toMatchObject([{ status: 'todo', revision: 6 }, { status: 'todo', revision: 3 }]);
+    expect(await f.changes()).toEqual([]);
+    expect(await f.reviews()).toEqual([]);
+  });
+
+  it('keeps a required proposal pending until the original owner approves, with atomic replay', async () => {
+    const f = await completionFixture('proposal');
+    const { previewToken } = await f.completion.preview(f.actor, f.input);
+    const pending = await f.completion.confirm(f.actor, f.input, previewToken);
+    expect(pending.status).toBe('pending_approval');
+    await f.assertUnchanged();
+    const approval = { expectedRevision: pending.proposalRevision, requestId: randomUUID() };
+    await expect(f.completion.approve({ ...f.actor, id: randomUUID() }, pending.proposalId, approval))
+      .rejects.toMatchObject({ code: 'COMMAND_SCOPE_DENIED' });
+    await expect(f.completion.approve({ ...f.actor, revision: f.actor.revision + 1 }, pending.proposalId, approval))
+      .rejects.toMatchObject({ code: 'SCOPE_CHANGED' });
+    const applied = await f.completion.approve(f.actor, pending.proposalId, approval);
+    expect(applied).toMatchObject({ status: 'applied', results: [{ review: { resultId: f.input.resultId, actorId: f.actor.id } }] });
+    expect(await f.completion.approve(f.actor, pending.proposalId, approval)).toEqual(applied);
+    expect(await f.completion.confirm(f.actor, f.input)).toEqual(pending);
+    expect(await f.tasks()).toMatchObject([{ status: 'done', revision: 6 }, { status: 'done', revision: 4 }]);
+    expect(await f.reviews()).toHaveLength(1);
+    expect(await f.changes()).toMatchObject([{ proposalId: pending.proposalId, approvedByActorId: f.actor.id }]);
+  });
+
+  it('preserves a rejected proposal and prevents generic commands or another approval policy from applying it', async () => {
+    const f = await completionFixture('proposal');
+    const preview = await f.completion.preview(f.actor, f.input);
+    const ordinary = new CommandService();
+    await expect(ordinary.preview(f.actor, { commands: preview.commands })).rejects.toMatchObject({ code: 'UNKNOWN_COMMAND' });
+    await expect(ordinary.submit(f.actor, { requestId: f.input.operationId, commands: preview.commands, previewToken: preview.previewToken }))
+      .rejects.toMatchObject({ code: 'COMMAND_SCOPE_DENIED' });
+    const direct = workActivityCompletionService(f.workspaceId, f.read, 'owner_confirmation');
+    await expect(direct.confirm(f.actor, f.input, preview.previewToken)).rejects.toMatchObject({ code: 'PREVIEW_EXPIRED' });
+    const { proposalId, proposalRevision } = await f.completion.confirm(f.actor, f.input, preview.previewToken);
+    const approval = { expectedRevision: proposalRevision, requestId: randomUUID() };
+    await expect(ordinary.approve(f.actor, proposalId, approval)).rejects.toMatchObject({ code: 'COMMAND_SCOPE_DENIED' });
+    await expect(ordinary.edit(f.actor, proposalId, { expectedRevision: proposalRevision, commands: preview.commands }))
+      .rejects.toMatchObject({ code: 'COMMAND_SCOPE_DENIED' });
+    await expect(f.review()).rejects.toMatchObject({ code: 'REQUEST_CONFLICT' });
+    f.read.mockClear();
+    await expect(f.completion.reject(f.actor, proposalId, { expectedRevision: proposalRevision, reason: 'Do not complete' }))
+      .resolves.toMatchObject({ status: 'rejected', revision: proposalRevision + 1 });
+    await expect(f.completion.approve(f.actor, proposalId, { ...approval, expectedRevision: proposalRevision + 1 }))
+      .rejects.toMatchObject({ code: 'VERSION_CONFLICT' });
+    await expect(direct.confirm(f.actor, f.input)).rejects.toMatchObject({ code: 'IDEMPOTENCY_CONFLICT' });
+    expect(f.read).not.toHaveBeenCalled();
+    await f.assertUnchanged();
+  });
+
+  it('revalidates result, attempt and family during delayed approval', async () => {
+    const f = await completionFixture('proposal');
+    const { previewToken } = await f.completion.preview(f.actor, f.input);
+    const { proposalId, proposalRevision } = await f.completion.confirm(f.actor, f.input, previewToken);
+    const approval = { expectedRevision: proposalRevision, requestId: randomUUID() };
+    f.read.mockResolvedValueOnce({ ...f.evidence, result: { ...f.evidence.result, status: 'unknown' } });
+    await expect(f.completion.approve(f.actor, proposalId, approval)).rejects.toMatchObject({ code: 'WORK_ACTIVITY_RESULT_UNVERIFIED' });
+    await prisma.task.update({ where: { id: f.child.id }, data: { revision: { increment: 1 } } });
+    await expect(f.completion.approve(f.actor, proposalId, approval)).rejects.toMatchObject({ code: 'VERSION_CONFLICT' });
+    await f.addAttempt(f.activity.id, 2);
+    await expect(f.completion.approve(f.actor, proposalId, approval)).rejects.toMatchObject({ code: 'WORK_ACTIVITY_ATTEMPT_STALE' });
+    expect(await prisma.proposal.findUnique({ where: { id: proposalId } })).toMatchObject({ status: 'pending', revision: proposalRevision });
+    expect(await f.tasks()).toMatchObject([{ status: 'todo', revision: 5 }, { status: 'todo', revision: 4 }]);
+    expect(await f.reviews()).toEqual([]);
+    expect(await f.changes()).toEqual([]);
+  });
+
+  it('rolls back the task family and proposal when writing the review fails', async () => {
+    const f = await completionFixture('proposal');
+    const { previewToken } = await f.completion.preview(f.actor, f.input);
+    const { proposalId, proposalRevision } = await f.completion.confirm(f.actor, f.input, previewToken);
+    const approval = { expectedRevision: proposalRevision, requestId: randomUUID() };
+    await prisma.$executeRaw`CREATE TRIGGER fixture_reject_completion BEFORE INSERT ON work_activity_reviews
+      BEGIN SELECT RAISE(ABORT, 'fixture rejects review insert'); END`;
+    try {
+      await expect(f.completion.approve(f.actor, proposalId, approval)).rejects.toThrow();
+      await f.assertUnchanged();
+      expect(await prisma.proposal.findUnique({ where: { id: proposalId } })).toMatchObject({ status: 'pending', revision: proposalRevision });
+    } finally {
+      await prisma.$executeRaw`DROP TRIGGER fixture_reject_completion`;
+    }
+    await expect(f.completion.approve(f.actor, proposalId, approval)).resolves.toMatchObject({ status: 'applied' });
+  });
+
+  it('keeps ordinary owner proposals on the existing approve and decline paths', async () => {
+    const f = await completionFixture();
+    const ordinary = new CommandService();
+    const commands = [{ kind: 'task.update', targetId: f.task.id, expectedRevision: f.task.revision, input: { title: 'Ordinary edit' } }];
+    const rejected = await ordinary.submit(f.actor, { commands, requestId: randomUUID() }, { forceProposal: true });
+    await expect(ordinary.reject(f.actor, rejected.proposalId, { expectedRevision: rejected.proposalRevision }))
+      .resolves.toMatchObject({ status: 'rejected' });
+    const accepted = await ordinary.submit(f.actor, { commands, requestId: randomUUID() }, { forceProposal: true });
+    await expect(ordinary.approve(f.actor, accepted.proposalId, { expectedRevision: accepted.proposalRevision, requestId: randomUUID() }))
+      .resolves.toMatchObject({ status: 'applied' });
+    expect(await f.reviews()).toEqual([]);
   });
 });
