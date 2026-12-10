@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import type { HarnessDispatch, WorkRequest } from '@prisma/client';
 import { prisma } from '../infrastructure/prisma.js';
@@ -9,6 +8,7 @@ import { createHarnessSession, harnessProjection, queueHarnessCommand, supportsH
 import { createWorkRequest, readWorkReceipt, assertWorkDispatchBoundary, attachWorkAttempt, reserveWorkAttempt } from './work-requests.js';
 import { HARNESS_TEXT_LIMIT, harnessKind, harnessNames, type HarnessKind } from '../node-agent/harness-protocol.js';
 import { isServerMode } from './desktop-paths.js';
+import { dispatchRequestId } from './work-dispatch-ids.js';
 
 /**
  * Direct work dispatch from the saved owner chat turn.
@@ -55,16 +55,6 @@ export type DispatchTargetResult = { target: DispatchTarget } | { needsTarget: D
 
 const now = () => new Date().toISOString();
 const waitIso = (ms: number) => new Date(Date.now() + ms).toISOString();
-const digest = (value: string) => createHash('sha256').update(value).digest('hex');
-
-/** One saved user turn is one dispatch operation; a second call with different content conflicts. */
-export function dispatchRequestId(conversationId: string, messageId: string) {
-  return `dispatch-${digest(`${conversationId}\0${messageId}`).slice(0, 40)}`;
-}
-export function dispatchCommandIds(request: Pick<WorkRequest, 'id'>) {
-  const base = digest(request.id).slice(0, 32);
-  return { startCommandId: `wd-${base}-start`, sendCommandId: `wd-${base}-send` };
-}
 
 /**
  * A deterministic, conservative reading of the saved user turn. The model's own text is never
@@ -280,6 +270,13 @@ export async function processWorkDispatch(intentId: string): Promise<'sent' | 'w
       await markFailed(intentId, 'WORK_REQUEST_NOT_FOUND', lease);
       return 'failed';
     }
+    if (current.workspaceId) {
+      const workspace = (await (await import('./sync-log.js')).syncWorkspaceIdentity()).workspaceId;
+      if (workspace !== current.workspaceId) {
+        await markFailed(intentId, 'WORKSPACE_CHANGED', lease);
+        return 'failed';
+      }
+    }
     let sessionId = current.sessionId;
     if (!sessionId) {
       if (current.pinnedSession) {
@@ -458,28 +455,25 @@ export async function startWorkDispatch(actor: Actor, raw: unknown, authority: W
     }
   }
   const requestId = dispatchRequestId(input.conversationId, input.messageId);
+  const workspaceId = (await (await import('./sync-log.js')).syncWorkspaceIdentity()).workspaceId;
+  // The frozen request and its durable send intent are one transaction. A crash cannot leave a
+  // dispatchable request without an outbox row; an older request without one stays unverified.
   const created = await createWorkRequest(actor, {
     requestId,
     source: { kind: 'conversation', conversationId: input.conversationId, messageId: input.messageId },
     brief: { instruction, scope: input.scope, acceptance: input.acceptance, materialIds, taskIds, memoryIds: [] },
     target: { nodeId: target.nodeId, locationId: target.locationId, harness: target.harness },
     tracking: 'direct',
-  });
-  const request = await prisma.workRequest.findUniqueOrThrow({ where: { id: created.id } });
-  const { startCommandId, sendCommandId } = dispatchCommandIds(request);
-  let intent = await prisma.harnessDispatch.findUnique({ where: { workRequestId: request.id } });
-  if (!intent) {
-    try {
-      intent = await prisma.harnessDispatch.create({ data: {
-        workRequestId: request.id, ownerId: request.ownerId, conversationId: input.conversationId, sourceMessageId: input.messageId,
-        targetJson: request.targetJson, briefHash: request.briefHash, sessionId: input.sessionId ?? null,
-        pinnedSession: Boolean(input.sessionId), startCommandId, sendCommandId, state: 'pending_session', createdAt: now(), updatedAt: now(),
-      } });
-    } catch (error) {
-      if (!(error instanceof Error) || !('code' in error) || (error as { code?: string }).code !== 'P2002') throw error;
-      intent = await prisma.harnessDispatch.findUniqueOrThrow({ where: { workRequestId: request.id } });
-    }
+  }, { dispatch: { operationId: requestId, workspaceId, sessionId: input.sessionId, pinnedSession: Boolean(input.sessionId) } });
+  if (created.orphan) {
+    return {
+      status: 'failed', workRequestId: created.id, requestId: created.requestId, target: targetView(target),
+      instruction: instruction.slice(0, 500), note: '这次派发只有历史工作请求，没有可核对的发送意向；不会自动重发，请重新发起或人工核对。',
+      error: 'HISTORICAL_DISPATCH_UNVERIFIED',
+    };
   }
+  const request = await prisma.workRequest.findUniqueOrThrow({ where: { id: created.id } });
+  const intent = await prisma.harnessDispatch.findUniqueOrThrow({ where: { workRequestId: request.id } });
   if (input.sessionId && intent.sessionId && input.sessionId !== intent.sessionId) {
     throw new DomainError('DISPATCH_SESSION_CONFLICT', '同一次派发不能改到另一条 Harness 会话', 409);
   }

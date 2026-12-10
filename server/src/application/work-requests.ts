@@ -9,6 +9,7 @@ import { harnessCommandTurn, harnessProjection, supportsHarness } from './harnes
 import { takeKnowledgeSnapshot } from './knowledge.js';
 import { canonical, runSerializedCommand } from './commands.js';
 import { HARNESS_TEXT_LIMIT, harnessKind, type HarnessKind } from '../node-agent/harness-protocol.js';
+import { dispatchCommandIds } from './work-dispatch-ids.js';
 import { isSettledTurnStatus, pickAttemptEvidence, readAttemptEvidence, recordWorkAttemptEvidence, type AttemptEvidence } from './work-attempt-evidence.js';
 
 /**
@@ -453,7 +454,14 @@ async function attemptDto(attempt: WorkAttempt): Promise<Record<string, unknown>
   };
 }
 
-export async function createWorkRequest(actor: Actor, raw: unknown) {
+export type WorkDispatchIntentOptions = {
+  operationId: string;
+  workspaceId: string;
+  sessionId?: string;
+  pinnedSession?: boolean;
+};
+
+export async function createWorkRequest(actor: Actor, raw: unknown, options: { dispatch?: WorkDispatchIntentOptions } = {}) {
   assertOwner(actor);
   assertWorkRequestSafe(raw);
   const input = createInput.parse(raw);
@@ -466,7 +474,10 @@ export async function createWorkRequest(actor: Actor, raw: unknown) {
     const prior = await tx.workRequest.findUnique({ where: { ownerId_requestId: { ownerId: actor.id, requestId: input.requestId } } });
     if (prior) {
       if (prior.requestHash !== requestHash) throw new DomainError('REQUEST_CONFLICT', '相同请求 ID 不能对应不同内容', 409);
-      return { id: prior.id, replayed: true };
+      const priorDispatch = await tx.harnessDispatch.findUnique({ where: { workRequestId: prior.id } });
+      // A historical request without a dispatch row stays unverified. Never invent an outbox
+      // (and therefore never send) just because the same operation is replayed.
+      return { id: prior.id, replayed: true, dispatch: priorDispatch, orphan: Boolean(options.dispatch && !priorDispatch) };
     }
     const previous = input.previousRequestId
       ? await tx.workRequest.findFirst({ where: { id: input.previousRequestId, ownerId: actor.id } })
@@ -497,10 +508,38 @@ export async function createWorkRequest(actor: Actor, raw: unknown) {
         groupId: previous?.groupId ?? randomUUID(), previousRequestId: previous?.id ?? null, createdAt: now(),
       },
     });
-    return { id: row.id, replayed: false };
+    let dispatch = null;
+    if (options.dispatch) {
+      const ids = dispatchCommandIds(row.id);
+      const authorization = {
+        ownerId: actor.id, workspaceId: options.dispatch.workspaceId, nodeId: target.nodeId,
+        locationId: target.locationId,
+        path: typeof target.snapshot.path === 'string' ? target.snapshot.path : null,
+        projectId: typeof target.snapshot.projectId === 'string' ? target.snapshot.projectId : null,
+        pairingRevision: typeof target.snapshot.pairingRevision === 'number' ? target.snapshot.pairingRevision : null,
+        harness: target.harness,
+      };
+      const inputJson = {
+        operationId: options.dispatch.operationId, requestId: input.requestId,
+        source: input.source, brief: input.brief, target: input.target,
+        sessionId: options.dispatch.sessionId ?? null, pinnedSession: Boolean(options.dispatch.pinnedSession),
+        tracking: input.tracking,
+      };
+      dispatch = await tx.harnessDispatch.create({ data: {
+        workRequestId: row.id, ownerId: actor.id, operationId: options.dispatch.operationId,
+        conversationId: input.source.kind === 'conversation' ? input.source.conversationId : '',
+        sourceMessageId: input.source.kind === 'conversation' ? input.source.messageId : '',
+        targetJson: JSON.stringify(target.snapshot), inputJson: JSON.stringify(inputJson),
+        authorizationJson: JSON.stringify(authorization), requestHash, briefHash: digest(frozen),
+        workspaceId: options.dispatch.workspaceId, sessionId: options.dispatch.sessionId ?? null,
+        pinnedSession: Boolean(options.dispatch.pinnedSession), startCommandId: ids.startCommandId,
+        sendCommandId: ids.sendCommandId, state: 'pending_session', createdAt: now(), updatedAt: now(),
+      } });
+    }
+    return { id: row.id, replayed: false, dispatch, orphan: false };
   });
   const dto = await readWorkRequest(actor, result.id);
-  return { ...dto, replayed: result.replayed };
+  return { ...dto, replayed: result.replayed, dispatch: result.dispatch, orphan: result.orphan };
 }
 
 export async function readWorkRequest(actor: Actor, requestId: string) {

@@ -5,9 +5,10 @@ import { ownerActor } from './application/security.js';
 import { HARNESS_FEATURE } from './node-agent/harness-protocol.js';
 import { syncHarness, dropHarnessCacheForTest, queueHarnessCommand, createHarnessSession } from './application/harness-sessions.js';
 import {
-  dispatchCommandIds, hasExplicitDispatchIntent, processWorkDispatch, runWorkDispatchOnce, startWorkDispatch,
+  hasExplicitDispatchIntent, processWorkDispatch, runWorkDispatchOnce, startWorkDispatch,
 } from './application/work-dispatch.js';
-import { readWorkReceipt, attachWorkAttempt, reserveWorkAttempt } from './application/work-requests.js';
+import { dispatchCommandIds, dispatchRequestId } from './application/work-dispatch-ids.js';
+import { readWorkReceipt, attachWorkAttempt, reserveWorkAttempt, createWorkRequest } from './application/work-requests.js';
 import { recordWorkAttemptEvidence } from './application/work-attempt-evidence.js';
 import { executeBuiltinTool } from './agent/builtin-tools.js';
 
@@ -80,6 +81,67 @@ afterEach(async () => {
 });
 
 describe('direct work dispatch outbox', () => {
+  it('creates the frozen request and dispatch intent in one transaction and rolls back a collision', async () => {
+    const first = await source();
+    const second = await source('另一个也要交给本机 Harness 执行');
+    const where = await target();
+    const input = (src: Awaited<ReturnType<typeof source>>, requestId: string) => ({
+      requestId,
+      source: { kind: 'conversation' as const, conversationId: src.conversationId, messageId: src.messageId },
+      brief: { instruction: src.content, scope: '', acceptance: '' },
+      target: { nodeId: where.nodeId, locationId: where.locationId, harness: 'codex' as const },
+      tracking: 'direct' as const,
+    });
+    const created = await createWorkRequest(ownerActor, input(first, 'tx-request-a'), {
+      dispatch: { operationId: 'same-operation', workspaceId: 'workspace-a' },
+    });
+    const dispatch = await prisma.harnessDispatch.findUniqueOrThrow({ where: { workRequestId: created.id } });
+    expect(dispatch).toMatchObject({ operationId: 'same-operation', workspaceId: 'workspace-a' });
+    expect(JSON.parse(dispatch.inputJson)).toMatchObject({ operationId: 'same-operation', sessionId: null, pinnedSession: false });
+    expect(JSON.parse(dispatch.authorizationJson)).toMatchObject({ workspaceId: 'workspace-a', nodeId: where.nodeId, path: '/tmp/work-dispatch-project' });
+    expect(dispatch.requestHash).toBe((await prisma.workRequest.findUniqueOrThrow({ where: { id: created.id } })).requestHash);
+    await expect(createWorkRequest(ownerActor, input(second, 'tx-request-b'), {
+      dispatch: { operationId: 'same-operation', workspaceId: 'workspace-a' },
+    })).rejects.toMatchObject({ code: 'P2002' });
+    expect(await prisma.workRequest.count()).toBe(1);
+    expect(await prisma.harnessDispatch.count()).toBe(1);
+  });
+
+  it('keeps a historical request without an outbox unverified and never sends it', async () => {
+    const src = await source();
+    await target();
+    const requestId = dispatchRequestId(src.conversationId, src.messageId);
+    const historical = await createWorkRequest(ownerActor, {
+      requestId,
+      source: { kind: 'conversation', conversationId: src.conversationId, messageId: src.messageId },
+      brief: { instruction: src.content, scope: '', acceptance: '', materialIds: [], taskIds: [], memoryIds: [] },
+      target: { nodeId: nodeIds[0]!, locationId: (await prisma.projectLocation.findFirstOrThrow({ where: { nodeId: nodeIds[0]! } })).id, harness: 'codex' },
+      tracking: 'direct',
+    });
+    const result = await startWorkDispatch(ownerActor, { conversationId: src.conversationId, messageId: src.messageId, harness: 'codex' }, { identityId: 'work' });
+    expect(result).toMatchObject({ status: 'failed', error: 'HISTORICAL_DISPATCH_UNVERIFIED' });
+    expect(await prisma.workRequest.count({ where: { id: historical.id } })).toBe(1);
+    expect(await prisma.harnessDispatch.count()).toBe(0);
+    expect(await prisma.harnessCommand.count()).toBe(0);
+    expect(await prisma.workAttempt.count()).toBe(0);
+  });
+
+  it('fails when the workspace identity changes after the request was frozen', async () => {
+    const src = await source();
+    await target();
+    const started = await startWorkDispatch(ownerActor, { conversationId: src.conversationId, messageId: src.messageId, harness: 'codex' }, { identityId: 'work' });
+    const intent = await prisma.harnessDispatch.findUniqueOrThrow({ where: { workRequestId: started.workRequestId! } });
+    const workspace = await prisma.syncWorkspace.findUniqueOrThrow({ where: { id: 'workspace' } });
+    await prisma.syncWorkspace.update({ where: { id: 'workspace' }, data: { workspaceId: 'changed-workspace' } });
+    try {
+      expect(await processWorkDispatch(intent.id)).toBe('failed');
+      expect((await prisma.harnessDispatch.findUniqueOrThrow({ where: { id: intent.id } })).lastError).toBe('WORKSPACE_CHANGED');
+      expect(await prisma.harnessCommand.count({ where: { commandId: intent.sendCommandId } })).toBe(0);
+    } finally {
+      await prisma.syncWorkspace.update({ where: { id: 'workspace' }, data: { workspaceId: workspace.workspaceId } });
+    }
+  });
+
   it('reads explicit dispatch intent and rejects discussion', () => {
     expect(hasExplicitDispatchIntent('请把这件事交给本机的 Harness 执行')).toBe(true);
     expect(hasExplicitDispatchIntent('用 Codex 在电脑上跑一下这个任务')).toBe(true);
@@ -168,7 +230,7 @@ describe('direct work dispatch outbox', () => {
     const intent = await prisma.harnessDispatch.findUniqueOrThrow({ where: { workRequestId: started.workRequestId! } });
     await readySession(intent.sessionId!);
     const request = await prisma.workRequest.findUniqueOrThrow({ where: { id: started.workRequestId! } });
-    const ids = dispatchCommandIds(request);
+    const ids = dispatchCommandIds(request.id);
     // Simulate the queue step having committed before the process died: no attempt yet, lease expired.
     await queueHarnessCommand(intent.sessionId!, {
       commandId: ids.sendCommandId, operation: 'send', text: src.content, expectedEpoch: 1,
@@ -226,7 +288,7 @@ describe('direct work dispatch outbox', () => {
     expect(await prisma.harnessDispatch.count()).toBe(1);
     expect(await prisma.harnessSession.count()).toBe(1);
     const intent = await prisma.harnessDispatch.findUniqueOrThrow({ where: { workRequestId: a.workRequestId! } });
-    expect(intent.startCommandId).toBe(dispatchCommandIds(await prisma.workRequest.findUniqueOrThrow({ where: { id: a.workRequestId! } })).startCommandId);
+    expect(intent.startCommandId).toBe(dispatchCommandIds(a.workRequestId!).startCommandId);
     expect(await processWorkDispatch(intent.id)).toBe('waiting');
   });
 
