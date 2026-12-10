@@ -345,6 +345,18 @@ describe('owner-only boundary and external MCP isolation', () => {
     expect(await prisma.workRequest.count()).toBe(1);
   });
 
+  it('hides another owner work request from reads and attachments', async () => {
+    const created = await ownerRequest(app).post(api('/work-requests')).send(body());
+    expect(created.status).toBe(200);
+    await prisma.workRequest.update({ where: { id: created.body.data.id }, data: { ownerId: 'another-owner' } });
+    const read = await ownerRequest(app).get(api(`/work-requests/${created.body.data.id}`));
+    expect(read.status).toBe(404);
+    const attach = await ownerRequest(app).post(api(`/work-requests/${created.body.data.id}/attempts`))
+      .send({ sessionId: await createSession() });
+    expect(attach.status).toBe(404);
+    expect(await prisma.workAttempt.count()).toBe(0);
+  });
+
   it('keeps external business approvals pending while a work request is recorded', async () => {
     const connection = await ownerRequest(app).post(api('/connections')).send({
       name: 'work-request-approval', host: 'codex', topicIds: [topicId], includeInbox: true, autoActions: [],
