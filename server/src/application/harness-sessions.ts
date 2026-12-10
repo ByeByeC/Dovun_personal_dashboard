@@ -737,6 +737,27 @@ export async function syncHarness(node: AgentNode, id: string, raw: unknown) {
   return { seq: current.snapshot.seq };
 }
 
+/** Read-only view of the latest native turn for a session. Callers project a receipt from it;
+ * this never writes a second execution state. */
+export type HarnessProjection = {
+  epoch: number; seq: number; status: string; error: string | null;
+  turn: { id: string; status: 'inProgress' | 'completed' | 'failed' | 'interrupted' | 'unknown'; error?: string } | null;
+  approvals: number; queued: number;
+};
+export function harnessProjection(id: string, sessionEpoch?: number): HarnessProjection | null {
+  const entry = cache.get(id);
+  if (!entry || entry.stale) return null;
+  if (sessionEpoch !== undefined && entry.snapshot.epoch !== sessionEpoch) return null;
+  const turn = entry.snapshot.view.turn;
+  return {
+    epoch: entry.snapshot.epoch, seq: entry.snapshot.seq, status: entry.snapshot.view.turn?.status ?? 'idle',
+    error: entry.snapshot.view.error,
+    turn: turn ? { id: turn.id, status: turn.status, ...(turn.error ? { error: turn.error } : {}) } : null,
+    approvals: entry.snapshot.view.approvals.length,
+    queued: entry.snapshot.view.queue?.items.length ?? 0,
+  };
+}
+
 export function subscribeHarness(id: string, after: { epoch: number; seq: number } | null, emit: (event: StreamEvent) => void,
   timeline = false, library = false, settings = false, workspace = false, permissions = false, advanced = false, modelSelection = false) {
   let cursor = after;

@@ -621,6 +621,102 @@ model OrganizationRequest {
   updatedAt String
   @@index([topicId, status, createdAt])
 }
+model WorkRequest {
+  id                 String    @id @default(cuid())
+  ownerId            String    @map("owner_id")
+  requestId          String    @map("request_id")
+  requestHash        String    @map("request_hash")
+  sourceKind         String    @map("source_kind")
+  sourceTaskId       String?   @map("source_task_id")
+  sourceConversationId String? @map("source_conversation_id")
+  sourceMessageId    String?   @map("source_message_id")
+  sourceRevision     Int?      @map("source_revision")
+  sourceSnapshotJson String    @map("source_snapshot_json")
+  briefJson          String    @map("brief_json")
+  briefHash          String    @map("brief_hash")
+  targetNodeId       String    @map("target_node_id")
+  targetLocationId   String    @map("target_location_id")
+  targetHarness      String    @map("target_harness")
+  targetJson         String    @map("target_json")
+  tracking           String    @default("direct")
+  groupId            String    @map("group_id")
+  previousRequestId  String?   @map("previous_request_id")
+  createdAt          String    @map("created_at")
+  // Source and target IDs deliberately stay plain columns: permanent task and node
+  // deletion keep their existing behavior, and the frozen snapshots remain readable
+  // without the original row. The attempt relation still ties execution to its session.
+  previousRequest    WorkRequest? @relation("WorkRequestRework", fields: [previousRequestId], references: [id], onDelete: Restrict)
+  nextRequests       WorkRequest[] @relation("WorkRequestRework")
+  attempts           WorkAttempt[]
+  reviews            WorkActivityReview[]
+  artifacts          WorkArtifactReference[]
+
+  @@unique([ownerId, requestId])
+  @@index([ownerId, createdAt])
+  @@index([groupId, createdAt])
+  @@index([sourceTaskId, createdAt])
+  @@index([sourceConversationId, sourceMessageId, createdAt])
+  @@index([targetNodeId, targetLocationId, createdAt])
+  @@map("work_requests")
+}
+
+model WorkAttempt {
+  id                   String   @id @default(cuid())
+  requestId            String   @map("request_id")
+  sequence             Int
+  continuationOfId     String?  @map("continuation_of_id")
+  sessionId            String?  @map("session_id")
+  commandId            String?  @map("command_id")
+  nativeThreadId       String?  @map("native_thread_id")
+  nativeTurnId         String?  @map("native_turn_id")
+  createdAt            String   @map("created_at")
+  request              WorkRequest @relation(fields: [requestId], references: [id], onDelete: Restrict)
+  continuationOf       WorkAttempt? @relation("WorkAttemptContinuation", fields: [continuationOfId], references: [id], onDelete: Restrict)
+  continuations        WorkAttempt[] @relation("WorkAttemptContinuation")
+  session              HarnessSession? @relation(fields: [sessionId], references: [id], onDelete: Restrict)
+  reviews              WorkActivityReview[]
+  artifacts            WorkArtifactReference[]
+
+  @@unique([requestId, sequence])
+  @@unique([sessionId, commandId])
+  @@index([sessionId, createdAt])
+  @@map("work_attempts")
+}
+
+model WorkActivityReview {
+  id        String   @id @default(cuid())
+  requestId String   @map("request_id")
+  attemptId String   @map("attempt_id")
+  decision  String
+  comment   String   @default("")
+  actorId   String   @map("actor_id")
+  createdAt String   @map("created_at")
+  request   WorkRequest @relation(fields: [requestId], references: [id], onDelete: Restrict)
+  attempt   WorkAttempt @relation(fields: [attemptId], references: [id], onDelete: Restrict)
+
+  @@index([requestId, createdAt])
+  @@index([attemptId, createdAt])
+  @@map("work_activity_reviews")
+}
+
+model WorkArtifactReference {
+  id            String   @id @default(cuid())
+  requestId     String   @map("request_id")
+  attemptId     String   @map("attempt_id")
+  kind          String
+  name          String
+  referenceJson String   @map("reference_json")
+  contentHash   String   @map("content_hash")
+  metadataJson  String   @default("{}") @map("metadata_json")
+  createdAt     String   @map("created_at")
+  request       WorkRequest @relation(fields: [requestId], references: [id], onDelete: Restrict)
+  attempt       WorkAttempt @relation(fields: [attemptId], references: [id], onDelete: Restrict)
+
+  @@index([requestId, createdAt])
+  @@index([attemptId, createdAt])
+  @@map("work_artifact_references")
+}
+
 model ReviewRule {
   id String @id @default(cuid())
   name String
@@ -772,6 +868,7 @@ model HarnessSession {
   createdAt      String
   updatedAt      String
   commands       HarnessCommand[]
+  workAttempts   WorkAttempt[]
 
   @@unique([nodeId, harness, threadId])
   @@index([activeNodeId, library])
