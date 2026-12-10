@@ -232,11 +232,13 @@ const targetSnapshotSchema = z.object({
 }).passthrough();
 
 /** The exact text a direct dispatch sends for one frozen brief. The attach check uses this so a
- * command can only be linked to the brief that produced it. */
-export function workDispatchText(brief: Pick<FrozenBrief, 'instruction' | 'scope' | 'acceptance'>) {
+ * command can only be linked to the brief that produced it. Explicit attachments are part of the
+ * outgoing payload, not a second side channel. */
+export function workDispatchText(brief: Pick<FrozenBrief, 'instruction' | 'scope' | 'acceptance'> & { attachments?: FrozenBrief['attachments'] }) {
   const parts = [brief.instruction];
   if (brief.scope.trim()) parts.push(`范围：${brief.scope.trim()}`);
   if (brief.acceptance.trim()) parts.push(`验收：${brief.acceptance.trim()}`);
+  for (const attachment of brief.attachments ?? []) parts.push(`【附件：${attachment.title}】\n${attachment.content}`);
   return parts.join('\n\n');
 }
 
@@ -509,7 +511,14 @@ export async function readWorkRequest(actor: Actor, requestId: string) {
   const target = JSON.parse(row.targetJson) as Record<string, unknown>;
   const attempts = await prisma.workAttempt.findMany({ where: { requestId: row.id }, orderBy: [{ sequence: 'asc' }, { id: 'asc' }] });
   const attemptRows = await Promise.all(attempts.map(attemptDto));
-  const receipt = attemptRows.length ? attemptRows.at(-1)!.receipt as WorkReceipt : requestLevelReceipt(row);
+  const dispatch = attemptRows.length ? null : await prisma.harnessDispatch.findUnique({
+    where: { workRequestId: row.id }, select: { state: true, lastError: true, updatedAt: true },
+  });
+  const receipt = attemptRows.length
+    ? attemptRows.at(-1)!.receipt as WorkReceipt
+    : dispatch?.state === 'failed'
+      ? { status: 'failed' as const, label: receiptLabels.failed, detail: dispatch.lastError ?? '派发在发送前停止', source: 'request' as const, updatedAt: dispatch.updatedAt }
+      : requestLevelReceipt(row);
   const sourceDto = sourceSnapshot.kind === 'task'
     ? { kind: 'task', taskId: sourceSnapshot.taskId, topicId: sourceSnapshot.topicId, revision: sourceSnapshot.revision,
       title: sourceSnapshot.title, status: sourceSnapshot.status, dueDate: sourceSnapshot.dueDate,

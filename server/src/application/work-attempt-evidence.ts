@@ -97,7 +97,9 @@ export async function recordWorkAttemptEvidence(
       if (attempt.nativeTurnId && attempt.nativeTurnId !== fact.nativeTurnId && rows.length) continue;
       if (rows.length && rows.some((row) => row.nativeTurnId !== fact.nativeTurnId)) continue;
       const current = pickAttemptEvidence(rows);
-      if (current && terminal.has(current.turnStatus) && !terminal.has(fact.turnStatus)) continue;
+      // A terminal native result is final for this command; a second hard terminal or a late
+      // non-terminal frame cannot flip the attempt's result.
+      if (current && terminal.has(current.turnStatus)) continue;
       if (current && current.epoch === epoch && current.nativeTurnId === fact.nativeTurnId && current.turnStatus === fact.turnStatus) continue;
       try {
         await prisma.workAttemptEvidence.create({ data: {

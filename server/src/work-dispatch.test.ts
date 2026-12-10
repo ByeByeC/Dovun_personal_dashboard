@@ -229,7 +229,7 @@ describe('direct work dispatch outbox', () => {
   });
 
   it('accepts an explicitly selected harness folder even when the node has a project', async () => {
-    const src = await source();
+    const src = await source('请把这件事交给本机 Harness，在派发文件夹里执行');
     const where = await target();
     const directoryId = `wd-directory-${randomUUID()}`;
     await prisma.harnessDirectory.create({ data: { id: directoryId, nodeId: where.nodeId, path: '/tmp/work-dispatch-folder', name: '派发文件夹' } });
@@ -363,6 +363,7 @@ describe('direct work dispatch outbox', () => {
     expect(await processWorkDispatch(intent.id)).toBe('failed');
     const failed = await prisma.harnessDispatch.findUniqueOrThrow({ where: { id: intent.id } });
     expect(failed.lastError).toBe('HARNESS_SESSION_RETIRED');
+    expect((await readWorkReceipt(ownerActor, started.workRequestId!)).receipt.status).toBe('failed');
     expect(await prisma.harnessSession.count({ where: { nodeId: where.nodeId } })).toBe(0);
     expect(await prisma.harnessCommand.count({ where: { commandId: intent.sendCommandId } })).toBe(0);
   });
@@ -380,9 +381,13 @@ describe('direct work dispatch outbox', () => {
     await recordWorkAttemptEvidence(intent.sessionId!, 1, 3, 'events', [{
       commandId: intent.sendCommandId, nativeThreadId: 'native-thread', nativeTurnId: 'turn-second', turnStatus: 'completed',
     }]);
+    await recordWorkAttemptEvidence(intent.sessionId!, 1, 4, 'events', [{
+      commandId: intent.sendCommandId, nativeThreadId: 'native-thread', nativeTurnId: 'turn-first', turnStatus: 'failed',
+    }]);
     const rows = await prisma.workAttemptEvidence.findMany({ where: { commandId: intent.sendCommandId } });
     expect(rows).toHaveLength(1);
     expect(rows[0]?.nativeTurnId).toBe('turn-first');
+    expect(rows[0]?.turnStatus).toBe('completed');
   });
 
   it('enters only through the work assistant owner tool and never creates a task or activity', async () => {

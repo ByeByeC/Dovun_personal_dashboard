@@ -434,8 +434,6 @@ export async function executeBuiltinTool(input: {
         ...(typeof args.locationId === 'string' ? { locationId: args.locationId } : {}),
         ...(typeof args.harness === 'string' ? { harness: args.harness } : {}),
         ...(typeof args.sessionId === 'string' ? { sessionId: args.sessionId } : {}),
-        ...(typeof args.scope === 'string' ? { scope: args.scope } : {}),
-        ...(typeof args.acceptance === 'string' ? { acceptance: args.acceptance } : {}),
         ...(Array.isArray(args.materialIds) ? { materialIds: args.materialIds.filter((item): item is string => typeof item === 'string') } : {}),
         ...(Array.isArray(args.taskIds) ? { taskIds: args.taskIds.filter((item): item is string => typeof item === 'string') } : {}),
       }, {

@@ -62,8 +62,6 @@ const dispatchHarnessParameters = {
     locationId: { type: 'string', description: '用户明确选择的项目位置或文件夹' },
     harness: { type: 'string', enum: ['codex', 'claude', 'zcode', 'opencode', 'grok', 'dsh', 'kimi'] },
     sessionId: { type: 'string', description: '明确要继续的原 Harness 会话；省略时新建一个会话' },
-    scope: { type: 'string', maxLength: 10000 },
-    acceptance: { type: 'string', maxLength: 10000 },
     materialIds: { type: 'array', maxItems: 100, items: { type: 'string' }, description: '只能从当前消息已选择的资料中引用' },
     taskIds: { type: 'array', maxItems: 100, items: { type: 'string' }, description: '只能从当前消息已选择的任务中引用' },
   },

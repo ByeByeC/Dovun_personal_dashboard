@@ -7,8 +7,8 @@ import { assertOwner, ownerActor, type Actor } from './security.js';
 import { isOnline } from './orchestration/nodes.js';
 import { createHarnessSession, harnessProjection, queueHarnessCommand, supportsHarness } from './harness-sessions.js';
 import { createWorkRequest, readWorkReceipt, assertWorkDispatchBoundary, attachWorkAttempt, reserveWorkAttempt } from './work-requests.js';
-import { withChatAttachments } from './chat-attachments.js';
 import { HARNESS_TEXT_LIMIT, harnessKind, harnessNames, type HarnessKind } from '../node-agent/harness-protocol.js';
+import { isServerMode } from './desktop-paths.js';
 
 /**
  * Direct work dispatch from the saved owner chat turn.
@@ -150,7 +150,15 @@ export async function resolveWorkDispatchTarget(input: WorkDispatchInput, userTe
     (!input.nodeId || target.nodeId === input.nodeId)
     && (!input.locationId || target.locationId === input.locationId)
     && (!input.harness || target.harness === input.harness));
-  if (filtered.length === 1) return { target: filtered[0]! };
+  if (filtered.length === 1) {
+    const chosen = filtered[0]!;
+    // An explicit node/location is still the model's proposal. When more than one target could
+    // run, the saved user text must name this target; otherwise ask instead of guessing.
+    if ((input.nodeId || input.locationId) && candidates.length > 1 && !mentionedInUserTurn(chosen, userText)) {
+      return { needsTarget: candidates.slice(0, 12), reason: '有多个可执行目标，请明确选择电脑和项目位置后再派发。' };
+    }
+    return { target: chosen };
+  }
   if (!filtered.length) {
     return { needsTarget: candidates.slice(0, 12), reason: '当前没有唯一可用的已配对目标，请先确认电脑、项目位置和 Harness。' };
   }
@@ -215,22 +223,22 @@ function retryDelay(attempt: number) {
   return Math.min(30_000, Math.max(500, 2 ** Math.min(attempt, 6) * 250));
 }
 
-async function releaseWaiting(intentId: string, attemptCount: number, error: string) {
+async function releaseWaiting(intentId: string, attemptCount: number, error: string, lease: string) {
   if (attemptCount >= 20) {
-    await markFailed(intentId, `${error} (retry limit)`);
+    await markFailed(intentId, `${error} (retry limit)`, lease);
     return;
   }
   await prisma.harnessDispatch.updateMany({
-    where: { id: intentId, state: 'sending' },
+    where: { id: intentId, state: 'sending', leaseUntil: lease },
     data: {
       state: 'pending_session', leaseUntil: null, lastError: error,
       nextTryAt: waitIso(retryDelay(attemptCount)), updatedAt: now(),
     },
   });
 }
-async function markFailed(intentId: string, error: string) {
+async function markFailed(intentId: string, error: string, lease: string) {
   await prisma.harnessDispatch.updateMany({
-    where: { id: intentId },
+    where: { id: intentId, state: 'sending', leaseUntil: lease },
     data: { state: 'failed', leaseUntil: null, nextTryAt: null, lastError: error, updatedAt: now() },
   });
 }
@@ -243,9 +251,10 @@ export async function processWorkDispatch(intentId: string): Promise<'sent' | 'w
   const claimable = ['pending_session', 'pending_send'].includes(intent.state)
     || (intent.state === 'sending' && intent.leaseUntil !== null && intent.leaseUntil < at);
   if (!claimable) return 'skipped';
+  const lease = waitIso(30_000);
   const claimed = await prisma.harnessDispatch.updateMany({
     where: { id: intentId, state: intent.state, ...(intent.state === 'sending' ? { leaseUntil: intent.leaseUntil } : {}) },
-    data: { state: 'sending', leaseUntil: waitIso(30_000), attemptCount: { increment: 1 }, updatedAt: at },
+    data: { state: 'sending', leaseUntil: lease, attemptCount: { increment: 1 }, updatedAt: at },
   });
   if (!claimed.count) return 'skipped';
   const current = await prisma.harnessDispatch.findUniqueOrThrow({ where: { id: intentId } });
@@ -253,18 +262,18 @@ export async function processWorkDispatch(intentId: string): Promise<'sent' | 'w
     // A bound workspace must not fall through to the generic local dispatch path. D owns the
     // authoritative Hub write; until then a pending local send fails safely without a command.
     if ((await import('./sync-replica.js')).activeSyncBinding()) {
-      await markFailed(intentId, 'WORKSPACE_BOUND');
+      await markFailed(intentId, 'WORKSPACE_BOUND', lease);
       return 'failed';
     }
     const request = await prisma.workRequest.findUnique({ where: { id: current.workRequestId } });
     if (!request) {
-      await markFailed(intentId, 'WORK_REQUEST_NOT_FOUND');
+      await markFailed(intentId, 'WORK_REQUEST_NOT_FOUND', lease);
       return 'failed';
     }
     let sessionId = current.sessionId;
     if (!sessionId) {
       if (current.pinnedSession) {
-        await markFailed(intentId, 'HARNESS_SESSION_RETIRED');
+        await markFailed(intentId, 'HARNESS_SESSION_RETIRED', lease);
         return 'failed';
       }
       try {
@@ -272,33 +281,33 @@ export async function processWorkDispatch(intentId: string): Promise<'sent' | 'w
       } catch (error) {
         if (error instanceof DomainError && error.code === 'HARNESS_NOT_FOUND') {
           await prisma.harnessDispatch.updateMany({ where: { id: intentId }, data: { sessionId: null } });
-          await releaseWaiting(intentId, current.attemptCount, error.code);
+          await releaseWaiting(intentId, current.attemptCount, error.code, lease);
           return 'waiting';
         }
         if (error instanceof DomainError && transientCodes.has(error.code)) {
-          await releaseWaiting(intentId, current.attemptCount, error.code);
+          await releaseWaiting(intentId, current.attemptCount, error.code, lease);
           return 'waiting';
         }
-        await markFailed(intentId, error instanceof Error ? error.message : 'SESSION_CREATE_FAILED');
+        await markFailed(intentId, error instanceof Error ? error.message : 'SESSION_CREATE_FAILED', lease);
         return 'failed';
       }
     }
     const session = await prisma.harnessSession.findUnique({ where: { id: sessionId } });
     if (!session) {
       if (current.pinnedSession) {
-        await markFailed(intentId, 'HARNESS_SESSION_RETIRED');
+        await markFailed(intentId, 'HARNESS_SESSION_RETIRED', lease);
         return 'failed';
       }
       await prisma.harnessDispatch.updateMany({ where: { id: intentId, sessionId }, data: { sessionId: null } });
-      await releaseWaiting(intentId, current.attemptCount, 'HARNESS_NOT_FOUND');
+      await releaseWaiting(intentId, current.attemptCount, 'HARNESS_NOT_FOUND', lease);
       return 'waiting';
     }
     if (session.status === 'failed' || session.status === 'unavailable') {
-      await markFailed(intentId, 'HARNESS_SESSION_FAILED');
+      await markFailed(intentId, 'HARNESS_SESSION_FAILED', lease);
       return 'failed';
     }
     if (session.status !== 'ready' || !harnessProjection(session.id, session.epoch)) {
-      await releaseWaiting(intentId, current.attemptCount, 'HARNESS_SESSION_STALE');
+      await releaseWaiting(intentId, current.attemptCount, 'HARNESS_SESSION_STALE', lease);
       return 'waiting';
     }
     // Last executable boundary: the target, pairing, path, attachment and brief are checked again
@@ -325,15 +334,15 @@ export async function processWorkDispatch(intentId: string): Promise<'sent' | 'w
     if (error instanceof DomainError && (transientCodes.has(error.code) || error.code === 'HARNESS_NOT_FOUND')) {
       if (error.code === 'HARNESS_NOT_FOUND') {
         if (current.pinnedSession) {
-          await markFailed(intentId, 'HARNESS_SESSION_RETIRED');
+          await markFailed(intentId, 'HARNESS_SESSION_RETIRED', lease);
           return 'failed';
         }
         await prisma.harnessDispatch.updateMany({ where: { id: intentId }, data: { sessionId: null } });
       }
-      await releaseWaiting(intentId, current.attemptCount, error.code);
+      await releaseWaiting(intentId, current.attemptCount, error.code, lease);
       return 'waiting';
     }
-    await markFailed(intentId, error instanceof Error ? error.message : 'DISPATCH_FAILED');
+    await markFailed(intentId, error instanceof Error ? error.message : 'DISPATCH_FAILED', lease);
     return 'failed';
   }
 }
@@ -371,6 +380,7 @@ export function startWorkDispatchWorker(intervalMs = 1_000) {
 
 function ensureOperationAllowed(actor: Actor, identityId: string | undefined) {
   assertOwner(actor);
+  if (isServerMode()) throw new DomainError('WORKSPACE_BOUND', '绑定工作区暂不支持直接派发，请先解除绑定或等待工作区同步完成', 409);
   // The direct path is the local owner's work assistant. Study/personal identities and
   // external connection actors never reach it.
   if (actor.id !== ownerActor.id || (identityId !== undefined && identityId !== 'work')) {
@@ -404,11 +414,13 @@ export async function startWorkDispatch(actor: Actor, raw: unknown, authority: W
   if (!conversation || conversation.identityId !== 'work') throw new DomainError('SOURCE_UNAVAILABLE', '来源会话不是工作助手的会话', 409);
   const message = await prisma.message.findFirst({ where: { id: input.messageId, conversationId: input.conversationId, role: 'user' } });
   if (!message) throw new DomainError('SOURCE_NOT_FOUND', '当前用户消息不存在或不是用户发出的', 404);
-  const [expanded] = await withChatAttachments([message]);
-  if (!hasExplicitDispatchIntent(expanded.content)) {
+  // Only the user-authored text authorizes and becomes the brief. Quoted attachment/draft text
+  // is reference data; it must not manufacture an intent or become executable instructions.
+  const instruction = message.content.trim();
+  if (!hasExplicitDispatchIntent(instruction)) {
     throw new DomainError('DISPATCH_NOT_AUTHORIZED', '当前用户消息没有明确要求交给 Harness 执行，未派发', 409);
   }
-  const targetResult = await resolveWorkDispatchTarget(input, expanded.content, await boundProjectForSource(input.conversationId, input.messageId));
+  const targetResult = await resolveWorkDispatchTarget(input, instruction, await boundProjectForSource(input.conversationId, input.messageId));
   if ('needsTarget' in targetResult) {
     return {
       status: 'needs_target',
@@ -423,7 +435,6 @@ export async function startWorkDispatch(actor: Actor, raw: unknown, authority: W
   const taskIds = [...new Set(input.taskIds ?? [])];
   if (materialIds.some((item) => !allowedMaterials.has(item))) throw new DomainError('ATTACHMENT_NOT_ALLOWED', '只能引用当前消息已授权选择的资料', 403);
   if (taskIds.some((item) => !allowedTasks.has(item))) throw new DomainError('ATTACHMENT_NOT_ALLOWED', '只能引用当前消息已授权选择的任务', 403);
-  const instruction = expanded.content.trim();
   if (!instruction) throw new DomainError('BRIEF_INVALID', '当前用户消息没有可执行内容', 409);
   if (instruction.length > HARNESS_TEXT_LIMIT) throw new DomainError('BRIEF_TOO_LONG', '交代超过 Harness 单次发送上限，请拆分后再派发', 409);
   if (input.sessionId) {
@@ -437,7 +448,7 @@ export async function startWorkDispatch(actor: Actor, raw: unknown, authority: W
   const created = await createWorkRequest(actor, {
     requestId,
     source: { kind: 'conversation', conversationId: input.conversationId, messageId: input.messageId },
-    brief: { instruction, scope: input.scope, acceptance: input.acceptance, materialIds, taskIds },
+    brief: { instruction, scope: input.scope, acceptance: input.acceptance, materialIds, taskIds, memoryIds: [] },
     target: { nodeId: target.nodeId, locationId: target.locationId, harness: target.harness },
     tracking: 'direct',
   });
@@ -456,8 +467,11 @@ export async function startWorkDispatch(actor: Actor, raw: unknown, authority: W
       intent = await prisma.harnessDispatch.findUniqueOrThrow({ where: { workRequestId: request.id } });
     }
   }
+  if (input.sessionId && intent.sessionId && input.sessionId !== intent.sessionId) {
+    throw new DomainError('DISPATCH_SESSION_CONFLICT', '同一次派发不能改到另一条 Harness 会话', 409);
+  }
   if (input.sessionId && !intent.sessionId) {
-    await prisma.harnessDispatch.updateMany({ where: { id: intent.id, sessionId: null }, data: { sessionId: input.sessionId, updatedAt: now() } });
+    await prisma.harnessDispatch.updateMany({ where: { id: intent.id, sessionId: null }, data: { sessionId: input.sessionId, pinnedSession: true, updatedAt: now() } });
   }
   if (!intent.sessionId) {
     try {

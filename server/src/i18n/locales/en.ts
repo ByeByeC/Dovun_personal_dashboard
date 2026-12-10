@@ -808,6 +808,7 @@ export const en: Record<string, string> = {
   "明确选择的 Harness 会话已不可用，请重新选择": "The explicitly selected Harness session is no longer available. Select it again.",
   "选择的 Harness 会话不属于这个目标电脑和项目位置": "The selected Harness session does not belong to this target computer and project location",
   "派发必须先确定稳定命令 ID": "A dispatch must establish its stable command ID first",
+  "同一次派发不能改到另一条 Harness 会话": "One dispatch cannot switch to another Harness session",
   "选择的 Harness 会话不存在": "The selected Harness session does not exist",
   "证据必须属于同一项目": "Evidence must belong to the same project",
   "来源已变化或不可用，请重新核对后提交": "The source has changed or is unavailable. Please check it again before submitting",
