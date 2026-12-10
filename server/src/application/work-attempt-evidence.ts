@@ -85,7 +85,6 @@ export async function recordWorkAttemptEvidence(
   for (const attempt of attempts) {
     for (const fact of facts) {
       if (fact.commandId !== attempt.commandId) continue;
-      if (attempt.nativeTurnId && attempt.nativeTurnId !== fact.nativeTurnId) continue;
       const rows = await prisma.workAttemptEvidence.findMany({
         where: { attemptId: attempt.id },
         orderBy: [{ observedAt: 'asc' }, { id: 'asc' }],
@@ -93,6 +92,9 @@ export async function recordWorkAttemptEvidence(
           epoch: true, seq: true, nativeThreadId: true, nativeTurnId: true, turnStatus: true, observedAt: true, source: true,
         },
       });
+      // An old guessed nativeTurnId must not block the first authenticated fact for this stable
+      // command id. Once evidence exists, a different turn cannot silently replace it.
+      if (attempt.nativeTurnId && attempt.nativeTurnId !== fact.nativeTurnId && rows.length) continue;
       const current = pickAttemptEvidence(rows);
       if (current && terminal.has(current.turnStatus) && !terminal.has(fact.turnStatus)) continue;
       if (current && current.epoch === epoch && current.nativeTurnId === fact.nativeTurnId && current.turnStatus === fact.turnStatus) continue;
@@ -106,9 +108,9 @@ export async function recordWorkAttemptEvidence(
         // The unique key makes a duplicated snapshot/event batch harmless.
         if (!(error instanceof Error) || !('code' in error) || (error as { code?: string }).code !== 'P2002') throw error;
       }
-      if (!attempt.nativeTurnId) {
+      if (!attempt.nativeTurnId || attempt.nativeTurnId !== fact.nativeTurnId) {
         attempt.nativeTurnId = fact.nativeTurnId;
-        await prisma.workAttempt.updateMany({ where: { id: attempt.id, nativeTurnId: null }, data: { nativeTurnId: fact.nativeTurnId } });
+        await prisma.workAttempt.updateMany({ where: { id: attempt.id }, data: { nativeTurnId: fact.nativeTurnId } });
       }
     }
   }

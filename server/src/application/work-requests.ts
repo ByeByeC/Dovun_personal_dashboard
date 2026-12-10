@@ -574,7 +574,16 @@ export async function attachWorkAttempt(actor: Actor, requestId: string, raw: un
     const existing = await tx.workAttempt.findFirst({
       where: { requestId: request.id, sessionId: session.id, commandId: input.commandId ?? null },
     });
-    if (existing) return { id: existing.id, replayed: true, sessionId: session.id, epoch: session.epoch, evidence: null };
+    if (existing) {
+      const native = input.commandId ? harnessCommandTurn(session.id, input.commandId, session.epoch) : null;
+      return {
+        id: existing.id, replayed: true, sessionId: session.id, epoch: session.epoch,
+        evidence: native && input.commandId && native.turnStatus ? {
+          commandId: input.commandId, nativeThreadId: native.threadId, nativeTurnId: native.turnId, turnStatus: native.turnStatus,
+        } : null,
+        seq: native?.seq ?? null,
+      };
+    }
     if (input.commandId) {
       const other = await tx.workAttempt.findFirst({ where: { sessionId: session.id, commandId: input.commandId } });
       if (other) throw new DomainError('ATTEMPT_CONFLICT', '这个 Harness 命令已关联到另一次工作请求', 409);
@@ -596,7 +605,7 @@ export async function attachWorkAttempt(actor: Actor, requestId: string, raw: un
       seq: native?.seq ?? null,
     };
   });
-  if (!result.replayed && result.evidence) {
+  if (result.evidence) {
     await recordWorkAttemptEvidence(result.sessionId, result.epoch, (result as { seq?: number | null }).seq ?? null, 'snapshot', [result.evidence]);
   }
   return { ...(await readWorkRequest(actor, requestId)), attemptReplayed: result.replayed };

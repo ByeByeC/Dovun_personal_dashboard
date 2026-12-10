@@ -7,7 +7,7 @@ import { syncHarness, dropHarnessCacheForTest, queueHarnessCommand, createHarnes
 import {
   dispatchCommandIds, hasExplicitDispatchIntent, processWorkDispatch, runWorkDispatchOnce, startWorkDispatch,
 } from './application/work-dispatch.js';
-import { readWorkReceipt } from './application/work-requests.js';
+import { readWorkReceipt, attachWorkAttempt } from './application/work-requests.js';
 import { executeBuiltinTool } from './agent/builtin-tools.js';
 
 const now = () => new Date().toISOString();
@@ -134,6 +134,13 @@ describe('direct work dispatch outbox', () => {
     });
     const completed = await readWorkReceipt(ownerActor, first.workRequestId!);
     expect(completed.receipt).toMatchObject({ status: 'completed', commandId: intent.sendCommandId, turnId: 'native-turn' });
+    // A replay of the same attach backfills evidence that a previous process did not persist.
+    const attemptRow = await prisma.workAttempt.findFirstOrThrow({ where: { requestId: first.workRequestId! } });
+    await prisma.workAttemptEvidence.deleteMany({ where: { attemptId: attemptRow.id } });
+    const replayed = await attachWorkAttempt(ownerActor, first.workRequestId!, { sessionId: intent.sessionId!, commandId: intent.sendCommandId });
+    expect(replayed.attemptReplayed).toBe(true);
+    expect(await prisma.workAttemptEvidence.count({ where: { attemptId: attemptRow.id } })).toBe(1);
+    expect((await readWorkReceipt(ownerActor, first.workRequestId!)).receipt).toMatchObject({ status: 'completed', turnId: 'native-turn' });
     dropHarnessCacheForTest();
     const afterRestart = await readWorkReceipt(ownerActor, first.workRequestId!);
     expect(afterRestart.receipt).toMatchObject({ status: 'completed', commandId: intent.sendCommandId, turnStatus: 'completed' });
