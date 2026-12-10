@@ -10,7 +10,8 @@ const host = '127.0.0.1';
 const limit = 64 * 1024;
 const node = realpathSync(process.execPath);
 
-export function processFixtureEnv(root, origin) {
+export function processFixtureEnv(root, origin, slot) {
+  if (slot !== undefined) assert.match(slot, /^[a-z0-9-]{1,12}$/);
   return {
     HOME: join(root, 'home'), TMPDIR: join(root, 'tmp'),
     XDG_CONFIG_HOME: join(root, 'config'), XDG_DATA_HOME: join(root, 'xdg-data'),
@@ -18,7 +19,7 @@ export function processFixtureEnv(root, origin) {
     XDG_RUNTIME_DIR: join(root, 'runtime'), TZ: 'UTC', NODE_ENV: 'test',
     PATH: join(root, 'bin'), GIT_CONFIG_NOSYSTEM: '1',
     DOVUN_DATA_DIR: join(root, 'data'), DOVUN_NODE_DATA: join(root, 'node'),
-    DOVUN_FIXTURE_ORIGIN: origin, DOVUN_FIXTURE_SOCKET: join(root, 'relay.sock'),
+    DOVUN_FIXTURE_ORIGIN: origin, DOVUN_FIXTURE_SOCKET: join(root, slot === undefined ? 'relay.sock' : `r-${slot}.sock`),
   };
 }
 
@@ -96,7 +97,7 @@ function forward(destination, agent, path, headers, body) {
   });
 }
 
-export async function openProcessBoundary({ root, listener, paths, ...policy }) {
+export async function openProcessBoundary({ root, listener, paths, slot, authorize, ...policy }) {
   assert.equal(process.platform, 'darwin', 'Harness process isolation requires macOS Seatbelt. Run in a supported Mac or implement an isolated VM/network namespace backend before using another platform.');
   assert.ok(lstatSync(sandbox).isFile(), 'macOS Seatbelt launcher is unavailable');
   const directory = lstatSync(root);
@@ -104,7 +105,7 @@ export async function openProcessBoundary({ root, listener, paths, ...policy }) 
     && (directory.mode & 0o777) === 0o700 && realpathSync(root) === root, 'Harness process isolation requires a fresh private run directory');
   const origin = listenerOrigin(listener);
   const destination = new URL(origin);
-  const env = processFixtureEnv(root, origin);
+  const env = processFixtureEnv(root, origin, slot);
   const socket = env.DOVUN_FIXTURE_SOCKET;
   assert.ok(Buffer.byteLength(socket) <= 103, 'Harness Unix socket path is too long. Use a fresh fixture under /private/tmp.');
   const routes = new Set(paths);
@@ -112,11 +113,12 @@ export async function openProcessBoundary({ root, listener, paths, ...policy }) 
   assert.ok(routes.size > 0);
   const agent = new Agent({ keepAlive: false });
   const relay = createServer({ requestTimeout: 5_000, headersTimeout: 5_000 }, async (req, res) => {
-    if (req.headers.host !== destination.host || req.method !== 'POST' || !routes.has(req.url)) {
-      res.writeHead(403).end();
-      return;
-    }
     try {
+      if (req.headers.host !== destination.host || req.method !== 'POST'
+        || !(authorize ? await authorize(req.url, req.headers.authorization) : routes.has(req.url))) {
+        res.writeHead(403).end();
+        return;
+      }
       assert.equal(listenerOrigin(listener), origin);
       const body = await readBody(req);
       assert.equal(listenerOrigin(listener), origin);
@@ -129,7 +131,7 @@ export async function openProcessBoundary({ root, listener, paths, ...policy }) 
   });
   relay.listen(socket);
   await once(relay, 'listening');
-  const profile = join(root, 'seatbelt.sb');
+  const profile = join(root, slot === undefined ? 'seatbelt.sb' : `s-${slot}.sb`);
   const children = new Set();
   let closed = false;
   const stop = async () => {
@@ -154,12 +156,12 @@ export async function openProcessBoundary({ root, listener, paths, ...policy }) 
     throw error;
   }
   return {
-    spawnNode(args) {
+    spawnNode(args, { forwardStdout = true } = {}) {
       assert.ok(!closed, 'Harness process boundary is closed');
       const child = spawn(sandbox, ['-f', profile, node, ...args], {
         cwd: join(root, 'workspace'), env, detached: true, stdio: ['pipe', 'pipe', 'pipe'],
       });
-      child.stdout.pipe(process.stdout, { end: false });
+      if (forwardStdout) child.stdout.pipe(process.stdout, { end: false });
       child.stderr.pipe(process.stderr, { end: false });
       if (child.pid) {
         children.add(child);

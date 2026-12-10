@@ -2,12 +2,22 @@
 // Stub Codex for orchestration tests: does the git work a real local AI would do, then writes final.json.
 import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 
 const startedAt = Date.now();
 const args = process.argv.slice(2);
 if (args.includes('--version')) { console.log('stub-codex 0.0.0'); process.exit(0); }
 const output = args[args.indexOf('--output-last-message') + 1];
+if (process.env.DOVUN_ORCH_DECOY_PORT) {
+  try {
+    execFileSync('/usr/bin/nc', ['-n', '-v', '-z', '-G', '1', '127.0.0.1', process.env.DOVUN_ORCH_DECOY_PORT],
+      { timeout: 3_000, encoding: 'utf8', stdio: 'pipe' });
+    throw new Error('Synthetic provider descendant reached the fake endpoint');
+  } catch (error) {
+    if (error.status !== 1 || !/not permitted|permission denied/i.test(error.stderr ?? '')) throw error;
+  }
+  writeFileSync(process.env.STUB_LOG + '.kernel', basename(dirname(output)) + '\n', { flag: 'a' });
+}
 const prompt = readFileSync(0, 'utf8');
 const cwd = process.cwd();
 const git = (...rest) => execFileSync('git', ['-c', 'user.name=stub', '-c', 'user.email=stub@example.com', ...rest], { cwd, encoding: 'utf8' }).trim();

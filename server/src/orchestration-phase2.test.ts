@@ -2,14 +2,12 @@ import { chmod, mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
-import type { AddressInfo } from 'node:net';
-import type { Server } from 'node:http';
 import { fileURLToPath } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { app } from './app.js';
 import { prisma } from './infrastructure/prisma.js';
 import ownerRequest from './test-auth.js';
-import { NodeAgent } from './node-agent/agent.js';
+import { openOrchestrationTestFixture, type TestAgent } from './orchestration-test-fixture.js';
 import { prepareWorktree, probe } from './node-agent/git.js';
 import { setOrchestratorModel, type OrchestratorModel } from './application/orchestration/planner.js';
 import { tickAllOrchestrations } from './application/orchestration/service.js';
@@ -17,7 +15,7 @@ import { driveLocationProbes, requireProbeVolumeCapacity, type LocationProbe } f
 
 const stub = fileURLToPath(new URL('../test/stub-orchestration-cli.mjs', import.meta.url));
 const previous = { runner: process.env.DOVUN_RUNNER_DIR, codex: process.env.DOVUN_CODEX_BIN, log: process.env.STUB_LOG, gh: process.env.DOVUN_GH_BIN, delay: process.env.STUB_DELAY_MS };
-let root = ''; let server: Server; let base = ''; let restoreModel: OrchestratorModel;
+let root = ''; let testFixture: Awaited<ReturnType<typeof openOrchestrationTestFixture>>; let base = ''; let restoreModel: OrchestratorModel;
 const created: { tasks: string[]; orchestrations: string[]; projects: string[]; nodes: string[]; topics: string[] } = { tasks: [], orchestrations: [], projects: [], nodes: [], topics: [] };
 const git = (cwd: string, ...args: string[]) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args], { cwd, encoding: 'utf8' }).trim();
 const owner = () => ownerRequest(app);
@@ -37,14 +35,14 @@ const model: OrchestratorModel = {
   },
 };
 
-type TestNode = { id: string; agent: NodeAgent; dataDir: string };
+type TestNode = { id: string; agent: TestAgent; dataDir: string };
 async function makeNode(name: string, roots: string[]): Promise<TestNode> {
   const response = data(await owner().post('/api/nodes').send({ name }));
   created.nodes.push(response.node.id);
   const dataDir = join(root, `node-${name}`);
-  return { id: response.node.id, agent: new NodeAgent({ server: base, token: response.token, roots, dataDir, maxConcurrent: 2, pollMs: 50 }), dataDir };
+  return { id: response.node.id, agent: await testFixture.makeAgent({ server: base, token: response.token, roots, dataDir, maxConcurrent: 2, pollMs: 50 }, response.node.id), dataDir };
 }
-async function drive(agents: NodeAgent[], until: () => Promise<boolean>, timeoutMs = 90_000) {
+async function drive(agents: TestAgent[], until: () => Promise<boolean>, timeoutMs = 90_000) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     for (const agent of agents) await agent.pollOnce();
@@ -123,13 +121,12 @@ beforeAll(async () => {
   await chmod(gh, 0o755);
   process.env.DOVUN_GH_BIN = gh;
   restoreModel = setOrchestratorModel(model);
-  server = app.listen(0, '127.0.0.1');
-  await new Promise((done) => server.once('listening', done));
-  base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  testFixture = await openOrchestrationTestFixture(app, prisma);
+  base = testFixture.origin;
 });
 afterAll(async () => {
   setOrchestratorModel(restoreModel);
-  await new Promise((done) => server.close(done));
+  await testFixture?.close();
   await prisma.worktreeCleanup.deleteMany({ where: { nodeId: { in: created.nodes } } });
   await prisma.orchestrationEvent.deleteMany({ where: { orchestrationId: { in: created.orchestrations } } });
   await prisma.nodeJob.deleteMany({ where: { nodeId: { in: created.nodes } } });

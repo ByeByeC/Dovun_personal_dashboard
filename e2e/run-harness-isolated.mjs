@@ -60,7 +60,7 @@ function assertPrivateDirectory(path) {
     && realpathSync(path) === path, 'Harness fixture requires private, direct directories');
 }
 
-async function runChild(driverPath) {
+export async function prepareHarnessFixture() {
   const root = process.cwd();
   assert.ok(process.send && basename(root).startsWith(prefix), 'Launch through run-harness-isolated.mjs');
   assertPrivateDirectory(root);
@@ -102,10 +102,19 @@ async function runChild(driverPath) {
     assertNoBindingFile(expected.DOVUN_DATA_DIR);
     assert.ok(activeSyncBinding() === null, 'Harness fixture relay must be inactive');
   };
-
   try {
     checkLocal();
     assert.equal((await syncStatus()).bound, false);
+    return { root, expected, listenLoopback, checkLocal, db };
+  } catch (error) {
+    await db.$disconnect();
+    throw error;
+  }
+}
+
+async function runChild(driverPath) {
+  const { root, expected, listenLoopback, checkLocal, db } = await prepareHarnessFixture();
+  try {
     const { app } = await import('../server/src/app.ts');
     const { createOwnerBootstrapToken } = await import('../server/src/application/security.ts');
     checkLocal();

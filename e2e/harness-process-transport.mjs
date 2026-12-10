@@ -14,12 +14,12 @@ export function assertKernelDenied(options) {
   }), error => error.code === 'EPERM' || error.code === 'EACCES');
 }
 
-export async function installProcessTransport() {
+export async function installProcessTransport(slot) {
   const root = dirname(process.cwd());
   const origin = new URL(process.env.DOVUN_FIXTURE_ORIGIN);
   assert.ok(origin.protocol === 'http:' && origin.hostname === '127.0.0.1'
     && origin.port && origin.href === origin.origin + '/', 'Harness transport requires its own numeric loopback origin');
-  const env = processFixtureEnv(root, origin.origin);
+  const env = processFixtureEnv(root, origin.origin, slot);
   const seen = { ...process.env };
   if (process.platform === 'darwin') delete seen.__CF_USER_TEXT_ENCODING;
   assert.ok(process.cwd() === join(root, 'workspace')

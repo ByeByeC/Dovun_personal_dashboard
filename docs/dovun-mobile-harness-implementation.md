@@ -199,13 +199,17 @@ DOVUN_HARNESS_FIXTURE_TMP=/path/to/owned-fixture-volume \
   node --test e2e/orchestration-cleanup-isolation.test.mjs
 ```
 
-编排服务端原套件九项（`orchestration.test.ts` 七项、`orchestration-phase2.test.ts` 两项）已接入 `79c705f` 的位置诊断，但直接跑 Vitest 会由 `supertest-stable` 另开一个未限定地址的监听，套件内的 NodeAgent 和 CLI 子进程也未经过上述 Seatbelt 边界。先把 owner 驱动、库存及作业请求接到同一个已持有的回环入口，逐条授权本轮作业的 lease、progress 和 result。执行器与合成 CLI 都应从本轮进程边界启动，Git 上游限本轮本地文件仓库，规划器注入合成返回。绑定状态、SQLite `main`、实际容量、节点配置和异常回收均需在运行时回读。桥接通过后再用现成 Vitest 先跑原单例，再跑九项。
+编排服务端原套件由专用入口运行。它先复用已审查的工作区前置检查和数据库迁移，再串行启动原 Vitest 文件，各用一轮独立 SQLite。owner、`supertest` 和执行器共用一处已持有的 IPv4 回环 API。每个真实 NodeAgent 通过自己的 Unix socket 发请求，中继校验节点身份、作业归属和作业状态，只允许 lease、progress 和 result。规划与 CLI 使用原套件合成实现，合成 CLI 仍由真实 supervisor 启动，并用原生 `nc` 实测内核拒绝访问假端。Git 传输限本轮本地文件仓库。原断言与时限由原 Vitest 文件执行。
 
 ```sh
-cd server
-node ../node_modules/vitest/vitest.mjs run src/orchestration-phase2.test.ts -t 'lists worktrees per machine'
-node ../node_modules/vitest/vitest.mjs run src/orchestration.test.ts src/orchestration-phase2.test.ts
+# 使用已生成且匹配的本机依赖。测试卷实际可用空间至少 2 GiB。
+DOVUN_HARNESS_FIXTURE_TMP=/path/to/owned-fixture-volume \
+  node e2e/run-orchestration-isolated.mjs --cleanup
+DOVUN_HARNESS_FIXTURE_TMP=/path/to/owned-fixture-volume \
+  node e2e/run-orchestration-isolated.mjs
 ```
+
+第一条只选择原 cleanup 单例。第二条运行 `orchestration.test.ts` 七项和 `orchestration-phase2.test.ts` 两项。日志记录两个 SQLite `main` 路径、节点本轮配置、允许的作业回报、内核拒绝、假端连接和退出后残留。每个文件完成后回收其夹具。RAM 测试卷的空间数值只用于这两个小套件，物理盘容量独立记录。
 
 ## ZCode 本机账号模型
 
