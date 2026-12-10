@@ -1,3 +1,4 @@
+import type { PlanView } from '@/lib/chat-return.js';
 import { GroupedFilterMenu } from '@/components/ui/filter-menu.js';
 import { Surface } from '@/components/ui/surface.js';
 import { Checkbox } from '@/components/ui/checkbox.js';
@@ -72,7 +73,7 @@ function restorePlanScroll(snapshot: PlanScrollSnapshot) {
 }
 
 type Mode = 'day' | 'week' | 'month';
-function readPlanMode(): Mode {
+export function readPlanMode(): Mode {
   const stored = localStorage.getItem('dovun.plan.mode');
   return stored === 'day' || stored === 'week' || stored === 'month' ? stored : 'week';
 }
@@ -87,6 +88,8 @@ type Props = {
   visible: boolean;
   detailOpen: boolean;
   onReturnToChat?: () => void;
+  restoredView?: PlanView & { key: string };
+  onViewChange?: (view: PlanView) => void;
 };
 const hourHeight = PLAN_HOUR_HEIGHT;
 const timelineHeight = hourHeight * 24;
@@ -343,21 +346,33 @@ function PlanAgendaList({ tasks, day, today, now, focus, label, onOpen, onShowGr
   </>;
 }
 
-export function PlanPage({ topics, onOpen, onToggle, onSave, onCreate, busy, visible, detailOpen, onReturnToChat }: Props) {
+export function PlanPage({ topics, onOpen, onToggle, onSave, onCreate, busy, visible, detailOpen, onReturnToChat, restoredView, onViewChange }: Props) {
   const { t } = useTranslation('plan');
   const today = useLocalDate();
   const timeBands = usePlanTimeBands();
-  const [mode, setMode] = useState<Mode>(readPlanMode);
-  const chooseMode = (next: Mode) => { setMode(next); localStorage.setItem('dovun.plan.mode', next); };
-  // 日期只属于本次浏览：每次进入规划都从本地当天开始，只保留日、周、月偏好。
-  // 停留本页（含打开任务详情、助手侧栏）时翻日期照常，不会跳回今天。
-  const [anchor, setAnchor] = useState(today);
-  const chooseAnchor = (next: string) => setAnchor(next);
+  const [mode, setMode] = useState<Mode>(() => restoredView?.mode ?? readPlanMode());
+  const [anchor, setAnchor] = useState(() => restoredView?.anchor ?? today);
+  const view = useRef<PlanView>({ anchor, mode });
+  view.current = { anchor, mode };
+  const chooseMode = (next: Mode) => {
+    view.current = { ...view.current, mode: next };
+    setMode(next);
+    localStorage.setItem('dovun.plan.mode', next);
+    onViewChange?.(view.current);
+  };
+  const chooseAnchor = (next: string) => {
+    view.current = { ...view.current, anchor: next };
+    setAnchor(next);
+    onViewChange?.(view.current);
+  };
   const wasVisible = useRef(visible);
   useLayoutEffect(() => {
-    if (visible && !wasVisible.current) setAnchor(localDate());
+    if (restoredView) {
+      setAnchor(restoredView.anchor);
+      setMode(restoredView.mode);
+    } else if (visible && !wasVisible.current) setAnchor(localDate());
     wasVisible.current = visible;
-  }, [visible]);
+  }, [visible, restoredView?.key]);
   useEffect(() => { localStorage.removeItem('dovun.plan.anchor'); }, []);
   const [showCompleted, setShowCompleted] = useState(() => localStorage.getItem('dovun.plan.showCompleted') === 'true');
   const [showBands, setShowBands] = useState(() => localStorage.getItem('dovun.plan.showBands') !== 'false');

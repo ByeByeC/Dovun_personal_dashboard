@@ -217,6 +217,8 @@
     "parseEventFailed": "Couldn't parse the chat event",
     "webSearchToggleFailed": "Failed to save the web search toggle. Please retry.",
     "workspaceChanged": "The workspace changed. This request remains saved in its original workspace.",
+    "draftTabOnly": "This draft is saved in the current tab. Drafts in other windows are preserved.",
+    "draftApprovalUnavailable": "This approval is no longer available. Select it again in the original conversation.",
     "draftStorageFailed": "Device storage could not save this draft. Keep this page open and copy your text before leaving. Switching assistants is blocked until the draft can be saved.",
     "draftReferencesIncomplete": "This draft was only partially restored; its original record remains on this device. Check the text and reattach any missing references before sending."
   },

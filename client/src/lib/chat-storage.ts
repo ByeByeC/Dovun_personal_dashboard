@@ -3,14 +3,12 @@ import { chatAttachment, chatContextV2, chatContextV3, type ChatAttachment, type
 export type ChatComposerSnapshot={schemaVersion:1;conversationId:string;input:string;attachments:ChatAttachment[];pinnedContext:ChatContextV3|null;referencedApproval:{id:string;title:string}|null;webSearchEnabled:boolean;webSearchPending:boolean;refusedRequest:{needsModelChoice?:true;message:string;context:ChatContextV2|ChatContextV3;reference:{id:string;title:string}|null}|null};
 export type ComposerRestore={snapshot:ChatComposerSnapshot|null;incomplete:boolean;unavailable:boolean};
 
-/** Inactive drafts stay in the authenticated App instance. The existing storage
- * slot per identity remains the recovery point for the active composer. */
+/** Keeps transient selections available during switches within this App instance. */
 export function createInactiveChatDrafts() {
   const drafts = new Map<string, ChatComposerSnapshot>();
   const draftKey = (identity: string, conversationId: string) => JSON.stringify([identity, conversationId]);
   return {
     keep(identity: string, snapshot: ChatComposerSnapshot) {
-      if (!snapshot.conversationId) return;
       const key = draftKey(identity, snapshot.conversationId);
       if (snapshot.input || snapshot.referencedApproval || snapshot.pinnedContext || snapshot.attachments.length || snapshot.refusedRequest || snapshot.webSearchPending) drafts.set(key, snapshot);
       else drafts.delete(key);

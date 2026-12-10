@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, type RefObject } from 'react';
+import { readChatHistory } from '../lib/chat-return.js';
 import type { View } from '../lib/api.js';
 import { parseSettingsCategory, settingsHash, type SettingsCategory } from '../components/settings/settings-categories.js';
 import { harnessSessionsHash, type HarnessSessionTarget } from '../lib/harness-navigation.js';
@@ -66,14 +67,30 @@ function applyHash(next: string, mode: 'push' | 'replace') {
   window.location.hash = hash;
 }
 
-export function useHashRoute() {
-  const [state, setState] = useState<HashState>(() => parseHash(hashPath(), hashQuery()));
+export function readHashLocation() {
+  return { ...parseHash(hashPath(), hashQuery()), hash: window.location.hash, chatEntry: readChatHistory(window.history.state) };
+}
+
+type HashLocation = ReturnType<typeof readHashLocation>;
+
+export function useHashRoute(guard?: RefObject<(previous: HashLocation, next: HashLocation) => boolean>) {
+  const [state, setState] = useState(readHashLocation);
+  const current = useRef(state);
   useEffect(() => {
-    const sync = () => setState(parseHash(hashPath(), hashQuery()));
+    const sync = () => {
+      const next = readHashLocation();
+      if (guard?.current(current.current, next) === false) return;
+      current.current = next;
+      setState(next);
+    };
     sync();
     window.addEventListener('hashchange', sync);
-    return () => window.removeEventListener('hashchange', sync);
-  }, []);
+    window.addEventListener('popstate', sync);
+    return () => {
+      window.removeEventListener('hashchange', sync);
+      window.removeEventListener('popstate', sync);
+    };
+  }, [guard]);
   const navigate = useCallback((view: View) => {
     applyHash(view === 'knowledge' ? '/knowledge/brief' : `/${view}`, 'push');
   }, []);
@@ -98,6 +115,8 @@ export function useHashRoute() {
   }, []);
   return {
     route: state.view,
+    locationHash: state.hash,
+    chatEntry: state.chatEntry,
     query: state.query,
     setQuery,
     settingsCategory: state.settingsCategory,

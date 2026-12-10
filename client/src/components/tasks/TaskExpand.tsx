@@ -137,6 +137,8 @@ export const TaskExpand = forwardRef<TaskDetailHandle, Props>(function TaskExpan
   const saveWaiters = useRef<Array<() => void>>([]);
   const savedVersions = useRef(new Map<number, number>());
   const pending = useRef<(() => void) | null>(null);
+  const rejectTransition = useRef<(() => void) | null>(null);
+  useEffect(() => () => rejectTransition.current?.(), []);
   const leaveSaveFailed = useRef(false);
   const editingRef = useRef(editing);
   const taskRef = useRef(query.data ?? fallback);
@@ -299,21 +301,47 @@ export const TaskExpand = forwardRef<TaskDetailHandle, Props>(function TaskExpan
     pending.current = null;
     leaveSaveFailed.current = false;
     if (!next) return;
+    const reject = rejectTransition.current;
     if (decision === 'confirm') setLeaveAction(() => next);
-    else void prepareLeave().then((safe) => { if (safe) next(); else setLeaveAction(() => next); });
+    else void prepareLeave().then((safe) => {
+      if (rejectTransition.current !== reject) return;
+      if (safe) next();
+      else setLeaveAction(() => next);
+    }, () => reject?.());
   };
   useLayoutEffect(() => { finishPending(); }, [editing, dirty, saving]);
-  const requestTransition = (action: () => void) => {
-    if (savingCount.current) { pending.current = action; return; }
-    if (metaDirty) { setLeaveAction(() => action); return; }
-    void prepareLeave().then((safe) => { if (safe) action(); else setLeaveAction(() => action); });
+  const cancelLeave = () => {
+    rejectTransition.current?.();
+    setLeaveAction(null);
+  };
+  const requestTransition = (action: () => void, onCancel?: () => void) => {
+    rejectTransition.current?.();
+    const reject = () => {
+      if (rejectTransition.current !== reject) return;
+      rejectTransition.current = null;
+      pending.current = null;
+      onCancel?.();
+    };
+    const accept = () => {
+      if (rejectTransition.current !== reject) return;
+      rejectTransition.current = null;
+      action();
+    };
+    rejectTransition.current = reject;
+    if (savingCount.current) { pending.current = accept; return; }
+    if (metaDirty) { setLeaveAction(() => accept); return; }
+    void prepareLeave().then((safe) => {
+      if (rejectTransition.current !== reject) return;
+      if (safe) accept();
+      else setLeaveAction(() => accept);
+    }, reject);
   };
   const transitionRef = useRef(requestTransition);
   const ensureRef = useRef(ensureSaved);
   transitionRef.current = requestTransition;
   ensureRef.current = ensureSaved;
   useImperativeHandle(ref, () => ({
-    requestTransition: (action: () => void) => transitionRef.current(action),
+    requestTransition: (action: () => void, onCancel?: () => void) => transitionRef.current(action, onCancel),
     ensureSaved: () => ensureRef.current(),
     prepareLeave: () => prepareLeave(),
   }), []);
@@ -411,7 +439,7 @@ export const TaskExpand = forwardRef<TaskDetailHandle, Props>(function TaskExpan
   };
 
   const blocked = Boolean(editing?.conflicts.length && !acknowledgeConflict) || !fullDraft.title.trim();
-  const leaveDialog = leaveAction && <Dialog open onOpenChange={(open) => { if (!open) setLeaveAction(null); }}><DialogContent surface="glass"><DialogHeader><DialogTitle>{translate('tasks:taskExpand.saveChangesTitle')}</DialogTitle><DialogDescription>{translate('tasks:taskExpand.saveChangesDescription')}</DialogDescription></DialogHeader><div className="flex flex-wrap justify-end gap-2"><Button variant="outline" onClick={() => setLeaveAction(null)}>{translate('tasks:taskExpand.keepEditing')}</Button><Button variant="outline" onClick={() => { const action = leaveAction; resetDraft(); setLeaveAction(null); action(); }}>{translate('tasks:taskExpand.discard')}</Button><Button disabled={saving || blocked} onClick={() => { void flushMeta().then(() => prepareLeave()).then((safe) => { if (!safe) return; const action = leaveAction; setLeaveAction(null); action?.(); }); }}>{translate('tasks:taskExpand.saveAndContinue')}</Button></div></DialogContent></Dialog>;
+  const leaveDialog = leaveAction && <Dialog open onOpenChange={(open) => { if (!open) cancelLeave(); }}><DialogContent surface="glass"><DialogHeader><DialogTitle>{translate('tasks:taskExpand.saveChangesTitle')}</DialogTitle><DialogDescription>{translate('tasks:taskExpand.saveChangesDescription')}</DialogDescription></DialogHeader><div className="flex flex-wrap justify-end gap-2"><Button variant="outline" onClick={cancelLeave}>{translate('tasks:taskExpand.keepEditing')}</Button><Button variant="outline" onClick={() => { const action = leaveAction; resetDraft(); setLeaveAction(null); action(); }}>{translate('tasks:taskExpand.discard')}</Button><Button disabled={saving || blocked} onClick={() => { void flushMeta().then(() => prepareLeave()).then((safe) => { if (!safe) return; const action = leaveAction; setLeaveAction(null); action?.(); }); }}>{translate('tasks:taskExpand.saveAndContinue')}</Button></div></DialogContent></Dialog>;
 
   return <EditContext.Provider value={value}>{children}
     {staleBranches.length > 1 && <StaleBranchDialog taskId={id} branches={staleBranches} onResolved={() => setStaleBranches([])} />}

@@ -13,11 +13,12 @@ import { ApprovalCard } from './ApprovalCard.js';
 import { isAppChangeApproval, ReviewCard } from './ReviewCard.js';
 import { isTaskBatchApproval, TaskBatchCard } from './TaskBatchCard.js';
 import { ConversationScroller, type ConversationScrollerHandle } from './ConversationScroller.js';
-import { firstVisibleTurn, readChatPosition, restoreChatPosition, type ChatReadingPosition } from './reading-position.js';
+import { firstVisibleTurn, hasChatTurn, readChatPosition, restoreChatPosition, type ChatReadingPosition } from './reading-position.js';
 
 export type ChatPositionHandle = {
   read: () => ChatReadingPosition | null;
-  restore: (position: ChatReadingPosition) => void;
+  restore: (position: ChatReadingPosition) => boolean;
+  locateMessage: (id: string) => boolean;
 };
 
 type MessageListProps = {
@@ -62,15 +63,32 @@ export function MessageList({ messages, activeRunId, emptyState, notice, approva
       const scroll = view?.element();
       return view && scroll?.clientHeight ? readChatPosition(scroll, view.isPinned()) : null;
     },
+    locateMessage: (id) => {
+      const view = scroller.current;
+      const scroll = view?.element();
+      if (!view || !scroll?.clientHeight) return false;
+      const message = scroll.querySelector<HTMLElement>(`[data-chat-message="${CSS.escape(id)}"]`);
+      if (!message) return false;
+      scroll.scrollTop += message.getBoundingClientRect().top - scroll.getBoundingClientRect().top - scroll.clientHeight / 3;
+      view.settle();
+      message.tabIndex = -1;
+      message.focus({ preventScroll: true });
+      return true;
+    },
     restore: (position) => {
       const view = scroller.current;
       const scroll = view?.element();
-      if (!view || !scroll?.clientHeight) return;
+      if (!view || !scroll?.clientHeight) return false;
+      if (position.kind === 'turn' && position.id && history?.hasOlder && !history.error && onLoadOlder && !hasChatTurn(scroll, position.id)) {
+        loadOlder();
+        return false;
+      }
       if (position.kind === 'latest') view.jumpToLatest();
       else restoreChatPosition(scroll, position);
       view.settle();
+      return true;
     },
-  }), []);
+  }));
   // Same idea as the Harness history anchor: remember the first visible turn and
   // its offset, then restore that offset once the older page is in the DOM.
   const anchor = useRef<{ key: string; row?: HTMLElement; top: number; height: number; count: number } | null>(null);

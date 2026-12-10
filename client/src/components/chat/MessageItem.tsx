@@ -128,6 +128,7 @@ export function MessageItem({ message, processMessages, hideProcess = false, pro
   return (
     <CitationContext.Provider value={{ sources: message.citationSources ?? message.sources ?? [], onSelect: setSelectedSource }}><ConversationMessage
       role={role}
+      data-chat-message={message.id}
       bubble
       className={cn(
         failed && 'border-2 border-destructive/50 bg-destructive/10',

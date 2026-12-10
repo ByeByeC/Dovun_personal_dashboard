@@ -214,6 +214,8 @@
     "parseEventFailed": "无法解析聊天事件",
     "webSearchToggleFailed": "联网搜索开关保存失败，请重试",
     "workspaceChanged": "工作区已切换，这次请求仍保留在原工作区。",
+    "draftTabOnly": "这份草稿留在当前标签页。另一窗口的草稿仍保留。",
+    "draftApprovalUnavailable": "审批引用已失效，请从原会话重新选择。",
     "draftStorageFailed": "本机草稿保存失败。请保留页面，离开前复制输入内容；保存恢复前暂不能切换助手。",
     "draftReferencesIncomplete": "草稿恢复不完整，原始记录已保留在本机。请核对输入内容与引用，补齐后再发送。"
   },

@@ -1,6 +1,7 @@
 export type ChatReadingPosition = { kind: 'latest' } | { kind: 'turn'; id?: string; offset: number; scrollTop: number };
 
 const turns = (scroll: HTMLElement) => Array.from(scroll.querySelectorAll<HTMLElement>('[data-assistant-turn]'));
+export const hasChatTurn = (scroll: HTMLElement, id: string) => turns(scroll).some(item => item.dataset.assistantTurn === id);
 
 export function firstVisibleTurn(scroll: HTMLElement) {
   const top = scroll.getBoundingClientRect().top;

@@ -80,13 +80,13 @@ export class TaskSheetMotion {
 
   get current() { return this.snap; }
 
-  attach(sheet: HTMLElement | null) {
+  attach(sheet: HTMLElement | null, initial: TaskSheetSnap = 'half') {
     if (sheet === this.sheet) return;
     this.release();
     this.sheet = sheet;
     if (!sheet) return;
-    this.snap = 'half';
-    this.heading = 'half';
+    this.snap = initial;
+    this.heading = initial;
     this.place(this.snap);
     this.detach = this.listen(sheet);
   }
