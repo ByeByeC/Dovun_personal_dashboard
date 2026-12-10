@@ -20,7 +20,7 @@ import type { TaskFilters } from '../components/tasks/TaskFilterBar.js';
 import { useLibrarySnapshot } from '../components/library/store.js';
 import { invalidateTodo } from './useTodo.js';
 import { EditorRuntime, useEditorRuntime } from '../lib/task-editor-runtime.js';
-import { createChatStorage, type ChatComposerSnapshot } from '../lib/chat-storage.js';
+import { createChatStorage, createInactiveChatDrafts, type ChatComposerSnapshot } from '../lib/chat-storage.js';
 import { readCurrentTopic, writeCurrentTopic } from '../lib/learning-topic.js';
 import { HISTORY_PAGE_SIZE, applyOlderPage, applyWindow, conversationChangeRelevant, emptyHistory, loadedRows, mergeApprovals, newRows, pageToolPartners, type ConversationHistory, type HistoryView } from '../lib/conversation-history.js';
 import { mergeModelSelectionResponse, modelSelectionProblem, resolveModelSelection, savedModelSelection, type AssistantIdentity, type ModelSelectionProblem, type SelectionEdits } from '../lib/model-selection.js';
@@ -92,6 +92,7 @@ export function useChat({ pageContext, selectedTopicId, taskId = '', view, ident
   const selectionRequestSeq = useRef<Partial<Record<AssistantIdentity, number>>>({});
   const [sendSeq, setSendSeq] = useState(0);
   const [conversationId, setConversationId] = useState<string>(() => restoredComposer.snapshot?.conversationId ?? chatStorage.get('conversationId') ?? '');
+  const [conversationVisit, setConversationVisit] = useState(0);
   const [conversationIdentityKnown, setConversationIdentityKnown] = useState(!conversationId);
   const [identityLoadFailed, setIdentityLoadFailed] = useState(false);
   const [resolvingAdjustment, setResolvingAdjustment] = useState(false);
@@ -273,6 +274,17 @@ export function useChat({ pageContext, selectedTopicId, taskId = '', view, ident
   };
   const identitySnapshots=useRef(new Map<string,IdentitySnapshot>());
   const composerSnapshot=():ChatComposerSnapshot=>({schemaVersion:1,conversationId:conversationRef.current,input:inputRef.current,attachments:attachmentsRef.current,pinnedContext,referencedApproval,webSearchEnabled:webSearchEnabledRef.current,webSearchPending:webSearchPendingRef.current,refusedRequest:refusedRequest.current});
+  const [inactiveDrafts] = useState(createInactiveChatDrafts);
+  const restoreDraft = (saved?: ChatComposerSnapshot | null) => {
+    setInput(saved?.input ?? '');
+    attachmentsRef.current = saved?.attachments ?? [];
+    setAttachments(attachmentsRef.current);
+    setPinnedContext(saved?.pinnedContext ?? null);
+    setReferencedApproval(saved?.referencedApproval ?? null);
+    refusedRequest.current = saved?.refusedRequest ?? null;
+    setWebSearchEnabled(saved?.webSearchEnabled ?? false);
+    webSearchPendingRef.current = saved?.webSearchPending ?? false;
+  };
   const persistComposer=(identity:string,snapshot:ChatComposerSnapshot)=>{try{chatStorage.writeComposer(identity==='study'?'study':'work',snapshot);setDraftStorageFailed(false);composerWarning.current=false;return true;}catch{setDraftStorageFailed(true);if(!composerWarning.current){composerWarning.current=true;onErrorRef.current(tRef.current('errors.draftStorageFailed'));}return false;}};
   useLayoutEffect(()=>{if(scopeCurrent())persistComposer(identityIdRef.current,composerSnapshot());},[input,attachments,pinnedContext,referencedApproval,conversationId,webSearchEnabled,interrupted,identityId]);
   useEffect(()=>{if(restoredComposer.incomplete)onErrorRef.current(tRef.current('errors.draftReferencesIncomplete'));},[restoredComposer]);
@@ -295,9 +307,12 @@ export function useChat({ pageContext, selectedTopicId, taskId = '', view, ident
     const stored=cached?null:chatStorage.readComposer(next);
     if(stored?.unavailable){setDraftStorageFailed(true);onErrorRef.current(tRef.current('errors.draftStorageFailed'));return false;}
     if(stored?.incomplete)onErrorRef.current(tRef.current('errors.draftReferencesIncomplete'));
-    const saved = cached ?? stored?.snapshot;
-    const nextConversationId=selectedConversationId??saved?.conversationId??'';
+    const savedComposer = cached ?? stored?.snapshot;
+    const nextConversationId=selectedConversationId??savedComposer?.conversationId??'';
     try{if(nextConversationId)chatStorage.set('conversationId',nextConversationId);else chatStorage.remove('conversationId');chatStorage.set('assistantIdentity',next);}catch{setDraftStorageFailed(true);onErrorRef.current(tRef.current('errors.draftStorageFailed'));return false;}
+    const sameConversation = savedComposer?.conversationId === nextConversationId;
+    if (!sameConversation && savedComposer) inactiveDrafts.keep(next, savedComposer);
+    const saved = sameConversation ? savedComposer : inactiveDrafts.take(next, nextConversationId);
     // Restore synchronously. A following askAssistant event appends to this identity's
     // composer and cannot be erased later by an asynchronous history response.
     loadGeneration.current++;newConversationRef.current='';seenEvents.current.clear();snapshotWatermarks.current={};
@@ -312,7 +327,8 @@ export function useChat({ pageContext, selectedTopicId, taskId = '', view, ident
       setPendingChoices(current => ({ ...current, [next]: true }));
     }
     conversationRef.current=nextConversationId;setConversationId(conversationRef.current);
-    setInput(saved?.input??'');attachmentsRef.current=saved?.attachments??[];setAttachments(attachmentsRef.current);setPinnedContext(saved?.pinnedContext??null);setReferencedApproval(saved?.referencedApproval??null);
+    setConversationVisit(visit => visit + 1);
+    restoreDraft(saved);
     // Each identity keeps its own loaded pages; another conversation's rows never carry over.
     const cachedHistory = cached?.conversationId === nextConversationId ? cached : undefined;
     resetHistory(nextConversationId, cachedHistory?.history);
@@ -320,10 +336,9 @@ export function useChat({ pageContext, selectedTopicId, taskId = '', view, ident
     setApprovals(cachedHistory?.approvals ?? []);
     setContextStats(cachedHistory?.contextStats ?? null);
     setPausedRun(cachedHistory?.pausedRun ?? null);
-    setInterrupted(cached?.interrupted ?? Boolean(saved?.refusedRequest));
+    setInterrupted(cachedHistory?.interrupted ?? Boolean(saved?.refusedRequest));
     activeRunId.current = cachedHistory?.activeRunId ?? '';
-    refusedRequest.current = saved?.refusedRequest ?? null;
-    setUnknownApprovalIds([]);setUnresolvedApprovalIds([]);setExecutingApprovalId('');setDecisionPhase('');setWebSearchEnabled(saved?.webSearchEnabled??false);webSearchPendingRef.current=saved?.webSearchPending??false;
+    setUnknownApprovalIds([]);setUnresolvedApprovalIds([]);setExecutingApprovalId('');setDecisionPhase('');
     adoptIdentity(next);return true;
   };
   const switchIdentityRef=useRef(switchIdentity);
@@ -401,6 +416,8 @@ export function useChat({ pageContext, selectedTopicId, taskId = '', view, ident
         chatStorage.remove('conversationId');
         resetHistory();
         setConversationId('');
+        setConversationVisit(visit => visit + 1);
+        setReferencedApproval(null);
         setConversationIdentityKnown(true);
         setContextStats(null); setMessages([]);
         setApprovals([]);
@@ -464,10 +481,9 @@ export function useChat({ pageContext, selectedTopicId, taskId = '', view, ident
           // Only the identity is needed here; the smallest window avoids reading the whole history.
           const snapshot = await api<{ identityId?: 'work' | 'study' }>(`/api/conversations/${detail.conversationId}/snapshot?limit=1`);
           if (selection !== adjustmentSelection.current || conversationRef.current !== previousId || busyRef.current || mutatingRef.current || pendingRequestKey.current) return;
-          if(snapshot.identityId&&snapshot.identityId!==identityIdRef.current&&!switchIdentityRef.current(snapshot.identityId,detail.conversationId))return;
-          loadGeneration.current++;
-          conversationRef.current = detail.conversationId;
-          setConversationId(detail.conversationId);
+          if (snapshot.identityId && snapshot.identityId !== identityIdRef.current) {
+            if (!switchIdentityRef.current(snapshot.identityId, detail.conversationId)) return;
+          } else openConversationRef.current(detail.conversationId);
           setConversationIdentityKnown(true);
         } catch (reason) {
           if (selection === adjustmentSelection.current) onErrorRef.current(reason instanceof Error ? reason.message : tRef.current('errors.loadConversationFailed'));
@@ -935,24 +951,32 @@ export function useChat({ pageContext, selectedTopicId, taskId = '', view, ident
     } catch (reason) { onErrorRef.current(reason instanceof Error ? reason.message : tRef.current('errors.stopFailed')); }
     finally { setStopping(false); }
   };
-  const selectConversation = (id: string) => {
-    if (busyRef.current || mutatingRef.current) return;
-    if (pendingRequestKey.current) { onErrorRef.current(tRef.current('errors.retryBeforeSwitch')); return; }
-    cancelAdjustment();
-    setConversationIdentityKnown(true); // History is already filtered by the chosen identity.
+  const openConversation = (id: string) => {
     if (id === conversationRef.current) return;
     topicSelectionGeneration.current++;
-    // Keep the current composer draft, explicit references and the identity's saved model selection.
-    refusedRequest.current=null;
+    const identity = currentIdentity();
+    inactiveDrafts.keep(identity, composerSnapshot());
+    const saved = inactiveDrafts.take(identity, id);
+    restoreDraft(saved);
     activeRunId.current = '';
     loadGeneration.current++;
     newConversationRef.current = '';
     seenEvents.current.clear();
     resetHistory(id);
-    setContextStats(null); setMessages([]); setApprovals([]); setPausedRun(null); setInterrupted(false);
-    setReferencedApproval(null); setUnknownApprovalIds([]); setUnresolvedApprovalIds([]);
+    setContextStats(null); setMessages([]); setApprovals([]); setPausedRun(null); setInterrupted(Boolean(saved?.refusedRequest));
+    setUnknownApprovalIds([]); setUnresolvedApprovalIds([]);
     conversationRef.current = id;
     setConversationId(id);
+    setConversationVisit(visit => visit + 1);
+  };
+  const openConversationRef = useRef(openConversation);
+  openConversationRef.current = openConversation;
+  const selectConversation = (id: string) => {
+    if (busyRef.current || mutatingRef.current) return;
+    if (pendingRequestKey.current) { onErrorRef.current(tRef.current('errors.retryBeforeSwitch')); return; }
+    cancelAdjustment();
+    setConversationIdentityKnown(true); // History is already filtered by the chosen identity.
+    openConversation(id);
   };
   const pinContext = () => { if (pageContext) setPinnedContext(structuredClone(pageContext)); };
   const clearContext = () => {
@@ -1089,6 +1113,7 @@ export function useChat({ pageContext, selectedTopicId, taskId = '', view, ident
   const startNew = () => {
     if (busyRef.current || mutatingRef.current) return;
     if(pendingRequestKey.current||unknownApprovalIds.length||unresolvedApprovalIds.length){onErrorRef.current(tRef.current('errors.retryBeforeSwitch'));return;}
+    inactiveDrafts.keep(currentIdentity(), composerSnapshot());
     activeRunId.current = '';
     refusedRequest.current = null;
     clearPendingRequest();
@@ -1100,6 +1125,7 @@ export function useChat({ pageContext, selectedTopicId, taskId = '', view, ident
     resetHistory();
     conversationRef.current = '';
     setConversationId('');
+    setConversationVisit(visit => visit + 1);
     setConversationIdentityKnown(true);
     setConversationTopic('');
     setContextStats(null); setMessages([]);
@@ -1118,5 +1144,5 @@ export function useChat({ pageContext, selectedTopicId, taskId = '', view, ident
   };
 
   startNewRef.current = startNew;
-  return { identityReady, identityLoadFailed, subscriptionProfileId, setSubscriptionProfileId, setGenericModel, modelSelectionProblem: currentSelectionProblem, modelSelectionProblemMessage: selectionProblemMessage(currentSelectionProblem), modelSelectionError: currentSelectionError, modelSelectionSaving: currentSelectionSaving, modelSelectionBlocked, settingsLoading: settingsQuery.isLoading, settingsLoadFailed: settingsQuery.isError && !settingsQuery.data, draftStorageFailed, hasLegacyPending:chatStorage.hasLegacyPending(), legacyPendingMessage:chatStorage.legacyPending(), activeRunId: busy ? activeRunId.current : undefined, contextStats, contextPreview, stop, stopping, switchIdentity, switchingBlocked, selectConversation, addMaterial, context, pinned: Boolean(pinnedContext) && !contextCleared, contextCleared, pinContext, clearContext, attachments, removeAttachment: (id: string) => setAttachments((current) => current.filter((item) => item.id !== id)), conversationId, conversationTopic, selectTopic, selectedTopicId, messages, approvals, history: historyView, loadOlder, busy, interrupted, input, setInput, sendSeq, send, retry, startNew, resume, refreshApprovals, approve, reject, executingApprovalId, decisionPhase, unknownApprovalIds, unresolvedApprovalIds, pausedRun, referencedApproval, clearReference: () => setReferencedApproval(null), showRepreview, webSearchEnabled, setWebSearch };
+  return { identityReady, identityLoadFailed, subscriptionProfileId, setSubscriptionProfileId, setGenericModel, modelSelectionProblem: currentSelectionProblem, modelSelectionProblemMessage: selectionProblemMessage(currentSelectionProblem), modelSelectionError: currentSelectionError, modelSelectionSaving: currentSelectionSaving, modelSelectionBlocked, settingsLoading: settingsQuery.isLoading, settingsLoadFailed: settingsQuery.isError && !settingsQuery.data, draftStorageFailed, hasLegacyPending:chatStorage.hasLegacyPending(), legacyPendingMessage:chatStorage.legacyPending(), activeRunId: busy ? activeRunId.current : undefined, contextStats, contextPreview, stop, stopping, switchIdentity, switchingBlocked, selectConversation, addMaterial, context, pinned: Boolean(pinnedContext) && !contextCleared, contextCleared, pinContext, clearContext, attachments, removeAttachment: (id: string) => setAttachments((current) => current.filter((item) => item.id !== id)), conversationId, conversationVisit, conversationTopic, selectTopic, selectedTopicId, messages, approvals, history: historyView, loadOlder, busy, interrupted, input, setInput, sendSeq, send, retry, startNew, resume, refreshApprovals, approve, reject, executingApprovalId, decisionPhase, unknownApprovalIds, unresolvedApprovalIds, pausedRun, referencedApproval, clearReference: () => setReferencedApproval(null), showRepreview, webSearchEnabled, setWebSearch };
 }

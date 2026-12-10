@@ -7,6 +7,7 @@ import { createBottomPin } from './bottom-pin.js';
 export type ConversationScrollerHandle = {
   /** The scrolling element ([data-chat-scroll]). */
   element: () => HTMLDivElement | null;
+  isPinned: () => boolean;
   /** Re-pin to the bottom and follow new content. */
   jumpToLatest: () => void;
   /** Re-read the position after code moved the scroller away from the end (restored reading spot, history anchor). */
@@ -104,12 +105,14 @@ export function ConversationScroller({ ref, children, before, followKey, sendSeq
 
   useImperativeHandle(ref, () => ({
     element: () => scrollRef.current,
+    isPinned: () => pinRef.current.isPinned(),
     jumpToLatest,
     settle: () => {
       const el = scrollRef.current;
       if (!el) return;
       pinRef.current.onScroll(metrics(el), true);
       updateJump(el);
+      onScrolledChange?.(el.scrollTop > 2);
     },
   }));
 

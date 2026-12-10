@@ -1,7 +1,31 @@
 import { describe,expect,it } from 'vitest';
-import {createChatStorage, type ChatComposerSnapshot} from './chat-storage.js';
+import {createChatStorage, createInactiveChatDrafts, type ChatComposerSnapshot} from './chat-storage.js';
 class MemoryStorage implements Storage{private rows=new Map<string,string>();get length(){return this.rows.size;}clear(){this.rows.clear();}getItem(key:string){return this.rows.get(key)??null;}key(index:number){return [...this.rows.keys()][index]??null;}removeItem(key:string){this.rows.delete(key);}setItem(key:string,value:string){this.rows.set(key,value);}}
 const composer=(input:string):ChatComposerSnapshot=>({schemaVersion:1,conversationId:`conversation-${input}`,input,attachments:[{id:`attachment-${input}`,kind:'draft',title:input,text:`reference-${input}`,unsaved:true}],pinnedContext:null,referencedApproval:null,webSearchEnabled:false,webSearchPending:false,refusedRequest:null});
+describe('inactive conversations', () => {
+  it('returns the latest draft and approval only to its own identity, conversation and App instance', () => {
+    const drafts = createInactiveChatDrafts();
+    const initial = composer('first');
+    const latest = { ...initial, input: 'most recent', referencedApproval: { id: 'approval-a', title: 'A' } };
+    drafts.keep('work', initial);
+    drafts.keep('work', latest);
+    expect(drafts.take('study', initial.conversationId)).toBeUndefined();
+    expect(drafts.take('work', 'another-conversation')).toBeUndefined();
+    expect(createInactiveChatDrafts().take('work', initial.conversationId)).toBeUndefined();
+    expect(drafts.take('work', initial.conversationId)).toEqual(latest);
+    expect(drafts.take('work', initial.conversationId)).toBeUndefined();
+  });
+
+  it('does not use an empty or already-cleared composer as a fallback for a new draft', () => {
+    const drafts = createInactiveChatDrafts();
+    const old = composer('old draft');
+    drafts.keep('work', old);
+    drafts.keep('work', { ...old, input: '', attachments: [] });
+    drafts.keep('work', { ...old, conversationId: '' });
+    expect(drafts.take('work', old.conversationId)).toBeUndefined();
+    expect(drafts.take('work', '')).toBeUndefined();
+  });
+});
 describe('workspace chat storage',()=>{
   it('restores the model-choice requirement for an unsent subscription draft', () => {
     const storage = new MemoryStorage();

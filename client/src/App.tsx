@@ -20,7 +20,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, ApiError, statuses, type Status, type Tag, type Task, type TaskPriority, type Topic, type TrashTask, type View } from './lib/api.js';
 import { queryKeys, type TaskDraft } from './lib/todo.js';
 import { useChat } from './hooks/useChat.js';
-import { useEditorRuntime } from './lib/task-editor-runtime.js';
+import { EditorRuntime, useEditorRuntime } from './lib/task-editor-runtime.js';
 import { createChatStorage } from './lib/chat-storage.js';
 import { useHashRoute } from './hooks/useHashRoute.js';
 import { useMediaQuery } from './hooks/useMediaQuery.js';
@@ -55,6 +55,9 @@ import { BodyText } from './components/shared/BodyText.js';
 import { BoardColumn, TaskCard } from './components/board/BoardColumn.js';
 import { QuadrantBoard } from './components/board/QuadrantBoard.js';
 import { ChatPanel } from './components/chat/ChatPanel.js';
+import type { ChatPositionHandle } from './components/chat/MessageList.js';
+import type { ChatReadingPosition } from './components/chat/reading-position.js';
+import { chatReturnAt, ownsChatReturn, type ChatReturnOwner } from './lib/chat-return.js';
 import { SettingsView } from './components/settings/SettingsView.js';
 import type { SettingsCategory } from './components/settings/settings-categories.js';
 import { TrashPage } from './components/trash/TrashPage.js';
@@ -85,6 +88,19 @@ import { t as translate } from './i18n/index.js';
 import { BackButton } from '@/components/ui/nav-buttons.js';
 
 const emptyFilters: TaskFilters = { q: '', status: 'all', topic: 'all', dueFrom: '', dueTo: '', tag: '' };
+
+type AssistantOrigin = { route: View; hash: string; context: ChatContextV3; knowledgeSection: ReturnType<typeof useHashRoute>['knowledgeSection']; knowledgeTopicId: string | null; knowledgeTopicExplicit: boolean; settingsCategory: SettingsCategory | null };
+type ChatReturn = {
+  owner: ChatReturnOwner;
+  hash: string;
+  route: View;
+  main: View;
+  taskId: string;
+  expandedFrom: AssistantOrigin | null;
+  position: ChatReadingPosition | null;
+  destination: 'task' | 'plan';
+  destinationRoute: View;
+};
 
 // This TypeScript lib.dom has no moveBefore. Keep the augmentation local.
 type MoveBeforeParent = ParentNode & { moveBefore?(node: Node, child: Node | null): void };
@@ -184,7 +200,11 @@ function ScopedApp({scope}:{scope:string|undefined}) {
   const [assistantIdentity, setAssistantIdentity] = useState<'work' | 'study'>(() => (chatStorage.get('assistantIdentity') === 'study' ? 'study' : 'work'));
   const [focusOpen, setFocusOpen] = useState(false);
   const [focusOrigin, setFocusOrigin] = useState<{ hash: string } | null>(null);
-  const [assistantOrigin, setAssistantOrigin] = useState<{ route: View; hash: string; context: ChatContextV3; knowledgeSection: ReturnType<typeof useHashRoute>['knowledgeSection']; knowledgeTopicId: string | null; knowledgeTopicExplicit: boolean; settingsCategory: SettingsCategory | null } | null>(null);
+  const [assistantOrigin, setAssistantOrigin] = useState<AssistantOrigin | null>(null);
+  const [chatReturn, setChatReturn] = useState<ChatReturn | null>(null);
+  const chatPosition = useRef<ChatPositionHandle>(null);
+  const pendingChatReturn = useRef<ChatReturn | null>(null);
+  const taskRestoredWithChat = useRef<{ taskId: string; hash: string } | null>(null);
   const [assistantPageSlot, setAssistantPageSlot] = useState<HTMLDivElement | null>(null);
   const isAssistantPage = route === 'chat';
   const [drawerSide, setDrawerSide] = useState<'left' | 'right' | null>(null);
@@ -312,6 +332,24 @@ function ScopedApp({scope}:{scope:string|undefined}) {
     ? assistantOrigin?.context ?? { ...buildChatContext({ page: 'chat', topicId: '', taskId: '', today }), schemaVersion: 3, label: t('shell.assistant'), section: null, mode: 'follow', taskRevision: null, materialRevision: null, selectedMaterialIds: [], pageState: {}, attachments: [] }
     : pageContext;
   const chat = useChat({ pageContext: assistantContext, selectedTopicId: assistantContext.scope.kind === 'topic' ? assistantContext.scope.topicId : '', taskId, view: isAssistantPage ? 'chat' : page, identityId: assistantIdentity, historyEnabled: route !== 'personal', contextPreviewEnabled: route !== 'personal' && (chatOpen || isAssistantPage), onIdentityResolved: (identity) => { setAssistantIdentity(identity); }, onError: (message) => { if (message) toast.error(message); } });
+  const chatOwner: ChatReturnOwner = { identity: assistantIdentity, conversationId: chat.conversationId, visit: chat.conversationVisit };
+  const liveChatOwner = useRef(chatOwner);
+  liveChatOwner.current = chatOwner;
+  const activeChatReturn = chatReturnAt(chatReturn, route, chatOwner);
+  const liveChatReturn = useRef(activeChatReturn);
+  liveChatReturn.current = activeChatReturn;
+  const rememberChat = (destination: ChatReturn['destination'], destinationRoute: View) => {
+    if (activeChatReturn) return { ...activeChatReturn, destination, destinationRoute };
+    if (!(isAssistantPage || chatOpen) || !chat.identityReady || !scope) return null;
+    return {
+      owner: chatOwner, hash: window.location.hash, route, main: previousMain.current, taskId,
+      expandedFrom: assistantOrigin, position: chatPosition.current?.read() ?? null, destination, destinationRoute,
+    } satisfies ChatReturn;
+  };
+  useEffect(() => {
+    if (!chatReturn) return;
+    if (!ownsChatReturn(chatReturn.owner, liveChatOwner.current) || (hashRouteHead(window.location.hash) || 'today') !== chatReturn.destinationRoute) setChatReturn(null);
+  }, [route, chatReturn, chat.conversationVisit, chat.conversationId, assistantIdentity]);
   // Keep each identity's current conversation and composer in this authenticated session.
   const switchAssistantIdentity = (identity: string) => {
     const next = identity === 'study' ? 'study' : 'work';
@@ -343,31 +381,61 @@ function ScopedApp({scope}:{scope:string|undefined}) {
     if (taskId && detailRef.current) detailRef.current.requestTransition(action);
     else action();
   };
+  const restoreChat = (source: ChatReturn) => {
+    if (liveChatReturn.current !== source || EditorRuntime.current()?.scopeKey !== scope || !ownsChatReturn(source.owner, liveChatOwner.current)) return;
+    pendingChatReturn.current = source;
+    taskRestoredWithChat.current = source.taskId ? { taskId: source.taskId, hash: source.hash } : null;
+    previousMain.current = source.main;
+    setAssistantOrigin(source.expandedFrom);
+    setSourceView(null);
+    setDetailDirty(false);
+    setTaskId(source.taskId);
+    setChatOpen(source.route !== 'chat');
+    setChatReturn(null);
+    if (window.location.hash !== source.hash) window.location.hash = source.hash;
+  };
+  const returnToChat = () => {
+    if (activeChatReturn) transitionFromDetail(() => restoreChat(activeChatReturn));
+  };
   const navigateSafely = (view: View) => {
     transitionFromDetail(() => {
-    setAssistantOrigin(null);
-    if (view === 'chat') setChatOpen(false);
-    if (view === 'focus') {
-      const origin = focusOriginFromNavigation(window.location.hash);
-      if (origin) setFocusOrigin(origin);
-      setFocusOpen(false);
-    }
-    setSourceView(null);
-    setTaskId('');
-    if (view === 'knowledge') { openKnowledge('brief', selectedTopicId); return; }
-    navigate(view);
-  });
+      const planReturn = view === 'plan' ? rememberChat('plan', 'plan') : null;
+      setChatReturn(planReturn);
+      if (planReturn || view === 'chat') setChatOpen(false);
+      setAssistantOrigin(null);
+      if (view === 'focus') {
+        const origin = focusOriginFromNavigation(window.location.hash);
+        if (origin) setFocusOrigin(origin);
+        setFocusOpen(false);
+      }
+      setSourceView(null);
+      setTaskId('');
+      if (view === 'knowledge') { openKnowledge('brief', selectedTopicId); return; }
+      navigate(view);
+    });
   };
   const openHarnessSafely = (target?: HarnessSessionTarget) => transitionFromDetail(() => {
+    setChatReturn(null);
     setAssistantOrigin(null);
     setSourceView(null);
     setTaskId('');
     openHarnessSessions(target);
   });
-  const selectTopic = (id: string) => transitionFromDetail(() => { setSourceView(null); setTaskId(''); setSelectedTopicId(id); navigate('board'); });
+  const selectTopic = (id: string) => transitionFromDetail(() => { setChatReturn(null); setSourceView(null); setTaskId(''); setSelectedTopicId(id); navigate('board'); });
   const openTask = (id: string) => {
     if (id === taskId) { setFocusOpen(false); setChatOpen(false); return; }
     transitionFromDetail(() => { setSourceView(null); setTaskId(id); setFocusOpen(false); setChatOpen(false); });
+  };
+  const openTaskFromChat = (id: string) => {
+    if (EditorRuntime.current()?.scopeKey !== scope || !ownsChatReturn(chatOwner, liveChatOwner.current)) return;
+    const leavePage = Boolean(workspaceView || isAssistantPage);
+    const destinationRoute = leavePage ? previousMain.current : route;
+    setChatReturn(rememberChat('task', destinationRoute));
+    setSourceView(null);
+    setTaskId(id);
+    setFocusOpen(false);
+    setChatOpen(false);
+    if (leavePage) { setAssistantOrigin(null); navigate(destinationRoute); }
   };
   const openLinkedTask = async (id: string) => {
     if (id === taskId) { setFocusOpen(false); setChatOpen(false); return; }
@@ -386,6 +454,7 @@ function ScopedApp({scope}:{scope:string|undefined}) {
     requestAnimationFrame(() => window.dispatchEvent(new Event('dovun-focus-assistant')));
   };
   const openContextAssistant = () => {
+    if (activeChatReturn) { returnToChat(); return; }
     if (route === 'personal') { navigateSafely('chat'); return; }
     if (hashRouteHead(window.location.hash) === 'learning' && !askLearningAssistant()) return;
     openChat();
@@ -446,17 +515,22 @@ function ScopedApp({scope}:{scope:string|undefined}) {
   }, []);
   const sourceHandler = useRef((source: AssistantSource) => {});
   sourceHandler.current = (source) => {
+    const originHash = window.location.hash;
+    const sameChat = () => EditorRuntime.current()?.scopeKey === scope && ownsChatReturn(chatOwner, liveChatOwner.current) && window.location.hash === originHash;
     void api<{ title: string; content: string; kind: string; id: string; topicId?: string | null }>(`/api/v1/assistant/sources/${source.kind}/${encodeURIComponent(source.id)}${source.revision ? `?revision=${source.revision}` : ''}`).then((resolved) => {
       transitionFromDetail(() => {
-        if (source.kind === 'task') { setSourceView(null); setTaskId(source.id); setFocusOpen(false); }
-        else if (source.kind === 'material') { setSourceView(null); setTaskId(''); patchLibrary({ preview: { materialId: source.id, revision: source.revision ?? null, chunkId: null } }); openDocument({ resourceId: source.id, revision: source.revision ?? null, title: resolved.title }); }
+        if (source.kind === 'task') {
+          if (sameChat()) openTaskFromChat(source.id);
+          return;
+        }
+        if (source.kind === 'material') { setSourceView(null); setTaskId(''); patchLibrary({ preview: { materialId: source.id, revision: source.revision ?? null, chunkId: null } }); openDocument({ resourceId: source.id, revision: source.revision ?? null, title: resolved.title }); }
         else { setTaskId(''); setSourceView(resolved); }
         if ((workspaceView || isAssistantPage) && source.kind !== 'material') {
           setAssistantOrigin(null);
           navigate(previousMain.current);
           setChatOpen(isDesktop);
         }
-        if (!isDesktop || source.kind === 'task') setChatOpen(false);
+        if (!isDesktop) setChatOpen(false);
       });
     }).catch((error) => toast.error(error instanceof Error ? error.message : t('shell.sourceUnreadable')));
   };
@@ -603,7 +677,7 @@ function ScopedApp({scope}:{scope:string|undefined}) {
   const detailMenu: TaskDetailMenu = { ...rowMenu, onReorder: siblings && !archived ? reorderSiblings : undefined, group: siblings?.group ?? [], index: siblings?.index ?? 0 };
   // Expanding the assistant from Plan leaves that visit in place.
   const planVisible = page === 'plan' && !workspaceView && (!isAssistantPage || assistantOrigin?.route === 'plan') && !sourceView;
-  const planProps = { onCreate: createTask, topics, tags, onOpen: openTask, onToggle: toggleTask, onSave: patchTask, onDelete: (task: Task) => run(deleteTask(task)), busy: actions.pending, visible: planVisible, detailOpen: Boolean(taskId) };
+  const planProps = { onCreate: createTask, topics, tags, onOpen: openTask, onToggle: toggleTask, onSave: patchTask, onDelete: (task: Task) => run(deleteTask(task)), busy: actions.pending, visible: planVisible, detailOpen: Boolean(taskId), onReturnToChat: activeChatReturn?.destination === 'plan' ? returnToChat : undefined };
 
   const title = page === 'board' ? detail?.name ?? t('shell.selectList') : navigationItems.find((item) => item.view === page)?.label ?? t('shell.workspace');
   const updateFilter = (patch: Partial<TaskFilters>) => setFilters((current) => ({ ...current, ...patch }));
@@ -664,7 +738,7 @@ function ScopedApp({scope}:{scope:string|undefined}) {
   // 手机上助手也住在底部抽屉里：主页面打开是独立的助手抽屉，任务抽屉里是它的页签，弹层里是弹层自己的抽屉。
   const chatSheet = !isDesktop && showChat && !isAssistantPage;
   const visibleAssistantHost = showChat ? isAssistantPage ? assistantPageSlot : workspaceView ? workspaceAssistantSlot : assistantSlot : null;
-  const chatPanel = <ChatPanel chat={chat} visibleHost={visibleAssistantHost} identityId={assistantIdentity} onSwitchIdentity={switchAssistantIdentity} presentation={isAssistantPage ? assistantOrigin ? 'expanded' : 'direct' : 'side'} onExpand={expandAssistant} onShrink={shrinkAssistant} mobile={!isDesktop} showClose={!taskRail} sheetDrag={chatSheet} onReturnToLearning={page === 'learning' ? () => setChatOpen(false) : assistantOrigin?.route === 'learning' ? shrinkAssistant : undefined} readingDiscussion={page === 'reading' && readingDiscussing ? { onContinue: () => readingBridge.current?.continueReading(), onReturnToMark: () => readingBridge.current?.returnToMark(), onBackToMarks: () => readingBridge.current?.backToMarks() } : undefined} onClose={() => setChatOpen(false)} onOpenNavigation={openNavigation} />;
+  const chatPanel = <ChatPanel chat={chat} visibleHost={visibleAssistantHost} positionRef={chatPosition} identityId={assistantIdentity} onSwitchIdentity={switchAssistantIdentity} presentation={isAssistantPage ? assistantOrigin ? 'expanded' : 'direct' : 'side'} onExpand={expandAssistant} onShrink={shrinkAssistant} mobile={!isDesktop} showClose={!taskRail} sheetDrag={chatSheet} onReturnToLearning={page === 'learning' ? () => setChatOpen(false) : assistantOrigin?.route === 'learning' ? shrinkAssistant : undefined} readingDiscussion={page === 'reading' && readingDiscussing ? { onContinue: () => readingBridge.current?.continueReading(), onReturnToMark: () => readingBridge.current?.returnToMark(), onBackToMarks: () => readingBridge.current?.backToMarks() } : undefined} onClose={() => setChatOpen(false)} onOpenNavigation={openNavigation} />;
   const focusPageVisible = isFocusPage && (isDesktop || !showChat);
   // 关闭动作要过未保存校验（prepareLeave），是异步的；等待期间抽屉可能已经切到别的任务。
   // 一次关闭只对发起它的那个任务生效，不能把后来打开的任务一起关掉。
@@ -675,6 +749,13 @@ function ScopedApp({scope}:{scope:string|undefined}) {
   };
   const taskIdRef = useRef(taskId);
   taskIdRef.current = taskId;
+  const taskReturn = activeChatReturn?.destination === 'task' ? activeChatReturn : null;
+  const leaveTaskRail = (initiated: string) => {
+    if (taskIdRef.current !== initiated) return;
+    if (taskReturn) { restoreChat(taskReturn); return; }
+    closeTaskSession(initiated)();
+    setChatOpen(false);
+  };
   useMobileNavigationGesture(!isDesktop, {
     available: () => !drawerSide,
     // Mount synchronously so the drawer is already under the finger for the next touchmove.
@@ -691,24 +772,42 @@ function ScopedApp({scope}:{scope:string|undefined}) {
   // 从弹窗内放大到独立页后收缩返回是延续，不算进入。
   useLayoutEffect(() => {
     const shown = Boolean(workspaceView) && !isAssistantPage;
-    if (shown && !workspaceModalShownRef.current && !isDesktop && showChat && !assistantResumedRef.current) setChatOpen(false);
+    const returning = pendingChatReturn.current?.route === route;
+    if (shown && !workspaceModalShownRef.current && !isDesktop && showChat && !assistantResumedRef.current && !returning) setChatOpen(false);
     assistantResumedRef.current = false;
     workspaceModalShownRef.current = shown;
   });
+  useLayoutEffect(() => {
+    const source = pendingChatReturn.current;
+    if (!source) return;
+    if (!ownsChatReturn(source.owner, liveChatOwner.current) || window.location.hash !== source.hash) {
+      pendingChatReturn.current = null;
+      return;
+    }
+    if (route !== source.route || !visibleAssistantHost || assistantHost.parentNode !== visibleAssistantHost || !chatPosition.current) return;
+    pendingChatReturn.current = null;
+    if (source.position) chatPosition.current.restore(source.position);
+  });
   useEffect(() => {
+    const restored = taskRestoredWithChat.current;
+    taskRestoredWithChat.current = null;
+    if (restored?.taskId === taskIdRef.current && restored.hash === window.location.hash) return;
     if (!taskIdRef.current) return;
     detailRef.current?.requestTransition(closeTaskSession(taskIdRef.current));
   }, [page]);
-  // 右下角“未同步”列表打开任务。
-  const openUnsynced = useRef((id: string) => {});
-  openUnsynced.current = (id: string) => {
+  const openTaskLink = useRef((id: string, fromChat: boolean) => {});
+  openTaskLink.current = (id, fromChat) => {
+    if (fromChat) {
+      transitionFromDetail(() => openTaskFromChat(id));
+      return;
+    }
     if (isAssistantPage) { setAssistantOrigin(null); navigate(previousMain.current); setChatOpen(isDesktop); }
     openTask(id);
   };
   useEffect(() => {
     const handler = (event: Event) => {
-      const id = (event as CustomEvent<{ taskId: string }>).detail?.taskId;
-      if (id) openUnsynced.current(id);
+      const detail = (event as CustomEvent<{ taskId: string; fromChat?: boolean }>).detail;
+      if (detail?.taskId) openTaskLink.current(detail.taskId, detail.fromChat === true);
     };
     window.addEventListener('dovun-open-task', handler);
     return () => window.removeEventListener('dovun-open-task', handler);
@@ -753,18 +852,16 @@ function ScopedApp({scope}:{scope:string|undefined}) {
   // 下拉关闭的归属在手势开始时记录：松手后的收起动画和未保存校验都比点击慢，
   // 到 onRequestClose 时当前任务可能已经换人。
   const sheetDragTaskRef = useRef('');
-  const closeTaskRail = () => transitionFromDetail(() => {
-    closeTaskSession(taskIdRef.current)();
-    setChatOpen(false);
-  });
+  const closeTaskRail = () => {
+    const initiated = taskIdRef.current;
+    transitionFromDetail(() => leaveTaskRail(initiated));
+  };
   sheetMotion.onSnap = setSheetSnap;
   sheetMotion.onDragStart = () => { sheetDragTaskRef.current = taskIdRef.current; };
   sheetMotion.onRequestClose = () => {
     if (mobileAssistantSheet) { setChatOpen(false); return; }
-    transitionFromDetail(() => {
-      closeTaskSession(sheetDragTaskRef.current || taskIdRef.current)();
-      setChatOpen(false);
-    });
+    const initiated = sheetDragTaskRef.current || taskIdRef.current;
+    transitionFromDetail(() => leaveTaskRail(initiated));
   };
   useLayoutEffect(() => {
     if (!mobileSheetActive) return;
@@ -784,7 +881,7 @@ function ScopedApp({scope}:{scope:string|undefined}) {
       if (opener?.isConnected && (!active || active === document.body)) opener.focus({ preventScroll: true });
     };
   }, [mobileSheetActive, taskId, sheetMotion]);
-  const detailPane = taskId ? <TaskDetailPane key={taskId} ref={detailRef} id={taskId} fallback={tasks.find((task) => task.id === taskId)} tags={tags} topics={topics} readonly={archived} showClose={!taskRail} presentation={isDesktop || taskRail ? 'panel' : showChat ? 'retained' : 'modal'} panelSlot={detailSlot} onSave={patchTask} onClose={closeTaskSession(taskId)} onDirtyChange={setDetailDirty} onToggleTask={toggleTask} onCreateTask={createTask} onOpenTask={openTask} menu={detailMenu} /> : null;
+  const detailPane = taskId ? <TaskDetailPane key={taskId} ref={detailRef} id={taskId} fallback={tasks.find((task) => task.id === taskId)} tags={tags} topics={topics} readonly={archived} showClose={!taskRail} presentation={isDesktop || taskRail ? 'panel' : showChat ? 'retained' : 'modal'} panelSlot={detailSlot} onSave={patchTask} onClose={taskReturn ? () => leaveTaskRail(taskId) : closeTaskSession(taskId)} onDirtyChange={setDetailDirty} onToggleTask={toggleTask} onCreateTask={createTask} onOpenTask={openTask} menu={detailMenu} /> : null;
   const hasAccessory = !isAssistantPage && (showChat || focusSide || taskRail);
 
   return <FocusProvider>
@@ -799,7 +896,7 @@ function ScopedApp({scope}:{scope:string|undefined}) {
           {resizableWorkRail && <WorkRailResizeHandle railId="dovun-work-rail" kind={resizableTaskRail ? 'task' : 'assistant'} />}
           {/* 手柄归外层抽屉所有：任务页签、AI 页签和独立助手抽屉全程同一个手柄，页签栏只负责切页签并可拖动。 */}
           {mobileSheetActive && <SheetGrip snap={sheetSnap} onToggle={() => sheetMotion.moveTo(sheetSnap === 'full' ? 'half' : 'full')} />}
-          {taskRail && <WorkRailTabs active={chatAccessory ? 'assistant' : 'task'} hasDraft={Boolean(chat.input.trim())} onSelect={tab => { setFocusOpen(false); setChatOpen(tab === 'assistant'); }} onClose={closeTaskRail} sheetDrag={mobileSheet} />}
+          {taskRail && <WorkRailTabs active={chatAccessory ? 'assistant' : 'task'} hasDraft={Boolean(chat.input.trim())} onSelect={tab => { setFocusOpen(false); setChatOpen(tab === 'assistant'); }} onClose={closeTaskRail} returnsToChat={Boolean(taskReturn)} sheetDrag={mobileSheet} />}
           <div ref={setDetailSlot} id="work-rail-panel-task" role={taskRail ? 'tabpanel' : undefined} aria-labelledby={taskRail ? 'work-rail-tab-task' : undefined} className={cn('dovun-task-slot min-h-0 min-w-0 overflow-hidden', (isDesktop || taskRail) && taskId && !sourceView && !isAssistantPage && !focusAccessory && !chatAccessory ? '' : 'hidden')} />
           <div key="accessory" ref={setAssistantSlot} id="work-rail-panel-assistant" role={taskRail ? 'tabpanel' : undefined} aria-labelledby={taskRail ? 'work-rail-tab-assistant' : undefined} className={cn('accessory-pane dovun-chat-slot min-h-0 min-w-0 flex-1 overflow-hidden', chatAccessory ? '' : 'hidden')} />
           {focusAccessory && <div className="accessory-pane h-full min-h-0 min-w-0 overflow-hidden"><FocusPage presentation="side" onExpand={expandFocus} onShrink={shrinkFocus} onClose={() => setFocusOpen(false)} /></div>}

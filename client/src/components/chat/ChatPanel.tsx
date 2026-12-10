@@ -17,8 +17,8 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem,
 import { ChatHistoryList, useConversationHistory } from './ChatPickers.js';
 import { DecisionLayoutProvider } from './decision-layout.js';
 import { Button } from '@/components/ui/button.js';
-import { MessageList } from './MessageList.js';
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { MessageList, type ChatPositionHandle } from './MessageList.js';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type Ref } from 'react';
 import { toast } from 'sonner';
 import { openSkillEditor } from '@/components/skills/skill-format.js';
 import { ContextUsageDetails } from './ContextUsageDetails.js';
@@ -42,6 +42,7 @@ type ChatPanelProps = {
   identityId: 'work' | 'study';
   /** The App owns the visible slot, including when the retained portal is hidden. */
   visibleHost: HTMLElement | null;
+  positionRef?: Ref<ChatPositionHandle>;
   onSwitchIdentity?: (identityId: string) => void;
   onClose: () => void;
   mobile?: boolean;
@@ -57,7 +58,7 @@ type ChatPanelProps = {
   sheetDrag?: boolean;
 };
 
-export function ChatPanel({ chat, identityId, visibleHost, onSwitchIdentity, onClose, mobile, presentation = 'side', onExpand, onShrink, showClose = true, onReturnToLearning, readingDiscussion, onOpenNavigation, sheetDrag }: ChatPanelProps) {
+export function ChatPanel({ chat, identityId, visibleHost, positionRef, onSwitchIdentity, onClose, mobile, presentation = 'side', onExpand, onShrink, showClose = true, onReturnToLearning, readingDiscussion, onOpenNavigation, sheetDrag }: ChatPanelProps) {
   const { t } = useTranslation('chat');
   const { t: tReading } = useTranslation('learning');
   const action = usePlatformAction();
@@ -255,7 +256,7 @@ export function ChatPanel({ chat, identityId, visibleHost, onSwitchIdentity, onC
           <ContextUsageDetails stats={chat.contextStats} preview={chat.contextPreview} busy={busy} onNavigate={closeLayer} />
         </ConversationSheet>}
       </>}>
-      {chat.identityReady && <AssistantInputProvider setInput={setInput}><DecisionLayoutProvider value={workTools}><MessageList emptyState={<>
+      {chat.identityReady && <AssistantInputProvider setInput={setInput}><DecisionLayoutProvider value={workTools}><MessageList positionRef={positionRef} visible={Boolean(visibleHost)} emptyState={<>
       <div className="dovun-assistant-welcome">
         <img src={mark} alt="" />
         <h3>{t(identityId === 'study' ? 'chatPanel.studyWelcomeTitle' : 'chatPanel.title')}</h3>

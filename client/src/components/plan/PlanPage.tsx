@@ -32,7 +32,7 @@ import './plan-hierarchy.css';
 import { laneCap, layoutLanes, type LaneMore } from '@/lib/plan-layout.js';
 import { clampPlanDragOverlay, createPlanCollisionDetection, createPlanDragSession, formatPlanDay, planActivatorPoint, planAutoScroll, planDropCandidate, planDropCandidateKey, planFinalDropCandidate, planLaneSource, startPlanDragSession, trackPlanDragIntent, weekdayIdOf, type PlanDropCandidate, type PlanLaneDrop, type PlanLaneSource } from '@/lib/plan-drag.js';
 import { loadPlanLaneOrders, movePlanLaneOrder, planLaneOrderLimit, savePlanLaneOrder, type PlanLaneOrders } from '@/lib/plan-lane-order.js';
-import { PanelHeader } from '@/components/ui/panel-header.js';
+import { PanelHeader, PanelNav } from '@/components/ui/panel-header.js';
 import { ActionMenu, ActionMenuItem } from '@/components/ui/action-menu.js';
 import { DropdownMenuCheckboxItem, DropdownMenuSeparator } from '@/components/ui/dropdown-menu.js';
 import { MobilePlanDock, MobilePlanNotice, MobilePlanTraySheet } from './MobilePlanTray.js';
@@ -86,6 +86,7 @@ type Props = {
   /** 规划页是否作为可见页面显示；助手独立页或设置、回收站等页面覆盖时为 false。 */
   visible: boolean;
   detailOpen: boolean;
+  onReturnToChat?: () => void;
 };
 const hourHeight = PLAN_HOUR_HEIGHT;
 const timelineHeight = hourHeight * 24;
@@ -342,7 +343,7 @@ function PlanAgendaList({ tasks, day, today, now, focus, label, onOpen, onShowGr
   </>;
 }
 
-export function PlanPage({ topics, onOpen, onToggle, onSave, onCreate, busy, visible, detailOpen }: Props) {
+export function PlanPage({ topics, onOpen, onToggle, onSave, onCreate, busy, visible, detailOpen, onReturnToChat }: Props) {
   const { t } = useTranslation('plan');
   const today = useLocalDate();
   const timeBands = usePlanTimeBands();
@@ -562,20 +563,23 @@ export function PlanPage({ topics, onOpen, onToggle, onSave, onCreate, busy, vis
     <div ref={planRoot} data-testid="plan-page" data-staging={dockVisible || undefined} style={dockVisible ? { '--plan-dock-rows': dockRows } as CSSProperties : undefined} className="plan-page plan-v2 mx-auto p-4 pb-10 sm:p-6">
       {/* v2 (page-visual-hierarchy-v2, variant "new"): focus line, then the navigation row, then one notice. */}
       <header className="plan-focus" data-testid="plan-focus">
-        <div className="min-w-0">
-          {focus.next ? <>
-            <p className="plan-focus-kicker">{t('plan.focusKicker', { date: `${dateLabel(today, { month: 'short', day: 'numeric' })} ${dateLabel(today, { weekday: 'short' })}` })}</p>
-            <h1 className="plan-focus-title">{t('plan.focusTitle', { time: formatTime(focus.next.scheduledStart!), title: focus.next.title })}</h1>
-            <p className="plan-focus-sub">
-              {t('plan.focusStartsIn', { count: focus.nextInMinutes })}
-              {focus.current && <>{t('plan.focusCurrent')}<strong>{focus.current.title}</strong>{t('plan.focusCurrentUntil', { end: formatTime(focus.current.scheduledEnd!) })}</>}
-              {t('plan.focusRemaining', { count: focus.remaining })}
-            </p>
-          </> : <>
-            {/* No timed item left today: keep the existing eyebrow and period title. */}
-            <p className="plan-focus-kicker">{dateLabel(anchor, { year: 'numeric' })} · {t('plan.title')}</p>
-            <h1 className="plan-focus-title">{headerTitle}</h1>
-          </>}
+        <div className="flex min-w-0 items-start gap-2">
+          {onReturnToChat && <PanelNav back={{ className: 'min-h-11 min-w-11', label: t('app:shell.returnToChat'), onClick: onReturnToChat }} />}
+          <div className="min-w-0">
+            {focus.next ? <>
+              <p className="plan-focus-kicker">{t('plan.focusKicker', { date: `${dateLabel(today, { month: 'short', day: 'numeric' })} ${dateLabel(today, { weekday: 'short' })}` })}</p>
+              <h1 className="plan-focus-title">{t('plan.focusTitle', { time: formatTime(focus.next.scheduledStart!), title: focus.next.title })}</h1>
+              <p className="plan-focus-sub">
+                {t('plan.focusStartsIn', { count: focus.nextInMinutes })}
+                {focus.current && <>{t('plan.focusCurrent')}<strong>{focus.current.title}</strong>{t('plan.focusCurrentUntil', { end: formatTime(focus.current.scheduledEnd!) })}</>}
+                {t('plan.focusRemaining', { count: focus.remaining })}
+              </p>
+            </> : <>
+              {/* No timed item left today: keep the existing eyebrow and period title. */}
+              <p className="plan-focus-kicker">{dateLabel(anchor, { year: 'numeric' })} · {t('plan.title')}</p>
+              <h1 className="plan-focus-title">{headerTitle}</h1>
+            </>}
+          </div>
         </div>
         <div className="plan-focus-actions">
           <Button aria-label={t('plan.addTask')} onClick={addAtAnchor}><Plus />{t('plan.addTask')}</Button>

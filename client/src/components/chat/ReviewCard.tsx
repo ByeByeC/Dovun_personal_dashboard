@@ -63,11 +63,12 @@ export function isAppChangeApproval(approval?: Approval | null) {
   return Boolean(approval && (approval.resultState === 'app_changes' || approval.appReview));
 }
 
-export function ReviewCard({ approval, phase = '', unknown = false, unresolved = false, onApprove, onReject, onChanged, onRepreviewed }: {
+export function ReviewCard({ approval, phase = '', unknown = false, unresolved = false, fromChat = false, onApprove, onReject, onChanged, onRepreviewed }: {
   approval: Approval;
   phase?: '' | 'approve' | 'reject';
   unknown?: boolean;
   unresolved?: boolean;
+  fromChat?: boolean;
   onApprove: (id: string) => void;
   onReject: (id: string) => void;
   onChanged?: () => void;
@@ -132,7 +133,7 @@ export function ReviewCard({ approval, phase = '', unknown = false, unresolved =
     <div className="flex flex-wrap items-center gap-2"><Check size={16} className="shrink-0 text-green-700 dark:text-green-300" /><h2 className="min-w-0 flex-1 text-sm font-medium" tabIndex={-1}>{entities.length === 1 ? entities[0].titleAfter || entities[0].titleBefore || review?.title : review?.title}</h2><span className="text-xs text-muted-foreground" role="status">{reviewStatusCopy(state, approval, unresolved)}</span></div>
     {!skillOnly && <ReviewDiffCounts entities={entities} />}
     <div className="mt-2 flex flex-wrap gap-3">
-      {entities.length === 1 && entities[0].entityType === 'task' && entities[0].operation !== 'delete' && <Button variant="plain" size="bare" type="button" className="review-tech-trigger !mt-0" onClick={() => window.dispatchEvent(new CustomEvent('dovun-open-task', { detail: { taskId: entities[0].entityId } }))}>{t('review.viewTask')}</Button>}
+      {entities.length === 1 && entities[0].entityType === 'task' && entities[0].operation !== 'delete' && <Button variant="plain" size="bare" type="button" className="review-tech-trigger !mt-0" onClick={() => window.dispatchEvent(new CustomEvent('dovun-open-task', { detail: { taskId: entities[0].entityId, fromChat } }))}>{t('review.viewTask')}</Button>}
       {skillOnly && <Button variant="plain" size="bare" type="button" className="review-tech-trigger !mt-0" onClick={() => { window.location.hash = '/skills'; }}>{t('review.viewSkill')}</Button>}
       {canUndo && <Button variant="plain" size="bare" type="button" className="review-tech-trigger !mt-0" disabled={Boolean(busyAction)} onClick={() => void followUp('undo-preview')}>{t('actions.undo')}</Button>}
       <Button variant="plain" size="bare" type="button" className="review-tech-trigger !mt-0" aria-expanded={showAll} onClick={() => setShowAll((value) => !value)}>{showAll ? t('review.collapseResult') : t('review.viewResult')}</Button>
