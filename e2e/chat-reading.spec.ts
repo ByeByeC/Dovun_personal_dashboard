@@ -30,7 +30,7 @@ test('same-content conversation stays readable across container widths and theme
   await expect(panel.getByLabel('向 AI 提问')).toHaveAttribute('placeholder', '继续聊聊…');
   await expect(panel.locator('.assistant-message[data-role=user]')).toContainText(question);
   await expect(panel.locator('.assistant-header')).toHaveCSS('position', 'absolute');
-  const evidence = '/tmp/dovun-chat-reading-acceptance'; await mkdir(evidence, { recursive: true });
+  const evidence = info.outputPath('chat-reading'); await mkdir(evidence, { recursive: true });
   for (const width of [320, 390, 520, 1280]) for (const theme of ['light', 'dark']) {
     await page.setViewportSize({ width, height: 960 });
     await page.evaluate(theme => { document.documentElement.classList.toggle('dark', theme === 'dark'); }, theme);

@@ -342,6 +342,7 @@
   .work-context .ctx-list-trigger { height: 44px; padding-inline: 6px; font-size: 17px; line-height: 24px; }
   .work-context .ctx-icon-btn,
   .work-context .ctx-icon-btn-sm { width: 44px; height: 44px; }
+  .work-context .ctx-head .task-filter-more { width: 44px; height: 44px; }
   .work-context .ctx-search { flex-basis: 100%; }
   .work-context .ctx-search input { height: 44px; font-size: 16px; }
   .work-context .ctx-search-clear { width: 44px; height: 44px; right: 0; }

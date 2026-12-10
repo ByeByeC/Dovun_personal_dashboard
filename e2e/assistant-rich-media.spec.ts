@@ -38,7 +38,7 @@ test('真实页面在回复完成前显示文字和图形，切换布局不重�
   expect((await download).suggestedFilename()).toBe('chart.png');
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   expect(errors).toEqual([]);
-  await page.screenshot({ path: `/tmp/wwa-rich-media-${test.info().project.name}.png`, fullPage: true });
+  await page.screenshot({ path: test.info().outputPath(`wwa-rich-media-${test.info().project.name}.png`), fullPage: true });
 });
 
 test('停止后保留已完成块，迟到内容不再出现，历史保持相同未完成状态', async ({ page }) => {

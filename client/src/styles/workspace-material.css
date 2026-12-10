@@ -331,7 +331,7 @@
   .workspace-page > h1,
   .workspace-page > header h1,
   .workspace-page > div > h1,
-  .library-titlebar > h1,
+  .library-titlebar h1,
   .work-context .ctx-title,
   [data-testid='focus-page'] h1
 ) {
@@ -584,7 +584,7 @@
     padding-bottom: 11px;
   }
 
-  :root:not(.dark) .library-titlebar > h1 {
+  :root:not(.dark) .library-titlebar h1 {
     font-size: 27px;
   }
 

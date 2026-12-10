@@ -10,6 +10,7 @@ export const test = base.extend<{ planPhoneDay: 'grid' | 'agenda' }>({
   planPhoneDay: ['grid', { option: true }],
   page: async ({ page, planPhoneDay }, use) => {
     await page.addInitScript((grid) => {
+      if (window !== window.top) return;
       if (localStorage.getItem('dovun.plan.phoneDayGrid') === null) localStorage.setItem('dovun.plan.phoneDayGrid', grid);
     }, planPhoneDay === 'grid' ? 'true' : 'false');
     await use(page);

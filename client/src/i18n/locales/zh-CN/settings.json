@@ -328,6 +328,7 @@
     "console": "Kimi Code Console",
     "deleteLastDefault": "删除后将只剩套餐配置，后台任务没有默认模型。",
     "selectionMissingHint": "这个助手原来选择的 Kimi Code 套餐已失效或被删除。请重新选择模型后再发送。",
+    "genericSelectionMissingHint": "这个助手原来选择的模型配置已失效或被删除。请重新选择模型后再发送。",
     "selectionLoading": "正在读取模型选择…",
     "selectionLoadFailed": "无法读取模型选择，已暂停发送",
     "selectionSaveFailed": "模型选择未保存，已暂停发送"

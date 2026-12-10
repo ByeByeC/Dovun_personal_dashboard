@@ -96,13 +96,52 @@ test('输入框默认单行，聚焦展开、随内容长高、失焦保留草�
 });
 
 test('Enter 发送后即使保持焦点也收回单行，再输入重新展开', async ({ page }) => {
-  await page.goto('/#/chat');
-  const panel = page.getByTestId('ai-assistant');
-  const input = panel.getByLabel('向 AI 提问');
-  await input.fill('对话思考验收：开始');
-  await page.keyboard.press('Enter');
-  await expect.poll(() => heightOf(input), { timeout: 5_000 }).toBeLessThanOrEqual(COLLAPSED_MAX);
-  await expect(panel.getByText('先完成计数器练习。', { exact: true })).toBeVisible({ timeout: 15_000 });
-  await input.pressSequentially('再');
-  await expect.poll(() => heightOf(input)).toBeGreaterThanOrEqual(EXPANDED_MIN);
+  let releaseSettings!: () => void;
+  const settingsGate = new Promise<void>(resolve => { releaseSettings = resolve; });
+  const chatPosts: unknown[] = [];
+  page.on('request', request => {
+    if (request.method() === 'POST' && new URL(request.url()).pathname === '/api/chat') {
+      chatPosts.push(request.postDataJSON());
+    }
+  });
+  await page.route(url => url.pathname === '/api/settings', async route => {
+    if (route.request().method() === 'GET') await settingsGate;
+    await route.continue();
+  });
+
+  try {
+    await page.goto('/#/chat');
+    const panel = page.getByTestId('ai-assistant');
+    const input = panel.getByLabel('向 AI 提问');
+    const send = panel.getByRole('button', { name: '发送', exact: true });
+    const message = '对话思考验收：开始';
+    await input.fill(message);
+
+    await expect(panel.getByRole('status').filter({ hasText: '检查连接…' })).toHaveText('检查连接…');
+    await expect(send).toBeDisabled();
+    await expect(input).toBeFocused();
+    await page.keyboard.press('Enter');
+    await expect(input).toHaveValue(message);
+    await expect(input).toBeFocused();
+    await expect.poll(() => heightOf(input)).toBeGreaterThanOrEqual(EXPANDED_MIN);
+    expect(chatPosts).toHaveLength(0);
+
+    releaseSettings();
+    await expect(send).toBeEnabled();
+    await expect(input).toHaveValue(message);
+    await expect(input).toBeFocused();
+    expect(chatPosts).toHaveLength(0);
+    await page.keyboard.press('Enter');
+
+    await expect.poll(() => heightOf(input), { timeout: 5_000 }).toBeLessThanOrEqual(COLLAPSED_MAX);
+    await expect(input).toHaveValue('');
+    await expect(input).toBeFocused();
+    await expect(panel.getByText('先完成计数器练习。', { exact: true })).toBeVisible({ timeout: 15_000 });
+    await input.pressSequentially('再');
+    await expect.poll(() => heightOf(input)).toBeGreaterThanOrEqual(EXPANDED_MIN);
+    expect(chatPosts).toHaveLength(1);
+    expect(chatPosts[0]).toMatchObject({ identityId: 'work', message });
+  } finally {
+    releaseSettings();
+  }
 });

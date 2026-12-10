@@ -5,7 +5,7 @@ import { contextLabel, attachmentError, appendAssistantPrompt, type ChatAttachme
 import { useEffect, useLayoutEffect, useRef, useState, type FormEvent, type SetStateAction } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
-import { applyApprovalEvent, applyMessageEvent, pairToolMessages, parseExternalParts, replyIncompleteMarker, toolPreview, userRejectedError, type Approval, type ChatMessage, type SseEvent, type ToolActivityStatus, type ToolResult } from '../chat.js';
+import { applyApprovalEvent, applyMessageEvent, needsChatErrorToast, pairToolMessages, parseExternalParts, toolPreview, userRejectedError, type Approval, type ChatMessage, type SseEvent, type ToolActivityStatus, type ToolResult } from '../chat.js';
 
 type ApprovalLookup = {
   status?: string;
@@ -125,10 +125,15 @@ export function useChat({ pageContext, selectedTopicId, taskId = '', view, ident
       case 'loading': return tRef.current('settings:modelSettings.selectionLoading');
       case 'load-failed': return tRef.current('settings:modelSettings.selectionLoadFailed');
       case 'needs-choice': return tRef.current('settings:modelSettings.reselectModel');
-      case 'missing-profile': return tRef.current('settings:modelSettings.selectionMissingHint');
+      case 'not-configured': return tRef.current('chatPanel.configureModel');
+      case 'missing-profile': return subscriptionProfileId
+        ? tRef.current('settings:modelSettings.selectionMissingHint')
+        : tRef.current('settings:modelSettings.genericSelectionMissingHint');
       default: return '';
     }
   };
+  const conversationVisible = useRef(contextPreviewEnabled);
+  conversationVisible.current = contextPreviewEnabled;
   const setModelSelection = async (body: { source: 'api' } | { source: 'api'; profileId: string; model: string } | { source: 'kimi-code'; profileId: string }): Promise<boolean> => {
     const identity = currentIdentity();
     const seq = (selectionRequestSeq.current[identity] ?? 0) + 1;
@@ -848,12 +853,14 @@ export function useChat({ pageContext, selectedTopicId, taskId = '', view, ident
 
     setMessages((current) => applyMessageEvent(current, event));
     setApprovals((current) => applyApprovalEvent(current, event));
-    if (event.type === 'error' && !event.message?.includes(replyIncompleteMarker)) onErrorRef.current(event.code ? tRef.current('errors.chatFailedWithCode', { message: event.message ?? tRef.current('errors.chatFailed'), code: event.code }) : (event.message ?? tRef.current('errors.chatFailed')));
+    // Errors with a failed reply already have a persistent notice in the open conversation.
+    if (needsChatErrorToast(event, conversationVisible.current)) onErrorRef.current(event.code ? tRef.current('errors.chatFailedWithCode', { message: event.message ?? tRef.current('errors.chatFailed'), code: event.code }) : (event.message ?? tRef.current('errors.chatFailed')));
     if (event.type === 'done') invalidate();
     return true;
   };
   const trackRun = async (runId: string, after: number, requestKey?: string) => {
     let lastSeq = after;
+    let handledError = false;
     const trackingConversation = conversationRef.current;
     const deadline = Date.now() + 100_000;
     while (Date.now() < deadline) {
@@ -862,7 +869,9 @@ export function useChat({ pageContext, selectedTopicId, taskId = '', view, ident
       if (conversationRef.current !== trackingConversation) return;
       for (const item of events) {
         lastSeq = Math.max(lastSeq, item.seq);
-        applyLiveEvent({ ...item.data, type: item.data.type || item.type, runId, seq: item.seq }, requestKey);
+        const event = { ...item.data, type: item.data.type || item.type, runId, seq: item.seq };
+        const applied = applyLiveEvent(event, requestKey);
+        if (event.type === 'error' && (applied || !needsChatErrorToast(event, conversationVisible.current))) handledError = true;
       }
       if (conversationRef.current !== trackingConversation) return;
       const run = await api<{ state: string; pauseReason?: string | null; errorMessage?: string | null }>(`/api/agent/runs/${runId}`);
@@ -874,7 +883,7 @@ export function useChat({ pageContext, selectedTopicId, taskId = '', view, ident
       }
       if (['completed', 'failed', 'cancelled', 'waiting_approval'].includes(run.state)) {
         setPausedRun(null);
-        if (run.state === 'failed' && run.errorMessage) onErrorRef.current(run.errorMessage);
+        if (run.state === 'failed' && run.errorMessage && !handledError) onErrorRef.current(run.errorMessage);
         await reloadConversation(conversationRef.current, true);
         return;
       }
@@ -988,7 +997,10 @@ export function useChat({ pageContext, selectedTopicId, taskId = '', view, ident
     try {
       await streamChat(body, (event) => {
         if (event.runId) runId = event.runId;
-        if (event.type === 'error') rejection = event.message || tRef.current('errors.chatRequestFailed');
+        if (!runId && event.type === 'error') {
+          rejection = event.message || tRef.current('errors.chatRequestFailed');
+          return;
+        }
         applyLiveEvent(event);
       });
     } catch (reason) {
@@ -1106,5 +1118,5 @@ export function useChat({ pageContext, selectedTopicId, taskId = '', view, ident
   };
 
   startNewRef.current = startNew;
-  return { identityReady, identityLoadFailed, subscriptionProfileId, setSubscriptionProfileId, setGenericModel, modelSelectionProblem: currentSelectionProblem, modelSelectionError: currentSelectionError, modelSelectionSaving: currentSelectionSaving, modelSelectionBlocked, settingsLoading: settingsQuery.isLoading, settingsLoadFailed: settingsQuery.isError && !settingsQuery.data, draftStorageFailed, hasLegacyPending:chatStorage.hasLegacyPending(), legacyPendingMessage:chatStorage.legacyPending(), activeRunId: busy ? activeRunId.current : undefined, contextStats, contextPreview, stop, stopping, switchIdentity, switchingBlocked, selectConversation, addMaterial, context, pinned: Boolean(pinnedContext) && !contextCleared, contextCleared, pinContext, clearContext, attachments, removeAttachment: (id: string) => setAttachments((current) => current.filter((item) => item.id !== id)), conversationId, conversationTopic, selectTopic, selectedTopicId, messages, approvals, history: historyView, loadOlder, busy, interrupted, input, setInput, sendSeq, send, retry, startNew, resume, refreshApprovals, approve, reject, executingApprovalId, decisionPhase, unknownApprovalIds, unresolvedApprovalIds, pausedRun, referencedApproval, clearReference: () => setReferencedApproval(null), showRepreview, webSearchEnabled, setWebSearch };
+  return { identityReady, identityLoadFailed, subscriptionProfileId, setSubscriptionProfileId, setGenericModel, modelSelectionProblem: currentSelectionProblem, modelSelectionProblemMessage: selectionProblemMessage(currentSelectionProblem), modelSelectionError: currentSelectionError, modelSelectionSaving: currentSelectionSaving, modelSelectionBlocked, settingsLoading: settingsQuery.isLoading, settingsLoadFailed: settingsQuery.isError && !settingsQuery.data, draftStorageFailed, hasLegacyPending:chatStorage.hasLegacyPending(), legacyPendingMessage:chatStorage.legacyPending(), activeRunId: busy ? activeRunId.current : undefined, contextStats, contextPreview, stop, stopping, switchIdentity, switchingBlocked, selectConversation, addMaterial, context, pinned: Boolean(pinnedContext) && !contextCleared, contextCleared, pinContext, clearContext, attachments, removeAttachment: (id: string) => setAttachments((current) => current.filter((item) => item.id !== id)), conversationId, conversationTopic, selectTopic, selectedTopicId, messages, approvals, history: historyView, loadOlder, busy, interrupted, input, setInput, sendSeq, send, retry, startNew, resume, refreshApprovals, approve, reject, executingApprovalId, decisionPhase, unknownApprovalIds, unresolvedApprovalIds, pausedRun, referencedApproval, clearReference: () => setReferencedApproval(null), showRepreview, webSearchEnabled, setWebSearch };
 }

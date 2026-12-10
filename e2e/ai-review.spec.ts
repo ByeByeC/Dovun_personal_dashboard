@@ -96,12 +96,12 @@ test('确认安排修改后留在原页面，刷新仍是已完成卡片', async
     color: 'rgb(41, 53, 53)',
   });
   await expectDiffLayout(card);
-  await card.screenshot({ path: '/tmp/wwa-approval-light.png' });
+  await card.screenshot({ path: test.info().outputPath('wwa-approval-light.png') });
   await page.goto('/#/proposals?scope=all');
   const wideCard = page.getByRole('main').getByTestId('approval-card');
   await expect(wideCard).toHaveCount(1);
   await expectDiffLayout(wideCard);
-  await wideCard.screenshot({ path: '/tmp/wwa-approval-wide.png' });
+  await wideCard.screenshot({ path: test.info().outputPath('wwa-approval-wide.png') });
   await page.goto('/#/inbox');
   await openChat(page);
   await expect(card).toHaveAttribute('data-state', 'pending');
@@ -145,7 +145,7 @@ test('深色审批卡使用约定颜色', async ({ page, isMobile, request }) =>
   expect(colors.background).toContain('linear-gradient');
   expect(colors.shadow).toBe('none');
   expect(colors.color).toBe('rgb(244, 241, 234)');
-  await card.screenshot({ path: '/tmp/wwa-approval-dark.png' });
+  await card.screenshot({ path: test.info().outputPath('wwa-approval-dark.png') });
 });
 
 test('窄屏字段名在上、原值与新值同行，主按钮独占一行', async ({ page, isMobile, request }) => {
@@ -164,10 +164,10 @@ test('窄屏字段名在上、原值与新值同行，主按钮独占一行', as
   await expectDiffLayout(card);
   expect(await card.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
-  await card.screenshot({ path: '/tmp/wwa-approval-narrow.png' });
+  await card.screenshot({ path: test.info().outputPath('wwa-approval-narrow.png') });
 });
 
-test('键盘从取消两次跳到确认修改', async ({ page, isMobile, request }) => {
+test('键盘依次访问审批操作，返回确认修改后可执行', async ({ page, isMobile, request }) => {
   test.skip(Boolean(isMobile), '键盘焦点在桌面视口验收');
   await seedSchedule(request);
   await page.setViewportSize({ width: 1280, height: 800 });
@@ -176,10 +176,16 @@ test('键盘从取消两次跳到确认修改', async ({ page, isMobile, request
   const card = page.getByTestId('approval-card');
   await expect(card).toHaveAttribute('data-state', 'pending');
   await expandChanges(card);
-  await card.getByRole('button', { name: '取消', exact: true }).focus();
-  await page.keyboard.press('Tab');
-  await page.keyboard.press('Tab');
   const confirm = card.getByRole('button', { name: '确认修改', exact: true });
+  const cancel = card.getByRole('button', { name: '取消', exact: true });
+  await confirm.focus();
+  await page.keyboard.press('Tab');
+  await expect(cancel).toBeFocused();
+  await page.keyboard.press('Tab');
+  await expect(card.getByRole('button', { name: '更多提议操作', exact: true })).toBeFocused();
+  await page.keyboard.press('Shift+Tab');
+  await expect(cancel).toBeFocused();
+  await page.keyboard.press('Shift+Tab');
   await expect(confirm).toBeFocused();
   expect(await confirm.evaluate((el) => { const s = getComputedStyle(el); return el.matches(':focus-visible') && ((s.outlineStyle !== 'none' && parseFloat(s.outlineWidth) >= 2) || s.boxShadow.includes('0px 0px 0px 2px')); })).toBe(true);
   await page.keyboard.press('Enter');

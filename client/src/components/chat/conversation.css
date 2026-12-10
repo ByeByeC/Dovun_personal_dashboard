@@ -173,7 +173,8 @@ html:root .dovun-assistant .assistant-input-box:focus-within {
   border-color: transparent;
   border-radius: 22px;
   background: var(--conversation-composer-paint, var(--surface-input-glass));
-  box-shadow: var(--conversation-pane-shadow, none);
+  /* Keep the shared input highlight so the glass composer still composes the public input material. */
+  box-shadow: inset 0 1px 0 var(--glass-highlight), var(--conversation-pane-shadow, none);
   transition: border-radius var(--composer-motion), padding var(--composer-motion);
 }
 .dovun-assistant .assistant-input-box[data-expanded='false']:not([data-inline-expanded]) { border-radius: 999px; }
@@ -256,7 +257,7 @@ html:root .dovun-assistant .assistant-input-box:focus-within {
 .dovun-assistant .assistant-input-box[data-composer-reflow] :is(.composer-tool-slot, .composer-action-slot) > button { position: relative; width: 44px; height: 44px; min-width: 44px; min-height: 44px; flex-shrink: 0; }
 .dovun-assistant .assistant-input-box[data-composer-reflow] .assistant-context-ring-trigger { width: 44px; height: 44px; padding: 6px; }
 /* The submit keeps its full touch target and paints a 32px disc inside it, matching the ring. */
-.dovun-assistant .assistant-input-box[data-composer-reflow] .composer-submit { padding: 0; background: transparent; border-color: transparent; box-shadow: none; }
+.dovun-assistant .assistant-input-box[data-composer-reflow] .composer-submit { padding: 5px; background: var(--surface-primary-paint); background-origin: content-box; background-clip: content-box; border-color: transparent; box-shadow: none; }
 .dovun-assistant .assistant-input-box[data-composer-reflow] .composer-submit::before { content: ''; position: absolute; top: 6px; left: 6px; width: 32px; height: 32px; box-sizing: border-box; z-index: 0; border-radius: 999px; border: 1px solid var(--primary); background: var(--surface-primary-paint); }
 .dovun-assistant .assistant-input-box[data-composer-reflow] .composer-submit > svg { position: relative; z-index: 1; }
 .assistant-tools-indicator { position: absolute; top: 7px; right: 7px; width: 6px; height: 6px; border-radius: 50%; background: var(--primary); }

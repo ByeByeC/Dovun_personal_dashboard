@@ -94,7 +94,7 @@ test('复制的是纯提示词，刷新后仍可复制', async ({ page, isMobile
   await expectSharedCardStyle(card);
   const bodyBox = await body.evaluate((el) => ({ maxHeight: getComputedStyle(el).maxHeight, fontSize: getComputedStyle(el).fontSize, lineHeight: getComputedStyle(el).lineHeight }));
   expect(bodyBox).toEqual({ maxHeight: '320px', fontSize: '13px', lineHeight: '20px' });
-  await card.screenshot({ path: '/tmp/wwa-external-light.png' });
+  await card.screenshot({ path: test.info().outputPath('wwa-external-light.png') });
 
   await card.getByRole('button', { name: '复制提示词', exact: true }).click();
   await expect(card.getByRole('button', { name: '已复制', exact: true })).toBeVisible();
@@ -141,12 +141,12 @@ test('深色和窄屏外部提示词卡保持中性样式', async ({ page, isMob
   await ask(page, '整理成外部提示词');
   const card = await expectPromptCard(page);
   await expectSharedCardStyle(card);
-  await card.screenshot({ path: '/tmp/wwa-external-dark.png' });
+  await card.screenshot({ path: test.info().outputPath('wwa-external-dark.png') });
 
   await page.setViewportSize({ width: 390, height: 844 });
   await openChat(page);
   await expect(card).toBeVisible();
   expect(await card.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
-  await card.screenshot({ path: '/tmp/wwa-external-narrow.png' });
+  await card.screenshot({ path: test.info().outputPath('wwa-external-narrow.png') });
 });

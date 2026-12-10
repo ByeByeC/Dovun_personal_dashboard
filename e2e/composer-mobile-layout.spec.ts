@@ -182,7 +182,7 @@ test.describe('手机内置助手的专注编辑', () => {
       await expect.poll(composerHeight).toBeCloseTo(editorBox.height, 0);
       await tools.tap();
       const sheet = page.getByRole('dialog', { name: '输入工具' });
-      await expect(sheet.getByText('参考与资料')).toBeVisible();
+      await expect(sheet.getByText(isStudy ? '参考与资料' : '参考资料', { exact: true })).toBeVisible();
       await expect(sheet.getByText('生成设置')).toBeVisible();
       await expect(sheet.getByRole('button', { name: /展开输入框|收起输入框/ })).toHaveCount(0);
       await page.keyboard.press('Escape');

@@ -72,7 +72,7 @@ test('all pages share one assistant; workspace modal, shortcuts, sources and his
   await page.keyboard.press('Escape');
   const settings = await ask(page, 'AI验收设置');
   expect(settings.context.page).toBe('settings');
-  if (isMobile) { const box = await panel(page).boundingBox(); expect(box!.x).toBeGreaterThanOrEqual(0); expect(box!.y).toBeGreaterThanOrEqual(0); expect((await page.locator('.assistant-workspace-open').boundingBox())!.width).toBe(page.viewportSize()!.width); await page.screenshot({ path: '/tmp/wwa-ai-mobile-settings.png' }); }
+  if (isMobile) { const box = await panel(page).boundingBox(); expect(box!.x).toBeGreaterThanOrEqual(0); expect(box!.y).toBeGreaterThanOrEqual(0); expect((await page.locator('.assistant-workspace-open').boundingBox())!.width).toBe(page.viewportSize()!.width); await page.screenshot({ path: test.info().outputPath('wwa-ai-mobile-settings.png') }); }
   expect(JSON.stringify(settings.context)).not.toContain('e2e-key');
   await openPlanSource(page);
   const sourceDialog = page.getByRole('dialog', { name: '参考来源', exact: true });
@@ -102,15 +102,16 @@ test('task and AI switch, manual draft attachment and return preserve editor', a
   await expect(page.getByRole('dialog', { name: '任务详情', exact: true }).last()).toBeVisible();
   await page.getByRole('button', { name: '带上当前草稿', exact: true }).click();
   await expect(panel(page)).toBeVisible();
-  if (isMobile) { await page.setViewportSize({ width: 390, height: 844 }); await page.screenshot({ path: '/tmp/wwa-ai-390.png' }); }
+  if (isMobile) { await page.setViewportSize({ width: 390, height: 844 }); await page.screenshot({ path: test.info().outputPath('wwa-ai-390.png') }); }
   await expect(page.getByRole('textbox', { name: '详情', exact: true })).toBeHidden();
-  await expect((await assistantInputTools(page)).getByText(/未保存草稿/)).toBeVisible();
-  await page.keyboard.press('Escape');
+  const attachments = panel(page).locator('[data-composer-attachments]');
+  await expect(attachments.getByText('并排任务 · 未保存草稿', { exact: true })).toBeVisible();
+  await expect(attachments.getByRole('button', { name: '移除 并排任务', exact: true })).toBeVisible();
   const sent = await ask(page, 'AI验收当前草稿');
   expect(sent.context.taskId).toBe(task.id);
+  expect(sent.context.attachments).toHaveLength(1);
   expect(sent.context.attachments[0].text).toContain('已保存的正文');
-  await expect((await assistantInputTools(page)).getByRole('button', { name: /^移除/ })).toHaveCount(0);
-  await page.keyboard.press('Escape');
+  await expect(attachments).toHaveCount(0);
   await page.getByRole('tab', { name: '任务', exact: true }).click();
   await expect(page.getByRole('textbox', { name: '详情', exact: true })).toBeVisible();
   await expect(page.getByRole('textbox', { name: '详情', exact: true })).toContainText('已保存的正文');
@@ -141,18 +142,21 @@ test('desktop widths and theme remain usable with current content visible', asyn
   for (const width of [1440, 1024]) {
     await page.setViewportSize({ width, height: 900 });
     await expect(panel(page)).toBeVisible();
-    const box = await panel(page).boundingBox();
-    // --dovun-work-width in workbench.css: 400px from 1440, 380px below.
-    expect(box?.width).toBeGreaterThanOrEqual(width === 1440 ? 394 : 374);
-    expect(box?.width).toBeLessThanOrEqual(width === 1440 ? 400 : 380);
+    // --dovun-work-width in workbench.css: 400px from 1440, 380px below. The rail applies it from
+    // a ResizeObserver (WorkRailResizeHandle), so let the frame resize settle after setViewportSize.
+    const [minimum, maximum] = width === 1440 ? [394, 400] : [374, 380];
+    await expect.poll(async () => {
+      const current = await panel(page).boundingBox();
+      return Boolean(current && current.width >= minimum && current.width <= maximum);
+    }, { timeout: 5_000, message: `assistant rail width settles at ${width}px` }).toBe(true);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
-    await page.screenshot({ path: `/tmp/wwa-ai-${width}-light.png` });
+    await page.screenshot({ path: test.info().outputPath(`wwa-ai-${width}-light.png`) });
   }
   await page.getByRole('button', { name: '切换主题', exact: true }).click();
   await page.getByRole('menuitem', { name: '深色', exact: true }).click();
   await expect(page.locator('html')).toHaveClass(/dark/);
   await page.waitForTimeout(250);
-  await page.screenshot({ path: '/tmp/wwa-ai-1024-dark.png' });
+  await page.screenshot({ path: test.info().outputPath('wwa-ai-1024-dark.png') });
 });
 
 

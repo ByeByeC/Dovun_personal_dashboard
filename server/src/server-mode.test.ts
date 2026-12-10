@@ -12,6 +12,7 @@ const previous = {
   dataDir: process.env.DOVUN_DATA_DIR,
   clientOrigin: process.env.CLIENT_ORIGIN,
   publicUrl: process.env.DOVUN_PUBLIC_URL,
+  revision: process.env.DOVUN_REVISION,
 };
 
 let dataDirectory = '';
@@ -27,6 +28,7 @@ afterEach(() => {
   restore('DOVUN_DATA_DIR', previous.dataDir);
   restore('CLIENT_ORIGIN', previous.clientOrigin);
   restore('DOVUN_PUBLIC_URL', previous.publicUrl);
+  restore('DOVUN_REVISION', previous.revision);
   resetOwnerKeyCache();
   resetLoginRateLimiter();
 });
@@ -56,6 +58,12 @@ describe('server info', () => {
     process.env.DOVUN_SERVER_MODE = '1';
     const response = await supertest(app).get('/api/v1/server/info');
     expect(response.body.data.mode).toBe('server');
+  });
+
+  it('reports the candidate release revision', async () => {
+    process.env.DOVUN_REVISION = 'a'.repeat(40);
+    const response = await supertest(app).get('/api/v1/server/info');
+    expect(response.body.data.revision).toBe('a'.repeat(40));
   });
 });
 

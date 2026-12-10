@@ -43,11 +43,29 @@ jobs:
       - run: npm run prisma:generate
       - run: npm test
       - run: npm run desktop:build
-      - name: 上传 dmg 到 Release
+      - name: 验证实际 app/DMG 与合成旧数据重启恢复
         run: |
+          DMG=(desktop/src-tauri/target/release/bundle/dmg/*.dmg)
+          test "${#DMG[@]}" -eq 1
+          node scripts/workflow/cli.mjs macos_release \
+            --app desktop/src-tauri/target/release/bundle/macos/Dovun.app \
+            --dmg "${DMG[0]}" --output "${RUNNER_TEMP}/dovun-delivery/macos-release.json"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: macos-release-receipt-${{ github.run_id }}
+          path: ${{ runner.temp }}/dovun-delivery/macos-release.json
+          if-no-files-found: error
+          retention-days: 7
+      - name: 上传已验证的 dmg 到 Release
+        run: |
+          DMG=(desktop/src-tauri/target/release/bundle/dmg/*.dmg)
+          test "${#DMG[@]}" -eq 1
+          node scripts/workflow/cli.mjs verify_macos_release \
+            --input "${RUNNER_TEMP}/dovun-delivery/macos-release.json" --dmg "${DMG[0]}"
           TAG="${{ steps.tag.outputs.tag }}"
           gh release view "$TAG" || gh release create "$TAG" --title "$TAG" --generate-notes
-          gh release upload "$TAG" desktop/src-tauri/target/release/bundle/dmg/*.dmg --clobber
+          gh release upload "$TAG" "${DMG[0]}" --clobber
 
   windows-x64:
     runs-on: windows-latest

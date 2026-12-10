@@ -86,16 +86,16 @@ test('全天任务超过两条时收起，展开后刷新和周视图保持', as
   await expect(page.getByText('全天丙', { exact: true })).toHaveCount(0);
   await expect(zone.getByRole('button', { name: '还有 1 个', exact: true })).toBeVisible();
   await expect(page.getByRole('button', { name: '展开全天任务', exact: true })).toHaveAttribute('aria-expanded', 'false');
-  await page.screenshot({ path: '/tmp/wwa-allday-collapsed-light.png' });
+  await page.screenshot({ path: test.info().outputPath('wwa-allday-collapsed-light.png') });
   await zone.getByRole('button', { name: '还有 1 个', exact: true }).click();
   await expect(page.getByText('全天丙', { exact: true })).toBeVisible();
   const expanded = page.getByRole('button', { name: '收起全天任务', exact: true });
   await expect(expanded).toHaveAttribute('aria-expanded', 'true');
   await expect(zone).toHaveCSS('max-height', '144px');
   await expect(zone).toHaveCSS('overflow-y', 'auto');
-  await page.screenshot({ path: '/tmp/wwa-allday-expanded-light.png' });
+  await page.screenshot({ path: test.info().outputPath('wwa-allday-expanded-light.png') });
   await page.evaluate(() => document.documentElement.classList.add('dark'));
-  await page.screenshot({ path: '/tmp/wwa-allday-expanded-dark.png' });
+  await page.screenshot({ path: test.info().outputPath('wwa-allday-expanded-dark.png') });
   await page.evaluate(() => document.documentElement.classList.remove('dark'));
   await expanded.click();
   await expect(page.getByText('全天丙', { exact: true })).toHaveCount(0);
@@ -112,9 +112,9 @@ test('全天任务超过两条时收起，展开后刷新和周视图保持', as
   await page.getByRole('button', { name: '周', exact: true }).click();
   await expect(page.locator(`[data-drop-id="allday:${day}"]`)).toContainText('全天丙');
   await page.setViewportSize({ width: 1200, height: 800 });
-  await page.screenshot({ path: '/tmp/wwa-allday-week-1200.png' });
+  await page.screenshot({ path: test.info().outputPath('wwa-allday-week-1200.png') });
   await page.setViewportSize({ width: 390, height: 800 });
-  await page.screenshot({ path: '/tmp/wwa-allday-week-390.png' });
+  await page.screenshot({ path: test.info().outputPath('wwa-allday-week-390.png') });
   await page.setViewportSize({ width: 375, height: 800 });
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(375);
   const scroll = page.getByTestId('calendar-horizontal-scroll');
@@ -357,9 +357,9 @@ test('安排任务超过50条可搜索、筛选并打开，窄屏周视图没有
   const scroll = page.getByTestId('calendar-horizontal-scroll');
   expect(await scroll.evaluate((node) => node.scrollWidth)).toBeGreaterThan(375);
   // Capture both themes for visual verification without adding tracked artifacts.
-  await page.screenshot({ path: '/tmp/wwa-schedule-mobile-light.png' });
+  await page.screenshot({ path: test.info().outputPath('wwa-schedule-mobile-light.png') });
   await page.evaluate(() => document.documentElement.classList.add('dark'));
-  await page.screenshot({ path: '/tmp/wwa-schedule-mobile-dark.png' });
+  await page.screenshot({ path: test.info().outputPath('wwa-schedule-mobile-dark.png') });
   expect((await (await request.get(`${api}/api/tasks`)).json()).data).toHaveLength(55);
 });
 
@@ -382,9 +382,9 @@ test('拖动安排、缩放、拖回取消和撤销保持一致', async ({ page,
   await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2); await page.mouse.down();
   await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2 + 28, { steps: 10 }); await page.mouse.up();
   await expect.poll(async () => (await read()).scheduledEnd).toBe(`${day}T16:00`);
-  await page.screenshot({ path: '/tmp/wwa-schedule-desktop-light.png' });
+  await page.screenshot({ path: test.info().outputPath('wwa-schedule-desktop-light.png') });
   await page.evaluate(() => document.documentElement.classList.add('dark'));
-  await page.screenshot({ path: '/tmp/wwa-schedule-desktop-dark.png' });
+  await page.screenshot({ path: test.info().outputPath('wwa-schedule-desktop-dark.png') });
   await drag(page, block.getByRole('button', { name: '打开任务：拖动完整闭环', exact: true }), page.locator('[data-drop-id="unschedule"]'));
   await expect.poll(async () => (await read()).dueDate).toBeNull();
   expect(await read()).toMatchObject({ scheduledStart: null, scheduledEnd: null, estimatedMinutes: 90 });

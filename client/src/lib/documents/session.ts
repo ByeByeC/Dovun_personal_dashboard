@@ -152,6 +152,8 @@ export class DocumentSession {
   private persistChain: Promise<void> = Promise.resolve();
   private pumping: Promise<void> | null = null;
   private uploading = new Set<string>();
+  /** Attachment byte writes currently inside the draft transaction; not durable until it commits. */
+  private persistingFiles = new Set<string>();
   private files = new Map<string, Blob>();
   private cancelPersist?: () => void;
   private cancelSave?: () => void;
@@ -302,6 +304,7 @@ export class DocumentSession {
 
   hasUnpersistedChanges() {
     return this.pendingEditors.size > 0 || this.durableVersion < this.record.recordVersion || Boolean(this.storageError)
+      || this.persistingFiles.size > 0
       || this.record.uploads.some((upload) => upload.state !== 'removed' && !upload.durable);
   }
 
@@ -328,12 +331,14 @@ export class DocumentSession {
   private emit() {
     const record = this.record;
     const pendingUploads = hasUploads(record.content);
-    const unpersistedUpload = record.uploads.some((upload) => upload.state !== 'removed' && !upload.durable);
+    const persistingUpload = record.uploads.some((upload) => upload.state !== 'removed' && this.persistingFiles.has(upload.id));
+    const unpersistedUpload = record.uploads.some((upload) => upload.state !== 'removed' && !upload.durable && !this.persistingFiles.has(upload.id));
     const editorRecoveryIssue = this.editorRecoveryIssue();
     const status = editorRecoveryIssue ? 'storage-error'
       : this.pendingEditors.size ? 'local-pending'
       : record.readOnly ? 'read-only'
       : this.storageError ? 'storage-error'
+      : persistingUpload ? 'local-pending'
       : unpersistedUpload ? 'storage-error'
       : this.staleBranches.length ? 'recovery'
       : record.conflict ? 'conflict'
@@ -742,7 +747,7 @@ export class DocumentSession {
     if (file.size > 100 * 1024 * 1024) throw new Error('UPLOAD_TOO_LARGE');
     const id = this.newId();
     const upload: DocumentUpload = { id, nodeId: `upload-${id}`, fileName: file.name || (options.kind === 'image' ? 'image.png' : 'attachment'), mimeType: file.type || 'application/octet-stream', size: file.size, kind: options.kind, requestId: this.newId(), state: 'queued', durable: false };
-    this.record.uploads.push(upload); this.files.set(id, file);
+    this.record.uploads.push(upload); this.files.set(id, file); this.persistingFiles.add(id);
     this.applyEdit(insertBlock(this.record.content, { id: upload.nodeId, kind: 'upload', uploadId: id, label: file.name }, options.bookmark));
     const persisted = await this.persistFile(upload, file);
     if (persisted) void this.runUpload(id);
@@ -750,12 +755,18 @@ export class DocumentSession {
   }
 
   private async persistFile(upload: DocumentUpload, file: Blob) {
-    upload.durable = true; this.changed();
+    // The bytes and the placeholder commit in one transaction. Until it lands the attachment is
+    // not durable, so the view reports "saving locally" and leaving the page waits for this write.
+    upload.durable = false; this.persistingFiles.add(upload.id); this.changed(); this.emit();
     const snapshot = this.snapshotRecord();
     const run = this.persistChain.catch(() => {}).then(() => this.deps.store.putWithFile(snapshot, upload.id, file));
     this.persistChain = run;
-    try { await run; this.durableVersion = Math.max(this.durableVersion, snapshot.recordVersion); this.storageError = null; this.emit(); return true; }
-    catch (error) { upload.durable = false; this.storageError = failure(error, 'ATTACHMENT_STORAGE_ERROR'); this.emit(); return false; }
+    try {
+      await run;
+      this.persistingFiles.delete(upload.id); upload.durable = true; this.changed(); this.storageError = null;
+      await this.flushLocal();
+      this.emit(); return !this.storageError;
+    } catch (error) { this.persistingFiles.delete(upload.id); upload.durable = false; this.storageError = failure(error, 'ATTACHMENT_STORAGE_ERROR'); this.emit(); return false; }
   }
 
   async retryUpload(id: string) {
@@ -794,7 +805,7 @@ export class DocumentSession {
       const result = await this.deps.transport.upload(structuredClone(upload), file, { topicId: this.record.topicId }, async (uploadId) => {
         if (!this.canWork()) throw new Error('Document scope changed');
         upload.uploadId = uploadId; this.changed();
-        if (!await this.flushLocal()) throw new Error('Could not persist upload receipt');
+        if (!await this.flushLocal()) throw Object.assign(new Error('Could not persist upload receipt'), { code: 'UPLOAD_INTERRUPTED' });
       });
       upload.result = result;
       if (typeof this.record.content !== 'string' && uploadIds(this.record.content).has(id)) {
@@ -803,7 +814,14 @@ export class DocumentSession {
       } else upload.state = 'removed';
       this.changed(); await this.flushLocal();
     } catch (error) {
-      if (upload.state !== 'removed') { const detail = failure(error); upload.state = 'failed'; upload.error = detail.message; upload.errorCode = detail.code; }
+      const detail = failure(error);
+      // Leaving the workspace interrupts the request, not the upload: the attachment bytes and
+      // placeholder are already durable, so restore resumes it instead of showing a failure.
+      const interrupted = !this.canWork() || detail.code === 'SCOPE_CHANGED' || detail.code === 'UPLOAD_INTERRUPTED';
+      if (upload.state !== 'removed') {
+        if (interrupted) { upload.state = 'queued'; upload.error = undefined; upload.errorCode = undefined; }
+        else { upload.state = 'failed'; upload.error = detail.message; upload.errorCode = detail.code; }
+      }
       this.changed(); await this.flushLocal();
     } finally { this.uploading.delete(id); this.emit(); }
   }

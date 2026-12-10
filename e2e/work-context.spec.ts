@@ -139,7 +139,7 @@ test('工作上下文默认显示当前进展，建议不会直接变成记忆',
     const nav = page.getByRole('navigation', { name: '主导航' });
     const group = (name: string) => nav.locator('details', { has: page.locator('summary', { hasText: name }) });
     await expect(group('积累')).toHaveAttribute('open', '');
-    await expect(group('积累').getByRole('button')).toHaveText(['资料库', '工作上下文', '学习地图', '定期回顾']);
+    await expect(group('积累').getByRole('button')).toHaveText(['资料库', '工作上下文', '学习地图', '原文阅读', '定期回顾']);
     await group('AI 协作').locator('summary').click();
     await expect(group('AI 协作').getByRole('button')).toHaveText(['待确认', '技能', 'AI 连接', 'AI 执行']);
   }

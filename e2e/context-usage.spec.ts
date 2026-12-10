@@ -3,7 +3,6 @@ import { e2eDatabase, resetE2eDatabase } from './database.js';
 import { mkdir } from 'node:fs/promises';
 
 const api = process.env.E2E_API_URL!;
-const evidence = '/tmp/dovun-context-usage-evidence';
 async function openUsage(page: import('@playwright/test').Page) {
   await page.getByTestId('context-usage-trigger').click();
 }
@@ -49,6 +48,7 @@ test('real requests record context composition; floating controls work in both t
   expect(contextEvents).toHaveLength(4);
   expect(new Set(contextEvents.map(event => JSON.parse(event.dataJson).contextStats.attemptId)).size).toBe(2);
   expect(contextEvents.filter(event => JSON.parse(event.dataJson).contextStats.phase === 'final')).toHaveLength(2);
+  const evidence = info.outputPath('context-usage');
   await mkdir(evidence, { recursive: true });
   for (const theme of ['light', 'dark']) for (const width of [1586, 1280, 1024, 390]) {
     await page.setViewportSize({ width, height: 992 });

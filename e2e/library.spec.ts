@@ -1,10 +1,9 @@
-import { mkdir, readFile } from 'node:fs/promises';
+import { readFile } from 'node:fs/promises';
 import { test, expect, type APIRequestContext, type Page } from './fixtures.js';
 import { e2eDatabase, resetE2eDatabase } from './database.js';
 import ExcelJS from 'exceljs';
 
 const base = process.env.E2E_API_URL ?? 'http://127.0.0.1:3015';
-const shots = '/tmp/wwa-library-shots';
 
 async function command(request: APIRequestContext, commands: unknown[]) {
   const response = await request.post(`${base}/api/v1/commands`, { data: { requestId: crypto.randomUUID(), commands } });
@@ -16,7 +15,6 @@ async function createMaterial(request: APIRequestContext, title: string, content
   return command(request, [{ kind: 'material.create', input: { topicId: null, kind: 'text', title, content } }]) as Promise<{ id: string }>;
 }
 
-test.beforeAll(() => mkdir(shots, { recursive: true }));
 test.beforeEach(async ({ page }) => {
   await resetE2eDatabase();
   await page.addInitScript(() => {
@@ -209,7 +207,7 @@ test('亮色和暗色在三种宽度下都没有横向溢出', async ({ page, re
       if (width !== 1600) await page.keyboard.press('Escape');
       await expect(page.getByTestId('library-surface')).toBeVisible();
       expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(1);
-      await page.screenshot({ path: `${shots}/${theme}-${width}.png`, fullPage: false });
+      await page.screenshot({ path: test.info().outputPath(`${theme}-${width}.png`), fullPage: false });
       if (width !== 1600) await page.getByTestId(`library-row-${material.id}`).click();
     }
   }

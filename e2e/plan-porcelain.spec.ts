@@ -45,7 +45,8 @@ test('the narrow dark planning view uses the v2 phone focus typography', async (
   await expect(date).toHaveCSS('font-size', '13px');
   await expect(date).toHaveCSS('font-weight', '500');
   await expect(page.locator('.plan-focus-title')).toHaveCSS('font-size', '22px');
-  await expect(page.locator('.plan-focus')).toHaveCSS('flex-direction', 'column');
+  // V3 mobile planning tray keeps the title and actions on one row (mobile-plan-tray.css, b7db988).
+  await expect(page.locator('.plan-focus')).toHaveCSS('flex-direction', 'row');
   expect(await page.locator('html').evaluate(element => getComputedStyle(element).getPropertyValue('--preview-face').trim())).toBe('');
 });
 

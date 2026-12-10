@@ -30,7 +30,7 @@ test('静态SVG组合在消息、源码、放大、SVG与PNG导出和重载中�
     await expect(image).toBeVisible();
     await expect.poll(() => image.evaluate((node) => (node as HTMLImageElement).naturalWidth)).toBeGreaterThan(0);
   }
-  await preview.screenshot({ path: `/tmp/wwa-static-svg-${test.info().project.name}.png` });
+  await preview.screenshot({ path: test.info().outputPath(`wwa-static-svg-${test.info().project.name}.png`) });
   await preview.getByRole('button', { name: '查看源码', exact: true }).click();
   await expect(preview.locator('pre')).toContainText('CDATA: A < B & 正常保留');
   await preview.getByRole('button', { name: '查看源码', exact: true }).click();
@@ -101,7 +101,7 @@ test('历史 Markdown 和富媒体文字块里的 SVG 可预览、查看源码�
     await expect.poll(() => image.evaluate((node) => (node as HTMLImageElement).naturalWidth)).toBeGreaterThan(0);
   }
   await expect(page.locator('[data-block-type=svg]').getByRole('img', { name: '独立 SVG' })).toBeVisible();
-  await previews.first().screenshot({ path: `/tmp/wwa-svg-fallback-${test.info().project.name}.png` });
+  await previews.first().screenshot({ path: test.info().outputPath(`wwa-svg-fallback-${test.info().project.name}.png`) });
   await expect(page.locator('pre', { hasText: 'const keep = 1' })).toBeVisible();
   await expect(previews.nth(2).getByRole('alert')).toBeVisible();
   await expect(previews.nth(2).getByRole('img')).toHaveCount(0);

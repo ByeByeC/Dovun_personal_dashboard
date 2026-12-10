@@ -159,6 +159,12 @@ async function documentItems(request: APIRequestContext) {
 }
 
 test('只点新建文档不写内容，不会在 Dovun 建出空文档，关闭后也不留本机草稿', async ({ page, request }, info) => {
+  const expectNoLocalDrafts = async () => {
+    await page.getByRole('button', { name: '更多', exact: true }).click();
+    await page.getByRole('menuitem', { name: /^本机草稿(?:（\d+）)?$/ }).click();
+    await expect(page.getByRole('dialog', { name: '本机草稿', exact: true }).getByText('此设备没有待恢复的文档草稿。', { exact: true })).toBeVisible();
+    await page.keyboard.press('Escape');
+  };
   await page.goto('/#/library');
   await page.getByRole('button', { name: '新建文档', exact: true }).click();
   await expect(richEditor(page)).toBeVisible();
@@ -169,9 +175,7 @@ test('只点新建文档不写内容，不会在 Dovun 建出空文档，关闭�
   if (info.project.name !== 'mobile') {
     await page.getByRole('button', { name: '关闭 未命名文档', exact: true }).click();
     await expect(page.getByTestId('document-pane')).toHaveCount(0);
-    await page.getByRole('button', { name: '本机草稿', exact: true }).click();
-    await expect(page.getByRole('dialog', { name: '本机草稿', exact: true }).getByText('此设备没有待恢复的文档草稿。', { exact: true })).toBeVisible();
-    await page.keyboard.press('Escape');
+    await expectNoLocalDrafts();
     await page.getByRole('button', { name: '新建文档', exact: true }).click();
     await expect(richEditor(page)).toBeVisible();
   }
@@ -179,9 +183,7 @@ test('只点新建文档不写内容，不会在 Dovun 建出空文档，关闭�
   await page.getByRole('button', { name: '返回文件列表', exact: true }).click();
   await expect(page.getByTestId('document-pane')).toHaveCount(0);
   await expect(page.getByRole('button', { name: /^已打开/ })).toHaveCount(0);
-  await page.getByRole('button', { name: '本机草稿', exact: true }).click();
-  await expect(page.getByRole('dialog', { name: '本机草稿', exact: true }).getByText('此设备没有待恢复的文档草稿。', { exact: true })).toBeVisible();
-  await page.keyboard.press('Escape');
+  await expectNoLocalDrafts();
   await page.waitForTimeout(2_500);
   expect(await documentItems(request)).toEqual([]);
 });

@@ -84,14 +84,14 @@ test('日视图按重叠规则绘制不透明背景', async ({ page, request }, 
   await expect(day.locator('[data-testid="time-band-label"][aria-label="午休 12:00–13:00"]')).toHaveCount(1);
   await expect(day.getByTestId('time-band-label').first()).toHaveAttribute('data-label-mode', 'both');
   await expect(segments.nth(2)).not.toContainText('工作');
-  if (testInfo.project.name === 'chromium') await page.screenshot({ path: '/tmp/wwa-plan-time-bands-light-day.png' });
+  if (testInfo.project.name === 'chromium') await page.screenshot({ path: test.info().outputPath('wwa-plan-time-bands-light-day.png') });
 
   await switchDark(page, testInfo.project.name);
   const darkDay = page.locator('[data-testid="time-band-day"][data-date="2026-10-12"]');
   const darkSegments = darkDay.getByTestId('time-band-segment');
   await expect(darkSegments.nth(0)).toHaveCSS('background-color', 'rgb(45, 54, 64)');
   await expect(darkSegments.nth(1)).toHaveCSS('background-color', 'rgb(43, 56, 59)');
-  if (testInfo.project.name === 'chromium') await page.screenshot({ path: '/tmp/wwa-plan-time-bands-dark-day.png' });
+  if (testInfo.project.name === 'chromium') await page.screenshot({ path: test.info().outputPath('wwa-plan-time-bands-dark-day.png') });
 });
 
 test('从空状态添加后重新加载仍保持名称、时间、星期和颜色', async ({ page }) => {
@@ -262,7 +262,7 @@ test('周视图只在周一至周五显示，月视图没有底色', async ({ pa
   }
   await expect(page.locator('[data-testid="time-band-day"][data-date="2026-10-17"]').getByTestId('time-band-segment')).toHaveCount(0);
   await expect(page.locator('[data-testid="time-band-day"][data-date="2026-10-18"]').getByTestId('time-band-segment')).toHaveCount(0);
-  if (testInfo.project.name === 'chromium') await page.screenshot({ path: '/tmp/wwa-plan-time-bands-week.png' });
+  if (testInfo.project.name === 'chromium') await page.screenshot({ path: test.info().outputPath('wwa-plan-time-bands-week.png') });
   await page.getByRole('button', { name: '月', exact: true }).click();
   await expect(page.getByTestId('time-band-layer')).toHaveCount(0);
   await expect(page.getByRole('button', { name: '更多规划操作', exact: true })).toBeEnabled();
@@ -317,7 +317,7 @@ test('375px 弹窗不横向溢出，保存按钮可操作', async ({ page }, tes
   expect(saveBox!.y + saveBox!.height).toBeLessThanOrEqual(800);
   await save.click();
   await expect(dialog.getByText('请输入 1–40 个字符的名称')).toHaveCount(0);
-  if (testInfo.project.name === 'chromium') await page.screenshot({ path: '/tmp/wwa-plan-time-bands-dialog-375.png' });
+  if (testInfo.project.name === 'chromium') await page.screenshot({ path: test.info().outputPath('wwa-plan-time-bands-dialog-375.png') });
 });
 
 test('星期和颜色可键盘切换，错误有关联，关闭后焦点回到「更多」按钮', async ({ page }) => {
@@ -511,7 +511,9 @@ test('时间段全宽铺底，带标不与任务文字相交', async ({ page, re
     for (const date of ['2026-10-12', '2026-10-13', '2026-10-16']) {
       const column = page.locator(`[data-testid="time-band-day"][data-date="${date}"]`);
       const metrics = await expectOpenColumn(column);
-      expect(metrics.laneWidth).toBeGreaterThanOrEqual(100);
+      // weekMin 760 − 48px gutter − 7 gaps of 4px, split across 6 normal + 1.8× today columns,
+      // leaves 87.7px for a non-today lane. The timeline scrolls below that instead of shrinking further.
+      expect(metrics.laneWidth).toBeGreaterThanOrEqual(85);
       await expect(column.getByTestId('time-band-layer')).toHaveCSS('opacity', '0.28');
       await expect(column.getByTestId('time-band-label').first()).not.toBeVisible();
     }
@@ -525,13 +527,13 @@ test('时间段全宽铺底，带标不与任务文字相交', async ({ page, re
   };
 
   await checkDay(1280);
-  if (testInfo.project.name === 'chromium') await page.screenshot({ path: '/tmp/wwa-plan-rail-day-light.png' });
+  if (testInfo.project.name === 'chromium') await page.screenshot({ path: test.info().outputPath('wwa-plan-rail-day-light.png') });
   await checkDay(390);
-  if (testInfo.project.name === 'chromium') await page.screenshot({ path: '/tmp/wwa-plan-rail-day-390.png' });
+  if (testInfo.project.name === 'chromium') await page.screenshot({ path: test.info().outputPath('wwa-plan-rail-day-390.png') });
   await checkDay(375);
-  if (testInfo.project.name === 'chromium') await page.screenshot({ path: '/tmp/wwa-plan-rail-day-375.png' });
+  if (testInfo.project.name === 'chromium') await page.screenshot({ path: test.info().outputPath('wwa-plan-rail-day-375.png') });
   await checkWeek(1280);
-  if (testInfo.project.name === 'chromium') await page.screenshot({ path: '/tmp/wwa-plan-rail-week-light.png' });
+  if (testInfo.project.name === 'chromium') await page.screenshot({ path: test.info().outputPath('wwa-plan-rail-week-light.png') });
   await checkWeek(390);
   await checkWeek(375);
   await page.getByRole('button', { name: '月', exact: true }).click();
@@ -543,7 +545,7 @@ test('时间段全宽铺底，带标不与任务文字相交', async ({ page, re
   await switchDark(page, testInfo.project.name);
   await checkDay(1280);
   await expect(day().locator('[data-testid="time-band-segment"][data-start-minute="600"]')).toHaveCSS('background-color', 'rgb(45, 54, 64)');
-  if (testInfo.project.name === 'chromium') await page.screenshot({ path: '/tmp/wwa-plan-rail-day-dark.png' });
+  if (testInfo.project.name === 'chromium') await page.screenshot({ path: test.info().outputPath('wwa-plan-rail-day-dark.png') });
   await checkDay(390);
   await checkDay(375);
   await checkWeek(1280);

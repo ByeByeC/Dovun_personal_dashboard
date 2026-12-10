@@ -18,11 +18,12 @@ async function remember(request: APIRequestContext, topicId: string, name: strin
   expect(response.ok(), await response.text()).toBe(true);
 }
 
-async function openTerrain(page: Page, topicId: string) {
+async function openTerrain(page: Page) {
   await page.goto('/#/knowledge/materials');
-  await page.getByLabel('所属清单', { exact: true }).selectOption(topicId);
-  await page.getByRole('button', { name: '查看方式', exact: true }).click();
-  await page.getByRole('menuitem', { name: '关系图', exact: true }).click();
+  await page.getByRole('button', { name: /^所属清单：/ }).click();
+  await page.getByRole('menuitemradio', { name: '项目记忆', exact: true }).click();
+  await page.getByRole('button', { name: '更多', exact: true }).click();
+  await page.getByRole('menuitemradio', { name: '关系图', exact: true }).click();
   await page.getByRole('button', { name: '3D', exact: true }).click();
   await expect(page.getByRole('button', { name: '地形', exact: true })).toBeVisible();
   const clusters = page.getByRole('group', { name: '聚类' });
@@ -47,7 +48,7 @@ test('四团社区在三维地形上分开显示', async ({ page, request }) => 
   await page.addInitScript(() => { (window as unknown as { __REACT_GRAB_DISABLED__?: boolean }).__REACT_GRAB_DISABLED__ = true; });
   await page.emulateMedia({ reducedMotion: 'reduce', colorScheme: 'dark' });
   await page.setViewportSize({ width: 1440, height: 900 });
-  await openTerrain(page, topicId);
+  await openTerrain(page);
   await page.setViewportSize({ width: 390, height: 844 });
-  await openTerrain(page, topicId);
+  await openTerrain(page);
 });

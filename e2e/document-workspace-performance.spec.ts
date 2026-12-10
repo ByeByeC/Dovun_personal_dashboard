@@ -5,7 +5,6 @@ import { e2eDatabase, resetE2eDatabase } from './database.js';
 import { defaultEditBudgets } from '../client/src/components/documents/edit-budget.js';
 
 const api = process.env.E2E_API_URL!;
-const output = '/tmp/dovun-document-browser-performance';
 type Measurement = { paragraphs: number; jsonBytes: number; openMs: number; inputMedianMs: number; inputP95Ms: number; inputMaxMs: number; maxLongTaskMs: number; longTaskCount: number; inputSamples: number[]; inputBudgetMet: boolean };
 const paragraph = (index: number, text = `第 ${index + 1} 段：${'这是用于测量输入和排版的正文。'.repeat(6)}`) => ({ id: `paragraph-${index}`, kind: 'paragraph', text: [{ text }] });
 async function create(request: APIRequestContext, title: string, blocks: unknown[]) {
@@ -21,6 +20,7 @@ async function open(page: Page, id: string, title: string) {
 
 test('浏览器正文性能、目录分页、图片懒加载与窄屏控件实测', async ({ page, request }) => {
   test.setTimeout(180_000);
+  const output = test.info().outputPath('document-performance');
   await mkdir(output, { recursive: true }); await resetE2eDatabase();
   await page.addInitScript(() => {
     (window as any).__REACT_GRAB_DISABLED__ = true;

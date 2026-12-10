@@ -31,7 +31,9 @@ test('assistant header remains frosted in light and dark themes', async ({ page 
       };
     });
     const theme = dark ? 'dark' : 'light';
-    expect(alpha, `${theme} header tint must not be opaque`).toBeCloseTo(reduced ? 0.96 : 0.55, 2);
+    // The floating header uses the conversation header paint, separate from the general glass tint.
+    const headerOpacity = dark ? 0.84 : 0.72;
+    expect(alpha, `${theme} header tint must not be opaque`).toBeCloseTo(reduced ? 0.96 : headerOpacity, 2);
     expect(backdrop, `${theme} header must blur messages behind it`).toMatch(/blur\([1-9]/);
   }
 });
@@ -88,9 +90,9 @@ test('旧对话来源去重、正文编号打开原文、查询分组和窄屏�
   await panel.getByTestId('assistant-process').locator(':scope > summary').click();
   await expect(panel.getByRole('button', { name: /查找过往对话/ })).toBeVisible();
   await panel.getByTestId('assistant-reasoning').locator('summary').click();
-  await page.screenshot({ path: `/tmp/dovun-chat-${test.info().project.name}.png`, fullPage: true });
+  await page.screenshot({ path: test.info().outputPath(`dovun-chat-${test.info().project.name}.png`), fullPage: true });
   await page.evaluate(() => document.documentElement.classList.add('dark'));
-  await page.screenshot({ path: `/tmp/dovun-chat-dark-${test.info().project.name}.png`, fullPage: true });
+  await page.screenshot({ path: test.info().outputPath(`dovun-chat-dark-${test.info().project.name}.png`), fullPage: true });
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   expect(errors).toEqual([]);
 });

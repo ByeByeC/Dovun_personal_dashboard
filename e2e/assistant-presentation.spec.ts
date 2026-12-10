@@ -47,7 +47,7 @@ test('同一助手放大缩小保留输入、手动附件及页面，直接进�
   await expect(assistant.getByLabel('向 AI 提问')).toBeFocused();
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   expect(errors).toEqual([]);
-  await page.screenshot({ path: `/tmp/wwa-assistant-direct-${test.info().project.name}.png`, fullPage: true });
+  await page.screenshot({ path: test.info().outputPath(`wwa-assistant-direct-${test.info().project.name}.png`), fullPage: true });
 });
 
 test('助手放大缩小后回到原设置页，模型配置卡片保持', async ({ page }) => {

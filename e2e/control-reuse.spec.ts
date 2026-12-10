@@ -17,7 +17,7 @@ test('settings and populated assistant compose shared materials in light and dar
   expect(response.ok()).toBe(true);
   const task = (await response.json()).data;
   const calls = ['list_tasks', 'list_topics'].map((name, i) => ({ id: `lookup-${i}`, function: { name, arguments: '{}' } }));
-  await page.route('**/api/conversations/shared-controls/snapshot', route => route.fulfill({ json: { data: {
+  await page.route(url => url.pathname === '/api/conversations/shared-controls/snapshot', route => route.fulfill({ json: { data: {
     messages: [
       { id: 'reply', role: 'assistant', content: '已经整理相关资料，下面是本次查询记录。', status: 'completed', toolCalls: JSON.stringify(calls), sources: [{ kind: 'task', id: task.id, title: task.title, revision: 1 }] },
       ...calls.map((call, i) => ({ id: `result-${i}`, role: 'tool', toolCallId: call.id, content: JSON.stringify({ success: true, data: [] }), status: 'completed' })),
@@ -107,6 +107,8 @@ test('library menus do not open rows, mobile folder menus stay singular and work
   await expect(page.locator('[role="menu"]')).toHaveCount(0);
   await expect(row.getByRole('button', { name: '更多 公共控件验收资料', exact: true })).toBeFocused();
   await row.getByRole('button', { name: '更多 公共控件验收资料', exact: true }).press('ArrowDown');
+  await expect(page.getByRole('menuitem', { name: '打开', exact: true })).toBeFocused();
+  await page.keyboard.press('ArrowDown');
   await expect(page.getByRole('menuitem', { name: '重命名', exact: true })).toBeFocused();
   await page.keyboard.press('Escape');
   await page.getByRole('button', { name: '打开 AI 助手', exact: true }).click();
@@ -123,8 +125,8 @@ test('library menus do not open rows, mobile folder menus stay singular and work
   // Reload resets presentation only. Keep the isolated server data.
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto('/#/library'); await page.reload();
-  await page.getByRole('button', { name: '文件夹', exact: true }).click();
-  const folders = page.getByRole('dialog', { name: '文件夹', exact: true });
+  await page.getByRole('button', { name: '文件夹：全部资料', exact: true }).click();
+  const folders = page.getByRole('dialog', { name: '文件夹与标签', exact: true });
   await folders.getByRole('button', { name: '更多 验收文件夹', exact: true }).click();
   await expect(page.getByRole('menu')).toHaveCount(1);
   const createFolder = page.getByRole('menuitem', { name: '新建子文件夹', exact: true });

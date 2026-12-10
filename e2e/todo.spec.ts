@@ -672,7 +672,7 @@ test.describe('无需模型的基础 Todo（桌面与移动）', () => {
     const other = await data(await request.post(`${apiUrl}/api/tasks`, { data: { title: '独立任务' } }));
     const started = gate();
     const releaseFirst = gate();
-    const receivedStatuses: string[] = [];
+    const receivedStatuses: Array<string | undefined> = [];
     let firstStatus = 0;
     const firstPattern = `**/api/tasks/${first.id}`;
     await page.route(firstPattern, async (route) => {
@@ -699,33 +699,19 @@ test.describe('无需模型的基础 Todo（桌面与移动）', () => {
       await detail.getByLabel('详情', { exact: true }).fill('后续保存');
       await detail.getByLabel('任务标题', { exact: true }).click();
       const status = card.locator('[aria-label="修改状态：顺序任务"]');
-      const covered = await status.evaluate((element) => {
-        const rect = element.getBoundingClientRect();
-        const top = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
-        return Boolean(top && top !== element && !element.contains(top));
-      });
-      if (!covered) {
-        await status.click();
-        await page.getByRole('option', { name: '已完成', exact: true }).click();
-      } else {
-        await status.evaluate((element) => element.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, pointerType: 'mouse', button: 0 })));
-        const option = page.locator('[role="option"]').filter({ hasText: /^已完成$/ });
-        await option.waitFor({ state: 'attached' });
-        await option.evaluate((element) => {
-          element.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, pointerType: 'touch', button: 0 }));
-          element.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
-        });
-      }
-      expect((await task(request, first.id)).status).toBe('todo');
+      await expect(status).toBeDisabled();
+      expect(await task(request, first.id)).toMatchObject({ status: 'todo', description: '' });
       expect(receivedStatuses).toEqual(['doing']);
       releaseFirst.release();
-      await expect.poll(async () => (await task(request, first.id)).description).toBe('后续保存');
+      await expect.poll(() => task(request, first.id)).toMatchObject({ status: 'doing', description: '后续保存' });
       expect(firstStatus).toBe(200);
-      expect(receivedStatuses[0]).toBe('doing');
-      expect(receivedStatuses).toContain('done');
-      expect(receivedStatuses).toHaveLength(3);
-      await expect.poll(async () => (await task(request, first.id)).status).toBe('done');
+      expect(receivedStatuses).toEqual(['doing', undefined]);
       await page.getByRole('button', { name: '关闭工作侧栏', exact: true }).click();
+      await expect(status).toBeEnabled();
+      await status.click();
+      await page.getByRole('option', { name: '已完成', exact: true }).click();
+      await expect.poll(() => task(request, first.id)).toMatchObject({ status: 'done', description: '后续保存' });
+      expect(receivedStatuses).toEqual(['doing', undefined, 'done']);
     } finally { releaseFirst.release(); }
     await page.unroute(firstPattern);
 
