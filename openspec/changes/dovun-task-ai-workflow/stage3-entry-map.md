@@ -2,6 +2,15 @@
 
 Baseline handoff checkpoint: `450817b` (stage-2 checkpoint `334c493` + cherry-picked shadow test fix `063ed30`). Working tree clean before this note.
 
+## Stage 3 checkpoint 6 — explicit owner authorization for direct dispatch
+
+- Base `87490f5`; commits `5269d8b`, `b5a022a`, `cb42155`, `b50027b`; migrations `20261211040000_dispatch_input_evidence`, `20261211050000_dispatch_plans`.
+- Text keywords no longer authorize. `dispatch_harness` creates only a persisted plan/card; the owner's `POST /work-dispatch-plans/:id/authorize` is the explicit action. The plan hash covers operation, target, instruction, session and attachments.
+- Authorization creates the frozen WorkRequest + authorized HarnessDispatch in one transaction. Outbox rows without `authorizedAt` (including legacy pending/sending) fail before any queue.
+- Attempt reservation, lease fencing, terminal stickiness, pinned-session retirement, bound/Hub refusal and historical-orphan unverified handling remain.
+- Evidence: work-dispatch 23/23, work-request 32/32, migration 3/3, client 4/4; tsc/i18n/controls/OpenSpec clean.
+- Still open: trusted NodeAgent active-send realpath/authorization, Hub relay/authoritative write, cross-process/native/browser, historical-orphan repair UI, plan-card E2E.
+
 ## Stage 3 checkpoint 5 — atomic request/outbox and stable result identity
 
 - Base `87490f5`; commits `5269d8b` (atomic WorkRequest + HarnessDispatch), `b5a022a` (stable evidence result id); migration `20261211040000_dispatch_input_evidence`.
