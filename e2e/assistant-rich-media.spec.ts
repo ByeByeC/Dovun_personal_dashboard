@@ -1,5 +1,5 @@
 import { assistantHeaderAction } from './assistant-toolbar.js';
-import { test, expect } from './fixtures.js';
+import { test, expect, type Page } from './fixtures.js';
 import { e2eDatabase, resetE2eDatabase } from './database.js';
 const api = process.env.E2E_API_URL ?? 'http://127.0.0.1:3015';
 test.beforeEach(async ({ page, request }) => {
@@ -120,6 +120,13 @@ test('刷新进行中的流，恢复轮询失败后重连同一请求，不丢�
   expect(errors).toEqual([]);
 });
 
+async function pendingChatKey(page: Page) {
+  return page.evaluate(() => {
+    const key = Object.keys(sessionStorage).find(item => item.startsWith('dovun.chat:') && item.endsWith(':pending'));
+    return key ? (JSON.parse(sessionStorage.getItem(key) ?? '{}') as { key?: string }).key ?? null : null;
+  });
+}
+
 test('新会话首帧丢失后刷新，用原请求编号找回，不再发送第二次', async ({ page }) => {
   let sends = 0; page.on('request', (request) => { if (request.url().endsWith('/api/chat') && request.method() === 'POST') sends++; });
   await page.route('**/api/chat', async (route) => {
@@ -128,11 +135,11 @@ test('新会话首帧丢失后刷新，用原请求编号找回，不再发送�
   await page.goto('/#/chat');
   await page.getByLabel('向 AI 提问').fill('富媒体验收停止首帧恢复'); await page.getByRole('button', { name: '发送', exact: true }).click();
   await expect.poll(() => e2eDatabase.agentRun.count()).toBe(1);
-  const key = await page.evaluate(() => localStorage.getItem('dovun.pendingRequestKey'));
+  const key = await pendingChatKey(page);
   expect(key).toBeTruthy();
   await page.reload();
   await expect(page.locator('[data-block-type=text]').last()).toContainText('最后一段', { timeout: 10000 });
-  await expect.poll(() => page.evaluate(() => localStorage.getItem('dovun.pendingRequestKey'))).toBeNull();
+  await expect.poll(() => pendingChatKey(page)).toBeNull();
   expect(sends).toBe(1); expect(await e2eDatabase.agentRun.count()).toBe(1);
   const run = await e2eDatabase.agentRun.findFirstOrThrow(); expect(run.requestKey).toBe(key);
 });
@@ -148,7 +155,7 @@ test('首条请求在到达服务器前断网，刷新后用原编号和原内�
   await page.getByLabel('向 AI 提问').fill('富媒体验收首条离线恢复'); await page.getByRole('button', { name: '发送', exact: true }).click();
   await expect.poll(() => bodies.length).toBe(1);
   expect(await e2eDatabase.agentRun.count()).toBe(0);
-  const key = await page.evaluate(() => localStorage.getItem('dovun.pendingRequestKey')); expect(key).toBeTruthy();
+  const key = await pendingChatKey(page); expect(key).toBeTruthy();
   await page.reload();
   await expect(page.locator('[data-block-type=text]').last()).toContainText('最后一段', { timeout: 15000 });
   await expect(page.getByRole('button', { name: '停止生成' })).toHaveCount(0);
@@ -156,7 +163,7 @@ test('首条请求在到达服务器前断网，刷新后用原编号和原内�
   expect(await e2eDatabase.agentRun.count()).toBe(1);
   const run = await e2eDatabase.agentRun.findFirstOrThrow(); expect(run.requestKey).toBe(key);
   expect(await e2eDatabase.message.count({ where: { conversationId: run.conversationId, role: 'user' } })).toBe(1);
-  await expect.poll(() => page.evaluate(() => localStorage.getItem('dovun.pendingRequestBody'))).toBeNull();
+  await expect.poll(() => pendingChatKey(page)).toBeNull();
   await page.getByLabel('向 AI 提问').fill('下一条可以正常发送');
   await expect(page.getByRole('button', { name: '发送', exact: true })).toBeEnabled();
 });
@@ -205,7 +212,7 @@ test('浏览器无法保存请求恢复数据时保留输入，不发送或锁�
   await page.evaluate(() => {
     const original = Storage.prototype.setItem;
     (window as any).__restorePendingStorage = () => { Storage.prototype.setItem = original; };
-    Storage.prototype.setItem = function(key, value) { if (key.startsWith('dovun.pendingRequest')) throw new DOMException('full', 'QuotaExceededError'); return original.call(this, key, value); };
+    Storage.prototype.setItem = function(key, value) { if (this === sessionStorage && key.startsWith('dovun.chat:') && key.endsWith(':pending')) throw new DOMException('full', 'QuotaExceededError'); return original.call(this, key, value); };
   });
   const input = page.getByLabel('向 AI 提问'); await input.fill('富媒体验收存储恢复');
   await page.getByRole('button', { name: '发送', exact: true }).click();

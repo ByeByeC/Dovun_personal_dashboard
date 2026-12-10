@@ -92,3 +92,41 @@ describe('conversation draft slots', () => {
     expect([...shared.entries()].filter(([key]) => key.includes('draft:')).map(([, value]) => value).join('')).not.toMatch(/legacy attachment bytes|server title/);
   });
 });
+
+it('keeps the reverted text on reload after a shared-write conflict', async () => {
+  const { make } = fixture();
+  const tab = new MemoryStorage();
+  const current = make(tab);
+  await current.write('work', draft('A', 'base'));
+  const other = make();
+  other.read('work', 'A');
+  await other.write('work', draft('A', 'other tab'));
+  expect(await current.write('work', draft('A', 'my edit'))).toBe('tab-only');
+  expect(await current.write('work', draft('A', 'base'))).toBe('tab-only');
+  expect(make(tab).read('work', 'A').snapshot?.input).toBe('base');
+  expect(make().read('work', 'A').snapshot?.input).toBe('other tab');
+});
+
+it('keeps unowned legacy empty drafts on disk and promotes a private draft without locks', async () => {
+  const { make, shared } = fixture();
+  const old = createChatStorage('account/workspace', shared);
+  old.writeComposer('work', draft('', 'unowned legacy text'));
+  const tab = new MemoryStorage();
+  const store = make(tab, 'account/workspace', false);
+  expect(store.read('work', '').snapshot).toBeNull();
+  await store.write('work', draft('', 'typed here'));
+  expect(await store.promote('work', 'A', draft('', 'typed here'))).toBe('tab-only');
+  const reloaded = make(tab, 'account/workspace', false);
+  expect(reloaded.read('work', '').snapshot).toBeNull();
+  expect(reloaded.read('work', 'A').snapshot?.input).toBe('typed here');
+  expect(old.readComposer('work').snapshot?.input).toBe('unowned legacy text');
+});
+
+it('keeps the temporary pointer when moving an accepted request cannot be saved', async () => {
+  const { make } = fixture();
+  const tab = new MemoryStorage();
+  const store = make(tab, 'account/workspace', false);
+  await store.write('work', draft('', 'draft kept under the original pointer'));
+  expect(() => store.promote('work', 'A', draft('', 'draft kept under the original pointer'), () => { throw new Error('pending write failed'); })).toThrow('pending write failed');
+  expect(make(tab).read('work', '').snapshot?.input).toBe('draft kept under the original pointer');
+});

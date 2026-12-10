@@ -68,31 +68,40 @@ export function createChatDrafts(scope: string | undefined, options: {
     if (!scope) return { snapshot: null, unavailable: true, incomplete: false };
     try {
       const key = keyFor(identity, conversationId);
-      const common = readRecord(shared, key, conversationId);
-      const staged = readRecord(tab, stagedKey(key), conversationId);
-      // A tab may reopen a draft while its previous writer is waiting for the lock.
-      if (!queued.has(key)) expected.set(key, staged ? staged.base : common?.revision ?? null);
-      const current = staged ?? common;
-      if (current) {
-        if (!staged) known.set(key, JSON.stringify(current.snapshot));
-        return { snapshot: current.snapshot, unavailable: false, incomplete: false };
+      const currentKey = stagedKey(key);
+      const staged = readRecord(tab, currentKey, conversationId);
+      // A staged edit is usable even when shared storage is unavailable.
+      if (staged) {
+        if (!queued.has(key)) expected.set(key, staged.base);
+        return { snapshot: staged.snapshot, unavailable: false, incomplete: false };
       }
+      // Older clients published temporary drafts under the private tab pointer.
+      const common = readRecord(shared, key, conversationId);
+      // A tab may reopen a draft while its previous writer is waiting for the lock.
+      if (!queued.has(key)) expected.set(key, common?.revision ?? null);
+      if (common) {
+        known.set(key, JSON.stringify(common.snapshot));
+        return { snapshot: common.snapshot, unavailable: false, incomplete: false };
+      }
+      // A legacy empty ID has neither conversation nor tab ownership.
+      if (!conversationId) return { snapshot: null, unavailable: false, incomplete: false };
       const old = legacy(identity);
       if (old.snapshot?.conversationId !== conversationId) return { ...old, snapshot: null };
       return { ...old, snapshot: old.snapshot && safeSnapshot(old.snapshot) };
     } catch { return { snapshot: null, unavailable: true, incomplete: false }; }
   };
 
-  const write = (identity: ChatIdentity, value: ChatComposerSnapshot): Promise<'saved' | 'tab-only'> => {
-    if (!scope) return Promise.reject(new Error('Authenticated chat scope unavailable'));
+  const stage = (identity: ChatIdentity, value: ChatComposerSnapshot): Promise<'saved' | 'tab-only'> => {
+    if (!scope) throw new Error('Authenticated chat scope unavailable');
     const key = keyFor(identity, value.conversationId);
     const snapshot = safeSnapshot(value);
     const serialized = JSON.stringify(snapshot);
     const revision = newId();
     const last = queued.get(key);
-    if (known.get(key) === serialized && !last) return Promise.resolve('saved');
     const staged: StagedDraft = { revision, snapshot, base: expected.get(key) ?? null };
-    try { tab.setItem(stagedKey(key), JSON.stringify(staged)); } catch (error) { return Promise.reject(error); }
+    if (known.get(key) === serialized && !last && !tab.getItem(stagedKey(key))) return Promise.resolve('saved');
+    tab.setItem(stagedKey(key), JSON.stringify(staged));
+    if (!value.conversationId) return Promise.resolve('saved');
     const save = async (): Promise<'saved' | 'tab-only'> => {
       if (!lock) return 'tab-only';
       let outcome: 'saved' | 'tab-only' = 'tab-only';
@@ -117,16 +126,23 @@ export function createChatDrafts(scope: string | undefined, options: {
     void result.then(retire, retire);
     return result;
   };
+  const write = (identity: ChatIdentity, value: ChatComposerSnapshot) => {
+    try { return stage(identity, value); } catch (error) { return Promise.reject(error); }
+  };
 
   return {
-    read, write, readTab, writeTab,
-    promote(identity: ChatIdentity, conversationId: string, snapshot: ChatComposerSnapshot) {
-      // Seed a new slot from the live composer; an existing slot wins over a stale promotion.
+    read, write, readTab, writeTab, keyFor,
+    promote(identity: ChatIdentity, conversationId: string, snapshot: ChatComposerSnapshot, assign?: () => void) {
       const key = keyFor(identity, conversationId);
       expected.set(key, null);
-      const result = write(identity, { ...snapshot, conversationId });
-      temporary.delete(identity);
-      writeTab(`temporary:${identity}`, newId());
+      const result = stage(identity, { ...snapshot, conversationId });
+      // Commit the pending record and pointer only after the composer is safe.
+      // A failed handoff leaves both the original draft and pending key reachable.
+      try { assign?.(); }
+      catch (error) { void result.catch(() => {}); throw error; }
+      const next = newId();
+      temporary.set(identity, next);
+      writeTab(`temporary:${identity}`, next);
       return result;
     },
   };

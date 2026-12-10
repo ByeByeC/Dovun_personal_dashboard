@@ -14,7 +14,7 @@ type ApprovalLookup = {
     supersededByApprovalId?: string | null;
   } | null;
 };
-import { ApiError, api as networkApi, parseApproval, streamChat as networkStreamChat, type ApprovalResponse, type Settings, type View } from '../lib/api.js';
+import { ApiError, api as networkApi, networkApiMutation, parseApproval, streamChat as networkStreamChat, type ApprovalResponse, type Settings, type View } from '../lib/api.js';
 import { buildChatContext } from '../lib/chat-context.js';
 import type { TaskFilters } from '../components/tasks/TaskFilterBar.js';
 import { useLibrarySnapshot } from '../components/library/store.js';
@@ -22,10 +22,16 @@ import { invalidateTodo } from './useTodo.js';
 import { isEditorRuntimeActive, useEditorRuntime } from '../lib/task-editor-runtime.js';
 import { createChatStorage, createInactiveChatDrafts, type ChatComposerSnapshot } from '../lib/chat-storage.js';
 import { createChatDrafts, sameStoredChatDraft } from '../lib/chat-drafts.js';
+import { createChatPending, pendingBody, type ChatPending } from '../lib/chat-pending.js';
 import { findChatSourceWindow, type ChatSourceResult, type ChatSourceTarget } from '../lib/chat-source-navigation.js';
 import { readCurrentTopic, writeCurrentTopic } from '../lib/learning-topic.js';
 import { HISTORY_PAGE_SIZE, applyOlderPage, applyWindow, conversationChangeRelevant, emptyHistory, loadedRows, mergeApprovals, newRows, pageToolPartners, type ConversationHistory, type HistoryView } from '../lib/conversation-history.js';
 import { mergeModelSelectionResponse, modelSelectionProblem, resolveModelSelection, savedModelSelection, type AssistantIdentity, type ModelSelectionProblem, type SelectionEdits } from '../lib/model-selection.js';
+
+class RecoveredChatRefusal extends Error {}
+const definitiveChatRefusal = (reason: unknown) => reason instanceof ApiError && Boolean(
+  reason.code !== 'SCOPE_CHANGED' && reason.status && reason.status >= 400 && reason.status < 500 && ![401, 403, 404, 429].includes(reason.status),
+);
 
 export type { HistoryView };
 const idleHistory: HistoryView = { hasOlder: false, loading: false, error: '' };
@@ -77,7 +83,13 @@ export function useChat({ pageContext, selectedTopicId, taskId = '', view, ident
   useEffect(()=>{alive.current=true;return()=>{alive.current=false;};},[]);
   const scopeCurrent=()=>alive.current && Boolean(instanceScope.current && isEditorRuntimeActive(instanceScope.current));
   const api=async<T=any>(path:string,init?:RequestInit):Promise<T>=>{if(!scopeCurrent())throw new Error(tRef.current('errors.workspaceChanged'));const result=await networkApi<T>(path,init);if(!scopeCurrent())throw new Error(tRef.current('errors.workspaceChanged'));return result;};
-  const streamChat:typeof networkStreamChat=async(body,onEvent,options)=>{if(!scopeCurrent())throw new Error(tRef.current('errors.workspaceChanged'));await networkStreamChat(body,event=>{if(scopeCurrent())onEvent(event);},{onAccepted:()=>{if(scopeCurrent())options?.onAccepted?.();}});if(!scopeCurrent())throw new Error(tRef.current('errors.workspaceChanged'));};
+  const liveRead = async <T,>(path: string, signal?: AbortSignal) => {
+    if (!scopeCurrent()) throw new Error(tRef.current('errors.workspaceChanged'));
+    const result = await networkApiMutation<T>(path, { cache: 'no-store', signal });
+    if (!scopeCurrent()) throw new Error(tRef.current('errors.workspaceChanged'));
+    return result.data;
+  };
+  const streamChat:typeof networkStreamChat=async(body,onEvent,options)=>{if(!scopeCurrent())throw new Error(tRef.current('errors.workspaceChanged'));const current=()=>scopeCurrent()&&options?.current?.()!==false;await networkStreamChat(body,event=>{if(current())onEvent(event);},{current,onAccepted:()=>{if(current())options?.onAccepted?.();}});if(!scopeCurrent())throw new Error(tRef.current('errors.workspaceChanged'));};
   const onErrorRef = useRef(onError);
   const newConversationRef = useRef('');
   onErrorRef.current = message=>{if(scopeCurrent())onError(message);};
@@ -135,7 +147,7 @@ export function useChat({ pageContext, selectedTopicId, taskId = '', view, ident
     loading: settingsQuery.isLoading,
     failed: settingsQuery.isError,
   });
-  const modelSelectionBlocked = currentSelectionProblem !== '' || currentSelectionSaving || Boolean(currentSelectionError);
+  const modelSelectionBlocked = identityLoadFailed || currentSelectionProblem !== '' || currentSelectionSaving || Boolean(currentSelectionError);
   const selectionProblemMessage = (problem: ModelSelectionProblem, error = '') => {
     if (error) return error;
     switch (problem) {
@@ -204,11 +216,19 @@ export function useChat({ pageContext, selectedTopicId, taskId = '', view, ident
   };
   const [busy, setBusy] = useState(false);
   const activeRunId = useRef('');
-  const pendingRequestKey = useRef(chatStorage.get('pendingRequestKey') || '');
-  const pendingRequestBody = useRef(chatStorage.get('pendingRequestBody') || '');
-  const clearPendingRequest = () => {
-    pendingRequestKey.current = ''; pendingRequestBody.current = '';
-    chatStorage.remove('pendingRequestKey'); chatStorage.remove('pendingRequestBody');
+  const [pendingStore] = useState(() => createChatPending(editorRuntime?.scopeKey, sessionStorage, localStorage, chatStorage));
+  const [initialPending] = useState(() => editorRuntime?.scopeKey
+    ? pendingStore.read(drafts.keyFor(initialIdentity, initialConversation), initialIdentity, initialConversation) : null);
+  const pendingRequest = useRef(initialPending);
+  const loadPending = (identity: AssistantIdentity, id: string) => {
+    pendingRequest.current = pendingStore.read(drafts.keyFor(identity, id), identity, id);
+    return Boolean(pendingRequest.current);
+  };
+  const clearPendingRequest = (requestKey: string) => {
+    const value = pendingRequest.current;
+    if (!value || value.key !== requestKey) return;
+    try { pendingStore.clear(value); } catch { /* A settled request can still be looked up idempotently. */ }
+    pendingRequest.current = null;
   };
   const [stopping, setStopping] = useState(false);
   const [interrupted, setInterrupted] = useState(Boolean(restoredComposer.snapshot?.refusedRequest));
@@ -290,20 +310,25 @@ export function useChat({ pageContext, selectedTopicId, taskId = '', view, ident
   };
   const identitySnapshots=useRef(new Map<string,IdentitySnapshot>());
   const composerSnapshot=():ChatComposerSnapshot=>({schemaVersion:1,conversationId:conversationRef.current,input:inputRef.current,attachments:attachmentsRef.current,pinnedContext,referencedApproval,webSearchEnabled:webSearchEnabledRef.current,webSearchPending:webSearchPendingRef.current,refusedRequest:refusedRequest.current});
+  const latestComposer = useRef(composerSnapshot);
+  latestComposer.current = composerSnapshot;
   const [inactiveDrafts] = useState(createInactiveChatDrafts);
   const restoreDraft = (saved?: ChatComposerSnapshot | null) => {
     setInput(saved?.input ?? '');
     attachmentsRef.current = saved?.attachments ?? [];
     setAttachments(attachmentsRef.current);
     setPinnedContext(saved?.pinnedContext ?? null);
-    setReferencedApproval(saved?.referencedApproval ?? null);
+    setReferencedApproval(saved?.referencedApproval ? { id: saved.referencedApproval.id, title: '' } : null);
     refusedRequest.current = saved?.refusedRequest ?? null;
     setWebSearchEnabled(saved?.webSearchEnabled ?? false);
     webSearchPendingRef.current = saved?.webSearchPending ?? false;
   };
-  const persistComposer = (identity: AssistantIdentity, snapshot: ChatComposerSnapshot) => {
-    const written = drafts.write(identity, snapshot);
-    const current = () => scopeCurrent() && identity === currentIdentity() && snapshot.conversationId === conversationRef.current;
+  const composerWrite = useRef(0);
+  const persistComposer = (identity: AssistantIdentity, snapshot: ChatComposerSnapshot, written = drafts.write(identity, snapshot)) => {
+    const visit = visitRef.current;
+    const sequence = ++composerWrite.current;
+    const current = () => scopeCurrent() && visit === visitRef.current && sequence === composerWrite.current
+      && identity === currentIdentity() && snapshot.conversationId === conversationRef.current;
     void written.then((status) => {
       if (!current()) return;
       setDraftStorageFailed(false);
@@ -336,18 +361,17 @@ export function useChat({ pageContext, selectedTopicId, taskId = '', view, ident
   useEffect(()=>{if(restoredComposer.incomplete)onErrorRef.current(tRef.current('errors.draftReferencesIncomplete'));},[restoredComposer]);
   const snapshotScope=useRef(editorRuntime?.scopeKey);
   useEffect(()=>{if(snapshotScope.current!==editorRuntime?.scopeKey){identitySnapshots.current.clear();snapshotScope.current=editorRuntime?.scopeKey;}},[editorRuntime?.scopeKey]);
-  const switchingBlocked=busy||stopping||Boolean(executingApprovalId)||Boolean(pendingRequestKey.current)||unknownApprovalIds.length>0||unresolvedApprovalIds.length>0;
+  const switchingBlocked=busy||stopping||Boolean(executingApprovalId)||Boolean(pendingRequest.current?.key)||unknownApprovalIds.length>0||unresolvedApprovalIds.length>0;
   const switchingBlockedRef = useRef(switchingBlocked);
   switchingBlockedRef.current = switchingBlocked;
   const switchIdentity=(next:'work'|'study',selectedConversationId?:string)=>{
     if(!scopeCurrent())return false;
     if(next===identityIdRef.current){cancelAdjustment();return true;}
-    if(busyRef.current||mutatingRef.current||stopping||pendingRequestKey.current||unknownApprovalIds.length||unresolvedApprovalIds.length){onErrorRef.current(tRef.current('errors.retryBeforeSwitch'));return false;}
+    if(busyRef.current||mutatingRef.current||stopping||pendingRequest.current?.key||unknownApprovalIds.length||unresolvedApprovalIds.length){onErrorRef.current(tRef.current('errors.retryBeforeSwitch'));return false;}
     const previous = composerSnapshot();
     // A snapshot that proves a legacy conversation belongs to the other identity
     // detaches that ID from the old identity's draft before restoring the target.
     if (selectedConversationId === previous.conversationId) {
-      previous.conversationId = '';
       drafts.writeTab(`active:${currentIdentity()}`, '');
     }
     if (draftStorageFailed) return false;
@@ -382,7 +406,8 @@ export function useChat({ pageContext, selectedTopicId, taskId = '', view, ident
     setApprovals(cachedHistory?.approvals ?? []);
     setContextStats(cachedHistory?.contextStats ?? null);
     setPausedRun(cachedHistory?.pausedRun ?? null);
-    setInterrupted(cachedHistory?.interrupted ?? Boolean(saved?.refusedRequest));
+    const hasPending = loadPending(next, nextConversationId);
+    setInterrupted(hasPending || (cachedHistory?.interrupted ?? Boolean(saved?.refusedRequest)));
     activeRunId.current = cachedHistory?.activeRunId ?? '';
     setUnknownApprovalIds([]);setUnresolvedApprovalIds([]);setExecutingApprovalId('');setDecisionPhase('');
     adoptIdentity(next);return true;
@@ -449,9 +474,12 @@ export function useChat({ pageContext, selectedTopicId, taskId = '', view, ident
       for (const [key, event] of seenEvents.current) if (event.runId && (event.seq ?? 0) <= (snapshot.watermarks[event.runId] ?? 0)) seenEvents.current.delete(key);
       setApprovals(nextApprovals);
       setLoadedConversation(id);
-      if (!busyRef.current && active && ['queued', 'running'].includes(active.state)) {
+      if (!busyRef.current && !pendingRequest.current && active && ['queued', 'running'].includes(active.state)) {
         setBusy(true); busyRef.current = true;
-        void trackRun(active.id, snapshot.watermarks[active.id] ?? 0).catch((reason) => { setInterrupted(true); onErrorRef.current(reason instanceof Error ? reason.message : tRef.current('errors.restoreFailed')); }).finally(() => { setBusy(false); });
+        const visit = visitRef.current;
+        void trackRun(active.id, snapshot.watermarks[active.id] ?? 0).catch((reason) => {
+          if (scopeCurrent() && visit === visitRef.current) { setInterrupted(true); onErrorRef.current(reason instanceof Error ? reason.message : tRef.current('errors.restoreFailed')); }
+        }).finally(() => { if (visit === visitRef.current) { busyRef.current = false; setBusy(false); } });
       }
       setUnknownApprovalIds((current) => current.filter((approvalId) => {
         const item = nextApprovals.find((approval) => approval.approvalId === approvalId);
@@ -460,16 +488,17 @@ export function useChat({ pageContext, selectedTopicId, taskId = '', view, ident
     } catch (reason) {
       if (generation !== loadGeneration.current) return;
       if (reason instanceof ApiError && reason.status === 404) {
-        chatStorage.remove('conversationId');
-        resetHistory();
-        setConversationId('');
-        newConversationVisit();
-        setReferencedApproval(null);
+        // Keep the unavailable conversation's draft visible for copying. A
+        // fresh conversation restores only its own private temporary slot.
+        resetHistory(id);
+        setLoadedConversation('');
+        pendingRequest.current = null;
+        setInterrupted(false);
         setConversationIdentityKnown(true);
+        setIdentityLoadFailed(true);
         setContextStats(null); setMessages([]);
         setApprovals([]);
-        setWebSearchEnabled(false);
-        webSearchPendingRef.current = false;
+        onErrorRef.current(tRef.current('errors.loadConversationFailed'));
         return;
       }
       // A window start the server no longer accepts: read the latest turns afresh.
@@ -518,7 +547,7 @@ export function useChat({ pageContext, selectedTopicId, taskId = '', view, ident
     const onAdjust = async (event: Event) => {
       const detail = (event as CustomEvent<{ approvalId?: string; conversationId?: string | null; title?: string }>).detail;
       if (!detail?.approvalId) return;
-      if (detail.conversationId && detail.conversationId !== conversationRef.current && (busyRef.current || mutatingRef.current || pendingRequestKey.current)) { onErrorRef.current(tRef.current('errors.finishBeforeAdjust')); return; }
+      if (detail.conversationId && detail.conversationId !== conversationRef.current && (busyRef.current || mutatingRef.current || pendingRequest.current?.key)) { onErrorRef.current(tRef.current('errors.finishBeforeAdjust')); return; }
       if (detail.conversationId && detail.conversationId !== conversationRef.current) {
         const previousId = conversationRef.current;
         const selection = ++adjustmentSelection.current;
@@ -527,7 +556,7 @@ export function useChat({ pageContext, selectedTopicId, taskId = '', view, ident
         try {
           // Only the identity is needed here; the smallest window avoids reading the whole history.
           const snapshot = await api<{ identityId?: 'work' | 'study' }>(`/api/conversations/${detail.conversationId}/snapshot?limit=1`);
-          if (selection !== adjustmentSelection.current || conversationRef.current !== previousId || busyRef.current || mutatingRef.current || pendingRequestKey.current) return;
+          if (selection !== adjustmentSelection.current || conversationRef.current !== previousId || busyRef.current || mutatingRef.current || pendingRequest.current?.key) return;
           if (snapshot.identityId && snapshot.identityId !== identityIdRef.current) {
             if (!switchIdentityRef.current(snapshot.identityId, detail.conversationId)) return;
           } else if (!openConversationRef.current(detail.conversationId)) return;
@@ -697,27 +726,30 @@ export function useChat({ pageContext, selectedTopicId, taskId = '', view, ident
     },
   });
 
+  const checkReference = async (id: string, conversation: string) => {
+    const { approval } = await liveRead<{ approval: {
+      id: string; conversationId: string | null; status: string; capabilityRemoved?: boolean;
+      envelope?: { review?: { title?: string }; outcome?: unknown; supersededByApprovalId?: string } | null;
+    } }>(`/api/agent/approvals/${encodeURIComponent(id)}`);
+    return approval?.id === id && approval.conversationId === conversation && approval.status === 'pending'
+      && !approval.capabilityRemoved && !approval.envelope?.outcome && !approval.envelope?.supersededByApprovalId
+      ? approval.envelope?.review?.title || tRef.current('review.proposal') : null;
+  };
   useEffect(() => {
     const saved = referencedApproval;
     if (!saved || saved.title || !identityReady || !conversationId || loadedConversation !== conversationId) return;
-    let current = true;
+    const visit = visitRef.current;
+    let mounted = true;
     const apply = (title: string | null) => {
-      if (!current) return;
+      if (!mounted || !scopeCurrent() || visit !== visitRef.current || conversationId !== conversationRef.current) return;
       setReferencedApproval((reference) => reference === saved ? title ? { id: saved.id, title } : null : reference);
       if (!title) onErrorRef.current(tRef.current('errors.draftApprovalUnavailable'));
     };
-    const approval = approvals.find((item) => item.approvalId === saved.id && item.conversationId === conversationId);
-    if (approval) apply(approval.status === 'pending' ? approval.appReview?.title || tRef.current('review.proposal') : null);
-    else {
-      void api<{ approval: { id: string; conversationId: string | null; status: string; capabilityRemoved?: boolean; envelope?: { review?: { title?: string } } | null } }>(`/api/agent/approvals/${encodeURIComponent(saved.id)}`)
-        .then(({ approval: item }) => apply(item?.id === saved.id && item.conversationId === conversationId && item.status === 'pending' && !item.capabilityRemoved
-          ? item.envelope?.review?.title || tRef.current('review.proposal') : null))
-        .catch((error) => {
-          if (error instanceof ApiError && [403, 404].includes(error.status ?? 0)) apply(null);
-        });
-    }
-    return () => { current = false; };
-  }, [referencedApproval, conversationId, loadedConversation, identityReady, approvals]);
+    void checkReference(saved.id, conversationId).then(apply).catch((error) => {
+      if (error instanceof ApiError && [403, 404].includes(error.status ?? 0)) apply(null);
+    });
+    return () => { mounted = false; };
+  }, [referencedApproval, conversationId, loadedConversation, identityReady, conversationVisit]);
 
   const buildRequestContext = (reference: typeof referencedApproval) => {
     const requestContext = structuredClone(contextRef.current ?? buildChatContext({ page: view, topicId: selectedTopicId, taskId, materialId: view === 'library' ? library.preview?.materialId ?? null : null, filters, sort, includeArchived, today }));
@@ -765,8 +797,8 @@ export function useChat({ pageContext, selectedTopicId, taskId = '', view, ident
     event.preventDefault();
     const message = input.trim();
     const reference = referencedApproval;
-    if (!scopeCurrent() || !identityReady || !message || busyRef.current || mutatingRef.current || reference && !reference.title) return;
-    if (pendingRequestKey.current) { setInterrupted(true); onErrorRef.current(tRef.current('errors.pendingRequest')); return; }
+    if (!scopeCurrent() || !identityReady || identityLoadFailed || !message || busyRef.current || mutatingRef.current || reference && !reference.title) return;
+    if (pendingRequest.current?.key) { setInterrupted(true); onErrorRef.current(tRef.current('errors.pendingRequest')); return; }
     const selectionProblem = modelSelectionProblem(settingsQuery.data, currentIdentity(), subscriptionProfileId, {
       loading: settingsQuery.isLoading,
       failed: settingsQuery.isError,
@@ -776,21 +808,24 @@ export function useChat({ pageContext, selectedTopicId, taskId = '', view, ident
       return;
     }
     const requestKey = crypto.randomUUID();
+    const visit = visitRef.current;
     const requestContext = buildRequestContext(reference);
     const startingTopic = !conversationRef.current && identityIdRef.current === 'study' ? readCurrentTopic(instanceScope.current) : '';
     const requestBody = { subscriptionProfileId: subscriptionProfileId || undefined, conversationId: conversationRef.current || undefined, identityId: identityIdRef.current, message, requestKey, context: requestContext, ...(startingTopic ? { learningMapId: startingTopic } : {}) };
     // Store the exact body before sending. Replays must retain both the key and its original context.
     const storedBody = JSON.stringify(requestBody);
+    const identity = currentIdentity();
+    const id = conversationRef.current;
+    const pending: ChatPending = { key: requestKey, body: storedBody, slot: drafts.keyFor(identity, id), identity, conversationId: id };
     try {
-      chatStorage.set('pendingRequestBody', storedBody); chatStorage.set('pendingRequestKey', requestKey);
+      if (pendingStore.read(pending.slot, identity, id)) throw new Error('Pending request already exists');
+      pendingStore.write(pending);
     } catch {
-      // Do not start an untraceable request when the browser cannot save its recovery data.
-      try { chatStorage.remove('pendingRequestBody'); chatStorage.remove('pendingRequestKey'); } catch { /* Storage may be unavailable entirely. */ }
       onErrorRef.current(tRef.current('errors.saveSendStateFailed'));
       return;
     }
     refusedRequest.current = null;
-    pendingRequestBody.current = storedBody; pendingRequestKey.current = requestKey;
+    pendingRequest.current = pending;
     // Keep a matching estimate, or immediately account for the input and loaded messages without claiming unknown context.
     const matchingPreview = contextPreviewEnabled && draftPreview?.scope === previewScope && draftPreview.key === previewKey ? draftPreview.stats : null;
     const settings = queryClient.getQueryData<Settings>(['settings']);
@@ -814,7 +849,10 @@ export function useChat({ pageContext, selectedTopicId, taskId = '', view, ident
     let preRunRejection:SseEvent|null=null;
     let runId = '';
     let lastSeq = 0;
+    const current = () => scopeCurrent() && visit === visitRef.current && pendingRequest.current?.key === requestKey;
     const consume = (serverEvent: SseEvent) => {
+      if (!current()) return;
+      if (serverEvent.conversationId && conversationRef.current && serverEvent.conversationId !== conversationRef.current) return;
       if (serverEvent.runId) runId = serverEvent.runId;
       if(serverEvent.type==='error'&&!runId){receivedError=true;preRunRejection=serverEvent;return;}
       if (typeof serverEvent.seq === 'number') lastSeq = Math.max(lastSeq, serverEvent.seq);
@@ -824,40 +862,42 @@ export function useChat({ pageContext, selectedTopicId, taskId = '', view, ident
       if (serverEvent.type === 'done' || serverEvent.type === 'run_state' && (serverEvent.state === 'completed' || serverEvent.state === 'waiting_approval' || serverEvent.state === 'paused' || serverEvent.state === 'failed' || serverEvent.state === 'cancelled')) receivedDone = true;
     };
     try {
-      await streamChat(requestBody, consume, { onAccepted: () => { accepted = true; } });
+      await streamChat(requestBody, consume, { current, onAccepted: () => { accepted = true; } });
       if(preRunRejection&&!runId){accepted=false;const rejection=preRunRejection as SseEvent;throw new ApiError(rejection.message??tRef.current('errors.chatRequestFailed'),rejection.code,400);}
       if (!receivedDone && !receivedError && runId) await trackRun(runId, lastSeq, requestKey);
       if (!receivedDone && !receivedError && !runId) {
-        const found = await findRequest(requestKey); adoptRequest(found); runId = found.id;
+        const found = await findRequest(requestKey); adoptRequest(found, requestKey); runId = found.id;
         await trackRun(runId, 0, requestKey);
       }
-      clearPendingRequest();
+      if (!current()) return;
+      clearPendingRequest(requestKey);
       if (accepted && !receivedError) {
         const sentIds = new Set(requestContext.schemaVersion === 3 ? requestContext.attachments.map((item) => item.id) : []);
         setAttachments((current) => current.filter((item) => !sentIds.has(item.id)));
-        setReferencedApproval((current) => current?.id === reference?.id ? null : current);
+        setReferencedApproval((current) => current === reference ? null : current);
       }
     } catch (reason) {
-      if(!scopeCurrent())return;
-      let rejected = reason instanceof ApiError && Boolean(reason.status && reason.status >= 400 && reason.status < 500 && ![401, 429].includes(reason.status));
-      if (rejected && !runId) clearPendingRequest();
+      if(!scopeCurrent() || visit !== visitRef.current)return;
+      let rejected = definitiveChatRefusal(reason);
+      if (rejected && !runId) clearPendingRequest(requestKey);
       if (!rejected && !runId) {
-        try { const found = await findRequest(requestKey); adoptRequest(found); runId = found.id; accepted = true; }
+        try { const found = await findRequest(requestKey); adoptRequest(found, requestKey); runId = found.id; accepted = true; }
         catch (recoveryReason) {
           // An exact replay can be explicitly refused after the original transport failure.
           // findRequest clears its pending key only for a definitive refusal.
-          if (!pendingRequestKey.current) { rejected = true; reason = recoveryReason; }
+          if (recoveryReason instanceof RecoveredChatRefusal) { rejected = true; reason = recoveryReason; }
         }
       }
       if (runId) {
         try {
           await trackRun(runId, lastSeq, requestKey);
           await reloadConversation(conversationRef.current, true);
-          clearPendingRequest();
+          if (!current()) return;
+          clearPendingRequest(requestKey);
           setInterrupted(false);
           const sentIds = new Set(requestContext.schemaVersion === 3 ? requestContext.attachments.map((item) => item.id) : []);
           setAttachments((current) => current.filter((item) => !sentIds.has(item.id)));
-          setReferencedApproval((current) => current?.id === reference?.id ? null : current);
+          setReferencedApproval((current) => current === reference ? null : current);
           return;
         } catch { /* Fall through to an explicit reconnect state, never resend. */ }
       }
@@ -909,13 +949,7 @@ export function useChat({ pageContext, selectedTopicId, taskId = '', view, ident
     if(!scopeCurrent())return false;
     if (event.runId && requestKey && submittedStatsOwner.current?.requestKey === requestKey && !submittedStatsOwner.current.runId) submittedStatsOwner.current.runId = event.runId;
     if (event.conversationId && event.conversationId !== conversationRef.current) {
-      if (!conversationRef.current) {
-        newConversationRef.current = event.conversationId;
-        void drafts.promote(currentIdentity(), event.conversationId, composerSnapshot()).catch(() => setDraftStorageFailed(true));
-      }
-      conversationRef.current = event.conversationId;
-      setConversationId(event.conversationId);
-      chatStorage.set('conversationId', event.conversationId);
+      if (!requestKey || !assignConversation(requestKey, event.conversationId)) return false;
     }
     if (event.runId) activeRunId.current = event.runId;
     if (event.runId && typeof event.seq === 'number') {
@@ -950,20 +984,22 @@ export function useChat({ pageContext, selectedTopicId, taskId = '', view, ident
     let lastSeq = after;
     let handledError = false;
     const trackingConversation = conversationRef.current;
+    const visit = visitRef.current;
+    const current = () => scopeCurrent() && visit === visitRef.current && conversationRef.current === trackingConversation;
     const deadline = Date.now() + 100_000;
     while (Date.now() < deadline) {
-      if (conversationRef.current !== trackingConversation) return;
+      if (!current()) return;
       const events = await api<Array<{ seq: number; type: string; data: SseEvent }>>(`/api/agent/runs/${runId}/events?after=${lastSeq}`);
-      if (conversationRef.current !== trackingConversation) return;
+      if (!current()) return;
       for (const item of events) {
         lastSeq = Math.max(lastSeq, item.seq);
         const event = { ...item.data, type: item.data.type || item.type, runId, seq: item.seq };
         const applied = applyLiveEvent(event, requestKey);
         if (event.type === 'error' && (applied || !needsChatErrorToast(event, conversationVisible.current))) handledError = true;
       }
-      if (conversationRef.current !== trackingConversation) return;
+      if (!current()) return;
       const run = await api<{ state: string; pauseReason?: string | null; errorMessage?: string | null }>(`/api/agent/runs/${runId}`);
-      if (conversationRef.current !== trackingConversation) return;
+      if (!current()) return;
       if (run.state === 'paused') {
         setPausedRun(resumableReason(run.pauseReason) ? { id: runId, reason: run.pauseReason! } : null);
         await reloadConversation(conversationRef.current, true);
@@ -1031,13 +1067,14 @@ export function useChat({ pageContext, selectedTopicId, taskId = '', view, ident
     inactiveDrafts.keep(identity, composerSnapshot());
     const saved = readDraft(identity, id, inactiveDrafts.take(identity, id));
     setLoadedConversation('');
+    setIdentityLoadFailed(false);
     restoreDraft(saved);
     activeRunId.current = '';
     loadGeneration.current++;
     newConversationRef.current = '';
     seenEvents.current.clear();
     resetHistory(id);
-    setContextStats(null); setMessages([]); setApprovals([]); setPausedRun(null); setInterrupted(Boolean(saved?.refusedRequest));
+    setContextStats(null); setMessages([]); setApprovals([]); setPausedRun(null); setInterrupted(loadPending(identity, id) || Boolean(saved?.refusedRequest));
     setUnknownApprovalIds([]); setUnresolvedApprovalIds([]);
     conversationRef.current = id;
     setConversationId(id);
@@ -1048,7 +1085,7 @@ export function useChat({ pageContext, selectedTopicId, taskId = '', view, ident
   openConversationRef.current = openConversation;
   const selectConversation = (id: string) => {
     if (busyRef.current || mutatingRef.current) return;
-    if (pendingRequestKey.current) { onErrorRef.current(tRef.current('errors.retryBeforeSwitch')); return; }
+    if (pendingRequest.current?.key) { onErrorRef.current(tRef.current('errors.retryBeforeSwitch')); return; }
     cancelAdjustment();
     setConversationIdentityKnown(true); // History is already filtered by the chosen identity.
     openConversation(id);
@@ -1061,7 +1098,7 @@ export function useChat({ pageContext, selectedTopicId, taskId = '', view, ident
     const originalVisit = visitRef.current;
     const current = () => outsideCurrent() && scopeCurrent() && instanceScope.current === target.scope
       && selection === sourceRequest.current && originalVisit === visitRef.current
-      && !busyRef.current && !mutatingRef.current && !pendingRequestKey.current && !switchingBlockedRef.current;
+      && !busyRef.current && !mutatingRef.current && !pendingRequest.current?.key && !switchingBlockedRef.current;
     if (!current()) return { status: 'cancelled' };
     const id = target.conversationId;
     try {
@@ -1118,82 +1155,177 @@ export function useChat({ pageContext, selectedTopicId, taskId = '', view, ident
     setPinnedContext({ ...structuredClone(base), mode: 'pinned', selectedMaterialIds: ids });
   };
   useEffect(() => { if (historyEnabled && messages.some((message) => message.needsSnapshot)) void reloadConversation(conversationRef.current, true); }, [messages, historyEnabled]);
-  const pendingRestoreStarted = useRef(false);
+  const restoreAttempt = useRef('');
+  const retryRef = useRef<() => Promise<void>>(async () => {});
+  const verifyPendingConversation = async (id: string, identity: AssistantIdentity) => {
+    const snapshot = await liveRead<{ identityId?: string }>(`/api/conversations/${encodeURIComponent(id)}/snapshot?limit=1`);
+    if (snapshot.identityId !== identity) throw new Error(tRef.current('errors.requestIncomplete'));
+  };
   useEffect(() => {
-    if (!historyEnabled || pendingRestoreStarted.current || !pendingRequestKey.current) return;
-    pendingRestoreStarted.current = true;
-    setInterrupted(true);
-    if (!suppressPendingReplay) void retry();
-  }, [historyEnabled, suppressPendingReplay]);
+    if (!historyEnabled || !identityReady || identityLoadFailed) return;
+    const visit = visitRef.current;
+    const id = conversationId;
+    const identity = currentIdentity();
+    let mounted = true;
+    const current = () => mounted && scopeCurrent() && visitRef.current === visit && conversationRef.current === id
+      && currentIdentity() === identity;
+    void (async () => {
+      try {
+        if (!pendingRequest.current && id && loadedConversation === id && !busyRef.current && !mutatingRef.current
+          && restoreAttempt.current !== visit) {
+          const slot = drafts.keyFor(identity, id);
+          const candidate = pendingStore.legacyCandidate(slot, identity, id);
+          if (candidate) {
+            await verifyPendingConversation(id, identity);
+            if (!current() || pendingRequest.current || busyRef.current || mutatingRef.current
+              || pendingStore.legacyCandidate(slot, identity, id)?.key !== candidate.key) return;
+            pendingStore.write(candidate);
+            pendingRequest.current = candidate;
+          }
+        }
+        if (!current() || !pendingRequest.current || restoreAttempt.current === visit) return;
+        setInterrupted(true);
+        if (!suppressPendingReplay) {
+          restoreAttempt.current = visit;
+          await retryRef.current();
+        }
+      } catch {
+        // Legacy storage remains recoverable without placing it in the composer.
+      }
+    })();
+    return () => { mounted = false; };
+  }, [conversationId, conversationVisit, historyEnabled, identityReady, identityLoadFailed, loadedConversation, suppressPendingReplay]);
   const refreshApprovals = () => { void reloadConversation(conversationRef.current, true); };
   const findRequest = async (key: string) => {
-    let body: Record<string, unknown> | null = null;
-    try { body = JSON.parse(pendingRequestBody.current); } catch { /* A recorded server run can still be recovered. */ }
+    const value = pendingRequest.current;
+    const body = value?.key === key ? pendingBody(value.body, key) : null;
+    if (!value || !body) throw new Error(tRef.current('errors.requestIncomplete'));
+    const visit = visitRef.current;
+    const assertCurrent = () => {
+      if (!scopeCurrent() || visit !== visitRef.current || pendingRequest.current?.key !== key
+        || currentIdentity() !== value.identity) throw new Error(tRef.current('errors.workspaceChanged'));
+    };
+    const lookup = async () => {
+      assertCurrent();
+      const found = await liveRead<{ id: string; conversationId: string; message: string; attachmentIds: string[] } | null>(
+        `/api/agent/requests/${encodeURIComponent(key)}`);
+      assertCurrent();
+      const id = pendingRequest.current?.conversationId;
+      if (found && ((id && found.conversationId !== id) || found.message !== body.message)) {
+        throw new Error(tRef.current('errors.requestIncomplete'));
+      }
+      return found;
+    };
+    if (value.conversationId) await verifyPendingConversation(value.conversationId, value.identity);
     for (let attempt = 0; attempt < 12; attempt++) {
-      const found = await api<{ id: string; conversationId: string; message: string; attachmentIds: string[] } | null>(`/api/agent/requests/${encodeURIComponent(key)}`);
+      const found = await lookup();
       if (found) return found;
       await sleep(500);
     }
-    if (!body) throw new Error(tRef.current('errors.requestMissingLocally'));
-    if (body.requestKey !== key || typeof body.message !== 'string' || !body.context || typeof body.context !== 'object') throw new Error(tRef.current('errors.requestIncomplete'));
+    assertCurrent();
     if (body.subscriptionProfileId) {
-      clearPendingRequest();
-      throw new Error(tRef.current('settings:modelSettings.resendSubscription'));
+      clearPendingRequest(key);
+      throw new RecoveredChatRefusal(tRef.current('settings:modelSettings.resendSubscription'));
     }
-    // A POST may never have reached the server. Its unique request key makes this exact replay idempotent.
+    const referenceId = body.context.referencedApprovalId;
+    if (referenceId && (!value.conversationId || !await checkReference(referenceId, value.conversationId))) {
+      throw new Error(tRef.current('errors.draftApprovalUnavailable'));
+    }
+    assertCurrent();
+    // The original idempotency key and exact body quarantine an uncertain send from the newer draft.
     let runId = ''; let rejection = '';
     try {
-      await streamChat(body, (event) => {
+      await streamChat(JSON.parse(value.body), (event) => {
+        if (!scopeCurrent() || visit !== visitRef.current || pendingRequest.current?.key !== key) return;
+        if (event.conversationId && conversationRef.current && event.conversationId !== conversationRef.current) return;
         if (event.runId) runId = event.runId;
         if (!runId && event.type === 'error') {
           rejection = event.message || tRef.current('errors.chatRequestFailed');
           return;
         }
-        applyLiveEvent(event);
-      });
+        applyLiveEvent(event, key);
+      }, { current: () => scopeCurrent() && visit === visitRef.current && pendingRequest.current?.key === key });
     } catch (reason) {
-      if (!runId && reason instanceof ApiError && reason.status && reason.status >= 400 && reason.status < 500 && ![401, 429].includes(reason.status)) clearPendingRequest();
+      if (!runId && definitiveChatRefusal(reason)) {
+        assertCurrent();
+        clearPendingRequest(key);
+        throw new RecoveredChatRefusal(reason instanceof Error ? reason.message : tRef.current('errors.chatRequestFailed'));
+      }
       throw reason;
     }
-    if (!runId && rejection) { clearPendingRequest(); throw new Error(rejection); }
-    const found = await api<{ id: string; conversationId: string; message: string; attachmentIds: string[] } | null>(`/api/agent/requests/${encodeURIComponent(key)}`);
+    if (!runId && rejection) {
+      assertCurrent();
+      clearPendingRequest(key);
+      throw new RecoveredChatRefusal(rejection);
+    }
+    const found = await lookup();
     if (found) return found;
     throw new Error(tRef.current('errors.requestUnconfirmed'));
   };
-  const adoptRequest = (found: { id: string; conversationId: string }) => {
-    if(!scopeCurrent())return;
-    activeRunId.current = found.id;
-    if (conversationRef.current !== found.conversationId) {
-      if (!conversationRef.current) void drafts.promote(currentIdentity(), found.conversationId, composerSnapshot()).catch(() => setDraftStorageFailed(true));
-      loadGeneration.current++; conversationRef.current = found.conversationId;
-      newConversationRef.current = found.conversationId; setConversationId(found.conversationId);
-      chatStorage.set('conversationId', found.conversationId);
+  const assignConversation = (requestKey: string, id: string) => {
+    const value = pendingRequest.current;
+    if (!scopeCurrent() || !value || value.key !== requestKey || value.identity !== currentIdentity()) return false;
+    if (conversationRef.current) return conversationRef.current === id;
+    const snapshot = { ...latestComposer.current(), conversationId: id };
+    let written: ReturnType<typeof drafts.write>;
+    try {
+      written = drafts.promote(value.identity, id, snapshot, () => {
+        pendingRequest.current = pendingStore.promote(value, drafts.keyFor(value.identity, id), id);
+      });
+    } catch {
+      onErrorRef.current(tRef.current('errors.saveSendStateFailed'));
+      return false;
     }
+    inactiveDrafts.take(value.identity, '');
+    if (identitySnapshots.current.get(value.identity)?.conversationId === '') identitySnapshots.current.delete(value.identity);
+    loadGeneration.current++;
+    conversationRef.current = id;
+    newConversationRef.current = id;
+    drafts.writeTab(`active:${value.identity}`, id);
+    setConversationId(id);
+    void persistComposer(value.identity, snapshot, written);
+    return true;
+  };
+  const adoptRequest = (found: { id: string; conversationId: string }, key: string) => {
+    if (!assignConversation(key, found.conversationId)) throw new Error(tRef.current('errors.requestIncomplete'));
+    activeRunId.current = found.id;
   };
   const retry = async () => {
-    if (busyRef.current || mutatingRef.current) return;
-    if (pendingRequestKey.current) {
-      const originalBody = pendingRequestBody.current;
+    if (!scopeCurrent() || identityLoadFailed || busyRef.current || mutatingRef.current) return;
+    const pending = pendingRequest.current;
+    if (pending) {
+      const requestKey = pending.key;
+      const visit = visitRef.current;
+      const current = () => scopeCurrent() && visit === visitRef.current && currentIdentity() === pending.identity && !identityLoadFailed;
       setBusy(true); busyRef.current = true; setInterrupted(false);
-      try { const found = await findRequest(pendingRequestKey.current); adoptRequest(found); await reloadConversation(found.conversationId, true); await trackRun(found.id, snapshotWatermarks.current[found.id] ?? 0); clearPendingRequest(); setAttachments((current) => current.filter((item) => !found.attachmentIds.includes(item.id))); }
-      catch (reason) {
-        if (!pendingRequestKey.current) {
-          // A later reconnect may also learn that the original never entered the run queue.
-          try {
-            const body = JSON.parse(originalBody);
-            refusedRequest.current = { message: body.message, context: body.context, reference: referencedApproval };
-            // An old unknown subscription request must not silently resend on the metered or another
-            // saved model. If its exact subscription is no longer the saved choice, require a fresh pick.
-            if (body.subscriptionProfileId && body.subscriptionProfileId !== savedModelSelection(settingsQuery.data, currentIdentity())) {
-              const identity = currentIdentity();
-              setSelectionEdits(current => ({ ...current, [identity]: null }));
+      try {
+        const found = await findRequest(requestKey);
+        if (!current()) return;
+        adoptRequest(found, requestKey);
+        await reloadConversation(found.conversationId, true);
+        if (!current() || pendingRequest.current?.key !== requestKey) return;
+        await trackRun(found.id, snapshotWatermarks.current[found.id] ?? 0, requestKey);
+        if (!current() || pendingRequest.current?.key !== requestKey) return;
+        clearPendingRequest(requestKey);
+        setAttachments(items => items.filter(item => !found.attachmentIds.includes(item.id)));
+      } catch (reason) {
+        if (!current()) return;
+        if (reason instanceof RecoveredChatRefusal) {
+          const body = pendingBody(pending.body, requestKey);
+          if (body) {
+            // The exact request remains in the recovery record until refusal.
+            // Its older attachments and approval reference cannot become a new draft.
+            const context = { ...body.context, referencedApprovalId: null, ...(body.context.schemaVersion === 3 ? { attachments: [] } : {}) };
+            refusedRequest.current = { message: body.message, context, reference: null };
+            if (body.subscriptionProfileId && body.subscriptionProfileId !== savedModelSelection(settingsQuery.data, pending.identity)) {
+              setSelectionEdits(edits => ({ ...edits, [pending.identity]: null }));
             }
             if (!inputRef.current.trim()) setInput(body.message);
-          } catch { /* Keep the explicit error if the saved request is malformed. */ }
+          }
         }
         setInterrupted(true); onErrorRef.current(reason instanceof Error ? reason.message : tRef.current('errors.restoreFailed'));
       }
-      finally { busyRef.current = false; setBusy(false); }
+      finally { if (visit === visitRef.current) { busyRef.current = false; setBusy(false); } }
       return;
     }
     if (refusedRequest.current) {
@@ -1220,15 +1352,16 @@ export function useChat({ pageContext, selectedTopicId, taskId = '', view, ident
     const last = [...messages].reverse().find((item) => item.role === 'user');
     if (last) { setInput((current) => current.trim() ? current : last.content); if (last.context?.schemaVersion === 3) { setPinnedContext(structuredClone(last.context)); setAttachments(structuredClone(last.context.attachments)); } setInterrupted(false); }
   };
+  retryRef.current = retry;
   /** Study topics each keep their own conversation: open the latest one for the topic, or start a fresh one on it. */
   const selectTopic = async (mapId: string) => {
     if (!scopeCurrent() || identityIdRef.current !== 'study' || busyRef.current || mutatingRef.current || mapId === readCurrentTopic(instanceScope.current) && (!conversationRef.current || conversationTopic === mapId)) return;
-    if (pendingRequestKey.current || unknownApprovalIds.length || unresolvedApprovalIds.length) { onErrorRef.current(tRef.current('errors.retryBeforeSwitch')); return; }
+    if (pendingRequest.current?.key || unknownApprovalIds.length || unresolvedApprovalIds.length) { onErrorRef.current(tRef.current('errors.retryBeforeSwitch')); return; }
     const selection = ++topicSelectionGeneration.current;
     const previousConversation = conversationRef.current;
     try {
       const list = await api<{ items: Array<{ id: string }> }>(`/api/conversations?identityId=study&learningMapId=${encodeURIComponent(mapId)}`);
-      if (selection !== topicSelectionGeneration.current || !scopeCurrent() || identityIdRef.current !== 'study' || conversationRef.current !== previousConversation || busyRef.current || mutatingRef.current || pendingRequestKey.current) return;
+      if (selection !== topicSelectionGeneration.current || !scopeCurrent() || identityIdRef.current !== 'study' || conversationRef.current !== previousConversation || busyRef.current || mutatingRef.current || pendingRequest.current?.key) return;
       writeCurrentTopic(instanceScope.current, mapId);
       const latest = list.items[0]?.id;
       if (latest) selectConversation(latest); else startNewRef.current();
@@ -1237,7 +1370,7 @@ export function useChat({ pageContext, selectedTopicId, taskId = '', view, ident
   const startNewRef = useRef<() => void>(() => undefined);
   const startNew = () => {
     if (busyRef.current || mutatingRef.current) return;
-    if(pendingRequestKey.current||unknownApprovalIds.length||unresolvedApprovalIds.length){onErrorRef.current(tRef.current('errors.retryBeforeSwitch'));return;}
+    if(pendingRequest.current?.key||unknownApprovalIds.length||unresolvedApprovalIds.length){onErrorRef.current(tRef.current('errors.retryBeforeSwitch'));return;}
     if (draftStorageFailed || !conversationRef.current) return;
     const identity = currentIdentity();
     inactiveDrafts.keep(identity, composerSnapshot());
@@ -1245,7 +1378,6 @@ export function useChat({ pageContext, selectedTopicId, taskId = '', view, ident
     setLoadedConversation('');
     activeRunId.current = '';
     refusedRequest.current = null;
-    clearPendingRequest();
     loadGeneration.current++;
     cancelAdjustment();
     topicSelectionGeneration.current++;
@@ -1256,6 +1388,7 @@ export function useChat({ pageContext, selectedTopicId, taskId = '', view, ident
     setConversationId('');
     newConversationVisit();
     setConversationIdentityKnown(true);
+    setIdentityLoadFailed(false);
     setConversationTopic('');
     setContextStats(null); setMessages([]);
     setApprovals([]);
@@ -1265,10 +1398,10 @@ export function useChat({ pageContext, selectedTopicId, taskId = '', view, ident
     setUnknownApprovalIds([]);
     setInterrupted(false);
     restoreDraft(temporaryDraft);
-    setInterrupted(Boolean(temporaryDraft?.refusedRequest));
+    setInterrupted(loadPending(identity, '') || Boolean(temporaryDraft?.refusedRequest));
     setPausedRun(null);
   };
 
   startNewRef.current = startNew;
-  return { identityReady, identityLoadFailed, subscriptionProfileId, setSubscriptionProfileId, setGenericModel, modelSelectionProblem: currentSelectionProblem, modelSelectionProblemMessage: selectionProblemMessage(currentSelectionProblem), modelSelectionError: currentSelectionError, modelSelectionSaving: currentSelectionSaving, modelSelectionBlocked: modelSelectionBlocked || Boolean(referencedApproval && !referencedApproval.title), settingsLoading: settingsQuery.isLoading, settingsLoadFailed: settingsQuery.isError && !settingsQuery.data, draftStorageFailed, hasLegacyPending:chatStorage.hasLegacyPending(), legacyPendingMessage:chatStorage.legacyPending(), activeRunId: busy ? activeRunId.current : undefined, contextStats, contextPreview, stop, stopping, switchIdentity, switchingBlocked, selectConversation, openChatSource, addMaterial, context, pinned: Boolean(pinnedContext) && !contextCleared, contextCleared, pinContext, clearContext, attachments, removeAttachment: (id: string) => setAttachments((current) => current.filter((item) => item.id !== id)), conversationId, conversationVisit, conversationTopic, selectTopic, selectedTopicId, messages, approvals, history: historyView, loadOlder, busy, interrupted, input, setInput, sendSeq, send, retry, startNew, resume, refreshApprovals, approve, reject, executingApprovalId, decisionPhase, unknownApprovalIds, unresolvedApprovalIds, pausedRun, referencedApproval: referencedApproval && { ...referencedApproval, title: referencedApproval.title || t('review.proposal') }, clearReference: () => setReferencedApproval(null), showRepreview, webSearchEnabled, setWebSearch };
+  return { identityReady, identityLoadFailed, subscriptionProfileId, setSubscriptionProfileId, setGenericModel, modelSelectionProblem: currentSelectionProblem, modelSelectionProblemMessage: selectionProblemMessage(currentSelectionProblem), modelSelectionError: currentSelectionError, modelSelectionSaving: currentSelectionSaving, modelSelectionBlocked: modelSelectionBlocked || Boolean(referencedApproval && !referencedApproval.title), settingsLoading: settingsQuery.isLoading, settingsLoadFailed: settingsQuery.isError && !settingsQuery.data, draftStorageFailed, hasLegacyPending:chatStorage.hasLegacyPending() || (!pendingRequest.current?.legacy && pendingStore.hasUnresolvedLegacy()), legacyPendingMessage:chatStorage.legacyPending(), activeRunId: busy ? activeRunId.current : undefined, contextStats, contextPreview, stop, stopping, switchIdentity, switchingBlocked, selectConversation, openChatSource, addMaterial, context, pinned: Boolean(pinnedContext) && !contextCleared, contextCleared, pinContext, clearContext, attachments, removeAttachment: (id: string) => setAttachments((current) => current.filter((item) => item.id !== id)), conversationId, conversationVisit, conversationTopic, selectTopic, selectedTopicId, messages, approvals, history: historyView, loadOlder, busy, interrupted, input, setInput, sendSeq, send, retry, startNew, resume, refreshApprovals, approve, reject, executingApprovalId, decisionPhase, unknownApprovalIds, unresolvedApprovalIds, pausedRun, referencedApproval: referencedApproval && { ...referencedApproval, title: referencedApproval.title || t('review.proposal') }, clearReference: () => setReferencedApproval(null), showRepreview, webSearchEnabled, setWebSearch };
 }

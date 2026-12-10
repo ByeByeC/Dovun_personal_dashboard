@@ -225,8 +225,9 @@ export function parseApproval(item: any): Approval {
   };
 }
 
-export async function streamChat(body: unknown, onEvent: (event: SseEvent) => void, options?: { onAccepted?: () => void }) {
+export async function streamChat(body: unknown, onEvent: (event: SseEvent) => void, options?: { onAccepted?: () => void; current?: () => boolean }) {
   await browserReplica()?.prepareOnline('/api/chat', { method: 'POST', body: JSON.stringify(body) });
+  if (options?.current?.() === false) throw new ApiError(t('app:api.requestFailed'), 'SCOPE_CHANGED', 409);
   const response = await fetch(`${API_URL}/api/chat`, { method: 'POST', credentials: 'include', headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream', ...authHeaders() }, body: JSON.stringify(body) });
   if (!response.ok) {
     const payload = await response.json().catch(() => null);

@@ -363,7 +363,7 @@
     "webSearchEnabled": "On",
     "webSearchDisabled": "Off",
     "webSearchUnavailable": "Web search is not configured. Add a DeepSeek key in Settings.",
-    "legacyPendingHint": "An older unconfirmed send remains preserved on this device without a workspace identity. It has not been assigned to this workspace or replayed. Check the original conversation before sending again.",
+    "legacyPendingHint": "An older unconfirmed send remains on this device. Open its original conversation with the original assistant to check whether it can be recovered. Check the conversation before sending again.",
     "studyGreeting": "Learn, practice and review here. Confirm changes to keep them in your learning archive.",
     "studyWelcomeTitle": "What would you like to learn?",
     "openNavigation": "Open workspace navigation",

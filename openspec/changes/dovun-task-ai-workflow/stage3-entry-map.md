@@ -29,3 +29,11 @@ Baseline handoff checkpoint: `450817b` (stage-2 checkpoint `334c493` + cherry-pi
 
 - No real Harness model call, external HTTP instance, full browser suite, full database suite, install, push, merge, or deployment.
 - Full `npm test`, full `npm run build`, and the remaining stage-3 acceptance items above are for the next checkpoint.
+
+### 5.1 旧草稿与未确认发送恢复
+
+- 新记录的发送请求保留原幂等键和请求体，按工作区、助手、会话及浏览器标签页保存。会话建立前用该标签的临时草稿标识。刷新同一标签可接续，当前编辑另存。
+- 旧的工作区共享发送记录保留原字节。只有请求体中的助手和非空会话 ID 均吻合，并且在线快照确认该会话归属时才恢复。完成只记录原请求 ID；另一个标签页的新旧版记录都不会被清掉。
+- 无工作区、助手或会话归属的旧记录留在原存储，以便原机人工核对。再次发送前先在原对话找结果。旧空草稿及旧附件留在原记录，应用不把它们带进新会话。原会话读取返回 404 时，输入继续留在该会话槽，用户可复制后新建。
+
+旧存储排障时，使用同一系统账号和浏览器配置，原样保留 `dovun.chat.unscopedPending`、`dovun.chat:[scope,"pendingRequestKey"]`、`dovun.chat:[scope,"pendingRequestBody"]` 和该工作区的 `composer:work`、`composer:study` 记录。键里的数组按 JSON 编码。对能够确认归属的旧记录先打开原会话，并按原请求 ID 核对已发送结果。旧空草稿或身份不明的附件须由用户核对后手动取回，原数据无需删除。

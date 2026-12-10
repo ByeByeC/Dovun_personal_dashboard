@@ -245,8 +245,7 @@ test('a rejected exact replay restores the original after an initial transport f
   expect(calls[1]).toEqual(calls[0]);
   expect(await e2eDatabase.agentRun.findUnique({ where: { requestKey: calls[0].requestKey } })).toBeNull();
   await expect(input).toHaveValue(message);
-  expect(await page.evaluate(() => localStorage.getItem('dovun.pendingRequestKey'))).toBeNull();
-  expect(await page.evaluate(() => localStorage.getItem('dovun.pendingRequestBody'))).toBeNull();
+  expect(await page.evaluate(() => Object.keys(sessionStorage).some(key => key.startsWith('dovun.chat:') && key.endsWith(':pending')))).toBe(false);
   await expect(assistant.getByText('重放附件 · 未保存草稿', { exact: true })).toBeVisible();
   expect(await mock.streamModels()).toEqual([]);
   await page.unroute('**/api/agent/requests/*');
