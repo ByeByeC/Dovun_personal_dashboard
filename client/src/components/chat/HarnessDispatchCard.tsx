@@ -1,0 +1,55 @@
+import { useQuery } from '@tanstack/react-query';
+import { useTranslation } from 'react-i18next';
+import type { HarnessDispatchPart } from '@/chat.js';
+import { api } from '@/lib/api.js';
+import { Surface } from '@/components/ui/surface.js';
+
+type Receipt = {
+  receipt: {
+    status: string;
+    label: string;
+    detail: string;
+    commandId?: string;
+    turnId?: string;
+    updatedAt: string;
+    error?: string;
+  };
+  attempts: Array<{ id: string; sequence: number; commandId: string | null }>;
+};
+
+const terminal = new Set(['completed', 'failed', 'interrupted', 'expired']);
+
+function statusKey(status: string) {
+  return ['received', 'waiting_device', 'accepted', 'running', 'completed', 'failed', 'interrupted', 'expired', 'unknown'].includes(status)
+    ? status : 'unknown';
+}
+
+/** The original chat receipt. It reads the same WorkRequest attempt the server sent; it never
+ * offers a resend, so an unknown result stays with its original command. */
+export function HarnessDispatchCard({ part }: { part: HarnessDispatchPart }) {
+  const { t } = useTranslation('chat');
+  const query = useQuery({
+    queryKey: ['work-request', 'receipt', part.workRequestId],
+    queryFn: ({ signal }) => api<Receipt>(`/api/v1/work-requests/${part.workRequestId}/receipt`, { signal }),
+    refetchInterval: (current) => {
+      const status = current.state.data?.receipt.status;
+      return status && !terminal.has(status) ? 2000 : false;
+    },
+  });
+  const receipt = query.data?.receipt;
+  const status = receipt ? statusKey(receipt.status) : 'received';
+  return (
+    <Surface as="section" tone="card" className="task-batch-card" data-testid="harness-dispatch-card" aria-live="polite">
+      <h2 className="task-batch-title">{t('harnessDispatch.title')}</h2>
+      <p className="task-batch-summary">{t('harnessDispatch.target', { target: part.targetLabel || t('harnessDispatch.targetPending') })}</p>
+      {part.instruction && <p className="task-batch-summary">{t('harnessDispatch.instruction', { instruction: part.instruction })}</p>}
+      <div role="status" className="task-batch-summary">
+        <span className="font-medium">{t(`harnessDispatch.status.${status}`)}</span>
+        {receipt?.detail ? <span> · {receipt.detail}</span> : null}
+      </div>
+      {query.error ? <p role="alert" className="task-batch-summary text-destructive">{t('harnessDispatch.loadFailed')}</p> : null}
+      {receipt?.commandId ? <p className="task-batch-summary">{t('harnessDispatch.command', { command: receipt.commandId })}</p> : null}
+      {receipt?.updatedAt ? <p className="task-batch-summary">{t('harnessDispatch.updated', { at: new Date(receipt.updatedAt).toLocaleString() })}</p> : null}
+    </Surface>
+  );
+}

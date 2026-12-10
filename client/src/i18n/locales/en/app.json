@@ -106,6 +106,7 @@
     "orchestrationRead": "View orchestration",
     "orchestrationStats": "Dispatch stats",
     "proposeWorktreeCleanup": "Delete worktree",
+    "dispatchHarness": "Hand to Harness",
     "webSearch": "Web search",
     "readWebpage": "Read webpage"
   },

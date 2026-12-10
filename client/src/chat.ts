@@ -55,7 +55,19 @@ export type LearningCardPart = {
   title: string;
 };
 
-export type ChatPart = ExternalPromptPart | WorktreeCleanupPart | LearningCardPart;
+/** A direct Harness dispatch receipt shown in the original chat. It reads the live receipt by id. */
+export type HarnessDispatchPart = {
+  schemaVersion: 1;
+  type: 'harness_dispatch';
+  id: string;
+  workRequestId: string;
+  requestId: string;
+  targetLabel: string;
+  instruction: string;
+  status: string;
+};
+
+export type ChatPart = ExternalPromptPart | WorktreeCleanupPart | LearningCardPart | HarnessDispatchPart;
 
 export type ChatMessage = {
   runId?: string;
@@ -229,6 +241,11 @@ export function toolPreview(name: string, args: Record<string, unknown> = {}, re
   if (name === 'web_search') return clip(typeof args.query === 'string' && args.query.trim() ? args.query : (status === 'running' ? t('chat:toolPreview.searchingWeb') : t('chat:toolPreview.read')));
   if (name === 'read_webpage') return clip(typeof args.url === 'string' && args.url.trim() ? args.url : (status === 'running' ? t('chat:toolPreview.readingWebpage') : t('chat:toolPreview.read')));
   if (name === 'propose_worktree_cleanup') return t('chat:toolPreview.waitingCleanup');
+  if (name === 'dispatch_harness') {
+    const status = result?.data && typeof result.data === 'object' ? (result.data as { status?: unknown }).status : undefined;
+    if (status === 'needs_target') return t('chat:toolPreview.dispatchNeedsTarget');
+    return status === 'failed' ? t('chat:toolPreview.runFailed') : t('chat:toolPreview.dispatchStarted');
+  }
   if (name === 'orchestration_read') return orchestrationReadPreview(args, status);
   if (name === 'orchestration_stats') return t('chat:toolPreview.orchestration.stats');
   if (name === 'get_time' || name === 'list_plan_time_bands' || name === 'get_work_context' || name === 'query_tasks' || name === 'query_topics' || name === 'get_task_activity' || name === 'search_workspace' || name === 'library_read' || name === 'memory_read' || name === 'get_change_schema') {
@@ -621,10 +638,11 @@ export function applyMessageEvent(messages: ChatMessage[], event: SseEvent): Cha
 
 function isChatPart(value: unknown): value is ChatPart {
   if (!value || typeof value !== 'object') return false;
-  const part = value as Partial<ExternalPromptPart> & Partial<WorktreeCleanupPart> & Partial<Omit<LearningCardPart, 'type'>> & { type?: string };
+  const part = value as Partial<ExternalPromptPart> & Partial<WorktreeCleanupPart> & Partial<Omit<LearningCardPart, 'type'>> & { type?: string; workRequestId?: string };
   if (typeof part.id !== 'string') return false;
   if (part.type === 'external_prompt') return typeof part.prompt === 'string' && part.prompt.length > 0;
   if (part.type === 'worktree_cleanup') return typeof part.cleanupId === 'string' && part.cleanupId.length > 0;
+  if (part.type === 'harness_dispatch') return typeof part.workRequestId === 'string' && part.workRequestId.length > 0;
   if (part.type === 'learning_card') return typeof part.mapId === 'string' && part.mapId.length > 0 && (part.kind === 'figure' || (part.kind === 'node' && typeof part.nodeId === 'string' && part.nodeId.length > 0) || (part.kind === 'practice' && (typeof part.jobId === 'string' || typeof part.sessionId === 'string')));
   return false;
 }

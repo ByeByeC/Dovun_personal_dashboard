@@ -223,6 +223,8 @@
     "waitingConfirm": "等待确认",
     "promptReady": "已整理提示词",
     "waitingCleanup": "等待你确认删除",
+    "dispatchStarted": "已交给 Harness 队列",
+    "dispatchNeedsTarget": "等待选择目标",
     "orchestration": {
       "attention": "需要关注的编排",
       "list": "编排轮次",
@@ -439,6 +441,26 @@
       "local_execution": "需要具备本机执行能力的 AI",
       "external_application": "需要能操作外部应用的 AI",
       "other": "需要其他工具能力的 AI"
+    }
+  },
+  "harnessDispatch": {
+    "title": "已交给 Harness",
+    "target": "目标：{{target}}",
+    "targetPending": "等待选择目标",
+    "instruction": "交代：{{instruction}}",
+    "command": "原命令：{{command}}",
+    "updated": "更新于 {{at}}",
+    "loadFailed": "暂时读不到回执；这张卡不会自动重发。",
+    "status": {
+      "received": "已保存，尚未关联执行",
+      "waiting_device": "等待电脑",
+      "accepted": "Harness 已受理",
+      "running": "执行中",
+      "completed": "执行完成（未验收）",
+      "failed": "执行失败",
+      "interrupted": "已中断",
+      "expired": "送达前已过期",
+      "unknown": "结果未知，请核对原命令"
     }
   },
   "messageBlocks": {

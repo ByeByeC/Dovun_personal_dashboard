@@ -20,6 +20,7 @@ import { ConversationMessage } from './ConversationParts.js';
 import { ApprovalCard } from './ApprovalCard.js';
 import { LearningCard } from './LearningCard.js';
 import { ExternalPromptCard } from './ExternalPromptCard.js';
+import { HarnessDispatchCard } from './HarnessDispatchCard.js';
 import { WorktreeCleanupChatCard } from '@/components/orchestration/WorktreesPage.js';
 import { isAppChangeApproval, ReviewCard } from './ReviewCard.js';
 import { isTaskBatchApproval, TaskBatchCard } from './TaskBatchCard.js';
@@ -140,7 +141,7 @@ export function MessageItem({ message, processMessages, hideProcess = false, pro
         {message.role === 'assistant' && content && !streaming && <Button variant="ghost" size="icon-sm" className="assistant-copy-reply text-muted-foreground" aria-label={t('messageItem.copyReply')} onClick={() => void navigator.clipboard.writeText(message.content).then(() => toast.success(t('messageItem.replyCopied')), () => toast.error(t('clipboard.copyFailed')))}><Copy className="size-3.5" /></Button>}
       </div> : null}
       {approvalsOnMessage(message, approvals).filter(isAppChangeApproval).map((approval) => <ReviewCard key={approval.approvalId} approval={approval} phase={approval.approvalId === executingApprovalId ? phase : ''} unknown={unknownApprovalIds.includes(approval.approvalId)} unresolved={unresolvedApprovalIds.includes(approval.approvalId)} onApprove={onApprove} onReject={onReject} onChanged={onChanged} onRepreviewed={onRepreviewed} />)}
-      {message.parts?.map((part) => part.type === 'worktree_cleanup' ? <WorktreeCleanupChatCard key={part.id} cleanupId={part.cleanupId} /> : part.type === 'learning_card' ? <LearningCard key={part.id} part={part} /> : part.type === 'external_prompt' ? <ExternalPromptCard key={part.id} part={part} /> : null)}
+      {message.parts?.map((part) => part.type === 'worktree_cleanup' ? <WorktreeCleanupChatCard key={part.id} cleanupId={part.cleanupId} /> : part.type === 'harness_dispatch' ? <HarnessDispatchCard key={part.id} part={part} /> : part.type === 'learning_card' ? <LearningCard key={part.id} part={part} /> : part.type === 'external_prompt' ? <ExternalPromptCard key={part.id} part={part} /> : null)}
     {selectedSource && <SourcePreview source={selectedSource} onClose={() => setSelectedSource(null)} />}
     </>}>
       {(role === 'system' || failed) && (content || role !== 'assistant') && (
