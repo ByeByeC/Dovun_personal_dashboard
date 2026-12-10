@@ -115,9 +115,13 @@ openspec validate dovun-task-ai-workflow --type change --strict --no-interactive
 
 ### 显式验收并完成任务
 
-当前严格输入拒绝 `completeTask`。接入时从冻结活动的真实 `sourceTaskId` 派生任务目标，任务必须仍有效且未删除、清单未归档，使用现有 owner、工作区和任务清单权限。聊天活动的任务附件和旧交接关联都不能成为目标。把验收意图、结果身份、明确的任务完成范围、父任务 revision 和全部有效子任务的 ID/revision 放入同一份原业务预览。沿用 `CommandService` 的 owner 确认、预览读集检查和需要时的 Proposal 审批。审批的执行事务内重验真实来源、结果、当前尝试、父子版本及完整集合，然后通过现有 `task.update` 命令写入并与 Review 一起提交。预览过期、未批准、父子增删或版本变化、来源关闭、任一写入失败时两者均不落库。禁止先调用普通验收再发独立任务命令，也不要从已经打开的事务嵌套调用 `CommandService.submit`。原 Handoff 与 Orchestration 的验收及任务状态规则继续走原服务。
+默认验收仍由 `recordWorkActivityReview` 写一条 Review。显式完成由内部 `workActivityCompletionService` 复用同一套验收校验和追加逻辑。预览只接受已核实结果以及活动的真实、可编辑来源任务，绑定来源任务 revision、全部有效子任务的 ID/revision 和是否一并完成子任务。已归档、已删除、已完成或当前不可见的来源无法走此路径，聊天里的任务引用也无法提供完成权限。实际任务预览与更新通过现有 `task.update` 命令，任务原有变更日志、子任务规则和周期行为沿用同一业务实现。
 
-合成 SQLite 的 22 项聚焦验证通过，其中人工验收 12 项、只读活动兼容 8 项、增量迁移 2 项。另有 3 项旧 Handoff 聚焦回归通过。断言覆盖另一轮的命令、turn 或 epoch、绑定变化、缺少结果证据、旧意见保留、并发重放、插入失败后的重试，以及默认验收后父子任务和出站命令保持原样。通过服务端类型、i18n 与 OpenSpec 严格校验。未运行全量、浏览器、E2E、HTTP 服务或真实 Harness。4.3 仍待真实结果、显式完成及对应验收，应用手册继续描述当前的只读入口。
+服务端调用方在创建内部服务时选择 owner 确认或 Proposal 审批。确认请求必须携带原预览 token，预览和确认的意图、结果、任务范围与审批方式一致。若要求审批，确认只创建现有的 pending Proposal。此内部服务的 `approve` 使用当前 owner 和实际工作区重新核对原结果、当前尝试、授权和父子版本，然后在现有命令事务中同时写下任务修改、Review、Proposal 状态及回执。拒绝审批沿用 Proposal 拒绝，任务与 Review 都不写。重复确认返回原提交回执，原提交若待批仍返回原 Proposal，批准调用以自身请求 ID 重放最终结果。普通命令服务和 Proposal 编辑不能提交、批准或改写这个内部命令。
+
+阶段 C 和真实 UI 接通时，owner 需要先看到已核实的结果，再由现有预览确认交互提交明确选择。真实请求适配器须从已认证 workspace 取 ID，并从业务审批策略选择上述两条路径。绑定桌面、Hub 和真实验收路由仍待相应证据与授权链。原 Handoff 与 Orchestration 的验收及任务状态规则继续走原服务。
+
+在新建的合成 SQLite 上通过 37 项聚焦测试，其中验收与显式完成 27 项、只读活动兼容 8 项、增量迁移 2 项，另有 3 项旧 Handoff 回归通过。显式完成测试覆盖直接确认、原 owner 审批、拒绝 Proposal、重放、换工作区和权限撤销、来源及父子范围变化、过期结果，以及写 Review 失败时同时回滚任务和 Proposal。服务端类型、i18n 与 OpenSpec 严格校验通过。未运行全量、浏览器、E2E、HTTP 服务或真实 Harness。4.3 保持未勾选，等待核心真实结果、产品路由和 UI 的终验，应用手册继续描述当前只读入口。
 
 复跑使用上面合成库命令和匹配当前 schema 的 Prisma Client。
 
