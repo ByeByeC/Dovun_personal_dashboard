@@ -674,6 +674,7 @@ model WorkAttempt {
   continuationOf       WorkAttempt? @relation("WorkAttemptContinuation", fields: [continuationOfId], references: [id], onDelete: Restrict)
   continuations        WorkAttempt[] @relation("WorkAttemptContinuation")
   session              HarnessSession? @relation(fields: [sessionId], references: [id], onDelete: Restrict)
+  evidence             WorkAttemptEvidence[]
   reviews              WorkActivityReview[]
   artifacts            WorkArtifactReference[]
 
@@ -681,6 +682,28 @@ model WorkAttempt {
   @@unique([sessionId, commandId])
   @@index([sessionId, createdAt])
   @@map("work_attempts")
+}
+
+/// Append-only native evidence for one attempt. A row is written only when the node reports a
+/// message whose clientCommandId is the attempt's stable command id, so another command or a
+/// desktop message in the same session can never supply this attempt's turn or result.
+model WorkAttemptEvidence {
+  id             String   @id @default(cuid())
+  attemptId      String   @map("attempt_id")
+  sessionId      String   @map("session_id")
+  commandId      String   @map("command_id")
+  epoch          Int
+  seq            Int?
+  nativeThreadId String?  @map("native_thread_id")
+  nativeTurnId   String   @map("native_turn_id")
+  turnStatus     String   @map("turn_status")
+  observedAt     String   @map("observed_at")
+  source         String
+  attempt        WorkAttempt @relation(fields: [attemptId], references: [id], onDelete: Restrict)
+
+  @@unique([attemptId, epoch, nativeTurnId, turnStatus])
+  @@index([attemptId, observedAt])
+  @@map("work_attempt_evidence")
 }
 
 model WorkActivityReview {

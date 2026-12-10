@@ -74,4 +74,40 @@ describe('work execution additive migration', () => {
       expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
     } finally { db.close(); }
   });
+
+  it('adds attempt evidence without touching existing work or legacy rows', () => {
+    const db = new DatabaseSync(':memory:');
+    const evidenceMigration = '20261211010000_work_attempt_evidence';
+    try {
+      for (const name of names.filter(name => name < evidenceMigration)) migrate(db, name);
+      db.exec(`
+        INSERT INTO tasks (id, title, revision, created_at, updated_at) VALUES ('evidence-task', '旧任务', 2, '2026-01-01', '2026-01-02');
+        INSERT INTO AgentNode (id, name, tokenHash, createdAt, updatedAt) VALUES ('evidence-node', '旧电脑', 'evidence-hash', '2026-01-01', '2026-01-02');
+        INSERT INTO harness_sessions (id, nodeId, locationId, projectName, startCommandId, createdAt, updatedAt)
+          VALUES ('evidence-session', 'evidence-node', 'evidence-location', '旧项目', 'evidence-start', '2026-01-01', '2026-01-02');
+        INSERT INTO work_requests (id, owner_id, request_id, request_hash, source_kind, source_task_id,
+          source_snapshot_json, brief_json, brief_hash, target_node_id, target_location_id, target_harness,
+          target_json, group_id, created_at)
+        VALUES ('evidence-request', 'local-owner', 'evidence-request', 'request-hash', 'task', 'evidence-task',
+          '{"kind":"task"}', '{"instruction":"旧任务派发"}', 'brief-hash', 'evidence-node', 'evidence-location', 'codex',
+          '{"kind":"project"}', 'evidence-group', '2026-01-03');
+        INSERT INTO work_attempts (id, request_id, sequence, session_id, command_id, created_at)
+          VALUES ('evidence-attempt', 'evidence-request', 1, 'evidence-session', 'evidence-command', '2026-01-04');
+      `);
+      const before = digest(db);
+      const beforeWork = db.prepare('SELECT id, request_id, session_id, command_id FROM work_attempts').all();
+
+      migrate(db, evidenceMigration);
+
+      expect(digest(db)).toBe(before);
+      expect(db.prepare('SELECT id, request_id, session_id, command_id FROM work_attempts').all()).toEqual(beforeWork);
+      expect(db.prepare('SELECT count(*) AS count FROM work_attempt_evidence').get()).toEqual({ count: 0 });
+      expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+      db.exec(`INSERT INTO work_attempt_evidence (id, attempt_id, session_id, command_id, epoch, seq, native_turn_id, turn_status, observed_at, source)
+        VALUES ('evidence-row', 'evidence-attempt', 'evidence-session', 'evidence-command', 1, 1, 'native-turn', 'completed', '2026-01-05', 'snapshot')`);
+      expect(db.prepare('SELECT turn_status FROM work_attempt_evidence WHERE id = ?').get('evidence-row')).toEqual({ turn_status: 'completed' });
+      const sql = readFileSync(join(migrationRoot, evidenceMigration, 'migration.sql'), 'utf8');
+      expect(sql).not.toMatch(/^\s*(?:ALTER|DROP|DELETE|UPDATE)\b/im);
+    } finally { db.close(); }
+  });
 });

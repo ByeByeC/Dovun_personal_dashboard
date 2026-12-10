@@ -5,10 +5,11 @@ import { prisma } from '../infrastructure/prisma.js';
 import { DomainError } from '../domain/task.js';
 import { assertOwner, type Actor } from './security.js';
 import { isOnline } from './orchestration/nodes.js';
-import { harnessProjection, supportsHarness } from './harness-sessions.js';
+import { harnessCommandTurn, harnessProjection, supportsHarness } from './harness-sessions.js';
 import { takeKnowledgeSnapshot } from './knowledge.js';
 import { canonical, runSerializedCommand } from './commands.js';
-import { harnessKind, type HarnessKind } from '../node-agent/harness-protocol.js';
+import { HARNESS_TEXT_LIMIT, harnessKind, type HarnessKind } from '../node-agent/harness-protocol.js';
+import { isSettledTurnStatus, pickAttemptEvidence, readAttemptEvidence, recordWorkAttemptEvidence, type AttemptEvidence } from './work-attempt-evidence.js';
 
 /**
  * Work requests are the immutable server-side record of a dispatch: the source it came
@@ -31,6 +32,7 @@ export type WorkReceipt = {
   commandStatus?: string;
   turnId?: string;
   turnStatus?: string;
+  evidenceAt?: string;
   approvals?: number;
   queued?: number;
   error?: string;
@@ -140,6 +142,7 @@ async function resolveSource(tx: Db, input: WorkSourceInput): Promise<ResolvedSo
   if (!conversation) throw new DomainError('SOURCE_NOT_FOUND', '来源会话不存在', 404);
   const message = await tx.message.findUnique({ where: { id: input.messageId } });
   if (!message || message.conversationId !== conversation.id) throw new DomainError('SOURCE_NOT_FOUND', '来源消息不存在', 404);
+  if (message.role !== 'user') throw new DomainError('SOURCE_NOT_USER', '只有用户发出的消息才能作为派发来源', 409);
   // Reuse the saved assistant page context so explicit attachments are checked against the
   // same topic the user was looking at, rather than guessing from message text.
   const run = await tx.agentRun.findFirst({
@@ -205,6 +208,155 @@ function frozenBriefDto(brief: FrozenBrief) {
   };
 }
 
+const frozenBriefSchema = z.object({
+  version: z.literal(1),
+  instruction: z.string().trim().min(1),
+  scope: z.string(),
+  acceptance: z.string(),
+  attachments: z.array(z.object({
+    type: z.string(), id: z.string(), revision: z.number().int(), hash: z.string(), title: z.string(), content: z.string(),
+  })),
+  truncated: z.boolean(),
+  capturedAt: z.string(),
+});
+
+const targetSnapshotSchema = z.object({
+  version: z.literal(1),
+  kind: z.enum(['project', 'directory']),
+  nodeId: id,
+  locationId: id,
+  path: z.string().min(1).max(4096),
+  pairingRevision: z.number().int(),
+  harness: harnessKind,
+  projectId: id.optional(),
+}).passthrough();
+
+/** The exact text a direct dispatch sends for one frozen brief. The attach check uses this so a
+ * command can only be linked to the brief that produced it. */
+export function workDispatchText(brief: Pick<FrozenBrief, 'instruction' | 'scope' | 'acceptance'>) {
+  const parts = [brief.instruction];
+  if (brief.scope.trim()) parts.push(`范围：${brief.scope.trim()}`);
+  if (brief.acceptance.trim()) parts.push(`验收：${brief.acceptance.trim()}`);
+  return parts.join('\n\n');
+}
+
+/** Compare executor paths without resolving symlinks on the server; the node already verified
+ * the real path, and the server only needs to reject a replaced or re-pointed location. */
+function canonicalPath(value: string) {
+  const unified = value.replaceAll('\\', '/');
+  const absolute = unified.startsWith('/') || /^[A-Za-z]:\//.test(unified);
+  const parts: string[] = [];
+  for (const part of unified.split('/')) {
+    if (!part || part === '.') continue;
+    if (part === '..') {
+      if (parts.length && parts.at(-1) !== '..') parts.pop();
+      else if (!absolute) parts.push('..');
+      continue;
+    }
+    parts.push(part);
+  }
+  return (absolute && !/^[A-Za-z]:/.test(unified) ? '/' : '') + parts.join('/');
+}
+function samePath(a: string, b: string, platform: string) {
+  const left = canonicalPath(a);
+  const right = canonicalPath(b);
+  return platform.toLowerCase() === 'win32' ? left.toLowerCase() === right.toLowerCase() : left === right;
+}
+
+async function assertFrozenBrief(row: WorkRequest) {
+  const raw = (() => { try { return JSON.parse(row.briefJson) as unknown; } catch { return null; } })();
+  const parsed = frozenBriefSchema.safeParse(raw);
+  if (!parsed.success || digest(parsed.data) !== row.briefHash) {
+    throw new DomainError('BRIEF_INVALID', '冻结交代不完整或已被修改，请重新发起', 409);
+  }
+  const text = workDispatchText(parsed.data);
+  if (text.length > HARNESS_TEXT_LIMIT) throw new DomainError('BRIEF_TOO_LONG', '交代超过 Harness 单次发送上限，请拆分后再派发', 409);
+  return { brief: parsed.data, text };
+}
+
+/** Re-check that the frozen attachments are still authorized at bind time. The frozen content
+ * itself stays as history; a retired source only stops a new binding. */
+async function assertAttachmentsAuthorized(tx: Db, brief: FrozenBrief) {
+  for (const attachment of brief.attachments) {
+    if (attachment.type === 'memory') {
+      const memory = await tx.memory.findUnique({ where: { id: attachment.id } });
+      if (!memory || memory.status !== 'active' || memory.health !== 'current') {
+        throw new DomainError('ATTACHMENT_RETIRED', '交代中的附件已被撤回或需要重新核实', 409);
+      }
+    } else if (attachment.type === 'material') {
+      const material = await tx.material.findUnique({ where: { id: attachment.id } });
+      if (!material || material.archivedAt) throw new DomainError('ATTACHMENT_RETIRED', '交代中的附件已归档', 409);
+    } else if (attachment.type === 'task') {
+      const task = await tx.task.findUnique({ where: { id: attachment.id } });
+      if (!task || task.deletedAt) throw new DomainError('ATTACHMENT_RETIRED', '交代引用的任务已删除', 409);
+    }
+  }
+}
+
+/**
+ * Bind a Harness session/command to the frozen request. The server re-verifies the actual
+ * executor, path, pairing revision and authorization instead of trusting the stored ids.
+ * A replacement project location with the same project and path is the only accepted alias;
+ * a changed path, re-pairing, retired node/location or another owner is rejected.
+ */
+async function assertTargetBinding(tx: Db, actor: Actor, request: WorkRequest, session: HarnessSession, command: { commandId: string; payload: string } | null) {
+  if (request.ownerId !== actor.id) throw new DomainError('WORK_REQUEST_NOT_FOUND', '工作请求不存在', 404);
+  const rawTarget = (() => { try { return JSON.parse(request.targetJson) as unknown; } catch { return null; } })();
+  const target = targetSnapshotSchema.safeParse(rawTarget);
+  if (!target.success) throw new DomainError('TARGET_INVALID', '冻结目标不完整，请重新发起', 409);
+  const snapshot = target.data;
+  if (request.targetNodeId !== snapshot.nodeId || session.nodeId !== snapshot.nodeId) {
+    throw new DomainError('HARNESS_TARGET_MISMATCH', 'Harness 会话不属于这次工作的目标电脑和项目位置', 409);
+  }
+  if (session.harness !== request.targetHarness || snapshot.harness !== request.targetHarness) {
+    throw new DomainError('HARNESS_KIND_MISMATCH', 'Harness 类型与已冻结目标不一致', 409);
+  }
+  const node = await tx.agentNode.findUnique({ where: { id: snapshot.nodeId } });
+  if (!node || node.deletedAt || node.status !== 'active') throw new DomainError('TARGET_RETIRED', '目标电脑已停用或退役', 409);
+  if (node.pairingRevision !== snapshot.pairingRevision) throw new DomainError('PAIRING_CHANGED', '这台电脑已重新配对，需重新确认目标', 409);
+
+  if (snapshot.kind === 'project') {
+    const current = await tx.projectLocation.findFirst({ where: { id: session.locationId, nodeId: session.nodeId }, include: { project: true } });
+    const effective = current ?? (await tx.projectLocation.findMany({
+      where: { nodeId: session.nodeId, ...(snapshot.projectId ? { projectId: snapshot.projectId } : {}) }, include: { project: true },
+    })).find((location) => samePath(location.path, snapshot.path, node.platform));
+    if (!effective) throw new DomainError('TARGET_RETIRED', '目标项目位置已被移除', 409);
+    if (snapshot.projectId && effective.projectId !== snapshot.projectId) throw new DomainError('PROJECT_CHANGED', 'Harness 会话属于另一个项目', 409);
+    if (effective.project.archivedAt) throw new DomainError('PROJECT_ARCHIVED', '项目已归档', 409);
+    if (!samePath(effective.path, snapshot.path, node.platform)) throw new DomainError('LOCATION_CHANGED', '目标项目位置已换到另一个路径，需重新确认', 409);
+    if (effective.status !== 'verified') throw new DomainError('LOCATION_UNVERIFIED', '目标项目位置尚未通过电脑验证', 409);
+    if (session.cwd && !samePath(session.cwd, snapshot.path, node.platform)) throw new DomainError('HARNESS_CWD_MISMATCH', 'Harness 会话的工作目录与冻结目标不一致', 409);
+    if (!session.cwd) throw new DomainError('HARNESS_CWD_MISMATCH', 'Harness 会话缺少可核对的工作目录', 409);
+  } else {
+    const directory = await tx.harnessDirectory.findFirst({ where: { id: session.locationId, nodeId: session.nodeId } });
+    if (!directory) throw new DomainError('TARGET_RETIRED', '目标文件夹已被移除', 409);
+    if (!samePath(directory.path, snapshot.path, node.platform)) throw new DomainError('LOCATION_CHANGED', '目标文件夹已换到另一个路径，需重新确认', 409);
+    if (session.cwd && !samePath(session.cwd, snapshot.path, node.platform)) throw new DomainError('HARNESS_CWD_MISMATCH', 'Harness 会话的工作目录与冻结目标不一致', 409);
+    if (!session.cwd) throw new DomainError('HARNESS_CWD_MISMATCH', 'Harness 会话缺少可核对的工作目录', 409);
+  }
+
+  // The source operator must still be the owner's saved user turn, not an assistant or tool message.
+  if (request.sourceKind === 'conversation') {
+    const conversation = request.sourceConversationId ? await tx.conversation.findUnique({ where: { id: request.sourceConversationId } }) : null;
+    const message = conversation && request.sourceMessageId ? await tx.message.findUnique({ where: { id: request.sourceMessageId } }) : null;
+    if (!conversation || !message || message.conversationId !== conversation.id || message.role !== 'user') {
+      throw new DomainError('SOURCE_UNAVAILABLE', '来源会话或用户轮已不可用', 409);
+    }
+  }
+
+  const { brief, text } = await assertFrozenBrief(request);
+  await assertAttachmentsAuthorized(tx, brief);
+  if (command) {
+    const payload = (() => { try { return JSON.parse(command.payload) as Record<string, unknown>; } catch { return null; } })();
+    if (!payload || payload.commandId !== command.commandId) throw new DomainError('COMMAND_INVALID', 'Harness 命令内容不完整', 409);
+    if (payload.operation !== 'send' && payload.operation !== 'enqueue') {
+      throw new DomainError('COMMAND_TYPE_MISMATCH', '只有发送交代的命令可以关联工作请求', 409);
+    }
+    if (payload.text !== text) throw new DomainError('COMMAND_MISMATCH', '这条命令不是由当前冻结交代生成的', 409);
+  }
+  return { snapshot, brief, text };
+}
+
 export const receiptLabels: Record<ReceiptStatus, string> = {
   received: '服务器已收件', waiting_device: '等待电脑', accepted: 'Harness 已受理', running: '执行中',
   completed: '执行完成（未验收）', failed: '执行失败', interrupted: '已中断', expired: '已过期', unknown: '结果未知',
@@ -219,22 +371,28 @@ export const receiptDetails: Record<ReceiptStatus, string> = {
 
 type ReceiptCommand = Pick<HarnessCommand, 'commandId' | 'status' | 'error' | 'createdAt' | 'expiresAt'> & { dispatchedAt?: string | null };
 type ReceiptSession = Pick<HarnessSession, 'id' | 'epoch' | 'status' | 'error' | 'updatedAt' | 'threadId'>;
-export type ReceiptProjection = { epoch: number; turn: { id: string; status: string; error?: string } | null; approvals: number; queued: number } | null;
 
 /**
- * Pure projection used by tests and by the DTO builder. A turn from another epoch is a late
- * snapshot of an older binding and must not overwrite the current attempt.
+ * Pure projection used by tests and by the DTO builder. The third argument is evidence that
+ * belongs to this attempt's own stable command id. It never reads the session's current turn,
+ * so another command or desktop message cannot supply this result. When the process restarted,
+ * only terminal evidence is trusted; a non-terminal observation without a live projection is
+ * reported as accepted instead of a guessed success or a stale "running".
  */
-export function receiptFromHarness(command: ReceiptCommand | null, session: ReceiptSession | null, projection: ReceiptProjection): WorkReceipt {
+export function receiptFromHarness(
+  command: ReceiptCommand | null, session: ReceiptSession | null, evidence: AttemptEvidence | null = null, live = false,
+): WorkReceipt {
   if (!command && !session) {
     return { status: 'unknown', label: receiptLabels.unknown, detail: receiptDetails.unknown, source: 'request', updatedAt: now() };
   }
-  const base = { source: 'harness_command' as const, updatedAt: session?.updatedAt ?? command?.createdAt ?? now(),
+  const trusted = evidence && (isSettledTurnStatus(evidence.turnStatus) || (live && evidence.epoch === session?.epoch)) ? evidence : null;
+  const base = {
+    source: 'harness_command' as const, updatedAt: evidence?.observedAt ?? session?.updatedAt ?? command?.createdAt ?? now(),
     ...(session ? { sessionId: session.id, epoch: session.epoch } : {}),
     ...(command ? { commandId: command.commandId, commandStatus: command.status } : {}),
+    ...(evidence ? { turnId: evidence.nativeTurnId, evidenceAt: evidence.observedAt } : {}),
     ...(session?.error ? { error: session.error } : {}),
   };
-  const currentProjection = projection && projection.epoch === session?.epoch ? projection : null;
   if (!command) {
     if (session!.status === 'creating') return { ...base, source: 'harness_session', status: 'waiting_device', label: receiptLabels.waiting_device, detail: '会话正在创建，等待电脑接收' };
     if (session!.status === 'unavailable') return { ...base, source: 'harness_session', status: 'unknown', label: receiptLabels.unknown, detail: receiptDetails.unknown };
@@ -243,9 +401,8 @@ export function receiptFromHarness(command: ReceiptCommand | null, session: Rece
   }
   const withTurn = (status: ReceiptStatus, detail = receiptDetails[status]): WorkReceipt => ({
     ...base, status, label: receiptLabels[status], detail,
-    ...(currentProjection?.turn ? { turnId: currentProjection.turn.id, turnStatus: currentProjection.turn.status } : {}),
-    ...(currentProjection ? { approvals: currentProjection.approvals, queued: currentProjection.queued } : {}),
-    ...(currentProjection?.turn?.error ?? command.error ? { error: currentProjection?.turn?.error ?? command.error ?? undefined } : {}),
+    ...(trusted ? { turnStatus: trusted.turnStatus } : {}),
+    ...(command.error ? { error: command.error } : {}),
   });
   if (command.status === 'expired') return withTurn('expired');
   // A queued command that missed its delivery window never reached the device. A dispatched
@@ -253,18 +410,17 @@ export function receiptFromHarness(command: ReceiptCommand | null, session: Rece
   // instead of being silently retried or guessed as terminal.
   const missed = Date.parse(command.expiresAt) <= Date.now();
   if (missed && command.status === 'queued') return withTurn('expired');
-  if (missed && command.status === 'dispatched') return withTurn('unknown');
   if (command.status === 'rejected' || command.status === 'failed') return withTurn('failed', command.error ?? receiptDetails.failed);
-  if (command.status === 'unknown') return withTurn('unknown');
-  if (session?.status === 'failed' && command.status !== 'accepted') return withTurn('failed', session.error ?? receiptDetails.failed);
-  if (command.status === 'accepted' && projection && projection.epoch === session?.epoch) {
-    const turn = projection.turn;
-    if (turn?.status === 'inProgress') return withTurn('running');
-    if (turn?.status === 'completed') return withTurn('completed');
-    if (turn?.status === 'failed') return withTurn('failed', turn.error ?? receiptDetails.failed);
-    if (turn?.status === 'interrupted') return withTurn('interrupted');
-    if (turn?.status === 'unknown') return withTurn('unknown');
+  if (trusted) {
+    if (trusted.turnStatus === 'inProgress') return withTurn('running');
+    if (trusted.turnStatus === 'completed') return withTurn('completed');
+    if (trusted.turnStatus === 'failed') return withTurn('failed', command.error ?? receiptDetails.failed);
+    if (trusted.turnStatus === 'interrupted') return withTurn('interrupted');
+    if (trusted.turnStatus === 'unknown') return withTurn('unknown');
   }
+  if (command.status === 'unknown') return withTurn('unknown');
+  if (missed && command.status === 'dispatched') return withTurn('unknown');
+  if (session?.status === 'failed' && command.status !== 'accepted') return withTurn('failed', session.error ?? receiptDetails.failed);
   if (session?.status === 'unavailable') return withTurn('unknown');
   if (command.status === 'accepted') return withTurn('accepted');
   return withTurn('waiting_device');
@@ -284,11 +440,13 @@ async function attemptDto(attempt: WorkAttempt): Promise<Record<string, unknown>
       select: { commandId: true, status: true, error: true, createdAt: true, expiresAt: true, dispatchedAt: true },
     })
     : null;
-  const projection = session ? harnessProjection(session.id, session.epoch) : null;
-  const receipt = receiptFromHarness(command, session, projection);
+  const evidence = await readAttemptEvidence(attempt.id);
+  const live = Boolean(session && harnessProjection(session.id, session.epoch));
+  const receipt = receiptFromHarness(command, session, evidence, live);
   return {
     id: attempt.id, sequence: attempt.sequence, sessionId: attempt.sessionId, commandId: attempt.commandId,
     nativeThreadId: attempt.nativeThreadId, nativeTurnId: attempt.nativeTurnId, createdAt: attempt.createdAt,
+    evidence: evidence ? { epoch: evidence.epoch, nativeTurnId: evidence.nativeTurnId, turnStatus: evidence.turnStatus, observedAt: evidence.observedAt, source: evidence.source } : null,
     receipt: { ...receipt, attemptId: attempt.id },
   };
 }
@@ -323,6 +481,9 @@ export async function createWorkRequest(actor: Actor, raw: unknown) {
       attachments: knowledge.sources.map((item) => ({ type: item.type, id: item.id, revision: item.revision, hash: item.hash ?? digest(item.content), title: item.title, content: item.content })),
       truncated: knowledge.truncated, capturedAt: now(),
     };
+    if (workDispatchText(frozen).length > HARNESS_TEXT_LIMIT) {
+      throw new DomainError('BRIEF_TOO_LONG', '交代超过 Harness 单次发送上限，请拆分后再派发', 409);
+    }
     const row = await tx.workRequest.create({
       data: {
         ownerId: actor.id, requestId: input.requestId, requestHash,
@@ -406,33 +567,37 @@ export async function attachWorkAttempt(actor: Actor, requestId: string, raw: un
     const request = await ownedRequest(tx, actor, requestId);
     const session = await tx.harnessSession.findUnique({ where: { id: input.sessionId } });
     if (!session) throw new DomainError('HARNESS_NOT_FOUND', 'Harness 会话不存在', 404);
-    if (session.nodeId !== request.targetNodeId || session.locationId !== request.targetLocationId) {
-      throw new DomainError('HARNESS_TARGET_MISMATCH', 'Harness 会话不属于这次工作的目标电脑和项目位置', 409);
-    }
-    if (input.commandId) {
-      const command = await tx.harnessCommand.findUnique({ where: { sessionId_commandId: { sessionId: session.id, commandId: input.commandId } } });
-      if (!command) throw new DomainError('HARNESS_COMMAND_NOT_FOUND', '未找到这次 Harness 命令', 404);
-    }
+    const command = input.commandId
+      ? await tx.harnessCommand.findUnique({ where: { sessionId_commandId: { sessionId: session.id, commandId: input.commandId } } })
+      : null;
+    if (input.commandId && !command) throw new DomainError('HARNESS_COMMAND_NOT_FOUND', '未找到这次 Harness 命令', 404);
     const existing = await tx.workAttempt.findFirst({
       where: { requestId: request.id, sessionId: session.id, commandId: input.commandId ?? null },
     });
-    if (existing) {
-      const other = await tx.workAttempt.findFirst({ where: { sessionId: session.id, commandId: input.commandId ?? null, NOT: { id: existing.id } } });
-      if (other) throw new DomainError('ATTEMPT_CONFLICT', '这个 Harness 命令已关联到另一次工作请求', 409);
-      return { id: existing.id, replayed: true };
-    }
+    if (existing) return { id: existing.id, replayed: true, sessionId: session.id, epoch: session.epoch, evidence: null };
     if (input.commandId) {
       const other = await tx.workAttempt.findFirst({ where: { sessionId: session.id, commandId: input.commandId } });
       if (other) throw new DomainError('ATTEMPT_CONFLICT', '这个 Harness 命令已关联到另一次工作请求', 409);
     }
+    await assertTargetBinding(tx, actor, request, session, command);
+    // The native turn comes only from a user message carrying this exact command id.
+    const native = input.commandId ? harnessCommandTurn(session.id, input.commandId, session.epoch) : null;
     const max = await tx.workAttempt.aggregate({ where: { requestId: request.id }, _max: { sequence: true } });
-    const projection = harnessProjection(session.id, session.epoch);
     const attempt = await tx.workAttempt.create({ data: {
       requestId: request.id, sequence: (max._max.sequence ?? 0) + 1, sessionId: session.id,
-      commandId: input.commandId ?? null, nativeThreadId: session.threadId,
-      nativeTurnId: projection?.turn?.id ?? null, createdAt: now(),
+      commandId: input.commandId ?? null, nativeThreadId: native?.threadId ?? session.threadId,
+      nativeTurnId: native?.turnId ?? null, createdAt: now(),
     } });
-    return { id: attempt.id, replayed: false };
+    return {
+      id: attempt.id, replayed: false, sessionId: session.id, epoch: session.epoch,
+      evidence: native && input.commandId && native.turnStatus ? {
+        commandId: input.commandId, nativeThreadId: native.threadId, nativeTurnId: native.turnId, turnStatus: native.turnStatus,
+      } : null,
+      seq: native?.seq ?? null,
+    };
   });
+  if (!result.replayed && result.evidence) {
+    await recordWorkAttemptEvidence(result.sessionId, result.epoch, (result as { seq?: number | null }).seq ?? null, 'snapshot', [result.evidence]);
+  }
   return { ...(await readWorkRequest(actor, requestId)), attemptReplayed: result.replayed };
 }
