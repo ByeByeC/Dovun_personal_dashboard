@@ -2,6 +2,14 @@
 
 Baseline handoff checkpoint: `450817b` (stage-2 checkpoint `334c493` + cherry-picked shadow test fix `063ed30`). Working tree clean before this note.
 
+## Stage 3 checkpoint 7 — execution lease + Node active-send fence
+
+- Base `b50027b`/`a95b792`; commit `0e12f3b`.
+- Harness lease withholds `wd-*` direct start/send commands unless the outbox is authorized, workspace/pairing/target path still match and the process is not server/Hub/bound; manual commands unaffected.
+- NodeAgent re-reads `realpath(binding.cwd)` and the allowed root before every non-interrupt native action, rejecting a moved/re-pointed directory before submit.
+- Evidence: combined dispatch/request/migration 60/60; harness sessions 10/10; client 4/4; tsc/i18n/controls/OpenSpec clean. Earlier two-file parse failure did not reproduce.
+- Still open: real Hub relay/authoritative write (D), real vendor NodeAgent, cross-process/native/browser, historical orphan repair, artifact provenance.
+
 ## Stage 3 checkpoint 6 — explicit owner authorization for direct dispatch
 
 - Base `87490f5`; commits `5269d8b`, `b5a022a`, `cb42155`, `b50027b`; migrations `20261211040000_dispatch_input_evidence`, `20261211050000_dispatch_plans`.
