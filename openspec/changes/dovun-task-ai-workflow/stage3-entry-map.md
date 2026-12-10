@@ -4,7 +4,7 @@ Baseline handoff checkpoint: `450817b` (stage-2 checkpoint `334c493` + cherry-pi
 
 ## Stage 3 checkpoint 4 — atomic attempt ownership and safe failure
 
-- Base `e82daf8` (`2d29a0f` + record); commits `4ed80f4`, `39404a4`, `2ae517b`, `1bb6499`; migration `20261211030000_dispatch_pinned_session`.
+- Base `e82daf8` (`2d29a0f` + record); commits `4ed80f4`, `39404a4`, `2ae517b`, `1bb6499`, `01a9d30`; migration `20261211030000_dispatch_pinned_session`.
 - The WorkAttempt is reserved with the deterministic send command id **before** the command is queued. Crash after reserve, promote-only tracking changes, queue/attach retry and evidence replay reuse the same ids; no second send or session.
 - Terminal native evidence is sticky; a different terminal/turn cannot replace it. Lease fencing prevents an old worker from overwriting a newer claim.
 - Only the saved user text authorizes/briefs. Quoted attachment/reference text is ignored for intent; explicit targets must be named when multiple exist; memory auto-selection is disabled; frozen attachment text is in the outgoing payload.
