@@ -4,7 +4,7 @@
 
 ## API
 
-路径均位于 `/api/v1`，沿用 owner 会话和写入 CSRF 校验。连接凭据返回 403，已绑定桌面和服务器模式上的活动入口返回 `WORK_ACTIVITY_LOCAL_ONLY`。同一 workspace 的活动权威落点与 owner relay 待确认。
+路径均位于 `/api/v1`，沿用 owner 会话和写入 CSRF 校验。首个切片仅开放本机活动 API。配对桌面与 Hub 的查询接线和后续写入约束见 [阶段 3D／4 只读转发](stage3d-work-record-relay.md)。
 
 | 路径 | 行为 |
 | --- | --- |
