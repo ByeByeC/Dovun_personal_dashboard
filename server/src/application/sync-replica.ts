@@ -5,7 +5,7 @@ import { assertHistoryImported, legacyDraftImportAllowed } from './sync-import.j
 import { publishWorkspaceChange, workspaceEvents } from './workspace-events.js';
 import { runtimeEnv } from '../shared/runtime-env.js';
 import { createHash } from 'node:crypto';
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import type { Prisma, PrismaClient } from '@prisma/client';
 import { DomainError } from '../domain/task.js';
@@ -15,6 +15,7 @@ import { canonicalSyncRow, completeLegacySyncRow, isCompleteSyncRow, isLegacySyn
 import { appendGroupSyncOps, diffGroupOps, readLive, writeLive } from './sync-log.js';
 import { taskSyncSchemaVersion } from './snapshots.js';
 import { listSyncConflicts, resolveSyncConflict } from './sync-log.js';
+import { requireWorkWorkspace } from './work-record-authority.js';
 
 const now = () => new Date().toISOString();
 type GroupSide = Parameters<typeof diffGroupOps>[0];
@@ -81,6 +82,30 @@ function replicaBinding() {
   return readSyncBinding();
 }
 export function activeSyncBinding() { return isServerMode() ? null : replicaBinding(); }
+
+/** Work records may use the local database only if the desktop is unbound. */
+export async function workRecordBinding(): Promise<(SyncBinding & { workspaceId: string }) | null> {
+  if (isServerMode()) return null;
+  try {
+    // Environment-only sync configuration carries no verified workspace identity.
+    if (runtimeEnv('SYNC_URL') || runtimeEnv('SYNC_TOKEN')) throw new Error();
+    const path = syncBindingPath();
+    const entry = lstatSync(path, { throwIfNoEntry: false });
+    if (!entry) {
+      // A previously initialized replica with a missing binding file has uncertain authority.
+      const state = await prisma.syncState.findUnique({ where: { id: 'local' }, select: { id: true } });
+      if (state) throw new Error();
+      return null;
+    }
+    if (!entry.isFile()) throw new Error();
+    const { url, token, workspaceId } = JSON.parse(readFileSync(path, 'utf8'));
+    if (typeof url !== 'string' || typeof token !== 'string' || !/^[\w-]{20,200}$/.test(token)) throw new Error();
+    return { url: assertSyncUrl(url), token, workspaceId: requireWorkWorkspace(workspaceId) };
+  } catch (error) {
+    if (error instanceof DomainError && error.code === 'WORKSPACE_CHANGED') throw error;
+    throw new DomainError('WORK_BINDING_INVALID', '同步绑定配置无效，请核对后重试', 409);
+  }
+}
 
 export async function syncStatus() {
   const binding = isServerMode() ? null : readSyncBinding();
@@ -413,6 +438,9 @@ function withReplicaLock<T>(db: ReplicaDb, operation: () => Promise<T>): Promise
   replicaLocks.set(db, next);
   void next.finally(() => { if (replicaLocks.get(db) === next) replicaLocks.delete(db); }).catch(() => {});
   return next;
+}
+export function withWorkspaceBindingLock<T>(operation: () => Promise<T>): Promise<T> {
+  return withReplicaLock(prisma, operation);
 }
 export function alignReplica(db: ReplicaDb, transport: ReplicaTransport) {
   return withReplicaLock(db, () => alignReplicaUnlocked(db, transport));

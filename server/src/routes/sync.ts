@@ -6,15 +6,17 @@ import { checkLocalOrigin, requireOwner } from '../application/security.js';
 import { publishWorkspaceChange } from '../application/commands.js';
 import { assertSchema, syncWorkspaceIdentity, readSyncSnapshot, currentSyncSeq, findSyncDevice, listBaselineIds, listBaselineRows, offerBaselineRows, pairSyncDevice, pullSyncOps, pushBodySchema, pushSyncOps } from '../application/sync-log.js';
 import { alignBoundReplica, bindReplica, syncBoundReplicaNow, workspaceSyncConflicts, resolveWorkspaceSyncConflict, syncStatus } from '../application/sync-replica.js';
+import { verifyWorkWorkspace } from '../application/work-record-authority.js';
 
-export async function syncDevice(req: Request) {
+export async function syncDevice(req: Request, { readOnlyWorkspace = false } = {}) {
   const authorization = req.headers.authorization;
   if (!authorization?.startsWith('Bearer ')) throw new DomainError('AUTH_REQUIRED', '同步设备凭据无效', 401);
   checkLocalOrigin(req);
   const device = await findSyncDevice(authorization.slice(7));
   if (!device) throw new DomainError('AUTH_REQUIRED', '同步设备凭据无效', 401);
   const expected = req.headers['x-dovun-workspace-id'];
-  if (typeof expected === 'string' && (await syncWorkspaceIdentity()).workspaceId !== expected) throw new DomainError('WORKSPACE_CHANGED', '工作区身份已变化，本机待同步修改已保留', 409);
+  if (readOnlyWorkspace) await verifyWorkWorkspace(expected);
+  else if (typeof expected === 'string' && (await syncWorkspaceIdentity()).workspaceId !== expected) throw new DomainError('WORKSPACE_CHANGED', '工作区身份已变化，本机待同步修改已保留', 409);
   return device;
 }
 

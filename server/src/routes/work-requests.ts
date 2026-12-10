@@ -1,11 +1,8 @@
-import { Router, type Request, type Response, type NextFunction } from 'express';
+import { Router } from 'express';
 import { ownerMiddleware, getActor } from '../application/security.js';
 import { attachWorkAttempt, createWorkRequest, listWorkRequests, readWorkReceipt, readWorkRequest } from '../application/work-requests.js';
 import { workActivitiesRouter } from './work-activities.js';
-
-const route = (action: (req: Request) => Promise<unknown>) => async (req: Request, res: Response, next: NextFunction) => {
-  try { res.json({ data: await action(req), error: null }); } catch (error) { next(error); }
-};
+import { workRecordRoute as route } from './work-record-route.js';
 
 /**
  * Owner-only. External MCP connections authenticate at /api/v1 as `connection` actors and
