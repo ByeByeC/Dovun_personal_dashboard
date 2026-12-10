@@ -9,20 +9,25 @@ async function project(request: APIRequestContext, name: string) {
   return (await response.json()).data.id as string;
 }
 
-async function openKnowledge(page: Page, topicId: string) {
+async function selectList(page: Page, name: string) {
+  await page.getByRole('button', { name: /^所属清单：/ }).click();
+  await page.getByRole('menuitemradio', { name, exact: true }).click();
+}
+
+async function openKnowledge(page: Page, name: string) {
   await page.goto('/#/knowledge/materials');
-  await page.getByLabel('所属清单', { exact: true }).selectOption(topicId);
+  await page.getByRole('button', { name: /^所属清单：/ }).click();
+  await page.getByRole('menuitemradio', { name, exact: true }).click();
 }
 
 test('记忆草稿分别留在各清单，切页签能找回，取消只丢弃当前草稿', async ({ page, request }) => {
   const first = await project(request, '记忆草稿清单甲');
   const second = await project(request, '记忆草稿清单乙');
   await page.goto(`/#/knowledge/memories?topicId=${first}`);
-  const scope = page.getByLabel('所属清单', { exact: true });
   const add = page.getByRole('button', { name: '手动记录', exact: true });
   const title = page.getByLabel('记忆标题', { exact: true });
   const body = page.getByLabel('记忆正文', { exact: true });
-  await expect(scope).toHaveValue(first);
+  await expect(page.getByRole('button', { name: '所属清单：记忆草稿清单甲，切换清单' })).toBeVisible();
   await add.click();
   await title.fill('甲的记忆');
   await body.fill('甲的未保存正文');
@@ -31,24 +36,24 @@ test('记忆草稿分别留在各清单，切页签能找回，取消只丢弃�
   await page.getByRole('tab', { name: '长期记忆', exact: true }).click();
   await expect(body).toHaveValue('甲的未保存正文');
 
-  await scope.selectOption(second);
+  await selectList(page, '记忆草稿清单乙');
   await expect(body).toHaveCount(0);
   await add.click();
   await title.fill('乙的记忆');
   await body.fill('乙的未保存正文');
-  await scope.selectOption(first);
+  await selectList(page, '记忆草稿清单甲');
   await expect(title).toHaveValue('甲的记忆');
   await expect(body).toHaveValue('甲的未保存正文');
   await page.getByRole('button', { name: '取消', exact: true }).click();
   await expect(body).toHaveCount(0);
-  await scope.selectOption(second);
+  await selectList(page, '记忆草稿清单乙');
   await expect(title).toHaveValue('乙的记忆');
   await expect(body).toHaveValue('乙的未保存正文');
 });
 
 test('记忆可以按重要度和标签浏览，并在知识树与关系图里出现', async ({ page, request }) => {
-  const topicId = await project(request, '记忆清单');
-  await openKnowledge(page, topicId);
+  await project(request, '记忆清单');
+  await openKnowledge(page, '记忆清单');
   await page.getByRole('tab', { name: '长期记忆', exact: true }).click();
   await page.getByRole('button', { name: '手动记录', exact: true }).click();
   await page.getByLabel('记忆标题', { exact: true }).fill('采用 SQLite');
@@ -63,14 +68,15 @@ test('记忆可以按重要度和标签浏览，并在知识树与关系图里�
   await expect(card).toContainText('存储');
   await expect(card).toContainText('本地');
   await expect(card.getByLabel('重要度 5，满分 5')).toBeVisible();
-  await page.getByRole('button', { name: '查看方式', exact: true }).click();
-  await page.getByRole('menuitem', { name: '知识树', exact: true }).click();
+  await page.getByRole('button', { name: '更多', exact: true }).click();
+  await page.getByRole('menuitemradio', { name: '知识树', exact: true }).click();
   await page.getByRole('button', { name: /决策/ }).click();
   await expect(page.getByRole('button', { name: /采用 SQLite/ })).toBeVisible();
   await page.getByRole('button', { name: /当前进展/ }).click();
-  await expect(page.getByLabel('简报固定说明')).toBeVisible();
-  await page.getByRole('button', { name: '查看方式', exact: true }).click();
-  await page.getByRole('menuitem', { name: '关系图', exact: true }).click();
+  // v2 brief shows pinned notes as read-only text until the user edits them.
+  await expect(page.getByText('固定说明', { exact: true })).toBeVisible();
+  await page.getByRole('button', { name: '更多', exact: true }).click();
+  await page.getByRole('menuitemradio', { name: '关系图', exact: true }).click();
   await expect(page.getByLabel('知识关系图')).toBeVisible();
   const clusters = page.getByRole('group', { name: '聚类' });
   await expect(clusters).toContainText(/存储|本地/);
@@ -97,16 +103,19 @@ test('记忆可以按重要度和标签浏览，并在知识树与关系图里�
   await page.getByRole('button', { name: '知识星图', exact: true }).click();
   await expect(page.getByText('铺在透视平面上。')).toBeVisible();
   await expect(page.getByRole('heading', { name: '采用 SQLite' })).toBeVisible();
+  // Graph/tree are sub-views; leave through the header back control before the tabs return.
+  await page.getByTestId('context-toolbar').getByRole('button', { name: '工作上下文', exact: true }).click();
   await page.getByRole('tab', { name: '长期记忆', exact: true }).click();
   await page.getByRole('button', { name: /采用 SQLite/ }).click();
   await page.getByRole('button', { name: '设为历史', exact: true }).click();
   await expect(page.getByText('当前没有活跃记忆。', { exact: true })).toBeVisible();
-  await page.getByRole('button', { name: '历史', exact: true }).click();
+  await page.getByRole('button', { name: '查看历史', exact: true }).click();
   await expect(page.getByRole('button', { name: /采用 SQLite/ })).toBeVisible();
   await page.setViewportSize({ width: 390, height: 844 });
   await expect(page.getByRole('button', { name: /采用 SQLite/ })).toBeVisible();
-  await page.getByRole('button', { name: '查看方式', exact: true }).click();
-  await page.getByRole('menuitem', { name: '关系图', exact: true }).click();
+  // The history filter is active, so the shared "更多" trigger adds the filtered summary to its name.
+  await page.getByRole('button', { name: /^更多/ }).click();
+  await page.getByRole('menuitemradio', { name: '关系图', exact: true }).click();
   await page.getByRole('button', { name: '3D', exact: true }).click();
   await expect(page.getByRole('button', { name: '地形', exact: true })).toBeVisible();
   await expect(page.getByText('高度代表什么？')).toBeVisible();

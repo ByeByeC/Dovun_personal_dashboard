@@ -36,6 +36,28 @@ describe('assistant model selection', () => {
     expect(modelSelectionProblem(undefined, 'study', 'kimi', { failed: true })).toBe('load-failed');
   });
 
+  it('distinguishes an unconfigured inherited target from an unavailable saved model', () => {
+    const empty = { source: 'api' as const, profileId: null, profileName: null, model: null, contextWindow: null, available: false, inherited: true };
+    const withTargets: Settings = {
+      ...settings,
+      assistantTargets: {
+        work: empty,
+        study: { ...empty, source: 'kimi-code', profileId: 'kimi', inherited: false },
+      },
+    };
+    expect(modelSelectionProblem(withTargets, 'work', '')).toBe('not-configured');
+    expect(modelSelectionProblem(withTargets, 'study', 'kimi')).toBe('missing-profile');
+    expect(modelSelectionProblem({ ...withTargets, assistantTargets: {
+      ...withTargets.assistantTargets!,
+      work: { ...empty, inherited: false, profileId: 'deleted-api', model: 'old-model' },
+    } }, 'work', '')).toBe('missing-profile');
+    expect(modelSelectionProblem({ ...withTargets, assistantTargets: {
+      ...withTargets.assistantTargets!,
+      study: { ...empty, source: 'kimi-code', profileId: 'kimi', model: 'k3', available: true, inherited: false },
+    } }, 'study', 'kimi')).toBe('');
+    expect(modelSelectionProblem({ ...settings, identityModels: { work: null, study: null } }, 'work', '')).toBe('not-configured');
+  });
+
   it('uses the saved server choice for a restored draft instead of keeping a local override', () => {
     expect(resolveModelSelection(settings, 'study', {}, { study: true })).toBe('kimi');
     expect(resolveModelSelection({ ...settings, modelSelections: { work: null, study: null } }, 'study', {}, { study: true })).toBeNull();

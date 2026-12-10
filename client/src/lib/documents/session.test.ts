@@ -383,6 +383,53 @@ describe('document session durability and version protocol', () => {
 });
 
 describe('attachment drafts remain tied to the original document session', () => {
+  it('persists a resumable placeholder when the scope changes during the attachment transaction', async () => {
+    const base = new DocumentDraftStore(new IDBFactory());
+    let release!: () => void;
+    let entered!: () => void;
+    const barrier = new Promise<void>((resolve) => { release = resolve; });
+    const started = new Promise<void>((resolve) => { entered = resolve; });
+    let localEntered!: () => void;
+    const localStarted = new Promise<void>((resolve) => { localEntered = resolve; });
+    const localWrites: Promise<void>[] = [];
+    const store: DocumentDraftStorage = {
+      load: base.load.bind(base), listScope: base.listScope.bind(base),
+      put: (record) => {
+        const write = base.put(record); localWrites.push(write);
+        if (record.uploads.length) localEntered();
+        return write;
+      },
+      readFile: base.readFile.bind(base), adopt: base.adopt.bind(base), discard: base.discard.bind(base),
+      putWithFile: async (record, uploadId, file) => { entered(); await barrier; await base.putWithFile(record, uploadId, file); },
+    };
+    const h = setup({ store });
+    const rich = { ...resource(), format: 'richdoc-v1' as const, schemaVersion: 1, content: emptyRichDocument() };
+    const session = await DocumentSession.open(h.deps, rich);
+    const adding = session.addUpload(new File(['attachment bytes'], 'race.zip'), { kind: 'file' });
+    await started;
+    h.deactivate(); session.deactivate(); release();
+    await adding;
+    await localStarted;
+    await Promise.all(localWrites);
+
+    const recovered = setup({ store, sessionId: 'window-2', holdBranch: async () => true });
+    let uploads = 0;
+    recovered.transport.upload = async (_upload, bytes) => {
+      uploads += 1;
+      expect(await bytes.text()).toBe('attachment bytes');
+      return { resourceId: 'recovered-attachment', revision: 2 };
+    };
+    const restored = await DocumentSession.open(recovered.deps, rich);
+    await restored.resumeUploads();
+    expect(uploads).toBe(1);
+    expect(restored.getSnapshot().resourceId).toBe('doc-1');
+    expect(uploadIds(restored.getSnapshot().content).size).toBe(0);
+    expect(canonicalContent(restored.getSnapshot().content)).toContain('recovered-attachment');
+    expect(restored.getSnapshot().uploads[0]).toMatchObject({ state: 'ready', durable: true, result: { resourceId: 'recovered-attachment', revision: 2 } });
+    const other = await DocumentSession.open(recovered.deps, { ...rich, id: 'doc-2' });
+    expect(canonicalContent(other.getSnapshot().content)).not.toContain('recovered-attachment');
+  });
+
   it('persists binary bytes and placeholder, blocks document save, then inserts a fixed version', async () => {
     const h = setup();
     let finish!: (result: { resourceId: string; revision: number }) => void;

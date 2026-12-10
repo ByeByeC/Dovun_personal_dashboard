@@ -39,7 +39,7 @@
   .workspace-page > h1,
   .workspace-page > header h1,
   .workspace-page > div > h1,
-  .library-titlebar > h1,
+  .library-titlebar h1,
   .work-context .ctx-title,
   [data-testid='focus-page'] h1
 ) {
@@ -48,6 +48,18 @@
   font-weight: 650;
   line-height: 1.22;
   letter-spacing: 0.055em;
+}
+
+/* v2 inbox focus: the focus title is the plain sans title, matching the planning focus line. */
+:root .dovun-main[data-page='inbox'] .dovun-page-header h1 {
+  font-family: var(--control-font-family, -apple-system, "system-ui", "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif);
+  font-size: 26px;
+  font-weight: 650;
+  letter-spacing: -0.01em;
+}
+
+@media (max-width: 639px) {
+  :root .dovun-main[data-page='inbox'] .dovun-page-header h1 { font-size: 22px; }
 }
 
 :root :is(.dovun-page-header, .workspace-page > header, .library-titlebar) {
@@ -279,7 +291,7 @@
   .workspace-page > h1,
   .workspace-page > header h1,
   .workspace-page > div > h1,
-  .library-titlebar > h1,
+  .library-titlebar h1,
   .work-context .ctx-title,
   [data-testid='focus-page'] h1
 ),
@@ -340,7 +352,7 @@
     padding-bottom: 11px;
   }
 
-  :root .library-titlebar > h1 {
+  :root .library-titlebar h1 {
     font-size: 27px;
   }
 

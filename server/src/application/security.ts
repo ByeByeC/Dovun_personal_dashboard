@@ -287,7 +287,7 @@ securityRouter.get('/auth/session', async (req, res, next) => {
   } catch (error) { next(error); }
 });
 securityRouter.get('/server/info', (_req, res) => {
-  res.json({ data: { mode: isServerMode() ? 'server' : 'local', version: serverVersion }, error: null });
+  res.json({ data: { mode: isServerMode() ? 'server' : 'local', version: serverVersion, revision: process.env.DOVUN_REVISION || null }, error: null });
 });
 
 function cookieSecure(req: Request) {

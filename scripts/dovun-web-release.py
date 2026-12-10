@@ -20,6 +20,9 @@ import tempfile
 
 DIST = "server/dist"
 IMAGE_DIST = f"/app/{DIST}"
+CLIENT_DIST = "client/dist"
+STATIC_DIST = "/app/client-dist"
+EMPTY_DIFF_SHA256 = hashlib.sha256(b"").hexdigest()
 IMAGE_ID = r"sha256:[0-9a-f]{64}"
 REVISION = r"[0-9a-f]{40}"
 SHA256 = r"[0-9a-f]{64}"
@@ -115,8 +118,8 @@ def sha256(path):
     return digest.hexdigest()
 
 
-def scan(*node_command):
-    return validate_entries(read_json(command(*node_command, "-e", SCAN, IMAGE_DIST, capture=True)))
+def scan(*node_command, root=IMAGE_DIST):
+    return validate_entries(read_json(command(*node_command, "-e", SCAN, root, capture=True)))
 
 
 def manifest_sha256(entries):
@@ -146,6 +149,8 @@ def prepare(args, work):
     revision = command("git", "rev-parse", "--verify", f"{args.revision}^{{commit}}",
                        cwd=repo, capture=True).decode().strip()
     require(revision == args.revision, "Target must be a commit")
+    tree = command("git", "rev-parse", f"{revision}^{{tree}}", cwd=repo, capture=True).decode().strip()
+    require(re.fullmatch(REVISION, tree), "Invalid target tree")
     source = work / "source"
     source.mkdir()
     archive = work / "source.tar"
@@ -156,17 +161,22 @@ def prepare(args, work):
         require(stat.S_ISDIR(parent.lstat().st_mode), f"Invalid build directory: {parent.name}")
     dist = source / DIST
     require(not os.path.lexists(dist), "Target archive already contains server/dist")
+    client_dist = source / CLIENT_DIST
+    require(not os.path.lexists(client_dist), "Target archive already contains client/dist")
     for directory in ("node_modules", "server/node_modules", "client/node_modules"):
         installed = repo / directory
         if installed.is_dir():
             (source / directory).symlink_to(installed, target_is_directory=True)
     command("npm", "run", "release:preflight", cwd=source, timeout=120)
     command("npm", "run", "build", "-w", "server", cwd=source, timeout=180)
-    entries = validate_entries(read_json(command("node", "-e", SCAN, dist, capture=True)))
+    command("npm", "run", "build", "-w", "client", cwd=source, timeout=180)
+    entries = scan("node", root=dist)
+    static = validate_static(scan("node", root=client_dist))
     patch = patch_files(difference(base, entries), entries)
     version = read_json((source / "package.json").read_bytes())["version"]
-    manifest = json.dumps({"revision": revision, "version": version, "base_image_id": baseline["base_image_id"],
-                           "base_manifest_sha256": manifest_sha256(base), "files": entries},
+    manifest = json.dumps({"revision": revision, "tree": tree, "diff_sha256": EMPTY_DIFF_SHA256,
+                           "version": version, "base_image_id": baseline["base_image_id"],
+                           "base_manifest_sha256": manifest_sha256(base), "files": entries, "static_files": static},
                           sort_keys=True).encode()
     bundle = work / "backend.tar.gz"
     with tarfile.open(bundle, "w:gz", format=tarfile.USTAR_FORMAT) as tar:
@@ -176,9 +186,12 @@ def prepare(args, work):
         for name in sorted(patch):
             tar.add(dist / name, arcname=f"{DIST}/{name}", recursive=False)
     digest = sha256(bundle)
+    if args.client_dist is not None:
+        shutil.copytree(client_dist, args.client_dist)
     with args.bundle.open("xb") as destination, bundle.open("rb") as artifact:
         shutil.copyfileobj(artifact, destination)
-    print(json.dumps({"revision": revision, "sha256": digest,
+    print(json.dumps({"revision": revision, "tree": tree, "sha256": digest,
+                      "static_manifest_sha256": manifest_sha256(static), "static_files": static,
                       "base_image_id": baseline["base_image_id"], "patch_files": len(patch),
                       "files": sum(value is not None for value in entries.values())}))
 
@@ -199,13 +212,16 @@ def read_target(args, work, base_id):
                 "Target bundle must begin with a regular manifest.json")
         manifest = read_json(tar.extractfile(member).read())
         require(isinstance(manifest, dict)
-                and set(manifest) == {"revision", "version", "base_image_id", "base_manifest_sha256", "files"}
-                and manifest["revision"] == args.revision, "Invalid target manifest or revision")
+                and set(manifest) == {"revision", "tree", "diff_sha256", "version", "base_image_id", "base_manifest_sha256", "files", "static_files"}
+                and manifest["revision"] == args.revision
+                and re.fullmatch(REVISION, manifest["tree"])
+                and manifest["diff_sha256"] == EMPTY_DIFF_SHA256, "Invalid target manifest or revision")
         require(manifest["base_image_id"] == base_id, "Stale baseline: serving image ID changed")
         version = manifest["version"]
         require(isinstance(version, str) and re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+[A-Za-z0-9.+-]*", version),
                 "Invalid target version")
         entries = validate_entries(manifest["files"])
+        static = validate_static(manifest["static_files"])
         base = scan_image(base_id)
         require(manifest["base_manifest_sha256"] == manifest_sha256(base),
                 "Stale baseline: serving image manifest changed")
@@ -226,7 +242,14 @@ def read_target(args, work, base_id):
         tar.fileobj.seek(tar.offset)
         for chunk in iter(lambda: tar.fileobj.read(1024 * 1024), b""):
             require(not chunk.strip(b"\0"), "Unexpected data after target archive members")
-    return base, entries, target, delta, version
+    return base, entries, target, delta, version, manifest["tree"], static
+
+
+def validate_static(entries):
+    entries = validate_entries(entries)
+    require(all(entries.get(name) is not None for name in ("index.html", "offline-worker.js")),
+            "Target client-dist manifest is missing its shell or offline worker")
+    return entries
 
 
 def difference(base, target):
@@ -239,7 +262,7 @@ def difference(base, target):
 
 def build_context(context, base_ref, base, target, files, delta):
     context.mkdir()
-    instructions = [f"FROM {base_ref}"]
+    instructions = [f"FROM {base_ref}", "ARG DOVUN_REVISION", "ENV DOVUN_REVISION=${DOVUN_REVISION}"]
     # Remove old entries first, including file/directory type changes.
     remove = set(delta["deleted"]) | {
         name for name in delta["changed"] if (base[name] is None) != (target[name] is None)
@@ -291,16 +314,16 @@ def container_identity(name):
     return value[0], value[1]
 
 
-def scan_image(image):
+def scan_image(image, root=IMAGE_DIST):
     return scan("docker", "run", "--rm", "--pull=never", "--network=none", "--cpus=0.5",
                 "--memory=512m", "--read-only", "--tmpfs", "/data", "--no-healthcheck",
-                "--entrypoint", "node", image)
+                "--entrypoint", "node", image, root=root)
 
 
-def verify(label, actual, target):
+def verify(label, actual, target, artifact="backend"):
     delta = difference(actual, target)
     mismatch = {"missing": delta["added"], "changed": delta["changed"], "extra": delta["deleted"]}
-    require(not any(mismatch.values()), f"{label} backend mismatch: {json.dumps(mismatch)}")
+    require(not any(mismatch.values()), f"{label} {artifact} mismatch: {json.dumps(mismatch)}")
 
 
 def publish(args, work):
@@ -313,10 +336,17 @@ def publish(args, work):
     original = container_identity(args.container)
     base_id = image_id(args.base)
     require(original[1] == base_id, "Base tag does not identify the serving image")
-    base, target, files, delta, version = read_target(args, work, base_id)
+    base, target, files, delta, version, tree, static_target = read_target(args, work, base_id)
+    probe = os.environ.get("DOVUN_WEB_BUSINESS_PROBE")
+    require(probe and Path(probe).is_file(), "A synthetic business probe is required")
     base_layers = image_layers(base_id)
     context = work / "context"
     build_context(context, args.base, base, target, files, delta)
+    if args.client_dist is not None:
+        verify("Supplied", scan("node", root=args.client_dist.absolute()), static_target, "client-dist")
+        shutil.copytree(args.client_dist, context / "client-dist", symlinks=True)
+        with (context / "Dockerfile").open("a") as dockerfile:
+            dockerfile.write(f'RUN ["rm", "-rf", "--", "{STATIC_DIST}"]\nCOPY client-dist/ {STATIC_DIST}/\n')
     steps = (args.steps or Path(__file__).with_name("dovun-web-release-steps.sh")).resolve(strict=True)
     env = dict(os.environ, DOVUN_WEB_CONTEXT=str(context), DOVUN_WEB_STATE=str(work),
                DOVUN_WEB_BASE_ID=base_id,
@@ -334,6 +364,7 @@ def publish(args, work):
     require(container_identity(args.container) == original and image_id(args.base) == base_id,
             "Serving container or base tag changed during preparation")
     command("docker", "build", "--pull=false", "--network=none", "--memory=512m",
+            "--build-arg", f"DOVUN_REVISION={args.revision}",
             "--label", f"org.opencontainers.image.revision={args.revision}", "--tag", args.image,
             context, timeout=180, env=dict(os.environ, DOCKER_BUILDKIT="0"))
     candidate = image_id(args.image)
@@ -344,6 +375,10 @@ def publish(args, work):
     require(image_layers(candidate)[:len(base_layers)] == base_layers,
             "Candidate image was not built on the serving image layers")
     verify("Candidate", scan_image(candidate), target)
+    verify("Candidate", scan_image(candidate, root=STATIC_DIST), static_target, "client-dist")
+    static_manifest = work / "static-manifest.json"
+    static_manifest.write_text(json.dumps(static_target, sort_keys=True))
+    env["DOVUN_WEB_STATIC_MANIFEST"] = str(static_manifest)
     env["DOVUN_WEB_IMAGE_ID"] = candidate
     step("preflight")
     require(container_identity(args.container) == original and image_id(args.base) == base_id
@@ -353,6 +388,7 @@ def publish(args, work):
         container, running_image = container_identity(args.container)
         require(running_image == candidate, "Serving container has the wrong image ID")
         verify("Running", scan("docker", "exec", container, "node"), target)
+        verify("Running", scan("docker", "exec", container, "node", root=STATIC_DIST), static_target, "client-dist")
         require(container_identity(args.container) == (container, candidate),
                 "Serving container changed during verification")
 
@@ -370,9 +406,26 @@ def publish(args, work):
         except Exception as error:
             print(f"Automatic rollback failed: {error}", file=sys.stderr)
         raise
-    receipt = {"status": "verified", "revision": args.revision, "version": version,
-               "image": args.image, "image_id": candidate,
-               "base_image_id": base_id, "backend": delta, "bundle_sha256": args.sha256}
+    receipt = {
+        "schema": "dovun.delivery-receipt/v1", "kind": "web-release",
+        "status": "verified", "conclusion": "pass",
+        "revision": {"commit": args.revision, "tree": tree, "diffSha256": EMPTY_DIFF_SHA256},
+        "commit": args.revision, "version": version,
+        "checks": [
+            {"id": "candidate-static-manifest", "status": "passed",
+             "evidence": {"files": sum(value is not None for value in static_target.values()),
+                          "manifestSha256": manifest_sha256(static_target), "bundleSha256": args.sha256}},
+            {"id": "public-revision-assets", "status": "passed",
+             "evidence": {"revision": args.revision, "resources": sum(value is not None for value in static_target.values())}},
+            {"id": "synthetic-business-probe", "status": "passed",
+             "evidence": {"preflight": "scratch", "public": "verified"}},
+        ],
+        "artifacts": {"bundleSha256": args.sha256, "imageId": candidate,
+                      "staticManifestSha256": manifest_sha256(static_target)},
+        "static_sha256": static_target,
+        "image": args.image, "image_id": candidate,
+        "base_image_id": base_id, "backend": delta, "bundle_sha256": args.sha256,
+    }
     if args.steps is None:
         (work / "verification.json").write_text(json.dumps(dict(receipt, backend_sha256=target)))
         step("record")
@@ -399,6 +452,8 @@ def main():
     for mode in (build, release):
         mode.add_argument("--revision", required=True)
         mode.add_argument("--bundle", type=Path, required=True)
+    build.add_argument("--client-dist", type=Path, help="output the complete client build to a new directory")
+    release.add_argument("--client-dist", type=Path, help="install a complete target client build in the candidate image")
     for name in ("sha256", "base", "image", "container"):
         release.add_argument(f"--{name}", required=True)
     release.add_argument("--steps", type=Path, help="override the checked-in release phases")

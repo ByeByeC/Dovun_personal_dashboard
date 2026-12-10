@@ -11,7 +11,6 @@ import { editBudgetOverrideKey } from '../client/src/components/documents/edit-b
  * not a device guarantee.
  */
 const api = process.env.E2E_API_URL!;
-const output = '/tmp/dovun-document-browser-performance';
 const label = process.env.DOCUMENT_MEASURE_LABEL ?? 'run';
 const unlimited = { rich: { blocks: 1_000_000, bytes: 64 * 1024 * 1024 }, richHard: { blocks: 1_000_000, bytes: 64 * 1024 * 1024 }, text: 64 * 1024 * 1024, textHard: 64 * 1024 * 1024 };
 type Block = Record<string, unknown>;
@@ -52,6 +51,7 @@ test.use({ trace: 'off', screenshot: 'off' });
 
 test('编辑性能样本：段落、列表、表格与 Markdown', async ({ page, request }) => {
   test.setTimeout(1_800_000);
+  const output = test.info().outputPath('document-performance');
   await mkdir(output, { recursive: true }); await resetE2eDatabase();
   await page.addInitScript(({ key, budgets }) => {
     (window as any).__REACT_GRAB_DISABLED__ = true;

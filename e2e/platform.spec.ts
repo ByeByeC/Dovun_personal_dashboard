@@ -51,12 +51,15 @@ test('无需模型保存资料、记录记忆和维护当前简报', async ({ pa
   await expect.poll(() => e2eDatabase.memory.count()).toBe(1);
   await page.getByRole('tab', { name: '当前进展', exact: true }).click();
   await expect(page.getByText(/先采用可解释的关键词检索/)).toBeVisible();
+  // v2 brief reads pinned notes as text; editing starts from 添加固定说明.
+  await page.getByRole('button', { name: '添加固定说明', exact: true }).click();
   await page.getByLabel('简报固定说明', { exact: true }).fill('优先保持 Todo 可用。');
   const saved = page.waitForResponse((response) => response.url().includes('/api/v1/knowledge/brief') && response.request().method() === 'PUT' && response.ok());
-  await page.getByRole('button', { name: '保存固定说明', exact: true }).click();
+  await page.getByRole('button', { name: '保存', exact: true }).click();
   await saved;
   await page.reload();
   await page.getByRole('tab', { name: '当前进展', exact: true }).click();
+  await page.getByRole('button', { name: '编辑固定说明', exact: true }).click();
   await expect(page.getByLabel('简报固定说明', { exact: true })).toHaveValue('优先保持 Todo 可用。');
   expect(await e2eDatabase.appSetting.count()).toBe(0);
 });

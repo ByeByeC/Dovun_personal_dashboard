@@ -226,7 +226,12 @@ test.describe('已完成子任务保持缩进并混排', () => {
         const muted = await tokenPaint(page, '--muted-foreground');
         const foreground = await tokenPaint(page, '--foreground');
         expect(await doneTitle.evaluate((node) => getComputedStyle(node).color)).toBe(muted.color);
-        expect(await openTitle.evaluate((node) => getComputedStyle(node).color)).toBe(foreground.color);
+        // v2 inbox groups the undated roots into the collapsible "later" sheet and paints the whole
+        // sheet with the muted token (inbox.css .inbox-group-later), so an open title there is muted
+        // too; the done/open distinction stays on line-through and the checked box.
+        await expect(doneRow.locator('xpath=ancestor::*[contains(@class,"inbox-group-later")]')).toHaveCount(1);
+        expect(await openTitle.evaluate((node) => getComputedStyle(node).color)).toBe(muted.color);
+        expect(foreground.color).not.toBe(muted.color);
         const seam = page.locator('.task-children .task-row-block').nth(1);
         await expect(seam).toHaveCSS('border-top-width', '0px');
         await expect(page.locator('.task-children').first()).toHaveCSS('row-gap', '0px');

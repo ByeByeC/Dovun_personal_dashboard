@@ -329,6 +329,7 @@
     "console": "Kimi Code Console",
     "deleteLastDefault": "Only subscription profiles will remain. Background jobs will have no default model.",
     "selectionMissingHint": "The Kimi Code subscription saved for this assistant is no longer available. Select another model before sending.",
+    "genericSelectionMissingHint": "The model configuration saved for this assistant is no longer available. Select another model before sending.",
     "selectionLoading": "Loading the saved model choice…",
     "selectionLoadFailed": "Couldn't load the saved model choice, so sending is paused",
     "selectionSaveFailed": "The model choice was not saved, so sending is paused"

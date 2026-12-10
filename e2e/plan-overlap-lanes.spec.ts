@@ -89,7 +89,7 @@ test('截图场景：三条分成两条泳道，完成状态不改变既有左�
   await expect.poll(() => lanes(col, 'alipay')).toEqual({ lane: 0, count: 1 });
 });
 
-test('链式重叠复用泳道，五条以上并排，窄列出现 +N 并能用键盘打开操作', async ({ page }) => {
+test('链式重叠复用泳道，五条以上并排，窄列出现 +N 并能用键盘打开操作', async ({ page }, testInfo) => {
   await e2eDatabase.task.createMany({ data: [
     { id: 'chain-a', title: 'A 梳理需求', scheduledStart: at('09:00'), scheduledEnd: at('10:00'), dueDate: day },
     { id: 'chain-b', title: 'B 联调沙箱', scheduledStart: at('09:30'), scheduledEnd: at('11:00'), dueDate: day },
@@ -103,9 +103,9 @@ test('链式重叠复用泳道，五条以上并排，窄列出现 +N 并能用�
   expect(await lanes(col, 'chain-b')).toEqual({ lane: 1, count: 2 });
   expect(await lanes(col, 'chain-c')).toEqual({ lane: 0, count: 2 });
   await scrollTo(page, 13.5);
-  const laneWidth = await col.getByTestId('plan-task-lane').evaluate((node) => node.clientWidth);
-  const fits = Math.max(2, Math.floor(laneWidth / 56));
-  if (fits >= 6) {
+  if (testInfo.project.name === 'mobile') {
+    await expect(col.getByTestId('plan-lane-more')).toHaveText('+2');
+  } else {
     await expect(col.getByTestId('plan-lane-more')).toHaveCount(0);
     for (let index = 0; index < 6; index += 1) expect((await lanes(col, `heavy-${index}`)).count).toBe(6);
   }
@@ -117,10 +117,10 @@ test('链式重叠复用泳道，五条以上并排，窄列出现 +N 并能用�
   const more = week.getByTestId('plan-lane-more');
   await expect(more).toHaveCount(1);
   await more.scrollIntoViewIfNeeded();
-  const weekWidth = await week.getByTestId('plan-task-lane').evaluate((node) => node.clientWidth);
-  const weekCap = Math.max(2, Math.floor(weekWidth / 56));
-  await expect(more).toHaveText(`+${6 - (weekCap - 1)}`);
-  await expect(more).toHaveAttribute('aria-label', new RegExp(`^还有 ${6 - (weekCap - 1)} 个重叠任务，14:00–15:30`));
+  // Fixed project viewports: desktop fits three lanes, mobile's 760px grid fits two.
+  const initialMore = testInfo.project.name === 'mobile' ? 5 : 4;
+  await expect(more).toHaveText(`+${initialMore}`);
+  await expect(more).toHaveAttribute('aria-label', new RegExp(`^还有 ${initialMore} 个重叠任务，14:00–15:30`));
   await expectNoCollisions(week);
   await more.focus();
   await page.keyboard.press('Enter');
@@ -133,7 +133,7 @@ test('链式重叠复用泳道，五条以上并排，窄列出现 +N 并能用�
   await page.keyboard.press('Escape');
   await expect(dialog).toBeHidden();
   await expect(more).toBeFocused();
-  await expect(more).toHaveText(`+${5 - (weekCap - 1)}`);
+  await expect(more).toHaveText(`+${initialMore - 1}`);
   await more.click();
   await dialog.getByRole('button', { name: /并行戊/ }).click();
   await expect(page.getByRole('button', { name: '安排时间', exact: true })).toContainText('14:00');
@@ -193,7 +193,9 @@ test('拖动泳道里的任务只改时间，拖进拥挤时段不会中断，�
     await drag('pair-a', '14:00');
     await expect.poll(async () => (await (await page.request.get(`${apiUrl}/api/tasks/pair-a`)).json()).data.scheduledStart, { timeout: 2000 }).toBe(`${day}T14:00`);
   }).toPass({ timeout: 15_000 });
-  await expect(col.getByTestId('plan-lane-more')).toBeVisible();
+  // At the fixed 1280px viewport the 1.8fr today column fits all three lanes.
+  await expect(col.getByTestId('plan-lane-more')).toHaveCount(0);
+  for (const id of ['busy-a', 'busy-b', 'pair-a']) await expect(col.locator(`[data-task-id="${id}"]`)).toHaveCount(1);
   await expectNoCollisions(col);
 });
 

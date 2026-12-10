@@ -1,7 +1,7 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import { FailureNotice } from './FailureNotice.js';
-import { applyMessageEvent, type ChatMessage } from '@/chat.js';
+import { applyMessageEvent, needsChatErrorToast, type ChatMessage, type SseEvent } from '@/chat.js';
 
 describe('failed reply notice', () => {
   it('shows the short error and a copyable diagnostic ID', () => {
@@ -44,5 +44,14 @@ describe('live error event', () => {
     const next = applyMessageEvent(base, { type: 'error', message: '连接失败' });
     expect(next[0].failure).toBeUndefined();
     expect(next[1]).toMatchObject({ status: 'failed', failure: { kind: 'error', message: '连接失败' } });
+  });
+
+  it('uses the visible failed reply for the error and keeps a toast when there is no visible anchor', () => {
+    const error: SseEvent = { type: 'error', message: '模型服务错误：502', messageId: 'm2' };
+    const [, failed] = applyMessageEvent(base, error);
+    expect(failed.failure).toEqual({ kind: 'error', message: error.message });
+    expect(needsChatErrorToast(error, true)).toBe(false);
+    expect(needsChatErrorToast(error, false)).toBe(true);
+    expect(needsChatErrorToast({ ...error, messageId: undefined }, true)).toBe(true);
   });
 });

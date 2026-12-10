@@ -1062,6 +1062,7 @@ export const en: Record<string, string> = {
   "HTTP 请求超时": "HTTP request timed out",
   "需要已建立的 MCP 会话": "An established MCP session is required",
   "MCP 请求失败": "MCP request failed",
+  "记忆读取范围与助手身份不一致": "The memory read scope does not match the assistant's identity",
   "链接材料已变化，请刷新": "Link material has changed, please refresh",
   "仅链接材料可以抓取网页": "Only link material can fetch web pages",
   "链接抓取失败": "Link fetch failed",

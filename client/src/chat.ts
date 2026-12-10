@@ -15,6 +15,11 @@ export const userRejectedError = '用户拒绝，数据未修改'; // i18n-ignor
 /** Server error text that means the follow-up reply stopped early. */
 export const replyIncompleteMarker = '后续回答未完成'; // i18n-ignore
 
+export function needsChatErrorToast(event: SseEvent, conversationVisible: boolean): boolean {
+  return event.type === 'error' && !event.message?.includes(replyIncompleteMarker)
+    && !(conversationVisible && event.messageId);
+}
+
 export type ExternalPromptPart = {
   schemaVersion: 1;
   type: 'external_prompt';

@@ -39,6 +39,9 @@ test('工作上下文和资料库分别打开，记忆和当前进展仍可从�
   await page.getByTestId('library-surface').getByRole('button', { name: '更多', exact: true }).click();
   await page.getByRole('menuitem', { name: '当前进展', exact: true }).click();
   await expect(page).toHaveURL(/#\/knowledge\/brief\?topicId=/);
+  // v2 brief reads pinned notes as text; the editor appears after "添加固定说明".
+  await expect(page.getByText('固定说明', { exact: true })).toBeVisible();
+  await page.getByRole('button', { name: '添加固定说明', exact: true }).click();
   await expect(page.getByLabel('简报固定说明', { exact: true })).toBeVisible();
 });
 

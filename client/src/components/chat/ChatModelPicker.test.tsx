@@ -36,9 +36,16 @@ describe('chat next-turn model status', () => {
     expect(html).not.toContain('cached-global-model');
     expect(html).not.toContain('cached-work-model');
     const unavailable = render('study', '', { ...settings, model: 'cached-global-model', identityModels: { work: { model: 'cached-work-model' }, study: { model: 'cached-study-model' } }, assistantTargets: targets });
+    expect(unavailable).toContain('所选配置不可用');
     expect(unavailable).not.toContain('cached-study-model');
     expect(unavailable).not.toContain('cached-global-model');
     expect(unavailable).not.toContain('cached-work-model');
+  });
+
+  it('shows no usable model when the inherited target is unconfigured', () => {
+    const target = { source: 'api' as const, profileId: null, profileName: null, model: null, contextWindow: null, available: false, inherited: true };
+    expect(chatNextModelStatus({ ...settings, assistantTargets: { work: target, study: target } }, 'work', '', i18n.t))
+      .toMatchObject({ label: '下一条会用：没有可用模型', modelName: undefined });
   });
 
   it('shares exact next-turn labels across identity overrides, missing models and subscription reset', () => {

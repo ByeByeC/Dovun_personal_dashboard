@@ -1,7 +1,7 @@
 import type { ModelProfile, Settings } from './api.js';
 
 export type AssistantIdentity = 'work' | 'study';
-export type ModelSelectionProblem = '' | 'loading' | 'load-failed' | 'needs-choice' | 'missing-profile';
+export type ModelSelectionProblem = '' | 'loading' | 'load-failed' | 'needs-choice' | 'not-configured' | 'missing-profile';
 
 export type SelectionEdits = Partial<Record<AssistantIdentity, string | null>>;
 
@@ -38,6 +38,11 @@ export function subscriptionProfile(settings: Settings | undefined, profileId: s
   return settings?.profiles?.find(profile => profile.id === profileId && profile.source === 'kimi-code');
 }
 
+export function legacyGenericModel(settings: Settings | undefined, identity: AssistantIdentity): { model: string } | null {
+  if (settings?.identityModels) return settings.identityModels[identity];
+  return identity === 'work' && settings?.model && settings.baseUrl && settings.apiKeyConfigured ? { model: settings.model } : null;
+}
+
 /**
  * Why the next message cannot be sent with the current model. An empty string means the
  * selection resolves to either an explicit subscription or the identity's generic default.
@@ -52,12 +57,15 @@ export function modelSelectionProblem(
   if (!settings) {
     if (state.loading) return 'loading';
     if (state.failed) return 'load-failed';
-  } else if (settings.assistantTargets) {
-    if (!settings.assistantTargets[identity]?.available) return 'missing-profile';
-    return '';
   }
-  if (value && !subscriptionProfile(settings, value)) return 'missing-profile';
-  return '';
+  if (settings?.assistantTargets) {
+    const target = settings.assistantTargets[identity];
+    if (target?.available && target.model) return '';
+    if (!value && target?.inherited && target.model === null) return 'not-configured';
+    return 'missing-profile';
+  }
+  if (value) return subscriptionProfile(settings, value) ? '' : 'missing-profile';
+  return legacyGenericModel(settings, identity)?.model ? '' : 'not-configured';
 }
 
 /**

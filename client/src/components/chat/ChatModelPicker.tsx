@@ -5,6 +5,7 @@ import type { TFunction } from 'i18next';
 import { ModelPicker } from '@/components/settings/ModelPicker.js';
 import { Button } from '@/components/ui/button.js';
 import type { Settings } from '@/lib/api.js';
+import { legacyGenericModel, modelSelectionProblem } from '@/lib/model-selection.js';
 import { cn } from 'cn';
 
 type ChatModelPickerProps = {
@@ -34,7 +35,7 @@ export function chatNextModelStatus(settings: Settings | undefined, identityId: 
   const serverTarget = settings?.assistantTargets?.[identityId];
   const selected = settings?.profiles?.find(profile => profile.source === 'kimi-code' && profile.id === subscriptionProfileId);
   const needsChoice = subscriptionProfileId === null;
-  const resolved = settings?.identityModels ? settings.identityModels[identityId] : identityId === 'work' && settings?.model && settings.baseUrl && settings.apiKeyConfigured ? { model: settings.model } : null;
+  const resolved = legacyGenericModel(settings, identityId);
   const genericTarget = resolved ? `${t('settings:modelSettings.generic')} · ${resolved.model}` : t('settings:modelSettings.noUsableModel');
   if (state.loadFailed) return { label: t('settings:modelSettings.selectionLoadFailed'), resolved, genericTarget, modelName: undefined };
   if (state.loading) return { label: t('settings:modelSettings.selectionLoading'), resolved, genericTarget, modelName: undefined };
@@ -47,7 +48,8 @@ export function chatNextModelStatus(settings: Settings | undefined, identityId: 
         : serverTarget.profileName && !serverTarget.inherited
           ? `${t('settings:modelSettings.generic')} · ${serverTarget.profileName} · ${serverTarget.model}`
           : `${t('settings:modelSettings.generic')} · ${serverTarget.model}`
-      : t('settings:modelSettings.selectionMissing');
+      : t(modelSelectionProblem(settings, identityId, subscriptionProfileId ?? '') === 'not-configured'
+        ? 'settings:modelSettings.noUsableModel' : 'settings:modelSettings.selectionMissing');
     return { label: t('settings:modelSettings.nextModel', { target }), resolved, genericTarget, modelName: serverTarget.available ? serverTarget.model ?? undefined : undefined };
   }
   const target = needsChoice ? t('settings:modelSettings.chooseProfile') : subscriptionProfileId

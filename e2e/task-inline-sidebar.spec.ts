@@ -51,11 +51,11 @@ test('task and assistant fill one rail and retain editor, chat draft, attachment
   const box = await page.locator('#work-rail-panel-assistant').boundingBox();
   const railBox = await page.locator('.dovun-work-rail').boundingBox();
   expect(box!.height).toBeGreaterThan(railBox!.height * 0.65);
-  await page.screenshot({ path: `/tmp/dovun-sidebar-ai-${testInfo.project.name}.png` });
+  await page.screenshot({ path: test.info().outputPath(`dovun-sidebar-ai-${testInfo.project.name}.png`) });
   await rail.getByRole('tab', { name: '任务', exact: true }).click();
   await expect(editor).toBeVisible();
   await expect.poll(async () => (await (await request.get(`${api}/api/tasks/${task.id}`)).json()).data.title).toBe('侧栏编辑后的标题');
-  await page.screenshot({ path: `/tmp/dovun-sidebar-task-${testInfo.project.name}.png` });
+  await page.screenshot({ path: test.info().outputPath(`dovun-sidebar-task-${testInfo.project.name}.png`) });
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   expect(errors).toEqual([]);
 });

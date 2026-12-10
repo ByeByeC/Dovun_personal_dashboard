@@ -260,7 +260,11 @@ test('删除规则后卡片消失，记录仍在并标成已删除', async ({ pa
   await page.getByRole('menuitem', { name: '删除', exact: true }).click();
   const confirm = page.getByRole('dialog');
   await expect(confirm.getByRole('heading', { name: '删除「要删除的回顾」？', exact: true })).toBeVisible();
+  const deleted = page.waitForResponse(response => response.request().method() === 'DELETE' && new URL(response.url()).pathname === `/api/v1/reviews/rules/${rule.id}`);
   await confirm.getByRole('button', { name: '删除', exact: true }).click();
+  expect((await deleted).ok()).toBe(true);
+  // While the modal is open the rule cards are hidden from accessibility queries.
+  await expect(confirm).toHaveCount(0);
   await expect(page.getByRole('article')).toHaveCount(0);
   expect((await e2eDatabase.reviewRule.findUniqueOrThrow({ where: { id: rule.id } })).deletedAt).toEqual(expect.any(String));
   const records = recordsSection(page);

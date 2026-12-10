@@ -137,7 +137,7 @@ test('新建富文档可混合编辑并在刷新后恢复确切正文', async ({
   const resource = resources.find((item: { kind: string }) => item.kind === 'document'); expect(resource).toBeTruthy();
   const saved = await bodyOf(request, resource.id); expect(saved.format).toBe('richdoc-v1'); expect(JSON.stringify(saved.content)).toContain('支付方案'); expect(JSON.stringify(saved.content)).toContain('金额');
   await page.reload(); await expect(page.getByRole('textbox', { name: '文档正文', exact: true })).toContainText('支付方案');
-  await page.screenshot({ path: `/tmp/dovun-document-workspace-e2e/${info.project.name}-mixed.png`, fullPage: true });
+  await page.screenshot({ path: test.info().outputPath(`dovun-document-workspace-e2e/${info.project.name}-mixed.png`), fullPage: true });
   expect(errors).toEqual([]);
 });
 
@@ -234,6 +234,9 @@ test('上传中切换文档并刷新，附件只插回原文档', async ({ page,
   await page.route('**/api/v1/library/uploads/*/content', async (route) => { if (route.request().method() === 'PUT') await held; try { await route.continue(); } catch { /* Navigation may close an intercepted request; the upload retries from its durable draft. */ } });
   await page.locator('.document-editor-toolbar input[type=file]').setInputFiles({ name: 'evidence.zip', mimeType: 'application/zip', buffer: Buffer.from('retained attachment bytes') });
   await expect(page.locator('.document-resource-upload')).toBeVisible();
+  // The attachment bytes and the placeholder commit in one local transaction. "等待附件上传"
+  // means that write landed, so leaving the page now can still restore the attachment.
+  await expect(page.getByTestId('document-save-state')).toHaveText('正文已存本机，等待附件上传');
   const localUrl = page.url();
   await page.goto(`/#/library?resource=${other.id}`);
   await expect(page.locator('textarea.document-source')).toHaveValue('original');
@@ -269,7 +272,7 @@ test('PDF 搜索和页码、Excel 工作表与定位都可使用', async ({ page
   await page.getByRole('textbox', { name: '搜索文本', exact: true }).fill('needle'); await page.getByRole('button', { name: '搜索文本', exact: true }).click();
   await expect(page.getByRole('spinbutton', { name: '页码', exact: true })).toHaveValue('2');
   await page.getByRole('button', { name: '本页文字', exact: true }).click(); await expect(page.locator('.document-pdf-text')).toContainText('needle');
-  await page.screenshot({ path: `/tmp/dovun-document-workspace-e2e/${info.project.name}-pdf.png`, fullPage: true });
+  await page.screenshot({ path: test.info().outputPath(`dovun-document-workspace-e2e/${info.project.name}-pdf.png`), fullPage: true });
   const workbook = new ExcelJS.Workbook(); workbook.addWorksheet('Sheet One').getCell('A1').value = 'First'; const second = workbook.addWorksheet('Sheet Two'); second.getCell('B120').value = 'Located cell';
   const sheet = await upload(request, 'table.xlsx', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', Buffer.from(await workbook.xlsx.writeBuffer()));
   await open(page, sheet.id); await page.getByRole('combobox', { name: '工作表', exact: true }).selectOption({ label: 'Sheet Two' });

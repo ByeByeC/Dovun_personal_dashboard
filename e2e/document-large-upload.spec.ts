@@ -1,6 +1,6 @@
 import { test, expect } from './fixtures.js';
 import { e2eDatabase, resetE2eDatabase } from './database.js';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import JSZip from 'jszip';
 import { randomUUID } from 'node:crypto';
@@ -11,7 +11,9 @@ test.afterAll(async () => { await e2eDatabase.$disconnect(); });
 test.use({ trace: 'off' });
 test('100 MiB 附件上传中继续写作，刷新后正文和占位可恢复', async ({ page, request }, info) => {
   test.skip(info.project.name !== 'chromium', '大字节恢复在桌面运行一次；手机/WebKit覆盖普通附件恢复。'); test.setTimeout(120_000);
-  const directory = await mkdtemp('/tmp/dovun-large-attachment-'); const file = join(directory, 'large.bin');
+  const directory = info.outputPath('large-attachment');
+  await mkdir(directory, { recursive: true });
+  const file = join(directory, 'large.bin');
   await writeFile(file, Buffer.alloc(100 * 1024 * 1024, 0x61));
   let release!: () => void; const held = new Promise<void>((resolve) => { release = resolve; });
   await page.route('**/api/v1/library/uploads', async (route) => { if (route.request().method() === 'POST') await held; try { await route.continue(); } catch { /* The first request is intentionally interrupted by refresh. */ } });

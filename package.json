@@ -30,7 +30,8 @@
     "i18n:check": "node scripts/i18n-check.mjs",
     "controls:check": "node scripts/design-tokens.mjs --check && node scripts/check-control-reuse.mjs",
     "release:preflight": "node scripts/workflow/cli.mjs post_release",
-    "test:workflow": "node --test scripts/workflow/runner.test.mjs"
+    "test:workflow": "node --test scripts/workflow/runner.test.mjs scripts/workflow/delivery-gates.test.mjs",
+    "gate:pr": "node scripts/workflow/cli.mjs pr_gate"
   },
   "devDependencies": {
     "@cucumber/cucumber": "13.3.0",

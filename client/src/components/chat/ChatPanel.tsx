@@ -63,14 +63,11 @@ export function ChatPanel({ chat, identityId, visibleHost, onSwitchIdentity, onC
   const action = usePlatformAction();
   const settings = useQuery<Settings>({ queryKey: ['settings'], queryFn: () => api('/api/settings') });
   const modelIdentity = identityId === 'study' ? 'study' : 'work';
-  const selectedSubscription = settings.data?.profiles?.find(p => p.id === chat.subscriptionProfileId && p.source === 'kimi-code');
   const nextModelStatus = chatNextModelStatus(settings.data, modelIdentity, chat.subscriptionProfileId, t, {
     loading: chat.settingsLoading && !settings.data,
     loadFailed: chat.settingsLoadFailed,
     selectionError: chat.modelSelectionError,
   });
-  const serverTarget = settings.data?.assistantTargets?.[modelIdentity];
-  const configured = chat.modelSelectionBlocked ? false : serverTarget ? Boolean(serverTarget.available && serverTarget.model) : chat.subscriptionProfileId === null ? false : chat.subscriptionProfileId ? Boolean(selectedSubscription) : Boolean(nextModelStatus.resolved);
   const [drafting, setDrafting] = useState(false);
   // Work keeps its history, topic title, context line, approvals and compact tools.
   // The shell, transcript and composer look do not depend on this flag.
@@ -149,10 +146,10 @@ export function ChatPanel({ chat, identityId, visibleHost, onSwitchIdentity, onC
   const newTopic = () => { if (chat.switchingBlocked) return; startNew(); setTopicId(''); setInput(t('studyTopic.newPrompt')); };
   const conversationNotice = <>
       {chat.subscriptionProfileId === null && <p className="shrink-0 px-4 py-2 text-xs text-muted-foreground">{t('settings:modelSettings.reselectModel')}</p>}
-      {chat.modelSelectionProblem === 'missing-profile' && <p role="alert" className="mx-3 shrink-0 rounded-lg border border-destructive/30 p-3 text-xs text-destructive">{t('settings:modelSettings.selectionMissingHint')}</p>}
+      {chat.modelSelectionProblem === 'missing-profile' && <p role="alert" className="mx-3 shrink-0 rounded-lg border border-destructive/30 p-3 text-xs text-destructive">{chat.modelSelectionProblemMessage}</p>}
       {chat.modelSelectionProblem === 'load-failed' && <p role="alert" className="mx-3 shrink-0 rounded-lg border border-destructive/30 p-3 text-xs text-destructive">{t('settings:modelSettings.selectionLoadFailed')}</p>}
       {chat.modelSelectionError && <p role="alert" className="mx-3 shrink-0 rounded-lg border border-destructive/30 p-3 text-xs text-destructive">{chat.modelSelectionError}</p>}
-      {chat.subscriptionProfileId !== null && !chat.modelSelectionBlocked && !settings.isLoading && !settings.error && !configured && <p className="shrink-0 px-4 py-2 text-xs text-muted-foreground">{settings.data?.profiles?.some(p => p.source === 'kimi-code') ? t('settings:modelSettings.selectHint') : t('chatPanel.configureModel')} <a className="font-medium text-brand-link underline-offset-4 hover:underline" href={`#${settingsHash('model')}`}>{t('chatPanel.configureModelAction')}</a></p>}
+      {chat.modelSelectionProblem === 'not-configured' && <p className="shrink-0 px-4 py-2 text-xs text-muted-foreground">{settings.data?.profiles?.some(p => p.source === 'kimi-code') ? t('settings:modelSettings.selectHint') : t('chatPanel.configureModel')} <a className="font-medium text-brand-link underline-offset-4 hover:underline" href={`#${settingsHash('model')}`}>{t('chatPanel.configureModelAction')}</a></p>}
       {chat.draftStorageFailed&&<p role="alert" className="mx-3 shrink-0 rounded-lg border border-destructive/30 p-3 text-xs text-destructive">{t('errors.draftStorageFailed')}</p>}
       {chat.hasLegacyPending&&<p role="status" className="mx-3 shrink-0 rounded-lg border p-3 text-xs text-muted-foreground">{t('chatPanel.legacyPendingHint')}</p>}
       {pausedRun && ['new_user_message', 'interrupted', 'round_limit'].includes(pausedRun.reason) && (
@@ -197,7 +194,7 @@ export function ChatPanel({ chat, identityId, visibleHost, onSwitchIdentity, onC
             <h2 className="assistant-v2-title truncate" title={topic ?? t('chatPanel.identityWork')}>{topic ?? t('chatPanel.identityWork')}</h2>
             {workMeta && <p className="assistant-v2-meta truncate" title={workMeta} data-testid="assistant-context-meta">{workMeta}</p>}
           </div> : <h2 className="truncate">{t(identityId === 'study' ? 'chatPanel.identityStudy' : 'chatPanel.identityWork')}</h2>}
-          <span className="sr-only" role="status">{busy ? t('status.working') : interrupted ? t('status.interrupted') : settings.isLoading ? t('status.checking') : settings.error ? t('status.unknown') : configured ? t('status.available') : t('status.noModel')}</span>
+          <span className="sr-only" role="status">{busy ? t('status.working') : interrupted ? t('status.interrupted') : settings.isLoading ? t('status.checking') : settings.error ? t('status.unknown') : !chat.modelSelectionBlocked ? t('status.available') : chat.modelSelectionProblem === 'not-configured' ? t('status.noModel') : nextModelStatus.label}</span>
         </>,
         actions: <>
           {historyInHeader && <Button ref={historyTrigger} variant="ghost" size="icon-sm" onClick={() => openLayer('history')} aria-label={t('chatPickers.history')} title={t('chatPickers.history')}><History /></Button>}
@@ -231,7 +228,6 @@ export function ChatPanel({ chat, identityId, visibleHost, onSwitchIdentity, onC
       composerAreaProps={{ 'data-testid': 'assistant-context' }}
       composerLead={chat.identityReady && <>
         <span className="sr-only">{chat.contextCleared ? t('chatPanel.noReference') : chat.context?.label}</span>
-        {chat.modelSelectionBlocked && <span role="status" className="sr-only">{nextModelStatus.label}</span>}
         {workTools && pending.length > 0 && <p className="assistant-v2-pending" data-testid="assistant-pending-decisions">{t('chatPanel.pendingDecisions', { count: pending.length })}<Button type="button" variant="link" size="bare" onClick={() => window.dispatchEvent(new CustomEvent('dovun-locate-approval', { detail: { approvalId: pending[0].approvalId } }))}>{t('chatPanel.viewPending')}</Button></p>}
         {readingDiscussion && <div className="flex flex-wrap gap-2 px-3 pb-2">
           <Button type="button" size="sm" variant="outline" className="pointer-coarse:min-h-11" onClick={() => { readingDiscussion.onContinue(); onClose(); }}>{tReading('reading.continue')}</Button>

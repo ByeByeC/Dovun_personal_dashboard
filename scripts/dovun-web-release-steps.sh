@@ -25,8 +25,19 @@ die() { echo "$*" >&2; exit 1; }
 [[ -z "${DOVUN_WEB_CI_RUN:-}" || "$DOVUN_WEB_CI_RUN" =~ ^[0-9]+$ ]] || die 'Invalid CI run'
 
 inspect() { timeout 15 docker container inspect -f "$1" "$2"; }
-free_kib() { df -Pk -- "$1" | awk 'END { print $4 }'; }
-space() { [[ $(free_kib "$1") -ge $2 ]] || die "Insufficient space on $1"; }
+free_kib() {
+  python3 - "$1" <<'PY'
+import os, sys
+
+space = os.statvfs(sys.argv[1])
+print(space.f_bavail * space.f_frsize // 1024)
+PY
+}
+space() {
+  local available
+  available=$(free_kib "$1") || die "Cannot determine free space on $1"
+  [[ "$available" =~ ^[0-9]+$ && "$available" -ge "$2" ]] || die "Insufficient space on $1"
+}
 dc() {
   local override=$1
   shift
@@ -49,7 +60,7 @@ migrations() {
 }
 
 probe() {
-  timeout 25 docker exec -i "$1" node --input-type=module - "$DOVUN_WEB_VERSION" <<'JS'
+  timeout 25 docker exec -i "$1" node --input-type=module - "$DOVUN_WEB_VERSION" "$DOVUN_WEB_REVISION" <<'JS'
 import assert from 'node:assert/strict';
 import http from 'node:http';
 const base = 'http://127.0.0.1:' + (process.env.PORT || 3016);
@@ -79,13 +90,13 @@ assert.equal(info.status, 200);
 const {data} = await info.json();
 assert.equal(data.mode, 'server');
 assert.equal(data.version, process.argv[2]);
+assert.equal(data.revision, process.argv[3]);
 JS
 }
 
 business_probe() {
-  if [[ -n "${DOVUN_WEB_BUSINESS_PROBE:-}" ]]; then
-    timeout 45 docker exec -i -w /app "$1" node --input-type=module < "$DOVUN_WEB_BUSINESS_PROBE"
-  fi
+  [[ -f "${DOVUN_WEB_BUSINESS_PROBE:-}" ]] || die 'A synthetic business probe is required'
+  timeout 45 docker exec -i -w /app "$1" node --input-type=module < "$DOVUN_WEB_BUSINESS_PROBE"
 }
 
 rehearse() (
@@ -213,10 +224,12 @@ PY
     ;;
   verify-public)
     business_probe "$container"
-    timeout 120 python3 - "$origin" "$container" "$DOVUN_WEB_VERSION" <<'PY'
+    timeout 120 python3 - "$origin" "$container" "$DOVUN_WEB_VERSION" "$DOVUN_WEB_REVISION" "$DOVUN_WEB_STATIC_MANIFEST" <<'PY'
 import hashlib, json, re, subprocess, sys
 
-origin, container, version = sys.argv[1:]
+origin, container, version, revision, manifest_path = sys.argv[1:]
+with open(manifest_path) as source:
+    static_manifest = json.load(source)
 
 def public(path):
     response = subprocess.check_output(
@@ -235,14 +248,22 @@ def verify(condition, message):
         raise SystemExit(message)
 
 info = json.loads(public("/api/v1/server/info"))["data"]
-verify(info["mode"] == "server" and info["version"] == version, "Public server info mismatch")
+verify(info["mode"] == "server" and info["version"] == version and info["revision"] == revision,
+       "Public server info or revision mismatch")
 shell = public("/")
 verify(shell == deployed("/index.html"), "Public index does not match the running container")
 assets = set(re.findall(rb'(?:src|href)="(/assets/index-[A-Za-z0-9_-]+\.(?:css|js))"', shell))
 verify({asset.rsplit(b".", 1)[-1] for asset in assets} == {b"js", b"css"}, "Public index assets are incomplete")
-for path in sorted(asset.decode() for asset in assets) + ["/offline-worker.js"]:
-    verify(hashlib.sha256(public(path)).digest() == hashlib.sha256(deployed(path)).digest(),
+required = {"index.html", "offline-worker.js", *(asset.decode().lstrip("/") for asset in assets)}
+verify(all(static_manifest.get(name) for name in required), "Static manifest misses required public resources")
+for name, expected in sorted(static_manifest.items()):
+    if expected is None:
+        continue
+    path = "/" + name
+    verify(hashlib.sha256(public(path)).hexdigest() == expected,
            f"Public resource SHA256 mismatch: {path}")
+    verify(hashlib.sha256(deployed(path)).hexdigest() == expected,
+           f"Running resource SHA256 mismatch: {path}")
 PY
     ;;
   rollback)
@@ -251,16 +272,27 @@ PY
     check_mount
     ;;
   record)
-    python3 - "$state" "$root" "$key" "$next" "$(free_kib "$root")" "${DOVUN_WEB_CI_RUN:-}" <<'PY'
-import json, os, sys, tempfile
+    available=$(free_kib "$root") || die "Cannot determine free space on $root"
+    python3 - "$state" "$root" "$key" "$next" "$available" "${DOVUN_WEB_CI_RUN:-}" "$DOVUN_WEB_REVISION" <<'PY'
+import json, os, re, sys, tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 
 work, root = map(Path, sys.argv[1:3])
-key, override, free, ci_run = sys.argv[3:]
+key, override, free, ci_run, revision = sys.argv[3:]
 receipt = json.loads((work / "verification.json").read_text())
-if receipt["status"] != "verified":
-    raise SystemExit("Web release verification missing")
+checks = {check.get("id"): check for check in receipt.get("checks", []) if isinstance(check, dict)}
+required = ("candidate-static-manifest", "public-revision-assets", "synthetic-business-probe")
+valid = (
+    receipt.get("schema") == "dovun.delivery-receipt/v1" and receipt.get("kind") == "web-release"
+    and receipt.get("status") == "verified" and receipt.get("conclusion") == "pass"
+    and receipt.get("revision", {}).get("commit") == revision
+    and re.fullmatch(r"[0-9a-f]{40}", receipt.get("revision", {}).get("tree", ""))
+    and re.fullmatch(r"[0-9a-f]{64}", receipt.get("revision", {}).get("diffSha256", ""))
+    and all(checks.get(name, {}).get("status") == "passed" and isinstance(checks[name].get("evidence"), dict) for name in required)
+)
+if not valid:
+    raise SystemExit("Web release delivery receipt is missing, incomplete, or for another revision")
 before = json.loads((work / "counts-before.json").read_text())
 after = json.loads((work / "counts-after.json").read_text())
 receipt.update(

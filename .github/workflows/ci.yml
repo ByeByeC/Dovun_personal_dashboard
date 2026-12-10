@@ -20,6 +20,50 @@ jobs:
       - run: npm test
       - run: npm run build
 
+  pr-attachment-gate:
+    name: PR attachment recovery
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run test:workflow
+      - run: node scripts/workflow/cli.mjs pr_gate --output "${RUNNER_TEMP}/dovun-delivery/pr-attachment.json"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pr-attachment-receipt-${{ github.run_id }}
+          path: ${{ runner.temp }}/dovun-delivery/pr-attachment.json
+          if-no-files-found: error
+          retention-days: 7
+
+  merge-readiness:
+    name: Dovun merge readiness
+    if: always() && github.event_name == 'pull_request'
+    needs: [verify, pr-attachment-gate]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: 要求所有合入依赖成功
+        run: |
+          test "${{ needs.verify.result }}" = success
+          test "${{ needs.pr-attachment-gate.result }}" = success
+      - uses: actions/download-artifact@v4
+        with:
+          name: pr-attachment-receipt-${{ github.run_id }}
+          path: ${{ runner.temp }}/dovun-delivery
+      - run: node scripts/workflow/cli.mjs verify_pr_gate --input "${RUNNER_TEMP}/dovun-delivery/pr-attachment.json"
+
+  # 分支保护仍需仓库管理员启用准确检查名 Dovun merge readiness；此处不修改远端设置。
   # 端到端门禁：PR 和 main 上跑 chromium 全量（单 worker，约 35 分钟）。
   # 观察期内不是必需检查；稳定后在仓库分支保护里把 e2e-chromium 设为必需。
   e2e-chromium:

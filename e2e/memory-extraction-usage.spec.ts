@@ -52,18 +52,18 @@ test('记忆提取记录：真实接口、统计筛选、分页和移动端', as
   await expect(page.getByText('共 1 条 · 第 1 页')).toBeVisible();
   if (testInfo.project.name === 'chromium') {
     await page.setViewportSize({ width: 1440, height: 1000 });
-    await page.screenshot({ path: '/tmp/wwa-memory-1440-light.png', fullPage: true });
+    await page.screenshot({ path: testInfo.outputPath('wwa-memory-1440-light.png'), fullPage: true });
     await page.getByRole('button', { name: '切换主题', exact: true }).click();
     await page.getByRole('menuitem', { name: '深色', exact: true }).click();
     await expect(page.locator('html')).toHaveClass(/dark/);
     await expect(page.getByLabel('开始日期', { exact: true })).toHaveCSS('color', 'rgb(244, 241, 234)');
-    await page.screenshot({ path: '/tmp/wwa-memory-1440-dark.png', fullPage: true, animations: 'disabled' });
+    await page.screenshot({ path: testInfo.outputPath('wwa-memory-1440-dark.png'), fullPage: true, animations: 'disabled' });
   }
   await page.setViewportSize({ width: 390, height: 844 });
   await expect(page.locator('.memory-jobs-cards')).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
   await page.locator('.memory-jobs-cards').scrollIntoViewIfNeeded();
-  await page.screenshot({ path: '/tmp/wwa-memory-390-' + testInfo.project.name + '.png', fullPage: true });
+  await page.screenshot({ path: testInfo.outputPath(`wwa-memory-390-${testInfo.project.name}.png`), fullPage: true });
   await page.getByRole('button', { name: '返回工作上下文', exact: true }).click();
   await expect(page).toHaveURL(/knowledge\/memories\?topicId=inbox/);
   await page.goBack();

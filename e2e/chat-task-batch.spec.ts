@@ -227,10 +227,14 @@ test('键盘确认修改并显示焦点轮廓', async ({ page, request }) => {
   const card = page.getByTestId('approval-card');
   await expect(card).toHaveAttribute('data-state', 'pending');
   await expandChanges(card);
-  await card.getByRole('button', { name: '取消', exact: true }).focus();
-  await page.keyboard.press('Tab');
-  await page.keyboard.press('Tab');
+  const cancel = card.getByRole('button', { name: '取消', exact: true });
   const confirm = card.getByRole('button', { name: '确认修改', exact: true });
+  await cancel.focus();
+  await page.keyboard.press('Tab');
+  await expect(card.getByRole('button', { name: '更多提议操作', exact: true })).toBeFocused();
+  await page.keyboard.press('Shift+Tab');
+  await expect(cancel).toBeFocused();
+  await page.keyboard.press('Shift+Tab');
   await expect(confirm).toBeFocused();
   expect(await confirm.evaluate((el) => { const s = getComputedStyle(el); return el.matches(':focus-visible') && ((s.outlineStyle !== 'none' && parseFloat(s.outlineWidth) >= 2) || s.boxShadow.includes('0px 0px 0px 2px')); })).toBe(true);
   await page.keyboard.press('Enter');
