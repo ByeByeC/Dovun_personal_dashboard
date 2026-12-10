@@ -18,6 +18,7 @@ import { startOrchestrationScheduler } from './application/orchestration/service
 import { activeSyncBinding } from './application/sync-replica.js';
 import { workspaceEvents } from './application/workspace-events.js';
 import { startPracticeWorker } from './application/learning-practice/worker.js';
+import { startWorkDispatchWorker } from './application/work-dispatch.js';
 
 async function start() {
   process.title = 'dovun-server';
@@ -83,13 +84,14 @@ async function start() {
   if (!replica) void coordinatorWork(() => recoverInterruptedUploads());
   const stopLibrary = replica ? () => {} : startLibraryWorker();
   const stopPractice = replica ? () => {} : startPracticeWorker();
-  const bound = () => { replica = true; stopOrchestrations(); stopReviews(); stopReminders(); stopPersonal(); stopAutoMemory(); stopLibrary(); stopPractice(); agent.stopScheduler(); };
+  const stopWorkDispatch = replica ? () => {} : startWorkDispatchWorker();
+  const bound = () => { replica = true; stopOrchestrations(); stopReviews(); stopReminders(); stopPersonal(); stopAutoMemory(); stopLibrary(); stopPractice(); stopWorkDispatch(); agent.stopScheduler(); };
   workspaceEvents.on('sync-bound', bound);
   const { startSnapshotScheduler } = await import('./application/snapshots.js');
   const stopSnapshots = startSnapshotScheduler();
   const { startReplicaSync } = await import('./application/sync-replica.js');
   const stopSync = startReplicaSync();
-  server.on('close', () => { workspaceEvents.off('sync-bound', bound); clearInterval(timer); stopOrchestrations(); stopReviews(); stopReminders(); stopPersonal(); stopAutoMemory(); stopLibrary(); stopPractice(); stopSnapshots(); stopSync(); agent.stopScheduler(); });
+  server.on('close', () => { workspaceEvents.off('sync-bound', bound); clearInterval(timer); stopOrchestrations(); stopReviews(); stopReminders(); stopPersonal(); stopAutoMemory(); stopLibrary(); stopPractice(); stopWorkDispatch(); stopSnapshots(); stopSync(); agent.stopScheduler(); });
 }
 
 start().catch((error) => {

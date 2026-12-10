@@ -19,7 +19,7 @@ export type AssistantIdentity = {
 };
 
 const WORK_BASE_TOOLS = ['get_time', 'read_page_state', 'read_app_knowledge', 'search_workspace', 'conversation_search', 'get_change_schema'];
-const WORK_GROUPS = ['tasks', 'library', 'memory', 'orchestration', 'external', 'workspace_write', 'library_write', 'memory_write', 'skill_write', 'media'];
+const WORK_GROUPS = ['tasks', 'library', 'memory', 'orchestration', 'dispatch', 'external', 'workspace_write', 'library_write', 'memory_write', 'skill_write', 'media'];
 
 const identities: Record<AssistantIdentityId, AssistantIdentity> = {
   personal: {

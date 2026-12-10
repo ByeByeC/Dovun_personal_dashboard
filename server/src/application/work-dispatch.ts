@@ -1,0 +1,410 @@
+import { createHash } from 'node:crypto';
+import { z } from 'zod';
+import type { HarnessDispatch, WorkRequest } from '@prisma/client';
+import { prisma } from '../infrastructure/prisma.js';
+import { DomainError } from '../domain/task.js';
+import { assertOwner, ownerActor, type Actor } from './security.js';
+import { isOnline } from './orchestration/nodes.js';
+import { createHarnessSession, harnessProjection, queueHarnessCommand, supportsHarness } from './harness-sessions.js';
+import { createWorkRequest, readWorkReceipt, assertWorkDispatchBoundary, attachWorkAttempt } from './work-requests.js';
+import { withChatAttachments } from './chat-attachments.js';
+import { HARNESS_TEXT_LIMIT, harnessKind, harnessNames, type HarnessKind } from '../node-agent/harness-protocol.js';
+
+/**
+ * Direct work dispatch from the saved owner chat turn.
+ *
+ * The saved user message is the authorization and the brief instruction. The model may propose
+ * a target and organize scope/acceptance, but it cannot invent the instruction, attach sources
+ * the user did not select, or reach another owner. A durable HarnessDispatch row makes session
+ * creation, command queueing and attempt attachment retryable without sending twice.
+ */
+
+const id = z.string().trim().min(1).max(200);
+const dispatchInput = z.object({
+  conversationId: id,
+  messageId: id,
+  nodeId: id.optional(),
+  locationId: id.optional(),
+  harness: harnessKind.optional(),
+  sessionId: id.optional(),
+  scope: z.string().max(10_000).default(''),
+  acceptance: z.string().max(10_000).default(''),
+  materialIds: z.array(id).max(100).optional(),
+  taskIds: z.array(id).max(100).optional(),
+}).strict();
+export type WorkDispatchInput = z.infer<typeof dispatchInput>;
+
+export type WorkDispatchAuthority = {
+  allowedMaterialIds?: readonly string[];
+  allowedTaskIds?: readonly string[];
+  identityId?: string;
+};
+
+export type DispatchTarget = {
+  nodeId: string;
+  nodeName: string;
+  locationId: string;
+  path: string;
+  kind: 'project' | 'directory';
+  projectName: string;
+  harness: HarnessKind;
+};
+
+export type DispatchTargetResult = { target: DispatchTarget } | { needsTarget: DispatchTarget[]; reason: string };
+
+const now = () => new Date().toISOString();
+const waitIso = (ms: number) => new Date(Date.now() + ms).toISOString();
+const digest = (value: string) => createHash('sha256').update(value).digest('hex');
+
+/** One saved user turn is one dispatch operation; a second call with different content conflicts. */
+export function dispatchRequestId(conversationId: string, messageId: string) {
+  return `dispatch-${digest(`${conversationId}\0${messageId}`).slice(0, 40)}`;
+}
+export function dispatchCommandIds(request: Pick<WorkRequest, 'id'>) {
+  const base = digest(request.id).slice(0, 32);
+  return { startCommandId: `wd-${base}-start`, sendCommandId: `wd-${base}-send` };
+}
+
+/**
+ * A deterministic, conservative reading of the saved user turn. The model's own text is never
+ * treated as authorization; only an explicit imperative in the user's message is.
+ */
+export function hasExplicitDispatchIntent(value: string) {
+  const text = value.trim().toLowerCase();
+  if (!text) return false;
+  if (/(不要|不用|别|先不|暂不|不需要)/.test(text)) return false;
+  if (/(聊聊|讨论|怎么|如何|是否|能不能|可不可以|该不该|想知道|问问|介绍一下)/.test(text)
+    && !/(请|帮我|直接|现在就|立刻|马上|给我|把这件事|把这个)/.test(text)) return false;
+  const target = '(harness|codex|claude|zcode|opencode|grok|dsh|kimi|电脑|本机|执行端|机器)';
+  const verb = '(执行|跑|做|处理|完成|开工|干)';
+  const patterns = [
+    new RegExp(`(交给|派给|发给|发到|放到).{0,24}${target}`, 'i'),
+    new RegExp(`(交给|派给|发给|发到|放到|用|让|在|到).{0,24}${target}.{0,24}${verb}`, 'i'),
+    new RegExp(`${target}.{0,24}${verb}`, 'i'),
+  ];
+  if (!patterns.some((pattern) => pattern.test(text))) return false;
+  const question = /[?？]\s*$/.test(text) || /(吗|么)[。.!！]?\s*$/.test(text);
+  if (question && !/(请|帮我|直接|现在就|立刻|马上|给我)/.test(text)) return false;
+  return true;
+}
+
+function targetView(target: DispatchTarget) {
+  return { ...target, label: `${target.nodeName} · ${target.projectName}` };
+}
+
+export async function workDispatchTargetCandidates(harness?: HarnessKind, nodeId?: string): Promise<DispatchTarget[]> {
+  const nodes = await prisma.agentNode.findMany({
+    where: { status: 'active', deletedAt: null, ...(nodeId ? { id: nodeId } : {}) },
+    orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+  });
+  const online = nodes.filter((node) => isOnline(node));
+  const kinds = harness ? [harness] : harnessKind.options;
+  const targets: DispatchTarget[] = [];
+  for (const kind of kinds) {
+    for (const node of online) {
+      if (!supportsHarness(node, kind)) continue;
+      // A verified project location is the normal target. A picked harness folder is only used
+      // when the node has no verified project on the same computer.
+      const locations = await prisma.projectLocation.findMany({
+        where: { nodeId: node.id, status: 'verified', project: { archivedAt: null } },
+        include: { project: true }, orderBy: [{ updatedAt: 'desc' }, { id: 'asc' }],
+      });
+      const rows: DispatchTarget[] = locations.length
+        ? locations.map((location) => ({
+          nodeId: node.id, nodeName: node.name, locationId: location.id, path: location.path,
+          kind: 'project' as const, projectName: location.project.name, harness: kind,
+        }))
+        : (await prisma.harnessDirectory.findMany({ where: { nodeId: node.id }, orderBy: { id: 'asc' } })).map((directory) => ({
+          nodeId: node.id, nodeName: node.name, locationId: directory.id, path: directory.path,
+          kind: 'directory' as const, projectName: directory.name, harness: kind,
+        }));
+      targets.push(...rows);
+    }
+  }
+  const seen = new Set<string>();
+  return targets.filter((target) => {
+    const key = `${target.nodeId}\0${target.locationId}\0${target.harness}`;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+
+function mentionedInUserTurn(target: DispatchTarget, text: string) {
+  const value = text.toLowerCase();
+  return value.includes(target.nodeName.toLowerCase())
+    || value.includes(target.projectName.toLowerCase())
+    || value.includes(target.path.toLowerCase())
+    || value.includes(harnessNames[target.harness].toLowerCase())
+    || value.includes(target.harness);
+}
+
+export async function resolveWorkDispatchTarget(input: WorkDispatchInput, userText: string): Promise<DispatchTargetResult> {
+  const candidates = await workDispatchTargetCandidates(input.harness, input.nodeId);
+  const filtered = candidates.filter((target) =>
+    (!input.nodeId || target.nodeId === input.nodeId)
+    && (!input.locationId || target.locationId === input.locationId)
+    && (!input.harness || target.harness === input.harness));
+  if (filtered.length === 1) return { target: filtered[0]! };
+  if (!filtered.length) {
+    return { needsTarget: candidates.slice(0, 12), reason: '当前没有唯一可用的已配对目标，请先确认电脑、项目位置和 Harness。' };
+  }
+  const named = filtered.filter((target) => mentionedInUserTurn(target, userText));
+  if (named.length === 1) return { target: named[0]! };
+  return { needsTarget: filtered.slice(0, 12), reason: '有多个可执行目标，请明确选择电脑和项目位置后再派发。' };
+}
+
+let sessionQueue = Promise.resolve();
+function serializedSession<T>(run: () => Promise<T>): Promise<T> {
+  const result = sessionQueue.then(run);
+  sessionQueue = result.then(() => undefined, () => undefined);
+  return result;
+}
+
+async function ensureDispatchSession(intent: HarnessDispatch) {
+  return serializedSession(async () => {
+    const current = await prisma.harnessDispatch.findUniqueOrThrow({ where: { id: intent.id } });
+    if (current.sessionId) return current.sessionId;
+    const request = await prisma.workRequest.findUniqueOrThrow({ where: { id: current.workRequestId } });
+    const target = JSON.parse(request.targetJson) as { nodeId: string; locationId: string; harness: HarnessKind };
+    const created = await createHarnessSession({
+      nodeId: target.nodeId, locationId: target.locationId, harness: target.harness, commandId: current.startCommandId,
+    });
+    await prisma.harnessDispatch.updateMany({ where: { id: current.id, sessionId: null }, data: { sessionId: created.sessionId, updatedAt: now() } });
+    return created.sessionId;
+  });
+}
+
+const transientCodes = new Set(['HARNESS_SESSION_STALE', 'HARNESS_OFFLINE', 'NODE_OFFLINE']);
+function retryDelay(attempt: number) {
+  return Math.min(30_000, Math.max(500, 2 ** Math.min(attempt, 6) * 250));
+}
+
+async function releaseWaiting(intentId: string, attemptCount: number, error: string) {
+  if (attemptCount >= 20) {
+    await markFailed(intentId, `${error} (retry limit)`);
+    return;
+  }
+  await prisma.harnessDispatch.updateMany({
+    where: { id: intentId, state: 'sending' },
+    data: {
+      state: 'pending_session', leaseUntil: null, lastError: error,
+      nextTryAt: waitIso(retryDelay(attemptCount)), updatedAt: now(),
+    },
+  });
+}
+async function markFailed(intentId: string, error: string) {
+  await prisma.harnessDispatch.updateMany({
+    where: { id: intentId },
+    data: { state: 'failed', leaseUntil: null, nextTryAt: null, lastError: error, updatedAt: now() },
+  });
+}
+
+/** One outbox item. Safe to call repeatedly: command ids are deterministic and queue/attach are idempotent. */
+export async function processWorkDispatch(intentId: string): Promise<'sent' | 'waiting' | 'failed' | 'skipped'> {
+  const at = now();
+  const intent = await prisma.harnessDispatch.findUnique({ where: { id: intentId } });
+  if (!intent) return 'skipped';
+  const claimable = ['pending_session', 'pending_send'].includes(intent.state)
+    || (intent.state === 'sending' && intent.leaseUntil !== null && intent.leaseUntil < at);
+  if (!claimable) return 'skipped';
+  const claimed = await prisma.harnessDispatch.updateMany({
+    where: { id: intentId, state: intent.state, ...(intent.state === 'sending' ? { leaseUntil: intent.leaseUntil } : {}) },
+    data: { state: 'sending', leaseUntil: waitIso(30_000), attemptCount: { increment: 1 }, updatedAt: at },
+  });
+  if (!claimed.count) return 'skipped';
+  const current = await prisma.harnessDispatch.findUniqueOrThrow({ where: { id: intentId } });
+  try {
+    const request = await prisma.workRequest.findUnique({ where: { id: current.workRequestId } });
+    if (!request) {
+      await markFailed(intentId, 'WORK_REQUEST_NOT_FOUND');
+      return 'failed';
+    }
+    let sessionId = current.sessionId;
+    if (!sessionId) {
+      try {
+        sessionId = await ensureDispatchSession(current);
+      } catch (error) {
+        if (error instanceof DomainError && error.code === 'HARNESS_NOT_FOUND') {
+          await prisma.harnessDispatch.updateMany({ where: { id: intentId }, data: { sessionId: null } });
+          await releaseWaiting(intentId, current.attemptCount, error.code);
+          return 'waiting';
+        }
+        if (error instanceof DomainError && transientCodes.has(error.code)) {
+          await releaseWaiting(intentId, current.attemptCount, error.code);
+          return 'waiting';
+        }
+        await markFailed(intentId, error instanceof Error ? error.message : 'SESSION_CREATE_FAILED');
+        return 'failed';
+      }
+    }
+    const session = await prisma.harnessSession.findUnique({ where: { id: sessionId } });
+    if (!session || session.status !== 'ready' || !harnessProjection(session.id, session.epoch)) {
+      await releaseWaiting(intentId, current.attemptCount, 'HARNESS_SESSION_STALE');
+      return 'waiting';
+    }
+    // Last executable boundary: the target, pairing, path, attachment and brief are checked again
+    // immediately before the send, not only when the record was frozen.
+    const boundary = await assertWorkDispatchBoundary(ownerActor, request.id, sessionId);
+    await queueHarnessCommand(sessionId, {
+      commandId: current.sendCommandId, operation: 'send', text: boundary.text, expectedEpoch: session.epoch,
+    });
+    await attachWorkAttempt(ownerActor, request.id, { sessionId, commandId: current.sendCommandId });
+    await prisma.harnessDispatch.updateMany({
+      where: { id: intentId },
+      data: { state: 'sent', sessionId, leaseUntil: null, nextTryAt: null, lastError: null, updatedAt: now() },
+    });
+    return 'sent';
+  } catch (error) {
+    if (error instanceof DomainError && (transientCodes.has(error.code) || error.code === 'HARNESS_NOT_FOUND')) {
+      if (error.code === 'HARNESS_NOT_FOUND') await prisma.harnessDispatch.updateMany({ where: { id: intentId }, data: { sessionId: null } });
+      await releaseWaiting(intentId, current.attemptCount, error.code);
+      return 'waiting';
+    }
+    await markFailed(intentId, error instanceof Error ? error.message : 'DISPATCH_FAILED');
+    return 'failed';
+  }
+}
+
+export async function runWorkDispatchOnce(limit = 10) {
+  const at = now();
+  const rows = await prisma.harnessDispatch.findMany({
+    where: {
+      OR: [
+        { state: { in: ['pending_session', 'pending_send'] }, OR: [{ nextTryAt: null }, { nextTryAt: { lte: at } }] },
+        { state: 'sending', leaseUntil: { lt: at } },
+      ],
+    },
+    orderBy: [{ createdAt: 'asc' }, { id: 'asc' }], take: limit, select: { id: true },
+  });
+  const result = { processed: 0, sent: 0, waiting: 0, failed: 0 };
+  for (const row of rows) {
+    result.processed += 1;
+    const outcome = await processWorkDispatch(row.id);
+    if (outcome === 'sent') result.sent += 1;
+    else if (outcome === 'waiting') result.waiting += 1;
+    else if (outcome === 'failed') result.failed += 1;
+  }
+  return result;
+}
+
+export function startWorkDispatchWorker(intervalMs = 1_000) {
+  let stopped = false;
+  const tick = () => { if (!stopped) void runWorkDispatchOnce().catch((error) => console.error('Work dispatch worker:', error)); };
+  const timer = setInterval(tick, intervalMs);
+  timer.unref?.();
+  void tick();
+  return () => { stopped = true; clearInterval(timer); };
+}
+
+function ensureOperationAllowed(actor: Actor, identityId: string | undefined) {
+  assertOwner(actor);
+  // The direct path is the local owner's work assistant. Study/personal identities and
+  // external connection actors never reach it.
+  if (actor.id !== ownerActor.id || (identityId !== undefined && identityId !== 'work')) {
+    throw new DomainError('FORBIDDEN', '此操作需要本机工作助手确认', 403);
+  }
+}
+
+export type WorkDispatchStart = {
+  status: 'started' | 'waiting_device' | 'needs_target' | 'failed';
+  workRequestId?: string;
+  requestId?: string;
+  target?: ReturnType<typeof targetView>;
+  candidates?: Array<ReturnType<typeof targetView>>;
+  instruction?: string;
+  receipt?: Awaited<ReturnType<typeof readWorkReceipt>>['receipt'];
+  attempts?: Awaited<ReturnType<typeof readWorkReceipt>>['attempts'];
+  note: string;
+  error?: string;
+};
+
+export async function startWorkDispatch(actor: Actor, raw: unknown, authority: WorkDispatchAuthority = {}): Promise<WorkDispatchStart> {
+  ensureOperationAllowed(actor, authority.identityId);
+  const input = dispatchInput.parse(raw);
+  assertNoSecretDispatchInput(raw);
+  const conversation = await prisma.conversation.findUnique({ where: { id: input.conversationId } });
+  if (!conversation || conversation.identityId !== 'work') throw new DomainError('SOURCE_UNAVAILABLE', '来源会话不是工作助手的会话', 409);
+  const message = await prisma.message.findFirst({ where: { id: input.messageId, conversationId: input.conversationId, role: 'user' } });
+  if (!message) throw new DomainError('SOURCE_NOT_FOUND', '当前用户消息不存在或不是用户发出的', 404);
+  const [expanded] = await withChatAttachments([message]);
+  if (!hasExplicitDispatchIntent(expanded.content)) {
+    throw new DomainError('DISPATCH_NOT_AUTHORIZED', '当前用户消息没有明确要求交给 Harness 执行，未派发', 409);
+  }
+  const targetResult = await resolveWorkDispatchTarget(input, expanded.content);
+  if ('needsTarget' in targetResult) {
+    return {
+      status: 'needs_target',
+      candidates: targetResult.needsTarget.map(targetView),
+      note: targetResult.reason,
+    };
+  }
+  const target = targetResult.target;
+  const allowedMaterials = new Set(authority.allowedMaterialIds ?? []);
+  const allowedTasks = new Set(authority.allowedTaskIds ?? []);
+  const materialIds = [...new Set(input.materialIds ?? [])];
+  const taskIds = [...new Set(input.taskIds ?? [])];
+  if (materialIds.some((item) => !allowedMaterials.has(item))) throw new DomainError('ATTACHMENT_NOT_ALLOWED', '只能引用当前消息已授权选择的资料', 403);
+  if (taskIds.some((item) => !allowedTasks.has(item))) throw new DomainError('ATTACHMENT_NOT_ALLOWED', '只能引用当前消息已授权选择的任务', 403);
+  const instruction = expanded.content.trim();
+  if (!instruction) throw new DomainError('BRIEF_INVALID', '当前用户消息没有可执行内容', 409);
+  if (instruction.length > HARNESS_TEXT_LIMIT) throw new DomainError('BRIEF_TOO_LONG', '交代超过 Harness 单次发送上限，请拆分后再派发', 409);
+  const requestId = dispatchRequestId(input.conversationId, input.messageId);
+  const created = await createWorkRequest(actor, {
+    requestId,
+    source: { kind: 'conversation', conversationId: input.conversationId, messageId: input.messageId },
+    brief: { instruction, scope: input.scope, acceptance: input.acceptance, materialIds, taskIds },
+    target: { nodeId: target.nodeId, locationId: target.locationId, harness: target.harness },
+    tracking: 'direct',
+  });
+  const request = await prisma.workRequest.findUniqueOrThrow({ where: { id: created.id } });
+  const { startCommandId, sendCommandId } = dispatchCommandIds(request);
+  let intent = await prisma.harnessDispatch.findUnique({ where: { workRequestId: request.id } });
+  if (!intent) {
+    try {
+      intent = await prisma.harnessDispatch.create({ data: {
+        workRequestId: request.id, ownerId: request.ownerId, conversationId: input.conversationId, sourceMessageId: input.messageId,
+        targetJson: request.targetJson, briefHash: request.briefHash, sessionId: input.sessionId ?? null,
+        startCommandId, sendCommandId, state: 'pending_session', createdAt: now(), updatedAt: now(),
+      } });
+    } catch (error) {
+      if (!(error instanceof Error) || !('code' in error) || (error as { code?: string }).code !== 'P2002') throw error;
+      intent = await prisma.harnessDispatch.findUniqueOrThrow({ where: { workRequestId: request.id } });
+    }
+  }
+  if (input.sessionId && !intent.sessionId) {
+    await prisma.harnessDispatch.updateMany({ where: { id: intent.id, sessionId: null }, data: { sessionId: input.sessionId, updatedAt: now() } });
+  }
+  if (!intent.sessionId) {
+    try {
+      await ensureDispatchSession(intent);
+    } catch (error) {
+      if (error instanceof DomainError && transientCodes.has(error.code)) {
+        await prisma.harnessDispatch.updateMany({ where: { id: intent.id }, data: { lastError: error.code, nextTryAt: waitIso(retryDelay(intent.attemptCount)), updatedAt: now() } });
+      } else {
+        await prisma.harnessDispatch.updateMany({ where: { id: intent.id }, data: { state: 'failed', lastError: error instanceof Error ? error.message : 'SESSION_CREATE_FAILED', updatedAt: now() } });
+      }
+    }
+  }
+  await processWorkDispatch(intent.id);
+  const receipt = await readWorkReceipt(ownerActor, request.id);
+  const currentIntent = await prisma.harnessDispatch.findUnique({ where: { id: intent.id } });
+  const failed = currentIntent?.state === 'failed' || receipt.receipt.status === 'failed';
+  return {
+    status: failed ? 'failed' : receipt.receipt.status === 'received' || receipt.receipt.status === 'waiting_device' ? 'waiting_device' : 'started',
+    workRequestId: request.id, requestId: request.requestId, target: targetView(target),
+    instruction: instruction.slice(0, 500),
+    receipt: receipt.receipt, attempts: receipt.attempts,
+    ...(failed ? { error: currentIntent?.lastError ?? receipt.receipt.error ?? 'DISPATCH_FAILED' } : {}),
+    note: '已保存冻结交代并交给现有 Harness 队列；直接记录不创建任务或清单活动，也不代表人工验收。',
+  };
+}
+
+function assertNoSecretDispatchInput(raw: unknown) {
+  if (!raw || typeof raw !== 'object') return;
+  for (const key of Object.keys(raw as Record<string, unknown>)) {
+    if (/token|secret|password|credential|authorization|cookie|api.?key/i.test(key)) {
+      throw new DomainError('SECRET_FIELD', '派发参数不能携带秘密字段', 400);
+    }
+  }
+}

@@ -29,6 +29,7 @@ import { prepareChanges } from './propose.js';
 import { getCurrentTime, type Clock } from './time.js';
 import { searchWorkspace } from './workspace-search.js';
 import { proposeWorktreeCleanup, readOrchestration, redactStats, statsForAssistant } from './orchestration-tools.js';
+import { startWorkDispatch } from '../application/work-dispatch.js';
 import { SELECTED_TASK_SNAPSHOT_KIND, SELECTED_TASK_SNAPSHOT_TITLE_LIMIT, SELECTED_TASK_SNAPSHOT_TOKEN_BUDGET, textTokens } from './context-budget.js';
 
 const tasks = new TaskService();
@@ -423,6 +424,47 @@ export async function executeBuiltinTool(input: {
     if (input.name === 'propose_worktree_cleanup') {
       const proposed = await proposeWorktreeCleanup(args, input.run.assistantMessageId, input.toolCallId);
       return { success: true, data: proposed.data, part: proposed.part };
+    }
+    if (input.name === 'dispatch_harness') {
+      if ((input.context.identityId ?? 'work') !== 'work') return CAPABILITY_UNAVAILABLE;
+      const result = await startWorkDispatch(ownerActor, {
+        conversationId: input.run.conversationId,
+        messageId: input.run.sourceUserMessageId,
+        ...(typeof args.nodeId === 'string' ? { nodeId: args.nodeId } : {}),
+        ...(typeof args.locationId === 'string' ? { locationId: args.locationId } : {}),
+        ...(typeof args.harness === 'string' ? { harness: args.harness } : {}),
+        ...(typeof args.sessionId === 'string' ? { sessionId: args.sessionId } : {}),
+        ...(typeof args.scope === 'string' ? { scope: args.scope } : {}),
+        ...(typeof args.acceptance === 'string' ? { acceptance: args.acceptance } : {}),
+        ...(Array.isArray(args.materialIds) ? { materialIds: args.materialIds.filter((item): item is string => typeof item === 'string') } : {}),
+        ...(Array.isArray(args.taskIds) ? { taskIds: args.taskIds.filter((item): item is string => typeof item === 'string') } : {}),
+      }, {
+        identityId: input.context.identityId ?? 'work',
+        allowedMaterialIds: [
+          ...(input.context.schemaVersion === 3 ? input.context.selectedMaterialIds : []),
+          ...(input.context.materialId ? [input.context.materialId] : []),
+        ],
+        allowedTaskIds: [...input.context.selectedTaskIds, ...(input.context.taskId ? [input.context.taskId] : [])],
+      });
+      if (result.status === 'needs_target') {
+        return { success: false, code: 'TARGET_REQUIRED', error: result.note, data: { status: result.status, candidates: result.candidates } };
+      }
+      const part = {
+        schemaVersion: 1, type: 'harness_dispatch',
+        id: createHash('sha256').update(`${input.run.assistantMessageId}:${input.toolCallId}`).digest('hex').slice(0, 32),
+        workRequestId: result.workRequestId!, requestId: result.requestId!, targetLabel: result.target?.label ?? '',
+        instruction: result.instruction ?? '', status: result.status,
+      };
+      const row = await prisma.message.findUnique({ where: { id: input.run.assistantMessageId }, select: { partsJson: true } });
+      const parts = JSON.parse(row?.partsJson || '[]') as unknown[];
+      if (!parts.some((item) => item && typeof item === 'object' && (item as { id?: string }).id === part.id)) parts.push(part);
+      await prisma.message.update({ where: { id: input.run.assistantMessageId }, data: { partsJson: JSON.stringify(parts) } });
+      return {
+        success: result.status !== 'failed',
+        data: { status: result.status, workRequestId: result.workRequestId, requestId: result.requestId, target: result.target, receipt: result.receipt, attempts: result.attempts, note: result.note },
+        ...(result.status === 'failed' ? { code: 'DISPATCH_FAILED', error: result.error ?? '派发未完成' } : {}),
+        part,
+      };
     }
     if (input.name === 'propose_changes') {
       const prepared = await prepareChanges({ runId: input.run.id, leaseToken: input.run.leaseToken, conversationId: input.run.conversationId, assistantMessageId: input.run.assistantMessageId, sourceUserMessageId: input.run.sourceUserMessageId, toolCallId: input.toolCallId, topicId: input.context.scope.kind === 'topic' ? input.context.scope.topicId : null, args });

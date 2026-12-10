@@ -648,6 +648,7 @@ model WorkRequest {
   previousRequest    WorkRequest? @relation("WorkRequestRework", fields: [previousRequestId], references: [id], onDelete: Restrict)
   nextRequests       WorkRequest[] @relation("WorkRequestRework")
   attempts           WorkAttempt[]
+  dispatch           HarnessDispatch?
   reviews            WorkActivityReview[]
   artifacts          WorkArtifactReference[]
 
@@ -682,6 +683,34 @@ model WorkAttempt {
   @@unique([sessionId, commandId])
   @@index([sessionId, createdAt])
   @@map("work_attempts")
+}
+
+/// Durable send intent for a direct work request. The row survives a crash between session
+/// creation, command queueing and attempt attachment; the deterministic command ids make every
+/// retry read the first command instead of sending a second one.
+model HarnessDispatch {
+  id             String   @id @default(cuid())
+  workRequestId  String   @unique @map("work_request_id")
+  ownerId        String   @map("owner_id")
+  conversationId String   @map("conversation_id")
+  sourceMessageId String  @map("source_message_id")
+  targetJson     String   @map("target_json")
+  briefHash      String   @map("brief_hash")
+  sessionId      String?  @map("session_id")
+  startCommandId String   @map("start_command_id")
+  sendCommandId  String   @map("send_command_id")
+  state          String   @default("pending_session")
+  attemptCount   Int      @default(0) @map("attempt_count")
+  lastError      String?  @map("last_error")
+  nextTryAt      String?  @map("next_try_at")
+  leaseUntil     String?  @map("lease_until")
+  createdAt      String   @map("created_at")
+  updatedAt      String   @map("updated_at")
+  request        WorkRequest @relation(fields: [workRequestId], references: [id], onDelete: Restrict)
+
+  @@index([state, nextTryAt])
+  @@index([sessionId, state])
+  @@map("harness_dispatches")
 }
 
 /// Append-only native evidence for one attempt. A row is written only when the node reports a

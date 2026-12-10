@@ -6,7 +6,7 @@ import type { ModelToolDefinition } from '../agent.js';
 // These are availability groups, never permissions. Every write still uses the
 // original proposal compiler, revision checks and approval executor.
 // 身份（identities.ts）决定哪些组对当前助手可见；这里只做加载与拼装。
-export const toolGroupNames = ['tasks', 'library', 'memory', 'learning', 'orchestration', 'external', 'web', 'workspace_write', 'library_write', 'memory_write', 'learning_write', 'skill_write', 'media'] as const;
+export const toolGroupNames = ['tasks', 'library', 'memory', 'learning', 'orchestration', 'dispatch', 'external', 'web', 'workspace_write', 'library_write', 'memory_write', 'learning_write', 'skill_write', 'media'] as const;
 export const toolGroupSchema = z.enum(toolGroupNames);
 export type ToolGroup = z.infer<typeof toolGroupSchema>;
 const groups: Record<ToolGroup, { description: string; tools: string[] }> = {
@@ -15,6 +15,7 @@ const groups: Record<ToolGroup, { description: string; tools: string[] }> = {
   memory: { description: '已确认记忆和当前工作简报查询', tools: ['memory_read', 'get_work_context'] },
   learning: { description: '学习地图、知识笔记、练习记录、复习队列和学习动态查询', tools: ['learning_read', 'show_learning_card'] },
   orchestration: { description: '编排、执行端、worktree、用量统计及删除确认卡片', tools: ['orchestration_read', 'orchestration_stats', 'propose_worktree_cleanup'] },
+  dispatch: { description: '把当前用户明确要求交给本机 Harness 的交代直接交给已配对电脑执行', tools: ['dispatch_harness'] },
   external: { description: '把超出能力的需求整理为外部提示词', tools: ['prepare_external_prompt'] },
   web: { description: '联网搜索与网页阅读（需要已配置 DeepSeek 联网搜索服务）', tools: ['web_search', 'read_webpage'] },
   workspace_write: { description: '任务、清单、标签修改提议（须确认）', tools: ['propose_changes'] },
@@ -64,6 +65,7 @@ export function initialToolGroups(text: string, page: string, identityId: Assist
   if (/library|material|资料|材料|文档|附件/i.test(`${page} ${text}`)) selected.add('library');
   if (/memory|knowledge|记忆|上下文|简报/i.test(`${page} ${text}`)) selected.add('memory');
   if (/orchestrat|worktree|编排|执行端|派发/i.test(`${page} ${text}`)) selected.add('orchestration');
+  if (/(交给|派给).{0,24}(电脑|本机|harness|codex|claude|zcode|opencode|grok|dsh|kimi)|(harness|codex|claude|zcode|opencode|grok|dsh|kimi|执行端).{0,24}(执行|跑|做|处理)/i.test(text)) selected.add('dispatch');
   if (/外部|联网|网页搜索|external/i.test(text)) selected.add('external');
   if (/svg|html|mermaid|富媒体|图表|可视化|画图|绘图|图片|流程图|结构图|时序图|柱状图|饼图|折线图|widget|diagram|chart/i.test(text)) selected.add('media');
   if (/创建|新建|修改|更新|删除|安排|设为|标记|完成任务|归档|记住|待确认|提议|create|update|delete|schedule|rename|remember/i.test(text)) {

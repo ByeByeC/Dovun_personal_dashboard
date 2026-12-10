@@ -1,0 +1,287 @@
+import { randomUUID } from 'node:crypto';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { prisma } from './infrastructure/prisma.js';
+import { ownerActor } from './application/security.js';
+import { HARNESS_FEATURE } from './node-agent/harness-protocol.js';
+import { syncHarness, dropHarnessCacheForTest, queueHarnessCommand, createHarnessSession } from './application/harness-sessions.js';
+import {
+  dispatchCommandIds, hasExplicitDispatchIntent, processWorkDispatch, runWorkDispatchOnce, startWorkDispatch,
+} from './application/work-dispatch.js';
+import { readWorkReceipt } from './application/work-requests.js';
+import { executeBuiltinTool } from './agent/builtin-tools.js';
+
+const now = () => new Date().toISOString();
+const nodeIds: string[] = [];
+const projectIds: string[] = [];
+const conversationIds: string[] = [];
+const messageIds: string[] = [];
+
+async function source(content = '请把这件事交给本机的 Harness 执行') {
+  const conversationId = `wd-conversation-${randomUUID()}`;
+  const messageId = `wd-message-${randomUUID()}`;
+  conversationIds.push(conversationId);
+  messageIds.push(messageId);
+  await prisma.conversation.create({ data: { id: conversationId, identityId: 'work', createdAt: now(), updatedAt: now() } });
+  await prisma.message.create({ data: { id: messageId, conversationId, role: 'user', content, createdAt: now() } });
+  return { conversationId, messageId, content };
+}
+
+async function target(overrides: { name?: string; path?: string; verified?: boolean } = {}) {
+  const nodeId = `wd-node-${randomUUID()}`;
+  const projectId = `wd-project-${randomUUID()}`;
+  const locationId = `wd-location-${randomUUID()}`;
+  nodeIds.push(nodeId);
+  projectIds.push(projectId);
+  const timestamp = now();
+  await prisma.agentNode.create({ data: {
+    id: nodeId, name: overrides.name ?? '工作派发电脑', tokenHash: `token-${nodeId}`, status: 'active', platform: 'darwin', version: 'test',
+    capabilitiesJson: JSON.stringify({ harnessSessions: HARNESS_FEATURE }), lastSeenAt: timestamp, createdAt: timestamp, updatedAt: timestamp,
+  } });
+  await prisma.project.create({ data: { id: projectId, name: '派发测试项目', createdAt: timestamp, updatedAt: timestamp } });
+  await prisma.projectLocation.create({ data: {
+    id: locationId, projectId, nodeId, path: overrides.path ?? '/tmp/work-dispatch-project',
+    status: overrides.verified === false ? 'pending' : 'verified', verifiedAt: timestamp, createdAt: timestamp, updatedAt: timestamp,
+  } });
+  return { nodeId, projectId, locationId };
+}
+
+async function readySession(sessionId: string) {
+  const session = await prisma.harnessSession.findUniqueOrThrow({ where: { id: sessionId } });
+  const node = await prisma.agentNode.findUniqueOrThrow({ where: { id: session.nodeId } });
+  await syncHarness(node, sessionId, {
+    type: 'snapshot', threadId: `thread-${sessionId}`, epoch: 1, seq: 1,
+    view: { messages: [], turn: null, approvals: [], error: null },
+  });
+}
+
+beforeEach(async () => {
+  dropHarnessCacheForTest();
+});
+
+afterEach(async () => {
+  await prisma.workAttemptEvidence.deleteMany({});
+  await prisma.workAttempt.deleteMany({});
+  await prisma.harnessDispatch.deleteMany({});
+  for (;;) {
+    const linked = await prisma.workRequest.count({ where: { previousRequestId: { not: null } } });
+    if (!linked) break;
+    await prisma.workRequest.deleteMany({ where: { previousRequestId: { not: null } } });
+  }
+  await prisma.workRequest.deleteMany({});
+  await prisma.harnessCommand.deleteMany({ where: { session: { nodeId: { in: nodeIds } } } });
+  await prisma.harnessSession.deleteMany({ where: { nodeId: { in: nodeIds } } });
+  await prisma.projectLocation.deleteMany({ where: { nodeId: { in: nodeIds } } });
+  await prisma.project.deleteMany({ where: { id: { in: projectIds } } });
+  await prisma.agentNode.deleteMany({ where: { id: { in: nodeIds } } });
+  await prisma.message.deleteMany({ where: { id: { in: messageIds } } });
+  await prisma.conversation.deleteMany({ where: { id: { in: conversationIds } } });
+  nodeIds.length = 0; projectIds.length = 0; conversationIds.length = 0; messageIds.length = 0;
+});
+
+describe('direct work dispatch outbox', () => {
+  it('reads explicit dispatch intent and rejects discussion', () => {
+    expect(hasExplicitDispatchIntent('请把这件事交给本机的 Harness 执行')).toBe(true);
+    expect(hasExplicitDispatchIntent('用 Codex 在电脑上跑一下这个任务')).toBe(true);
+    expect(hasExplicitDispatchIntent('能不能用 Harness 执行？')).toBe(false);
+    expect(hasExplicitDispatchIntent('先不要交给电脑执行')).toBe(false);
+    expect(hasExplicitDispatchIntent('我们聊聊怎么交给 Harness 执行比较好')).toBe(false);
+  });
+
+  it('creates one frozen request/session and sends exactly once after the session is ready', async () => {
+    const src = await source();
+    const where = await target();
+    const first = await startWorkDispatch(ownerActor, {
+      conversationId: src.conversationId, messageId: src.messageId, harness: 'codex',
+    }, { identityId: 'work' });
+    expect(first.status).toBe('waiting_device');
+    expect(first.workRequestId).toBeTruthy();
+    expect(await prisma.workRequest.count()).toBe(1);
+    expect(await prisma.harnessSession.count()).toBe(1);
+    expect(await prisma.harnessCommand.count()).toBe(1);
+    expect(await prisma.workAttempt.count()).toBe(0);
+
+    const intent = await prisma.harnessDispatch.findUniqueOrThrow({ where: { workRequestId: first.workRequestId! } });
+    expect(intent.sessionId).toBeTruthy();
+    await readySession(intent.sessionId!);
+    expect(await processWorkDispatch(intent.id)).toBe('sent');
+    expect(await prisma.harnessCommand.count()).toBe(2);
+    const send = await prisma.harnessCommand.findUniqueOrThrow({
+      where: { sessionId_commandId: { sessionId: intent.sessionId!, commandId: intent.sendCommandId } },
+    });
+    expect(JSON.parse(send.payload)).toMatchObject({ operation: 'send', commandId: intent.sendCommandId, text: src.content });
+    expect(await prisma.workAttempt.count()).toBe(1);
+
+    const replay = await startWorkDispatch(ownerActor, {
+      conversationId: src.conversationId, messageId: src.messageId, harness: 'codex',
+    }, { identityId: 'work' });
+    expect(replay.workRequestId).toBe(first.workRequestId);
+    expect(await runWorkDispatchOnce()).toMatchObject({ processed: 0 });
+    expect(await prisma.workRequest.count()).toBe(1);
+    expect(await prisma.harnessSession.count()).toBe(1);
+    expect(await prisma.harnessCommand.count()).toBe(2);
+    expect(await prisma.workAttempt.count()).toBe(1);
+    expect(where.locationId).toBeTruthy();
+
+    const sessionRow = await prisma.harnessSession.findUniqueOrThrow({ where: { id: intent.sessionId! } });
+    const ownedNode = await prisma.agentNode.findUniqueOrThrow({ where: { id: sessionRow.nodeId } });
+    await syncHarness(ownedNode, intent.sessionId!, {
+      type: 'snapshot', threadId: sessionRow.threadId!, epoch: sessionRow.epoch, seq: 2,
+      view: {
+        messages: [{ id: 'native-message', turnId: 'native-turn', role: 'user', text: src.content, clientCommandId: intent.sendCommandId }],
+        turn: { id: 'native-turn', status: 'completed' }, turns: [{ id: 'native-turn', status: 'completed' }], approvals: [], error: null,
+      },
+    });
+    const completed = await readWorkReceipt(ownerActor, first.workRequestId!);
+    expect(completed.receipt).toMatchObject({ status: 'completed', commandId: intent.sendCommandId, turnId: 'native-turn' });
+    dropHarnessCacheForTest();
+    const afterRestart = await readWorkReceipt(ownerActor, first.workRequestId!);
+    expect(afterRestart.receipt).toMatchObject({ status: 'completed', commandId: intent.sendCommandId, turnStatus: 'completed' });
+  });
+
+  it('returns target choices and writes nothing when the target is ambiguous', async () => {
+    const src = await source();
+    await target({ name: '第一台电脑' });
+    await target({ name: '第二台电脑', path: '/tmp/work-dispatch-second' });
+    const result = await startWorkDispatch(ownerActor, { conversationId: src.conversationId, messageId: src.messageId }, { identityId: 'work' });
+    expect(result.status).toBe('needs_target');
+    expect(result.candidates).toHaveLength(2);
+    expect(await prisma.workRequest.count()).toBe(0);
+    expect(await prisma.harnessSession.count()).toBe(0);
+    expect(await prisma.harnessCommand.count()).toBe(0);
+  });
+
+  it('does not send twice when a crash leaves the intent sending after the command exists', async () => {
+    const src = await source();
+    await target();
+    const started = await startWorkDispatch(ownerActor, { conversationId: src.conversationId, messageId: src.messageId, harness: 'codex' }, { identityId: 'work' });
+    const intent = await prisma.harnessDispatch.findUniqueOrThrow({ where: { workRequestId: started.workRequestId! } });
+    await readySession(intent.sessionId!);
+    const request = await prisma.workRequest.findUniqueOrThrow({ where: { id: started.workRequestId! } });
+    const ids = dispatchCommandIds(request);
+    // Simulate the queue step having committed before the process died: no attempt yet, lease expired.
+    await queueHarnessCommand(intent.sessionId!, {
+      commandId: ids.sendCommandId, operation: 'send', text: src.content, expectedEpoch: 1,
+    });
+    await prisma.harnessDispatch.update({
+      where: { id: intent.id },
+      data: { state: 'sending', leaseUntil: '2000-01-01T00:00:00.000Z', attemptCount: 1 },
+    });
+    const drained = await runWorkDispatchOnce();
+    expect(drained.sent).toBe(1);
+    expect(await prisma.harnessCommand.count({ where: { commandId: ids.sendCommandId } })).toBe(1);
+    expect(await prisma.workAttempt.count()).toBe(1);
+    expect((await prisma.harnessDispatch.findUniqueOrThrow({ where: { id: intent.id } })).state).toBe('sent');
+  });
+
+  it('stops at the final boundary when the target path changed before send', async () => {
+    const src = await source();
+    const where = await target();
+    const started = await startWorkDispatch(ownerActor, { conversationId: src.conversationId, messageId: src.messageId, harness: 'codex' }, { identityId: 'work' });
+    const intent = await prisma.harnessDispatch.findUniqueOrThrow({ where: { workRequestId: started.workRequestId! } });
+    await readySession(intent.sessionId!);
+    await prisma.projectLocation.update({ where: { id: where.locationId }, data: { path: '/tmp/work-dispatch-moved' } });
+    expect(await processWorkDispatch(intent.id)).toBe('failed');
+    expect(await prisma.harnessCommand.count({ where: { commandId: intent.sendCommandId } })).toBe(0);
+    expect((await prisma.harnessDispatch.findUniqueOrThrow({ where: { id: intent.id } })).state).toBe('failed');
+  });
+
+  it('keeps an unknown result read-only instead of sending a new command', async () => {
+    const src = await source();
+    await target();
+    const started = await startWorkDispatch(ownerActor, { conversationId: src.conversationId, messageId: src.messageId, harness: 'codex' }, { identityId: 'work' });
+    const intent = await prisma.harnessDispatch.findUniqueOrThrow({ where: { workRequestId: started.workRequestId! } });
+    await readySession(intent.sessionId!);
+    expect(await processWorkDispatch(intent.id)).toBe('sent');
+    await prisma.harnessCommand.update({
+      where: { sessionId_commandId: { sessionId: intent.sessionId!, commandId: intent.sendCommandId } },
+      data: { status: 'unknown', error: '断线' },
+    });
+    const before = await prisma.harnessCommand.count();
+    expect(await runWorkDispatchOnce()).toMatchObject({ processed: 0 });
+    expect(await prisma.harnessCommand.count()).toBe(before);
+    const receipt = await prisma.workAttempt.findFirstOrThrow({ where: { requestId: started.workRequestId! } });
+    expect(receipt.commandId).toBe(intent.sendCommandId);
+  });
+
+  it('reconnects the exact intent and does not duplicate a concurrent request', async () => {
+    const src = await source();
+    await target();
+    const [a, b] = await Promise.all([
+      startWorkDispatch(ownerActor, { conversationId: src.conversationId, messageId: src.messageId, harness: 'codex' }, { identityId: 'work' }),
+      startWorkDispatch(ownerActor, { conversationId: src.conversationId, messageId: src.messageId, harness: 'codex' }, { identityId: 'work' }),
+    ]);
+    expect(a.workRequestId).toBe(b.workRequestId);
+    expect(await prisma.workRequest.count()).toBe(1);
+    expect(await prisma.harnessDispatch.count()).toBe(1);
+    expect(await prisma.harnessSession.count()).toBe(1);
+    const intent = await prisma.harnessDispatch.findUniqueOrThrow({ where: { workRequestId: a.workRequestId! } });
+    expect(intent.startCommandId).toBe(dispatchCommandIds(await prisma.workRequest.findUniqueOrThrow({ where: { id: a.workRequestId! } })).startCommandId);
+    expect(await processWorkDispatch(intent.id)).toBe('waiting');
+  });
+
+  it('reuses an explicitly selected ready Harness session instead of creating another', async () => {
+    const src = await source();
+    const where = await target();
+    const created = await createHarnessSession({ nodeId: where.nodeId, locationId: where.locationId, harness: 'codex', commandId: 'selected-start' });
+    await readySession(created.sessionId);
+    const started = await startWorkDispatch(ownerActor, {
+      conversationId: src.conversationId, messageId: src.messageId, harness: 'codex', sessionId: created.sessionId,
+    }, { identityId: 'work' });
+    expect(started.status).toBe('waiting_device');
+    expect(started.attempts?.[0]).toMatchObject({ sessionId: created.sessionId });
+    expect(started.attempts).toHaveLength(1);
+    expect(await prisma.harnessSession.count()).toBe(1);
+    const intent = await prisma.harnessDispatch.findUniqueOrThrow({ where: { workRequestId: started.workRequestId! } });
+    expect(intent.sessionId).toBe(created.sessionId);
+    expect(await prisma.harnessCommand.count({ where: { sessionId: created.sessionId } })).toBe(2);
+  });
+
+  it('enters only through the work assistant owner tool and never creates a task or activity', async () => {
+    const src = await source();
+    await target();
+    const assistantMessageId = `wd-assistant-${randomUUID()}`;
+    messageIds.push(assistantMessageId);
+    await prisma.message.create({ data: { id: assistantMessageId, conversationId: src.conversationId, role: 'assistant', content: '', createdAt: now() } });
+    const context = {
+      schemaVersion: 2 as const, page: 'chat', scope: { kind: 'inbox' as const }, taskId: null, materialId: null,
+      selectedTaskIds: [], taskFilter: null, timeZone: 'Asia/Shanghai', referencedApprovalId: null,
+      identityId: 'work' as const, timeZoneSource: 'default' as const,
+    };
+    const run = { id: 'wd-run', leaseToken: 'lease', conversationId: src.conversationId, assistantMessageId, sourceUserMessageId: src.messageId };
+    const beforeTasks = await prisma.task.count();
+    const result = await executeBuiltinTool({
+      name: 'dispatch_harness', args: { harness: 'codex' }, context, run, toolCallId: 'call-dispatch',
+    });
+    expect(result.success).toBe(true);
+    expect(result.part).toMatchObject({ type: 'harness_dispatch', workRequestId: expect.any(String) });
+    const stored = await prisma.message.findUniqueOrThrow({ where: { id: assistantMessageId } });
+    expect(JSON.parse(stored.partsJson ?? '[]')).toEqual([expect.objectContaining({ type: 'harness_dispatch' })]);
+    expect(await prisma.task.count()).toBe(beforeTasks);
+    expect(await prisma.workActivityReview.count()).toBe(0);
+    expect(await prisma.workRequest.count()).toBe(1);
+  });
+
+  it('rejects model-only intent and the study identity without writing anything', async () => {
+    const discussed = await source('我们聊聊怎么交给 Harness 执行比较好');
+    await target();
+    const assistantMessageId = `wd-assistant-${randomUUID()}`;
+    messageIds.push(assistantMessageId);
+    await prisma.message.create({ data: { id: assistantMessageId, conversationId: discussed.conversationId, role: 'assistant', content: '', createdAt: now() } });
+    const context = {
+      schemaVersion: 2 as const, page: 'chat', scope: { kind: 'inbox' as const }, taskId: null, materialId: null,
+      selectedTaskIds: [], taskFilter: null, timeZone: 'Asia/Shanghai', referencedApprovalId: null,
+      identityId: 'work' as const, timeZoneSource: 'default' as const,
+    };
+    const run = { id: 'wd-run', leaseToken: 'lease', conversationId: discussed.conversationId, assistantMessageId, sourceUserMessageId: discussed.messageId };
+    const denied = await executeBuiltinTool({ name: 'dispatch_harness', args: {}, context, run, toolCallId: 'call-deny' });
+    expect(denied).toMatchObject({ success: false, code: 'DISPATCH_NOT_AUTHORIZED' });
+    expect(await prisma.workRequest.count()).toBe(0);
+    expect(await prisma.harnessSession.count()).toBe(0);
+
+    const study = await executeBuiltinTool({
+      name: 'dispatch_harness', args: {}, context: { ...context, identityId: 'study' }, run, toolCallId: 'call-study',
+    });
+    expect(study.code).toBe('CAPABILITY_UNAVAILABLE');
+    expect(await prisma.workRequest.count()).toBe(0);
+  });
+});

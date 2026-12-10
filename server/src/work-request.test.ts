@@ -731,5 +731,7 @@ describe('app knowledge covers the visible receipt boundary', () => {
     expect(runs!.content).toContain('受理');
     expect(runs!.content).toContain('人工验收');
     expect(runs!.content).toContain('不会自动');
+    expect(runs!.content).toContain('交给本机 Harness');
+    expect(runs!.content).toContain('结果未知时不自动重发');
   });
 });

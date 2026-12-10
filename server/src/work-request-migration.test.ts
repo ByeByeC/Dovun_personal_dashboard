@@ -110,4 +110,33 @@ describe('work execution additive migration', () => {
       expect(sql).not.toMatch(/^\s*(?:ALTER|DROP|DELETE|UPDATE)\b/im);
     } finally { db.close(); }
   });
+
+  it('adds the dispatch outbox without changing frozen attempts or legacy rows', () => {
+    const db = new DatabaseSync(':memory:');
+    const dispatchMigration = '20261211020000_harness_dispatches';
+    try {
+      for (const name of names.filter(name => name < dispatchMigration)) migrate(db, name);
+      db.exec(`
+        INSERT INTO tasks (id, title, revision, created_at, updated_at) VALUES ('dispatch-task', '旧任务', 1, '2026-01-01', '2026-01-02');
+        INSERT INTO work_requests (id, owner_id, request_id, request_hash, source_kind, source_task_id,
+          source_snapshot_json, brief_json, brief_hash, target_node_id, target_location_id, target_harness,
+          target_json, group_id, created_at)
+        VALUES ('dispatch-request', 'local-owner', 'dispatch-request', 'request-hash', 'task', 'dispatch-task',
+          '{"kind":"task"}', '{"instruction":"旧任务派发"}', 'brief-hash', 'dispatch-node', 'dispatch-location', 'codex',
+          '{"kind":"project"}', 'dispatch-group', '2026-01-03');
+      `);
+      const before = digest(db);
+      migrate(db, dispatchMigration);
+      expect(digest(db)).toBe(before);
+      expect(db.prepare("SELECT count(*) AS count FROM sqlite_master WHERE type = 'table' AND name = 'harness_dispatches'").get()).toEqual({ count: 1 });
+      db.exec(`INSERT INTO harness_dispatches (id, work_request_id, owner_id, conversation_id, source_message_id,
+        target_json, brief_hash, start_command_id, send_command_id, created_at, updated_at)
+        VALUES ('dispatch-row', 'dispatch-request', 'local-owner', 'dispatch-conversation', 'dispatch-message',
+        '{"nodeId":"dispatch-node"}', 'brief-hash', 'dispatch-start', 'dispatch-send', '2026-01-04', '2026-01-04')`);
+      expect(db.prepare('SELECT state, attempt_count FROM harness_dispatches WHERE id = ?').get('dispatch-row')).toEqual({ state: 'pending_session', attempt_count: 0 });
+      expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+      const sql = readFileSync(join(migrationRoot, dispatchMigration, 'migration.sql'), 'utf8');
+      expect(sql).not.toMatch(/^\s*(?:ALTER|DROP|DELETE|UPDATE)\b/im);
+    } finally { db.close(); }
+  });
 });

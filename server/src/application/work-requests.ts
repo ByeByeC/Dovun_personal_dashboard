@@ -601,3 +601,22 @@ export async function attachWorkAttempt(actor: Actor, requestId: string, raw: un
   }
   return { ...(await readWorkRequest(actor, requestId)), attemptReplayed: result.replayed };
 }
+
+/**
+ * Last executable boundary before the dispatch outbox queues a send. It re-runs the same
+ * owner, pairing, path, attachment and brief checks used by attach; a changed target stops the
+ * send instead of trusting the frozen ids alone.
+ */
+export async function assertWorkDispatchBoundary(actor: Actor, requestId: string, sessionId: string) {
+  assertOwner(actor);
+  return runSerializedCommand(async (tx) => {
+    const request = await ownedRequest(tx, actor, requestId);
+    const session = await tx.harnessSession.findUnique({ where: { id: sessionId } });
+    if (!session) throw new DomainError('HARNESS_NOT_FOUND', 'Harness 会话不存在', 404);
+    const binding = await assertTargetBinding(tx, actor, request, session, null);
+    return {
+      requestId: request.id, text: binding.text, epoch: session.epoch,
+      nodeId: session.nodeId, locationId: session.locationId, harness: session.harness,
+    };
+  });
+}
