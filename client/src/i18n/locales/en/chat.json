@@ -228,6 +228,7 @@
     "waitingConfirm": "Waiting for confirmation",
     "promptReady": "Prompt ready",
     "waitingCleanup": "Waiting for you to confirm deletion",
+    "dispatchNeedsTarget": "Waiting for a target",
     "orchestration": {
       "attention": "Orchestrations that need attention",
       "list": "Orchestration rounds",
@@ -455,6 +456,29 @@
       "local_execution": "An AI that can run things on this device",
       "external_application": "An AI that can use external apps",
       "other": "An AI with other tool capabilities"
+    }
+  },
+  "harnessDispatch": {
+    "title": "Harness dispatch record",
+    "target": "Target: {{target}}",
+    "targetPending": "Waiting for a target",
+    "instruction": "Brief: {{instruction}}",
+    "command": "Original command: {{command}}",
+    "updated": "Updated {{at}}",
+    "openSession": "Open the Harness session",
+    "sessionUnavailable": "The original Harness session could not be opened.",
+    "loading": "Reading the receipt…",
+    "loadFailed": "The receipt could not be read. This card does not resend.",
+    "status": {
+      "received": "Saved, not linked yet",
+      "waiting_device": "Waiting for the computer",
+      "accepted": "Harness accepted",
+      "running": "Running",
+      "completed": "Finished (not reviewed)",
+      "failed": "Failed",
+      "interrupted": "Interrupted",
+      "expired": "Expired before delivery",
+      "unknown": "Result unknown · check the original command"
     }
   },
   "messageBlocks": {

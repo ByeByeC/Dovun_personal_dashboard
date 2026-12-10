@@ -35,6 +35,7 @@ import { useWorkspaceEvents } from './hooks/useWorkspaceEvents.js';
 import { consumePendingPushOpen, openOrchestrationFromPush, PUSH_OPEN_MESSAGE } from './lib/push-open.js';
 import { navigationItems } from './lib/navigation-items.js';
 import { lastHarnessSession, type HarnessSessionTarget } from './lib/harness-navigation.js';
+import { VerifiedHarnessNavigation, type VerifyHarnessTarget } from './lib/verified-harness-navigation.js';
 import { ConnectionsPage } from './components/workspace/ConnectionsPage.js';
 import { ProposalsPage } from './components/workspace/ProposalsPage.js';
 import { KnowledgePage } from './components/workspace/KnowledgePage.js';
@@ -460,7 +461,7 @@ function ScopedApp({scope}:{scope:string|undefined}) {
     if (taskId && detailRef.current) return detailRef.current.requestTransition(proceed, onCancel);
     proceed();
   };
-  const withNavigationPermission = <T,>(signal: AbortSignal, run: (current: () => boolean, commit: (action: () => void) => boolean) => T | Promise<T>) => {
+  const withNavigationPermission = <T,>(signal: AbortSignal, run: (current: () => boolean, commit: (action: () => void) => Promise<boolean>) => T | Promise<T>) => {
     const hash = window.location.hash;
     const visit = liveChatOwner.current.visit;
     const position = routePosition(window.history.state);
@@ -480,23 +481,24 @@ function ScopedApp({scope}:{scope:string|undefined}) {
       const finish = (result: T | 'cancelled') => { finished = true; detach(); resolve(result); };
       const abort = () => { finish('cancelled'); cancelTransition?.(); };
       const moved = () => { if (!current()) abort(); };
-      const commit = (action: () => void) => {
-        if (!current()) return false;
-        detach();
-        takeApprovedRoute(action);
-        return true;
-      };
+      const commit = (action: () => void) => new Promise<boolean>((complete, fail) => {
+        if (!current()) { complete(false); return; }
+        cancelTransition = transitionFromDetail(() => {
+          if (!current()) { complete(false); return; }
+          detach();
+          try { action(); complete(true); } catch (error) { fail(error); }
+        }, () => complete(false));
+      });
       signal.addEventListener('abort', abort, { once: true });
       window.addEventListener('hashchange', moved);
       window.addEventListener('popstate', moved);
-      cancelTransition = transitionFromDetail(() => {
-        if (!current()) { finish('cancelled'); return; }
-        void Promise.resolve().then(() => current() ? run(current, commit) : 'cancelled' as const).then(finish, error => {
-          finished = true;
-          detach();
-          reject(error);
-        });
-      }, () => finish('cancelled'));
+      // Resolve read-only targets before asking the editor to leave. The
+      // guard sees any edits the user made while those reads were in flight.
+      void Promise.resolve().then(() => current() ? run(current, commit) : 'cancelled' as const).then(finish, error => {
+        finished = true;
+        detach();
+        reject(error);
+      });
     });
   };
   const restoreChat = (source: ChatReturn) => {
@@ -556,11 +558,21 @@ function ScopedApp({scope}:{scope:string|undefined}) {
       navigate(view);
     });
   };
-  const openHarnessSafely = (target?: HarnessSessionTarget) => transitionFromDetail(() => {
+  const showHarness = (target?: HarnessSessionTarget) => {
     setAssistantOrigin(null);
     setSourceView(null);
     setTaskId('');
     openHarnessSessions(target);
+  };
+  const openHarnessSafely = (target?: HarnessSessionTarget) => transitionFromDetail(() => showHarness(target));
+  const openVerifiedHarness = (verify: VerifyHarnessTarget, signal: AbortSignal) => withNavigationPermission(signal, async (current, commit) => {
+    const target = await verify(current);
+    if (!current()) return 'cancelled' as const;
+    if (!target) return 'unavailable' as const;
+    return await commit(() => {
+      setChatOpen(false);
+      showHarness(target);
+    }) ? 'opened' as const : 'cancelled' as const;
   });
   const selectTopic = (id: string) => transitionFromDetail(() => { setSourceView(null); setTaskId(''); setSelectedTopicId(id); navigate('board'); });
   const showTask = (id: string) => {
@@ -572,8 +584,8 @@ function ScopedApp({scope}:{scope:string|undefined}) {
     if (id === taskId) { setFocusOpen(false); setChatOpen(false); return; }
     transitionFromDetail(() => showTask(id));
   };
-  const openActivityTask = (id: string, signal: AbortSignal) => withNavigationPermission(signal, (_current, commit) =>
-    commit(() => showTask(id)) ? 'opened' as const : 'cancelled' as const);
+  const openActivityTask = (id: string, signal: AbortSignal) => withNavigationPermission(signal, async (_current, commit) =>
+    await commit(() => showTask(id)) ? 'opened' as const : 'cancelled' as const);
   const openTaskFromChat = (id: string) => {
     if (EditorRuntime.current()?.scopeKey !== scope || !ownsChatReturn(chatOwner, liveChatOwner.current)) return;
     const leavePage = Boolean(workspaceView || isAssistantPage);
@@ -1208,7 +1220,7 @@ function ScopedApp({scope}:{scope:string|undefined}) {
         <div ref={setAssistantPageSlot} data-testid="assistant-page" className={cn('min-h-0 min-w-0 flex-1 overflow-hidden', !isAssistantPage && 'hidden')} style={isDesktop ? { gridColumn: '2 / -1', gridRow: 1 } : undefined} />
       </div>
     </div>
-    {createPortal(chatPanel, assistantHost)}
+    {createPortal(<VerifiedHarnessNavigation.Provider value={openVerifiedHarness}>{chatPanel}</VerifiedHarnessNavigation.Provider>, assistantHost)}
     {drawerSide === 'left' && !isDesktop && <MobileNavigationDrawer title={t('shell.mainNav')} motion={navigationMotion}><Button variant="ghost" size="icon-sm" className="assistant-navigation-close" aria-label={t('shell.backToPage')} onClick={closeNavigation}><X /></Button><Sidebar mobile route={route} page={page} topics={topics} topicsLoading={topicsQuery.isLoading} selectedTopicId={selectedTopicId} onNavigate={view => { closeNavigation(); navigateSafely(view); }} onOpenHarness={target => { closeNavigation(); openHarnessSafely(target); }} harnessActive={route === 'runs' && routeQuery.tab === 'sessions'} onOpenAssistant={() => { closeNavigation(); openContextAssistant(); }} assistantOpen onSelectTopic={id => { closeNavigation(); selectTopic(id); }} onEditTopic={topic => { closeNavigation(); setTopicForm(topic); }} onNewTopic={() => { closeNavigation(); newTopic(); }} /></MobileNavigationDrawer>}
     <UploadQueue />
     <SkillEditorHost />
