@@ -16,14 +16,14 @@ describe('inactive conversations', () => {
     expect(drafts.take('work', initial.conversationId)).toBeUndefined();
   });
 
-  it('does not use an empty or already-cleared composer as a fallback for a new draft', () => {
+  it('keeps a blank conversation separate from a cleared saved draft', () => {
     const drafts = createInactiveChatDrafts();
     const old = composer('old draft');
     drafts.keep('work', old);
     drafts.keep('work', { ...old, input: '', attachments: [] });
     drafts.keep('work', { ...old, conversationId: '' });
     expect(drafts.take('work', old.conversationId)).toBeUndefined();
-    expect(drafts.take('work', '')).toBeUndefined();
+    expect(drafts.take('work', '')?.input).toBe(old.input);
   });
 });
 describe('workspace chat storage',()=>{

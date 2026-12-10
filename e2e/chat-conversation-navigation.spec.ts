@@ -53,11 +53,15 @@ async function seed(page: Page, request: APIRequestContext) {
     ...snapshot, messages: [{ id: 'b-turn-1', role: 'user', status: 'completed', content: '这是乙会话的消息。', createdAt: stamp }], approvals: [],
   } } }));
   const unintendedWrites: string[] = [];
+  const taskWrites: unknown[] = [];
+  page.on('request', request => {
+    if (request.method() === 'PATCH' && new URL(request.url()).pathname === `/api/tasks/${task.id}`) taskWrites.push(request.postDataJSON());
+  });
   await page.route(url => url.pathname === '/api/chat' || /^\/api\/agent\/approvals\/[^/]+\/(approve|reject)$/.test(url.pathname), route => {
     unintendedWrites.push(new URL(route.request().url()).pathname);
     return route.abort();
   });
-  return { readTask, unintendedWrites };
+  return { readTask, taskWrites, unintendedWrites };
 }
 
 async function selectDraft(page: Page) {
@@ -86,8 +90,12 @@ async function expectDraftAndPosition(page: Page, before: Awaited<ReturnType<typ
 }
 
 test('从聊天打开原任务，取消未保存编辑后回到展开的原对话', async ({ page, request }) => {
-  const { readTask, unintendedWrites } = await seed(page, request);
+  const { readTask, taskWrites, unintendedWrites } = await seed(page, request);
   await page.goto('/#/inbox');
+  const filtered = page.getByRole('main').getByRole('button', { name: /更多（已筛选：.*未完成/ });
+  await page.getByRole('main').getByRole('button', { name: '更多', exact: true }).click();
+  await page.getByRole('menuitemradio', { name: '未完成', exact: true }).click();
+  await expect(filtered).toBeVisible();
   await page.getByRole('button', { name: '打开 AI 助手', exact: true }).click();
   await (await assistantHeaderAction(page, '放大到独立页')).click();
   await expect(chat(page)).toHaveAttribute('data-presentation', 'expanded');
@@ -105,17 +113,26 @@ test('从聊天打开原任务，取消未保存编辑后回到展开的原对�
   await page.getByRole('button', { name: '安排时间', exact: true }).click();
   await page.getByRole('button', { name: '2小时', exact: true }).click();
   await page.getByRole('button', { name: '取消', exact: true }).click();
-  await back(page).click();
+  await page.goBack();
 
   await expect(page).toHaveURL(/#\/chat$/);
   await expect(chat(page)).toHaveAttribute('data-presentation', 'expanded');
   await expectDraftAndPosition(page, before);
+  await page.goForward();
+  await expect(page.getByRole('textbox', { name: '任务标题', exact: true })).toHaveValue(taskTitle);
+  await page.reload();
+  await expect(page.getByRole('textbox', { name: '任务标题', exact: true })).toHaveValue(taskTitle);
+  await back(page).click();
+  await expectDraftAndPosition(page, before);
   expect((await readTask()).scheduledEnd).toBe(`${day}T15:00`);
+  await (await assistantHeaderAction(page, '缩小回原页面')).click();
+  await expect(filtered).toBeVisible();
+  expect(taskWrites).toEqual([]);
   expect(unintendedWrites).toEqual([]);
 });
 
 test('聊天经现有规划入口保存同一任务并返回，历史会话各自保留自己的草稿', async ({ page, request, isMobile }) => {
-  const { readTask, unintendedWrites } = await seed(page, request);
+  const { readTask, taskWrites, unintendedWrites } = await seed(page, request);
   await page.goto('/#/chat');
   await selectDraft(page);
   await chat(page).locator('[data-assistant-turn="a-turn-8"]').scrollIntoViewIfNeeded();
@@ -133,9 +150,18 @@ test('聊天经现有规划入口保存同一任务并返回，历史会话各�
   await page.getByRole('button', { name: '保存安排', exact: true }).click();
   await expect.poll(async () => (await readTask()).scheduledEnd).toBe(`${day}T16:00`);
   await page.getByRole('button', { name: '关闭工作侧栏', exact: true }).click();
+  await page.getByRole('button', { name: '下一段', exact: true }).click();
+  const nextDate = page.getByRole('button', { name: /选择日期，当前.*29/ });
+  await expect(nextDate).toBeVisible();
+  await page.reload();
+  await expect(nextDate).toBeVisible();
   await back(page).click();
 
   await expect(page).toHaveURL(/#\/chat$/);
+  await expectDraftAndPosition(page, before);
+  await page.goForward();
+  await expect(nextDate).toBeVisible();
+  await page.goBack();
   await expectDraftAndPosition(page, before);
   await (await assistantHeaderAction(page, '历史对话')).click();
   await page.getByRole('button', { name: /^乙会话/ }).click();
@@ -143,11 +169,59 @@ test('聊天经现有规划入口保存同一任务并返回，历史会话各�
   await expect(input(page)).toHaveValue('');
   await expect(chat(page).getByText(/正在调整：/)).toHaveCount(0);
   await input(page).fill('乙会话自己的新草稿');
+  await page.reload();
+  await expect(input(page)).toHaveValue('乙会话自己的新草稿');
   await (await assistantHeaderAction(page, '历史对话')).click();
   await page.getByRole('button', { name: /^甲会话/ }).click();
   await expect(input(page)).toHaveValue(draft);
   await page.reload();
   await expect(input(page)).toHaveValue(draft);
   await expect(chat(page).getByText(`正在调整：${approvalTitle}`, { exact: true })).toBeVisible();
+  await (await assistantHeaderAction(page, '新对话')).click();
+  await expect(input(page)).toHaveValue('');
+  await input(page).fill('尚未分配会话的草稿');
+  await (await assistantHeaderAction(page, '历史对话')).click();
+  await page.getByRole('button', { name: /^乙会话/ }).click();
+  await page.reload();
+  await expect(input(page)).toHaveValue('乙会话自己的新草稿');
+  await (await assistantHeaderAction(page, '新对话')).click();
+  await expect(input(page)).toHaveValue('尚未分配会话的草稿');
+  await expect(chat(page).getByText(/正在调整：/)).toHaveCount(0);
+  expect(taskWrites).toHaveLength(1);
+  expect(taskWrites[0]).toMatchObject({ scheduledEnd: `${day}T16:00` });
   expect(unintendedWrites).toEqual([]);
+});
+
+test('公共来源入口核对工作区后定位上一页的确切消息，并保留甲会话的草稿', async ({ page, request }) => {
+  const { unintendedWrites, taskWrites } = await seed(page, request);
+  await page.route(url => url.pathname === '/api/conversations/conversation-b/snapshot', route => route.fulfill({ json: { data: {
+    identityId: 'work', messages: [{ id: 'b-recent', role: 'user', content: '最近的乙会话消息。', status: 'completed', createdAt: stamp }],
+    approvals: [], watermarks: {}, activeRun: null, history: { startCursor: 'b-cursor', hasOlder: true },
+  } } }));
+  await page.route(url => url.pathname === '/api/conversations/conversation-b/history' && url.searchParams.get('before') === 'b-cursor', route => route.fulfill({ json: { data: {
+    messages: [{ id: 'b-exact', role: 'user', content: '要定位的历史消息。', status: 'completed', createdAt: stamp }],
+    approvals: [], startCursor: null, hasOlder: false,
+  } } }));
+
+  await page.goto('/#/chat');
+  await selectDraft(page);
+  const scope = await page.evaluate(() => localStorage.getItem('dovun.chatScope'));
+  expect(scope).toBeTruthy();
+  const navigateSource = (targetScope: string) => page.evaluate(scope => new Promise<string>(finish => {
+    const target = { scope, conversationId: 'conversation-b', messageId: 'b-exact' };
+    const accepted = !window.dispatchEvent(new CustomEvent('dovun-open-chat-source', { detail: { target, finish }, cancelable: true }));
+    if (!accepted) finish('cancelled');
+  }), targetScope);
+
+  await expect(navigateSource('another-workspace')).resolves.toBe('cancelled');
+  await expect(input(page)).toHaveValue(draft);
+  await expect(navigateSource(scope!)).resolves.toBe('opened');
+  await expect(chat(page).locator('[data-chat-message="b-exact"]')).toBeFocused();
+  await expect(input(page)).toHaveValue('');
+  await expect(chat(page).getByText(/正在调整：/)).toHaveCount(0);
+  await (await assistantHeaderAction(page, '历史对话')).click();
+  await page.getByRole('button', { name: /^甲会话/ }).click();
+  await expect(input(page)).toHaveValue(draft);
+  expect(unintendedWrites).toEqual([]);
+  expect(taskWrites).toEqual([]);
 });

@@ -7,7 +7,7 @@ import { WorkRailTabs } from './WorkRailTabs.js';
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key, i18n: { language: 'en' } }) }));
 
 describe('work rail return on an existing route', () => {
-  const owner = { identity: 'work', conversationId: 'discussion', visit: 2 } as const;
+  const owner = { scope: 'owner-workspace', identity: 'work', conversationId: 'discussion', visit: 'visit-2' } as const;
   const source = { owner, destinationRoute: 'inbox' };
   const renderRail = (path: string, current: ChatReturnOwner = owner) => {
     const { view } = parseHash(path, new URLSearchParams());
@@ -18,7 +18,7 @@ describe('work rail return on an existing route', () => {
     expect(renderRail('inbox')).toContain('aria-label="shell.returnToChat"');
     expect(renderRail('inbox')).not.toContain('aria-label="workRail.close"');
     expect(renderRail('plan')).toContain('aria-label="workRail.close"');
-    expect(renderRail('inbox', { ...owner, visit: 3 })).toContain('aria-label="workRail.close"');
+    expect(renderRail('inbox', { ...owner, visit: 'visit-3' })).toContain('aria-label="workRail.close"');
   });
 
   it('keeps the bookmark on first ID assignment but rejects another saved conversation', () => {
