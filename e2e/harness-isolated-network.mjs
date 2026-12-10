@@ -39,6 +39,7 @@ export function installFixtureNetwork() {
     const { port } = server.address();
     ports.add(port);
     return {
+      server,
       origin: `http://${host}:${port}`,
       close() {
         ports.delete(port);

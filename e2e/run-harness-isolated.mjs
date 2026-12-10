@@ -7,6 +7,7 @@ import { basename, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { prismaClientIsCurrent } from '../scripts/prisma-current.mjs';
 import { installFixtureNetwork } from './harness-isolated-network.mjs';
+import { openProcessBoundary } from './harness-process-boundary.mjs';
 
 const entry = fileURLToPath(import.meta.url);
 const repo = fileURLToPath(new URL('../', import.meta.url));
@@ -27,8 +28,8 @@ function fixtureEnv(root) {
   };
 }
 
-export function provisionHarnessFixture() {
-  const root = mkdtempSync(join(realpathSync(tmpdir()), prefix));
+export function provisionHarnessFixture(tempBase = tmpdir()) {
+  const root = mkdtempSync(join(realpathSync(tempBase), prefix));
   for (const directory of new Set(Object.values(directories))) mkdirSync(join(root, directory), { mode: 0o700 });
   return { root, env: fixtureEnv(root) };
 }
@@ -143,7 +144,14 @@ async function runChild(driverPath) {
       checkLocal();
       console.log(`Harness fixture ready: ${origin}; activeSyncBinding=null; bound=false; root=${root}`);
       const { default: run } = await import(pathToFileURL(driverPath));
-      await run({ origin, ownerHeaders, root, db, workspace: expected.AGENT_WORKSPACE_ROOT, listenLoopback });
+      const openNodeBoundary = (jobId, options) => {
+        checkLocal();
+        assert.match(jobId, /^[A-Za-z0-9_-]+$/);
+        return openProcessBoundary({
+          ...options, root, listener: api.server, paths: ['/api/v1/node/lease', `/api/v1/node/jobs/${jobId}/result`],
+        });
+      };
+      await run({ origin, ownerHeaders, root, db, workspace: expected.AGENT_WORKSPACE_ROOT, listenLoopback, openNodeBoundary });
     } finally {
       await api.close();
     }

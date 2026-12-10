@@ -138,7 +138,23 @@ node e2e/run-harness-isolated.mjs ./path/to/harness-driver.mjs
 
 启动器用每次新建的 `0700` 目录存放 SQLite、运行、资料和执行器数据。它用白名单启动子进程，子进程使用独立的工作目录和用户配置目录，遇到 Prisma 可能加载的 dotenv 文件会在读取前退出。驱动拿到服务地址时，实际 relay 已确认 `activeSyncBinding() === null`，本地 `/api/v1/sync/status` 已返回 `bound: false`。服务只监听系统分配的 `127.0.0.1` 端口。驱动可用 `listenLoopback(handler)` 创建并关闭同一轮受允许的模型 mock。启动日志会打印合成数据目录，便于复核。
 
-入口用真实 Express 路由和数据库迁移，适合节点、工作区及 Harness API 的协议验证。需要浏览器或执行器时，使用本轮服务地址、合成会话、`workspace` 和 `DOVUN_NODE_DATA`。当前入口的网络限制作用于 Dovun 测试进程的 Node TCP 和 DNS 查询，进程外的浏览器、原生 CLI 和后台调度需要各自验证。真实 Harness CLI 访问模型服务时须单独获得授权，Dovun 业务接口仍使用本轮回环地址。
+此入口的 Node TCP 和 DNS 限制覆盖 Express 进程，用于进程内 API 和合成协议驱动。启动 NodeAgent 子进程用下面的专用测试。浏览器、原生 Harness、既有共享服务和后台调度均仍待独立签收。
+
+### 本机执行器进程隔离回归
+
+```sh
+# 仅 Node 22 内建模块和 macOS Seatbelt，独立验证进程外约束
+node --test e2e/harness-process-isolation.test.mjs
+
+# 使用本工作树的依赖入口，运行真实 Dovun 路由及 NodeAgent 入口
+node --test e2e/harness-node-process.test.mjs
+```
+
+第二条命令需要已生成且匹配当前 schema 的 Prisma Client、`tsx`、对应架构的 esbuild、服务端依赖和 macOS Command Line Tools 的 Git。已获授权的现成依赖可用当前工作树的 `node_modules` 临时软链复用。测试无需生成 Client 或安装依赖。Dovun 需要实际可用空间达到 2 GiB 才派发任务。默认使用 `/private/tmp`，空间不足时可设置 `DOVUN_HARNESS_FIXTURE_TMP` 为另一短绝对路径，指向可写且实测有足够空间的测试卷。每轮 SQLite、Git 工作区、执行器配置和 socket 均放入新建的 `0700` 目录。标准输出保留 SQLite `main`、实际注册配置路径及结果，可重定向到测试目录之外留存。
+
+测试只允许启动本轮合成工作区的 NodeAgent。环境、工作目录、可执行文件及可读写路径由驱动明确配置。Seatbelt 拒绝子进程及其后代的 IP 直连，仅允许访问本轮私有 Unix socket。驱动持有一个独占的 `127.0.0.1` 监听端口，中继只转发生效节点的 lease 和这一条 probe 的 result，拒绝重定向。驱动先检查无 Dovun 同步绑定，再提交写入。外来配置会在 NodeAgent 心跳前退出，回归同时核对没有领取任务、没有落执行器状态、假共享端和代理没有收到请求。
+
+真实签收前，每个客户端都要用其实际启动方式复验进程树和退出行为。浏览器需要独立临时配置和全新进程，HTTP/SSE 共享式 Harness 需要本轮专用实例，stdio 类 Harness 要从本轮执行器启动并验证后代约束。Dovun 业务只走本轮回环中继。未来如获授权使用真实模型，供应商出站需要独立的、按协议和目标限定的网关，不能复用 Dovun 业务中继。当前测试无供应商出站通道。Seatbelt 不可用、策略无法加载或探针未返回系统拒绝时终止。其他平台可先实现并复验独立网络命名空间或隔离虚拟机，关闭默认出站并用本轮监听地址和端口跑同样的正反探针。
 
 ## ZCode 本机账号模型
 
