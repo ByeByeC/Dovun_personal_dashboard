@@ -1,3 +1,8 @@
+import { toast } from 'sonner';
+import { Button } from '@/components/ui/button.js';
+import { handoffRunsHash } from '@/lib/handoff-navigation.js';
+import { openOrchestrationFromPush } from '@/lib/push-open.js';
+import { activityProblem, workActivityHistoryOptions } from '@/components/workspace/work-activity-api.js';
 import { Surface } from '@/components/ui/surface.js';
 import { useTranslation } from 'react-i18next';
 import { useQuery } from '@tanstack/react-query';
@@ -62,13 +67,14 @@ function JobLine({ job, kind, review }: { job: HistoryJob; kind: string; review:
   </div>;
 }
 
-function RoundCard({ round }: { round: HistoryRound }) {
+function RoundCard({ round, onOpen }: { round: HistoryRound; onOpen: () => void }) {
   const { t } = useTranslation('orchestration');
   const totals = round.totals;
   const partial = totals.jobs > 0 && totals.costJobs < totals.jobs;
   return <Surface as="article" tone="subtle" data-testid="ai-history-round" className="space-y-3 rounded-xl border p-4">
     <div className="flex flex-wrap items-center gap-2">
       <span className="font-medium">{t('history.roundTotal', { round: round.round })}</span>
+      <Button variant="link" size="sm" onClick={onOpen}>{t('history.openRound')}</Button>
       <Badge variant="secondary">{round.role === 'subtask' ? t('history.roleSubtask') : t('history.roleMain')}</Badge>
       <Badge variant="outline">{orchestrationStatusLabels[round.status] ?? round.status}</Badge>
       {round.taskTitle && <span className="min-w-0 break-words text-sm">{round.taskTitle}</span>}
@@ -105,15 +111,19 @@ function RoundCard({ round }: { round: HistoryRound }) {
   </Surface>;
 }
 
-function LegacyRuns({ rows }: { rows: History['legacy'] }) {
+function LegacyRuns({ rows, onOpen }: { rows: History['legacy']; onOpen: (id: string, runId?: string) => void }) {
   const { t } = useTranslation('orchestration');
   if (!rows.length) return null;
   return <section className="space-y-2">
     <h3 className="text-sm font-medium">{t('history.legacy')}</h3>
     {rows.map((handoff) => <Surface as="article" tone="subtle" key={handoff.id} className="space-y-2 rounded-xl border p-4">
-      <p className="text-sm">{handoff.provider} · {handoff.mode} · {handoff.status}</p>
+      <div className="flex flex-wrap items-center gap-x-2 text-sm">
+        <span>{handoff.provider} · {handoff.mode} · {handoff.status}</span>
+        <Button variant="link" size="sm" onClick={() => onOpen(handoff.id)}>{t('history.openHandoff')}</Button>
+      </div>
       {handoff.runs.map((run) => <p key={run.id} className="flex flex-wrap gap-x-2 text-xs text-muted-foreground">
         <span>{t('history.legacyRun')}</span>
+        <Button variant="link" size="bare" onClick={() => onOpen(handoff.id, run.id)}>{t('history.openRun')}</Button>
         <span>{run.status}</span>
         <span>{t('history.started', { time: when(run.startedAt ?? run.createdAt) })}</span>
         <span>{t('history.model', { model: run.model ?? formatMissing() })}</span>
@@ -127,23 +137,79 @@ function LegacyRuns({ rows }: { rows: History['legacy'] }) {
   </section>;
 }
 
-export function AiHistoryDialog({ taskId, open, onOpenChange }: { taskId: string; open: boolean; onOpenChange: (open: boolean) => void }) {
+export function AiHistoryDialog({ taskId, open, onOpenChange, activity }: {
+  taskId: string;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  activity?: { id: string; scope: string };
+}) {
   const { t } = useTranslation('orchestration');
-  const history = useQuery<History>({ queryKey: ['ai-history', taskId], queryFn: () => api(`/api/tasks/${taskId}/ai-history`), enabled: open });
-  const data = history.data;
+  const { t: workspace } = useTranslation('workspace');
+  const history = useQuery<History>({
+    ...(activity ? workActivityHistoryOptions<History>(activity) : {
+      queryKey: ['ai-history', taskId],
+      queryFn: () => api<History>(`/api/tasks/${encodeURIComponent(taskId)}/ai-history`),
+    }),
+    enabled: open,
+  });
+  const data = !history.isError && (!activity || (history.isFetchedAfterMount && !history.isFetching)) ? history.data : undefined;
   const empty = !!data && !data.rounds.length && !data.legacy.length;
+  // Activity data can remain mounted while this window binds to a different workspace.
+  // Check the local owner endpoint again at the point of use, before opening a legacy route.
+  const refreshActivityHistory = async () => {
+    const result = await history.refetch();
+    if (result.isSuccess) return result.data;
+    return undefined;
+  };
+  const openHandoff = async (id: string, runId?: string) => {
+    if (activity) {
+      const live = await refreshActivityHistory();
+      if (!live) return;
+      const row = live.legacy.find((item) => item.id === id);
+      if (!row || (runId && !row.runs.some((run) => run.id === runId))) {
+        toast.error(workspace('handoff.originalUnavailable'));
+        return;
+      }
+    }
+    onOpenChange(false);
+    window.location.hash = handoffRunsHash(id, runId);
+  };
+  const openRound = async (round: HistoryRound) => {
+    if (activity) {
+      const live = await refreshActivityHistory();
+      if (!live) return;
+      if (!live.rounds.some((item) => item.id === round.id && item.taskId === round.taskId)) {
+        toast.error(t('history.roundUnavailable'));
+        return;
+      }
+    }
+    const params = new URLSearchParams({ orchestration: round.id });
+    const opened = await openOrchestrationFromPush(`/#/runs?${params}`, {
+      resolveTaskId: async (id) => {
+        const original = await api<{ taskId: string }>(`/api/orchestrations/${encodeURIComponent(id)}`);
+        return original.taskId === round.taskId ? original.taskId : '';
+      },
+      clearLocation: () => {},
+    });
+    if (opened) onOpenChange(false);
+    else toast.error(t('history.roundUnavailable'));
+  };
   return <Dialog open={open} onOpenChange={onOpenChange}>
     <DialogContent surface="glass" data-testid="ai-history-dialog" className="max-h-[85dvh] max-w-[min(48rem,calc(100%-2rem))] overflow-y-auto">
       <DialogHeader>
         <DialogTitle>{t('history.title')}</DialogTitle>
         <DialogDescription className="sr-only">{t('history.description')}</DialogDescription>
       </DialogHeader>
-      {history.isLoading && <p className="text-sm text-muted-foreground">{t('history.loading')}</p>}
-      {history.isError && <p role="alert" className="text-sm text-destructive">{t('history.loadError')}</p>}
+      {!data && !history.isError && <p role="status" className="text-sm text-muted-foreground">{t('history.loading')}</p>}
+      {history.isError && <p role="alert" className="text-sm text-destructive">
+        {activity ? workspace(`workActivities.errors.${activityProblem(history.error)}`) : t('history.loadError')}
+      </p>}
+      {activity && history.isError && activityProblem(history.error) === 'failed' &&
+        <Button variant="outline" className="min-h-11" onClick={() => void history.refetch()}>{workspace('workActivities.retry')}</Button>}
       {empty && <p className="text-sm text-muted-foreground">{t('history.empty')}</p>}
       <div className="space-y-3">
-        {data?.rounds.map((round) => <RoundCard key={round.id} round={round} />)}
-        {data && <LegacyRuns rows={data.legacy} />}
+        {data?.rounds.map((round) => <RoundCard key={round.id} round={round} onOpen={() => void openRound(round)} />)}
+        {data && <LegacyRuns rows={data.legacy} onOpen={(id, runId) => void openHandoff(id, runId)} />}
       </div>
     </DialogContent>
   </Dialog>;

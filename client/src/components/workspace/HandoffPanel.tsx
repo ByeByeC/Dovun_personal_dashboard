@@ -1,3 +1,4 @@
+import { PanelHeader } from '@/components/ui/panel-header.js';
 import type { MobileContextDrawer } from '@/components/layout/MobileNavigationDrawer.js';
 import { NativeSelect } from '@/components/ui/native-select.js';
 import { Checkbox } from '@/components/ui/checkbox.js';
@@ -7,6 +8,7 @@ import { useState, type KeyboardEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
 import { api, type Task } from '@/lib/api.js';
+import { useEditorRuntime } from '@/lib/task-editor-runtime.js';
 import { json, parseStored, usePlatformAction } from '@/lib/platform.js';
 import { intlLocale } from '../../i18n/index.js';
 import { Button } from '@/components/ui/button.js';
@@ -81,7 +83,7 @@ export function RunsPage({ mobileDrawer, onOpenTask, onOpenConversation }: {
     ...(!mobileDrawer ? [{ id: 'sessions', label: t('harness.tab') }] : []),
     { id: 'stats', label: t('runs.tabStats') },
   ];
-  const selectTab = (id: string) => setQuery({ tab: id, sessionId: null, activityId: null });
+  const selectTab = (id: string) => setQuery({ tab: id, sessionId: null, activityId: null, handoffId: null, runId: null });
   const tabStop = tabs.some(({ id }) => id === tab) ? tab : tabs[0].id;
   const onTabKey = (event: KeyboardEvent<HTMLDivElement>) => {
     const buttons = [...event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="tab"]')];
@@ -108,24 +110,47 @@ export function RunsPage({ mobileDrawer, onOpenTask, onOpenConversation }: {
   return <section className="workspace-page mx-auto max-w-5xl space-y-5 p-5 sm:p-7">
     <header className="flex items-center justify-between gap-2"><h1 className="text-2xl font-semibold">{t('handoff.runsTitle')}</h1><div className="min-w-0" ref={setFilterTarget} /></header>
     {navigation}
+    {tab !== 'activities' && !feed.available && feed.problem === 'failed' &&
+      <Button variant="outline" className="min-h-11" disabled={feed.list.isFetching}
+        onClick={() => void feed.list.refetch()}>{t('workActivities.retryAvailability')}</Button>}
     {tab === 'orchestrations' && <OrchestrationRunsList filterTarget={filterTarget} />}
     {tab === 'stats' && <DispatchStatsView filterTarget={filterTarget} rangeFrom={query.from} rangeTo={query.to} />}
-    {tab === 'handoffs' && <HandoffRunsList />}
+    {tab === 'handoffs' && <HandoffRunsList handoffId={query.handoffId} runId={query.runId}
+      onBack={() => setQuery({ handoffId: null, runId: null })} />}
     {tab === 'activities' && <WorkActivities feed={feed} activityId={query.activityId}
       onOpenTask={onOpenTask} onOpenConversation={onOpenConversation}
       onSelect={(activityId) => setQuery({ activityId }, activityId ? 'push' : 'replace')} />}
   </section>;
 }
-function HandoffRunsList() {
+function HandoffRunsList({ handoffId, runId, onBack }: { handoffId?: string; runId?: string; onBack: () => void }) {
   const { t } = useTranslation('workspace');
-  const list = useQuery({ queryKey: ['handoffs'], queryFn: () => api<any[]>('/api/v1/handoffs'), refetchInterval: 5000 });
+  const list = useQuery({ queryKey: ['handoffs'], queryFn: () => api<any[]>('/api/v1/handoffs'), enabled: !handoffId, refetchInterval: 5000 });
+  const scope = useEditorRuntime()?.scopeKey;
+  const detailKey = ['handoff', handoffId, scope];
+  const selected = useQuery({
+    queryKey: detailKey,
+    queryFn: () => api<Record<string, any>>(`/api/v1/handoffs/${encodeURIComponent(handoffId!)}`),
+    enabled: !!handoffId,
+    retry: false,
+  });
+  if (handoffId) return <section className="space-y-3">
+    <PanelHeader nav={{ back: { label: t('handoff.backToRuns'), onClick: onBack } }}>
+      <h2 className="font-semibold">{t('handoff.title')}</h2>
+    </PanelHeader>
+    {!selected.isFetchedAfterMount && !selected.isError ? <p role="status">{t('handoff.loading')}</p> :
+      selected.isError || !selected.data || (runId && !selected.data?.runs?.some((item: { id: string }) => item.id === runId))
+        ? <p role="alert" className="text-sm text-destructive">{t('handoff.originalUnavailable')}</p>
+        : <HandoffCard key={JSON.stringify([handoffId, runId])} handoff={selected.data} initiallyOpen runId={runId} detailKey={detailKey} />}
+  </section>;
   return <>{list.error && <p role="alert">{list.error.message}</p>}{list.isLoading ? <p>{t('handoff.loading')}</p> : list.data?.length ? <Surface tone="sheet" className="workspace-rows">{list.data.map((handoff) => <HandoffCard key={handoff.id} handoff={handoff} />)}</Surface> : !list.error && <p className="py-8 text-sm text-muted-foreground">{t('handoff.empty')} {t('handoff.runsDescription')}</p>}</>;
 }
-function HandoffCard({ handoff: initial, task }: { handoff: any; task?: Task }) {
+function HandoffCard({ handoff: initial, task, initiallyOpen = false, runId, detailKey = ['handoff', initial.id] }: {
+  handoff: any; task?: Task; initiallyOpen?: boolean; runId?: string; detailKey?: unknown[];
+}) {
   const { t } = useTranslation('workspace');
   const statusName = (status: string) => { const key = handoffStatusKeys[status]; return key ? t(key) : status; };
-  const [open, setOpen] = useState(false);
-  const detail = useQuery({ queryKey: ['handoff', initial.id], queryFn: () => api<any>(`/api/v1/handoffs/${initial.id}`), enabled: open, refetchInterval: open ? 3000 : false });
+  const [open, setOpen] = useState(initiallyOpen);
+  const detail = useQuery({ queryKey: detailKey, queryFn: () => api<any>(`/api/v1/handoffs/${encodeURIComponent(initial.id)}`), enabled: open, refetchInterval: open ? 3000 : false });
   const taskQuery = useQuery({ queryKey: ['task', initial.taskId], queryFn: () => api<Task>(`/api/tasks/${initial.taskId}?includeArchived=true`), enabled: open && !task });
   const handoff = detail.data ?? initial;
   const [sourcePath, setSourcePath] = useState('');
@@ -144,7 +169,7 @@ function HandoffCard({ handoff: initial, task }: { handoff: any; task?: Task }) 
     <BodyText text={handoff.instruction} />{handoff.status === 'prepared' && !handoff.runs?.length && <div className="space-y-2">{revisedInstruction === null ? <Button size="sm" variant="ghost" onClick={() => setRevisedInstruction(handoff.instruction)}>{t('handoff.editGoal')}</Button> : <><Textarea aria-label={t('handoff.editAria')} value={revisedInstruction} onChange={(event) => setRevisedInstruction(event.target.value)} /><Button size="sm" disabled={busy || !actualTask || !revisedInstruction.trim()} onClick={() => void run(async () => { const result = await api(`/api/v1/handoffs/${handoff.id}`, { method: 'PATCH', body: json({ expectedRevision: handoff.revision, expectedTaskRevision: actualTask?.revision, instruction: revisedInstruction }) }); setRevisedInstruction(null); return result; }, t('handoff.savedVersionToast'))}>{t('handoff.saveVersion')}</Button></>}</div>}
     <Disclosure className="disclosure"><DisclosureTrigger className="cursor-pointer text-xs text-muted-foreground">{t('handoff.frozenContext')}</DisclosureTrigger><pre className="mt-2 max-h-60 overflow-auto whitespace-pre-wrap break-all text-xs">{JSON.stringify(parseStored(handoff.inputSnapshot, {}), null, 2)}</pre></Disclosure>
     {handoff.mode === 'manual' ? <p className="rounded-lg bg-muted p-3 text-xs">{t('handoff.manualClaim', { provider: handoff.provider, id: handoff.id })}</p> : <div className="space-y-2"><Input aria-label={t('handoff.sourceAria')} placeholder={t('handoff.sourcePlaceholder')} disabled={busy} value={sourcePath} onChange={(event) => setSourcePath(event.target.value)} /><p className="text-xs text-muted-foreground">{t('handoff.gitHint')}</p><Disclosure className="disclosure"><DisclosureTrigger className="cursor-pointer text-xs">{t('handoff.nonGitSummary')}</DisclosureTrigger><Textarea className="mt-2" aria-label={t('handoff.inputFilesAria')} placeholder={t('handoff.inputFilesPlaceholder')} disabled={busy} value={inputFiles} onChange={(event) => { setInputFiles(event.target.value); setInputFilesEdited(true); }} /><p className="mt-1 text-xs text-muted-foreground">{t('handoff.inputFilesHint')}</p></Disclosure><Button size="sm" disabled={busy || !sourcePath.trim() || handoff.status !== 'prepared'} onClick={() => void run(() => api(`/api/v1/handoffs/${handoff.id}/start`, { method: 'POST', body: json({ sourcePath, inputFiles: inputFiles.split(/\r?\n/).map((path) => path.trim()).filter(Boolean), requestId: crypto.randomUUID() }) }), t('handoff.startedToast'))}>{t('handoff.start', { provider: handoff.provider === 'codex' ? 'Codex' : 'Claude Code' })}</Button></div>}
-    {(handoff.runs ?? []).map((execution: any) => {
+    {(handoff.runs ?? []).filter((execution: { id: string }) => !runId || execution.id === runId).map((execution: any) => {
       const result = parseStored<Record<string, any>>(execution.resultJson ?? execution.result, {});
       const workspace = parseStored<Record<string, any>>(execution.workspaceJson ?? execution.workspace, {});
       return <section className="space-y-3 border-t pt-3" key={execution.id}><p className="text-xs text-muted-foreground">{statusName(execution.status)} · {new Date(execution.createdAt).toLocaleString(intlLocale())}</p>{execution.error && <p role="alert" className="text-sm text-destructive">{execution.error}</p>}{result.summary && <ReviewSummary text={String(result.summary)} />}{result.unfinished?.length > 0 && <p className="text-sm">{t('handoff.unfinished', { items: result.unfinished.join(t('clauseSeparator')) })}</p>}{result.proposedCommands?.length > 0 && <Button size="sm" variant="outline" disabled={busy} onClick={() => void run(() => api(`/api/v1/runs/${execution.id}/proposals`, { method: 'POST', body: '{}' }), t('handoff.proposalsToast'))}>{t('handoff.makeProposal')}</Button>}{(result.questions ?? []).map((question: string) => <p className="text-sm" key={question}>{question}</p>)}

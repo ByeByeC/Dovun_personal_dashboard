@@ -699,6 +699,8 @@
     }
   },
   "workActivities": {
+    "retryAvailability": "重试查询工作活动",
+    "openLegacyHistory": "查看任务 AI 历史",
     "tab": "工作活动",
     "detail": "活动详情",
     "back": "返回工作活动列表",
@@ -729,12 +731,15 @@
     "chatBlocked": "请先处理当前会话的待办操作，再打开原会话。",
     "errors": {
       "unavailable": "当前工作区暂不提供工作活动。",
+      "sourceUnavailable": "此活动的来源任务已不可用。",
       "permission": "没有权限读取工作活动，请使用本机拥有者会话。",
       "missing": "找不到这条工作活动。",
       "failed": "暂时无法读取工作活动，请重试。"
     }
   },
   "handoff": {
+    "backToRuns": "返回接力列表",
+    "originalUnavailable": "原交接或运行已不可用。",
     "status": {
       "prepared": "待接手",
       "created": "已创建",

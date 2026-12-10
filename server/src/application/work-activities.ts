@@ -3,7 +3,8 @@ import { z } from 'zod';
 import { DomainError } from '../domain/task.js';
 import { prisma } from '../infrastructure/prisma.js';
 import { runSerializedCommand } from './commands.js';
-import { assertOwner, type Actor } from './security.js';
+import { assertOwner, assertTopicAccess, type Actor } from './security.js';
+import { aiHistory } from './orchestration/history.js';
 import { frozenWorkRequestDto, persistWorkRequest } from './work-requests.js';
 
 const id = z.string().trim().min(1).max(200);
@@ -158,6 +159,30 @@ async function readActivity(db: Db, actor: Actor, requestId: string) {
 export function readWorkActivity(actor: Actor, requestId: string) {
   assertOwner(actor);
   return prisma.$transaction((db) => readActivity(db, actor, requestId));
+}
+
+export function readWorkActivityLegacyHistory(actor: Actor, activityId: string) {
+  assertOwner(actor);
+  return prisma.$transaction(async (db) => {
+    const source = await db.workRequest.findFirst({
+      where: { id: activityId, ownerId: actor.id, tracking: 'activity' },
+      select: { sourceKind: true, sourceTaskId: true },
+    });
+    if (!source) throw notFound();
+    const task = source.sourceKind === 'task' && source.sourceTaskId
+      ? await db.task.findUnique({
+        where: { id: source.sourceTaskId },
+        select: { id: true, deletedAt: true, topicId: true, topic: { select: { archivedAt: true } } },
+      })
+      : null;
+    if (!task || task.deletedAt || task.topic?.archivedAt) {
+      throw new DomainError('WORK_ACTIVITY_SOURCE_UNAVAILABLE', '活动来源任务已不可用', 409);
+    }
+    assertTopicAccess(actor, task.topicId);
+    // Read the same stored projection as the task's AI History. RunService.get is
+    // deliberately absent: an active local run can reconcile during that GET.
+    return aiHistory(task.id, db);
+  });
 }
 
 export async function createWorkActivity(actor: Actor, raw: unknown) {

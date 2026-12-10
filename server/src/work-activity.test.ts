@@ -4,8 +4,12 @@ import { Socket } from 'node:net';
 import express, { type ErrorRequestHandler } from 'express';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { identityMiddleware, internalActor, ownerActor, type Actor } from './application/security.js';
-import { createWorkActivity, listWorkActivities, promoteWorkActivity, readWorkActivity } from './application/work-activities.js';
+import { createWorkActivity, listWorkActivities, promoteWorkActivity, readWorkActivity, readWorkActivityLegacyHistory } from './application/work-activities.js';
 import { attachWorkAttempt, createWorkRequest, workBriefDigest } from './application/work-requests.js';
+import { HandoffService } from './application/handoff.js';
+import { RunService } from './application/runs.js';
+import { readHarnessSession } from './application/harness-sessions.js';
+import { taskActivity } from './application/task-activity.js';
 import { prisma } from './infrastructure/prisma.js';
 import { HARNESS_FEATURE } from './node-agent/harness-protocol.js';
 import { workRequestsRouter } from './routes/work-requests.js';
@@ -226,11 +230,11 @@ const renderError: ErrorRequestHandler = (error, _req, res, _next) => {
 routerApp.use(renderError);
 
 // Exercise the actual router and identity middleware without any listener.
-function queryActivities(headers: IncomingMessage['headers'] = {}, input?: { path: string; body: unknown }) {
+function queryActivities(headers: IncomingMessage['headers'] = {}, input?: { path: string; body?: unknown }) {
   return new Promise<{ status: number; body: unknown }>((resolve) => {
     const socket = new Socket();
     const req = new IncomingMessage(socket);
-    req.method = input ? 'POST' : 'GET';
+    req.method = input?.body === undefined ? 'GET' : 'POST';
     req.url = input?.path ?? '/api/v1/work-activities';
     req.headers = { host: 'localhost', ...headers };
     if (input) Object.assign(req, { body: input.body });
@@ -268,10 +272,110 @@ it('mounts the ordinary API behind authenticated owner identity and refuses boun
   const original = await createWorkRequest(ownerActor, request());
   const promote = { path: `/api/v1/work-activities/${original.id}/promote`, body: {} };
   expect(await queryActivities(auth, promote)).toMatchObject({ status: 200, body: { data: { id: original.id, replayed: false } } });
+  const history = { path: `/api/v1/work-activities/${original.id}/legacy-history` };
+  expect(await queryActivities({ cookie }, history)).toMatchObject({ status: 200, body: { data: { rounds: [], legacy: [] } } });
+  expect(await queryActivities({ authorization: `Bearer ${connectionToken}` }, history)).toMatchObject({ status: 403 });
   vi.stubEnv('DOVUN_SYNC_URL', 'http://127.0.0.1:1');
   vi.stubEnv('DOVUN_SYNC_TOKEN', 'synthetic-unused-replica-token');
   expect(await queryActivities({ cookie })).toMatchObject({ status: 409, body: { code: 'WORK_ACTIVITY_LOCAL_ONLY' } });
+  expect(await queryActivities({ cookie }, history)).toMatchObject({ status: 409, body: { code: 'WORK_ACTIVITY_LOCAL_ONLY' } });
   expect(await queryActivities(auth, { ...create, body: request() })).toMatchObject({
     status: 409, body: { code: 'WORK_ACTIVITY_LOCAL_ONLY' },
   });
+});
+
+
+it('reads mixed history from old records without reconciling or writing them', async () => {
+  const activity = await createWorkActivity(actor, request());
+  const chat = await createWorkActivity(actor, request({ source: await conversationSource() }));
+  const time = { createdAt: now(), updatedAt: now() };
+  const task = await prisma.task.findUniqueOrThrow({ where: { id: taskId } });
+  const ownHandoff = await prisma.handoff.create({ data: {
+    taskId, provider: 'codex', mode: 'local', status: 'running', instruction: '旧交代',
+    inputSnapshot: JSON.stringify({ task }), inputHash: 'handoff-hash', ...time,
+  } });
+  const oldRun = await prisma.run.create({ data: {
+    handoffId: ownHandoff.id, mode: 'local', provider: 'codex', status: 'returned',
+    resultJson: JSON.stringify({ summary: '旧运行结果' }), ...time,
+  } });
+  const active = await prisma.run.create({ data: {
+    handoffId: ownHandoff.id, mode: 'local', provider: 'codex', status: 'running', continuationOf: oldRun.id, ...time,
+  } });
+  const artifact = await prisma.artifact.create({ data: {
+    runId: oldRun.id, kind: 'text', name: '旧产物', hash: 'synthetic-hash', content: 'fixture-body', createdAt: now(),
+  } });
+  const review = await prisma.handoffReview.create({ data: {
+    handoffId: ownHandoff.id, runId: oldRun.id, decision: 'reject', comment: '原打回说明', taskRevision: task.revision, createdAt: now(),
+  } });
+  const foreignTask = await prisma.task.create({ data: { title: '无关任务' } });
+  const otherHandoff = await prisma.handoff.create({ data: {
+    taskId: foreignTask.id, provider: 'codex', mode: 'manual', instruction: '无关交代',
+    inputSnapshot: JSON.stringify({ task: foreignTask }), inputHash: 'unrelated-hash', ...time,
+  } });
+  const round = await prisma.orchestration.create({ data: {
+    taskId, round: 1, projectId: 'fixture-project', integrationBranch: 'fixture/history', status: 'accepted', acceptanceNote: '原编排验收', ...time,
+  } });
+  const step = await prisma.orchestrationStep.create({ data: {
+    orchestrationId: round.id, kind: 'develop', position: 1, resultCommit: 'old-commit', status: 'succeeded', ...time,
+  } });
+  const job = await prisma.nodeJob.create({ data: {
+    nodeId, orchestrationId: round.id, stepId: step.id, dispatchKey: randomUUID(), kind: 'run',
+    status: 'succeeded', payloadJson: '{}', ...time,
+  } });
+  const native = await prisma.harnessSession.create({ data: {
+    id: randomUUID(), nodeId, harness: 'codex', locationId, projectName: '旧原生会话',
+    startCommandId: randomUUID(), status: 'ready', threadId: 'legacy-thread', ...time,
+  } });
+  const change = await prisma.changeRecord.create({ data: {
+    entityType: 'task', entityId: taskId, operation: 'update', source: 'user',
+    beforeSnapshot: JSON.stringify({ ...task, title: '改名前任务' }), afterSnapshot: JSON.stringify(task), createdAt: now(),
+  } });
+  const stored = () => prisma.$transaction([
+    prisma.task.findUnique({ where: { id: taskId } }),
+    prisma.handoff.findUnique({ where: { id: ownHandoff.id }, include: { runs: { include: { events: true, artifacts: true } }, reviews: true } }),
+    prisma.orchestration.findUnique({ where: { id: round.id }, include: { steps: true, events: true } }),
+    prisma.nodeJob.findMany({ where: { orchestrationId: round.id } }),
+    prisma.harnessSession.findUnique({ where: { id: native.id } }),
+    prisma.harnessCommand.count(),
+    prisma.workRequest.findMany({ where: { ownerId: actor.id }, include: { attempts: true, reviews: true, artifacts: true } }),
+    prisma.changeRecord.count(),
+  ]);
+  const before = await stored();
+  const reconcile = vi.spyOn(RunService.prototype, 'reconcile').mockRejectedValue(new Error('unexpected reconcile'));
+  const getRun = vi.spyOn(RunService.prototype, 'get').mockRejectedValue(new Error('unexpected live run read'));
+  try {
+    const history = await readWorkActivityLegacyHistory(actor, activity.id);
+    expect(history.rounds).toMatchObject([{
+      id: round.id, originKind: 'orchestration', status: 'accepted', acceptanceNote: '原编排验收',
+      steps: [{ id: step.id, resultCommit: 'old-commit', jobs: [{ id: job.id, status: 'succeeded' }] }],
+    }]);
+    expect(history.legacy).toHaveLength(1);
+    expect(history.legacy[0]).toMatchObject({ id: ownHandoff.id, originKind: 'handoff' });
+    expect(history.legacy[0].runs).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: oldRun.id, originKind: 'run', status: 'returned', summary: '旧运行结果' }),
+      expect.objectContaining({ id: active.id, originKind: 'run', status: 'running', summary: null }),
+    ]));
+    expect(JSON.stringify(history)).not.toContain(otherHandoff.id);
+    expect(JSON.stringify(history)).not.toContain(native.id);
+    expect(history.legacy[0].runs.find((run) => run.id === active.id)).not.toHaveProperty('review');
+
+    expect(await new HandoffService().get(actor, ownHandoff.id)).toMatchObject({ reviews: [review] });
+    expect(await new RunService().artifacts(actor, oldRun.id)).toMatchObject([{ id: artifact.id, runId: oldRun.id }]);
+    const session = await readHarnessSession(native.id);
+    expect(session).toMatchObject({ id: native.id, status: 'ready', threadId: 'legacy-thread' });
+    expect(session).not.toHaveProperty('review');
+    expect(await taskActivity(actor, taskId)).toEqual(expect.arrayContaining([expect.objectContaining({ id: change.id })]));
+
+    await expect(readWorkActivityLegacyHistory({ ...actor, id: randomUUID() }, activity.id)).rejects.toMatchObject({ code: 'WORK_ACTIVITY_NOT_FOUND' });
+    await expect(readWorkActivityLegacyHistory({ ...actor, topicIds: [] }, activity.id)).rejects.toMatchObject({ code: 'SCOPE_DENIED' });
+    await expect(readWorkActivityLegacyHistory(actor, chat.id)).rejects.toMatchObject({ code: 'WORK_ACTIVITY_SOURCE_UNAVAILABLE' });
+    expect(await stored()).toEqual(before);
+    expect(reconcile).not.toHaveBeenCalled();
+    expect(getRun).not.toHaveBeenCalled();
+  } finally {
+    reconcile.mockRestore();
+    getRun.mockRestore();
+  }
+  await prisma.task.update({ where: { id: taskId }, data: { deletedAt: now() } });
+  await expect(readWorkActivityLegacyHistory(actor, activity.id)).rejects.toMatchObject({ code: 'WORK_ACTIVITY_SOURCE_UNAVAILABLE' });
 });

@@ -44,6 +44,7 @@
 ## 6. 旧路径兼容、真实端矩阵与整体验收
 
 - [ ] 6.1 实现 Handoff／Run、Orchestration／Step／NodeJob、独立 HarnessSession 的只读回执适配器和旧深链；合成混合旧数据验证状态、产物、验收与原始详情不串义，运行 `npm test` 和 `npx playwright test e2e/platform.spec.ts e2e/harness-entry.spec.ts --project=chromium`。
+  - 只读兼容首个检查点已通过合成验证。原入口、回读证据和未运行的浏览器验收见 [阶段 6.1 记录](stage4-first-slice.md#61-旧记录兼容首个检查点)。
 - [ ] 6.2 Codex 真实端派单：在隔离项目用用户已配置 CLI 验收握手、新旧／共享会话、派发、权限、流式、steer／取消、断线恢复、重复／晚到、unknown、rerun／compact／approvePlan／fork；记录版本与日志，失败保持红，不用桩替代。
 - [ ] 6.3 Claude Code 真实端派单：按同一矩阵验收 stream-json initialize、重启续接、历史缺失、权限模式和不支持操作；保留真实版本、退出状态和日志。
 - [ ] 6.4 ZCode 真实端派单：按同一矩阵验收 app-server、空草稿、原生占用、live attach、历史分页、模型目录限制和不支持操作；保留真实版本与日志。

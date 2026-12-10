@@ -54,3 +54,27 @@ openspec validate dovun-task-ai-workflow --type change --strict --no-interactive
 - 客户端类型检查、控件检查、i18n、OpenSpec 严格校验均通过。聚焦组件及 hash 路由单测 14/14 通过。SQLite 内存复核通过同组投影、非法 JSON 回退、非 owner 和 direct 隔离。
 - `e2e/work-activities.spec.ts` 从原 Runs 页签进入，以合成 owner 数据走真实读接口和原任务/会话。另有拒绝、未提供能力和失败重试场景。Chromium 与 mobile 发现 6 个新增用例，连同 Harness 入口及 Platform 共 42 个。编排专用配置另发现 4 个。以上为用例发现，浏览器、视觉与实际点击流程待运行验证。
 - 直派来源卡进入正当产品流程后再接 promote。实际派发、命令进度、取消、返工、产物、审核及显式任务完成继续等稳定尝试和同轮回执归属。阶段 5 继续负责原消息定位、返回及草稿恢复，已绑定桌面待权威路由。OpenSpec 4.1–4.4 保持未勾选。
+
+## 6.1 旧记录兼容首个检查点
+
+基于 `06efb46`。任务来源活动从详情打开已有的「任务 AI 历史」。`GET /api/v1/work-activities/:id/legacy-history` 在未绑定本机的 owner 入口按活动 ID 查所属任务，并验证来源仍可用、当前清单权限及活动所有者。此入口复用 `aiHistory` 的旧编排/步骤/NodeJob 与旧接力/运行投影。旧历史读取和选择仍按原权限工作，旧库和迁移保留原结构。
+
+- 原交接和运行链接使用 `#/runs?tab=handoffs&handoffId=…`，指定运行时同时带 `runId`。详情从原 `GET /api/v1/handoffs/:id` 读取，再走既有事件、产物及操作入口。运行 ID 不属于该交接时显示不可用。读取活动兼容视图及打开原交接时都走既有只读查询，绕开会对本机活动运行 reconcile 的 `GET /api/v1/runs/:id`。
+- 原编排沿现有精确轮次选择回到编排面板。指定轮次失效时显示加载失败或不可用。旧编排的验收操作及其任务状态规则走原入口。独立 Harness 原生会话仍沿既有 `#/runs?tab=sessions&sessionId=…`。任务字段历史仍从原任务的「任务活动」打开。两者不会作为活动尝试或历史人工验收写入新记录。
+- 从活动打开原交接、原运行或原编排前会重新请求本机 owner 历史，并在当前活动的响应中核对同一个旧 ID。绑定后请求拒绝时不跳转。首次能力探测暂时失败可在现有「AI 执行」页面重试。工作活动已有的来源按钮、聊天选择和草稿逻辑由后续独立 P1 修订接手，本次保持同一导航结构。
+- 合成服务端 9/9 通过，含旧迁移兼容。混合夹具核对旧运行状态、原产物 ID、旧审核意见、编排步骤的 NodeJob、独立会话、任务字段历史和异源隔离。读取前后核对旧记录、工作活动、审核、命令与事件，并确认未调用会 reconcile 的 Run 详情。进程内路由还覆盖 owner、连接拒绝和绑定拒绝。
+- 前后端 TypeScript、控件、i18n、OpenSpec 严格校验通过。聚焦客户端 14/14。Chromium 发现活动、Platform、Harness 入口 21 个用例，编排专用配置另发现 4 个。浏览器、E2E 运行和全量测试未执行，6.1 仍待这些验收。当前阶段 C 无需提供执行回执供旧历史使用，新尝试可信结果和原消息定位仍沿阶段 3/5 接入。
+
+使用匹配当前 schema 的 Prisma Client、既有依赖及新建合成 SQLite，可按本文件前面的环境命令准备后复跑。
+
+```sh
+(cd server && ../node_modules/.bin/vitest run src/work-activity.test.ts src/work-request-migration.test.ts)
+(cd client && ../node_modules/.bin/vitest run src/components/workspace/WorkActivities.test.tsx src/hooks/useHashRoute.test.ts)
+node_modules/.bin/tsc --noEmit -p server/tsconfig.json
+node_modules/.bin/tsc --noEmit -p client
+npm run controls:check
+npm run i18n:check
+node_modules/.bin/playwright test e2e/work-activities.spec.ts e2e/platform.spec.ts e2e/harness-entry.spec.ts --project=chromium --list
+node_modules/.bin/playwright test -c playwright.orchestration.config.ts e2e/orchestration-history.e2e.ts --project=chromium --list
+openspec validate dovun-task-ai-workflow --type change --strict --no-interactive
+```

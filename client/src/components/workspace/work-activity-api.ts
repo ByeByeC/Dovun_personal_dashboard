@@ -29,11 +29,12 @@ type WorkActivityRequest = {
 };
 export type WorkActivityDetail = Omit<WorkActivitySummary, 'instructionPreview'> & { requests: WorkActivityRequest[] };
 type WorkActivityPage = { items: WorkActivitySummary[]; nextCursor: string | null };
-export type ActivityProblem = 'unavailable' | 'permission' | 'missing' | 'failed';
+export type ActivityProblem = 'unavailable' | 'permission' | 'missing' | 'sourceUnavailable' | 'failed';
 
 export function activityProblem(error: unknown, collection = false): ActivityProblem {
   if (error instanceof ApiError) {
     if (error.status === 401 || error.status === 403) return 'permission';
+    if (error.code === 'WORK_ACTIVITY_SOURCE_UNAVAILABLE') return 'sourceUnavailable';
     if (error.code === 'WORK_ACTIVITY_LOCAL_ONLY' || error.code === 'WORKSPACE_CHANGED'
       || (collection && [404, 405, 501].includes(error.status ?? 0))) return 'unavailable';
     if (!collection && error.status === 404) return 'missing';
@@ -60,6 +61,15 @@ async function readInWorkspace<T>(scope: string, path: string, signal: AbortSign
   const data = await api<T>(path, { signal: AbortSignal.any([signal, AbortSignal.timeout(15_000)]) });
   assertScope();
   return data;
+}
+
+export function workActivityHistoryOptions<T>(activity: { id: string; scope: string }) {
+  return {
+    queryKey: ['work-activities', activity.scope, 'legacy-history', activity.id],
+    queryFn: ({ signal }: { signal: AbortSignal }) =>
+      readInWorkspace<T>(activity.scope, `${activityDetailPath(activity.id)}/legacy-history`, signal),
+    retry: false,
+  };
 }
 
 export function useWorkActivityList() {

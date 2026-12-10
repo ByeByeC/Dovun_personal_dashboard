@@ -1,5 +1,6 @@
-import { useEffect, useRef, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
+import { AiHistoryDialog } from '@/components/orchestration/AiHistoryDialog.js';
 import { Badge } from '@/components/ui/badge.js';
 import { Button } from '@/components/ui/button.js';
 import { PanelHeader } from '@/components/ui/panel-header.js';
@@ -46,12 +47,21 @@ function SourceAction({ activity, onOpenTask, onOpenConversation }: SourceAction
   return null;
 }
 
-export function ActivityHistory({ activity, ...sourceActions }: { activity: WorkActivityDetail } & SourceActions) {
+export function ActivityHistory({ activity, activityScope, ...sourceActions }: {
+  activity: WorkActivityDetail;
+  activityScope?: string;
+} & SourceActions) {
   const { t } = useTranslation('workspace');
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const taskId = activity.sourceAvailable && activity.sourceKind === 'task' ? activity.sourceTaskId : null;
   return <>
     <div className="flex flex-wrap items-center gap-2">
       <SourceBadge sourceKind={activity.sourceKind} />
       <SourceAction activity={activity} {...sourceActions} />
+      {taskId && activityScope && <>
+        <Button className="min-h-11" variant="outline" onClick={() => setHistoryOpen(true)}>{t('workActivities.openLegacyHistory')}</Button>
+        <AiHistoryDialog taskId={taskId} activity={{ id: activity.id, scope: activityScope }} open={historyOpen} onOpenChange={setHistoryOpen} />
+      </>}
     </div>
     {activity.requests.map((request) => <Surface key={request.id} as="article" tone="sheet" className="min-w-0 space-y-4 p-4">
       <div className="flex flex-wrap items-center gap-2">
@@ -127,7 +137,7 @@ export function WorkActivities({ feed, activityId, onSelect, ...sourceActions }:
       const reason = activityProblem(detail.error);
       content = <ActivityError problem={reason} retry={reason === 'failed' ? () => void detail.refetch() : undefined} />;
     } else if (detail.isFetchedAfterMount && detail.data) {
-      content = <ActivityHistory activity={detail.data} {...sourceActions} />;
+      content = <ActivityHistory key={detail.data.id} activity={detail.data} activityScope={scope} {...sourceActions} />;
     }
   } else {
     content = <>

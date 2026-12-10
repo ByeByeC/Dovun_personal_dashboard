@@ -769,6 +769,7 @@ export const en: Record<string, string> = {
   "相同请求 ID 不能对应不同内容": "The same request ID cannot map to different content",
   "找不到要返工的原工作请求": "The original work request to rework could not be found",
   "请选择任务来源或聊天来源；消息筛选需要会话 ID": "Choose a task or conversation source. Filtering by message requires a conversation ID.",
+  "活动来源任务已不可用": "The activity source task is unavailable",
   "工作活动不存在": "Work activity not found",
   "活动分页位置无效，请从第一页重新查询": "The activity cursor is invalid. Restart from the first page.",
   "前序请求与本次交代的来源不一致": "This request and the preceding request have different sources",

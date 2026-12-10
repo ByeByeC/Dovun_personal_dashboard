@@ -709,6 +709,8 @@
     }
   },
   "workActivities": {
+    "retryAvailability": "Retry work activity availability",
+    "openLegacyHistory": "View task AI history",
     "tab": "Work activities",
     "detail": "Activity details",
     "back": "Back to work activities",
@@ -739,12 +741,15 @@
     "chatBlocked": "Resolve pending actions in the current conversation before opening the original conversation.",
     "errors": {
       "unavailable": "Work activities are currently unavailable in this workspace.",
+      "sourceUnavailable": "The source task for this activity is unavailable.",
       "permission": "Use a local owner session to read work activities.",
       "missing": "This work activity could not be found.",
       "failed": "Could not load work activities. Try again."
     }
   },
   "handoff": {
+    "backToRuns": "Back to handoffs",
+    "originalUnavailable": "The original handoff or run is unavailable.",
     "status": {
       "prepared": "Waiting to be claimed",
       "created": "Created",

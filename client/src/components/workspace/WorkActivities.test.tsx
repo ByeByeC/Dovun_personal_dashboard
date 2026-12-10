@@ -1,5 +1,6 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
+import { handoffRunsHash } from '@/lib/handoff-navigation.js';
 import { ApiError } from '@/lib/api.js';
 import { ActivityHistory } from './WorkActivities.js';
 import { activitiesPath, activityDetailPath, activityProblem, type WorkActivityDetail } from './work-activity-api.js';
@@ -65,12 +66,14 @@ describe('work activity UI contract', () => {
     expect(activitiesPath(null)).toBe('/api/v1/work-activities');
     expect(new URL(activitiesPath('cursor +/?'), 'http://test').searchParams.get('cursor')).toBe('cursor +/?');
     expect(activityDetailPath('a/b?c')).toBe('/api/v1/work-activities/a%2Fb%3Fc');
+    expect(handoffRunsHash('handoff/a', 'run&b')).toBe('#/runs?tab=handoffs&handoffId=handoff%2Fa&runId=run%26b');
   });
 
   it('distinguishes missing capability, a missing activity, access denial, and retryable failures', () => {
     expect(activityProblem(new ApiError('local', 'WORK_ACTIVITY_LOCAL_ONLY', 409), true)).toBe('unavailable');
     expect(activityProblem(new ApiError('legacy', undefined, 404), true)).toBe('unavailable');
     expect(activityProblem(new ApiError('missing', undefined, 404))).toBe('missing');
+    expect(activityProblem(new ApiError('source', 'WORK_ACTIVITY_SOURCE_UNAVAILABLE', 409))).toBe('sourceUnavailable');
     expect(activityProblem(new ApiError('access', undefined, 403))).toBe('permission');
     expect(activityProblem(new TypeError('network'))).toBe('failed');
   });
