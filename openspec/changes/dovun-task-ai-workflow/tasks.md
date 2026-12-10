@@ -21,7 +21,7 @@
 - [x] 3.1 实现 Bot 明确意图和目标解析，优先级为用户选择、来源项目绑定、唯一授权目标；单测覆盖只读讨论不派、多目标澄清、离线／未验证／不支持目标停止，结束状态是无猜测派发，运行 `npm test`。
   - 证据：`server/src/work-dispatch.test.ts` 覆盖讨论问句拒绝、引用文本不构成意图、多目标返回候选、显式目标需在用户文本中点名、离线／未验证目标不建会话不发命令、来源任务／清单项目绑定优先、并发重复只落一条。清单/资料范围仍由现有 `createWorkRequest` 校验。
 - [ ] 3.2 实现从聊天经现有 HarnessSession／Command 创建或恢复原会话并发送冻结 brief，禁止另一条子进程通道；集成测试覆盖新建、续接、设置 revision、目标路径越界、命令过期和同 commandId 重放，运行 `npm test`。
-  - C 检查点：已实现新建会话、显式复用已就绪会话（会话标识必须由用户消息点名）、稳定 start/send commandId、同内容重放、crash 后秒级恢复、发送前 owner／配对／目录／附件／24,000 字符复验，以及路径变更时失败不发命令；随后补了 reserve attempt 再 queue、lease fencing、显式会话退役不替代、冻结附件进入发送正文和失败回执。命令过期、设置 revision 的完整矩阵和真正的跨进程重启仍未补齐。
+  - C 检查点：已实现新建会话、显式复用已就绪会话（会话标识必须由用户消息点名）、稳定 start/send commandId、同内容重放、crash 后秒级恢复、发送前 owner／配对／目录／附件／24,000 字符复验，以及路径变更时失败不发命令；随后补了 reserve attempt 再 queue、lease fencing、显式会话退役不替代、冻结附件进入发送正文和失败回执，并将 WorkRequest 与 durable HarnessDispatch 放进同一事务（旧无 outbox 请求保持未核实、不自动重发）。命令过期、设置 revision 的完整矩阵和真正的跨进程重启仍未补齐。
 - [ ] 3.3 实现原聊直接结果卡和服务端助手派发工具，直接路径不创建 Task 或可见 Activity；Playwright 覆盖一句话派发、聊清后派发、离开返回、打开原 Harness 详情及 Task／活动数量不变，运行 `npx playwright test e2e/global-assistant.spec.ts e2e/harness-sessions.spec.ts --project=chromium`。
   - C 检查点：`dispatch_harness` 只在工作助手所有者入口注册，原聊 `harness_dispatch` 卡按请求读取回执；服务测试证明不写 Task／活动。Playwright 与浏览器验收未运行，不能勾选。
 - [ ] 3.4 打通流式进度、原生审批、取消、断线恢复、重复／晚到和 unknown 核实；故障集成测试证明 Bot 不代批、不扩权、不自动重发，结束状态是原卡与同次 Harness 历史一致，运行 `npm test` 和 Harness 核心 E2E。

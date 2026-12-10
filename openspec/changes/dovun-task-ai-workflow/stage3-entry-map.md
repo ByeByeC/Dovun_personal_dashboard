@@ -2,6 +2,15 @@
 
 Baseline handoff checkpoint: `450817b` (stage-2 checkpoint `334c493` + cherry-picked shadow test fix `063ed30`). Working tree clean before this note.
 
+## Stage 3 checkpoint 5 — atomic request/outbox and stable result identity
+
+- Base `87490f5`; commits `5269d8b` (atomic WorkRequest + HarnessDispatch), `b5a022a` (stable evidence result id); migration `20261211040000_dispatch_input_evidence`.
+- The frozen request and its outbox are one serialized Prisma transaction. The outbox stores operation id, full input, target, explicit session/pin, workspace, request/brief hashes and authorization root. A collision rolls both rows back.
+- A legacy request without an outbox stays unverified and is never sent on replay. Workspace identity change before send fails without a command.
+- `attempts[].evidence.resultId` is a stable hash of attempt/epoch/native turn/status for stage-4 review; it is not human acceptance.
+- Evidence: `work-dispatch` 21/21, `work-request` 32/32, migration 3/3, tsc/i18n/OpenSpec clean.
+- Still open: trusted NodeAgent active-send realpath/authorization observation, manual Harness regression run, Hub relay/authoritative write (D), cross-process/native/browser evidence, explicit historical-orphan repair.
+
 ## Stage 3 checkpoint 4 — atomic attempt ownership and safe failure
 
 - Base `e82daf8` (`2d29a0f` + record); commits `4ed80f4`, `39404a4`, `2ae517b`, `1bb6499`, `01a9d30`; migration `20261211030000_dispatch_pinned_session`.
