@@ -20,6 +20,7 @@
 
 - [ ] 3.1 实现 Bot 明确意图和目标解析，优先级为用户选择、来源项目绑定、唯一授权目标；单测覆盖只读讨论不派、多目标澄清、离线／未验证／不支持目标停止，结束状态是无猜测派发，运行 `npm test`。
 - [ ] 3.2 实现从聊天经现有 HarnessSession／Command 创建或恢复原会话并发送冻结 brief，禁止另一条子进程通道；集成测试覆盖新建、续接、设置 revision、目标路径越界、命令过期和同 commandId 重放，运行 `npm test`。
+  - A/B 检查点（`87988bb`、`61e909e`）已补稳定 commandId 原生证据、重启回读、同会话交错命令及目标／目录／配对／owner／命令类型复核；3.1／3.2 的意图解析、直接派发服务和原子入队仍未完成，见 `stage3-entry-map.md`。
 - [ ] 3.3 实现原聊直接结果卡和服务端助手派发工具，直接路径不创建 Task 或可见 Activity；Playwright 覆盖一句话派发、聊清后派发、离开返回、打开原 Harness 详情及 Task／活动数量不变，运行 `npx playwright test e2e/global-assistant.spec.ts e2e/harness-sessions.spec.ts --project=chromium`。
 - [ ] 3.4 打通流式进度、原生审批、取消、断线恢复、重复／晚到和 unknown 核实；故障集成测试证明 Bot 不代批、不扩权、不自动重发，结束状态是原卡与同次 Harness 历史一致，运行 `npm test` 和 Harness 核心 E2E。
 - [ ] 3.5 为 `AcpConnection` 及 Codex／Claude 内部异常补独立合约测试，覆盖坏帧、错误响应、spawn 失败、超时、断线和 close 幂等，并明确不支持的操作；运行 `npm test`，Mock 通过只记为桩合约完成。
