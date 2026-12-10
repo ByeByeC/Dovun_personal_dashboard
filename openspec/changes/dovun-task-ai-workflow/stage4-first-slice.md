@@ -132,3 +132,25 @@ node_modules/.bin/tsc --noEmit -p server/tsconfig.json
 npm run i18n:check
 openspec validate dovun-task-ai-workflow --type change --strict --no-interactive
 ```
+
+## 4.2 产物引用检查点
+
+基于 `a0eee7a`。内部 `workActivityArtifactService` 复用验收的本机 owner、准确工作区、同来源分组和结果证据校验。只支持已配对 Codex 的受控 SVG。记录要求当前尝试，结果清单的条目必须与原 command、thread、turn、epoch 及结果的原生回复 ID 一致。重试在文件读取期间到达也会阻止旧结果补挂。已经保存的历史引用只能在原尝试下重新核实和打开。
+
+`WorkArtifactReference` 保存不透明原生 ID、结果与消息身份、执行身份摘要、实际文件 SHA-256、类型及文件名。并发重复保存返回同一个引用，已保存记录不覆盖。返回指针只含活动、尝试和引用 ID。记录与指针均不保存或返回原路径、URL、SVG 内容或 bearer 授权。读取会核对目前的配对版本、已验证项目或已授权目录、设备当前共享根目录、返回的配对和执行身份，以及文件类型、大小和实际字节 hash。跨组、晚到、证据缺失、类型不支持、授权撤回、文件缺失、文件改动分别有不可用结果。
+
+执行器复用原 SVG 链接解析和受控文件读取。活动入口只读取原始回复中已登记的相对 SVG 链接，拒绝绝对路径、外部 URL、目录穿越和符号链接别名。原生 Harness 的现有 SVG 发布策略及旧 Runs 读取继续走原入口。当前仅交内部服务与合成读取，无公共写入、读取或产品 UI。
+
+后续由核心提供可回读的稳定结果 ID 和可信不可变条目，绑定原 attempt/session/command/thread/turn/epoch、结果消息 ID、原生引用及捕获时的原始字节 hash。配对执行器的生产适配器须以不透明 ID 查自己的原始条目，在每次读取时用当前本机共享根重新授权，经受认证通道返回经过核验的身份与字节。公开只读访问还需要绑定实际 owner 和工作区，并在展示时复用受控 SVG 安全处理。旧消息、旧 Runs、最新会话快照或终态观察不能补成活动产物。4.2 继续待真实结果接入及完整的尝试、续跑和返工验收。
+
+50 项聚焦测试通过，包含 11 项产物引用、2 项原 Harness 时间线与 SVG 读取、27 项人工验收、8 项只读活动和 2 项迁移。另有 3 项旧 Handoff 回归通过。产物用例使用本轮新建的临时小 SVG，直接验证原生 ID 相同但文件字节不同、缺失、共享撤回、配对变化、异源、晚到与路径限制。服务端类型、i18n 和 OpenSpec 严格校验通过。没有运行正式服务、浏览器、真实 Harness 或全量测试。
+
+使用上面合成库命令和对应 Prisma Client 复跑聚焦回归。
+
+```sh
+(cd server && ../node_modules/.bin/vitest run src/work-activity-artifacts.test.ts src/node-agent/harness-timeline.test.ts src/work-activity-review.test.ts src/work-activity.test.ts src/work-request-migration.test.ts)
+(cd server && ../node_modules/.bin/vitest run src/application/handoff.test.ts -t 'freezes context|rejects stale acceptance|checks the complete child revision set')
+node_modules/.bin/tsc --noEmit -p server/tsconfig.json
+npm run i18n:check
+openspec validate dovun-task-ai-workflow --type change --strict --no-interactive
+```
