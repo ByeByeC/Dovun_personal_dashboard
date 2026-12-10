@@ -10,8 +10,10 @@ import { app } from './app.js';
 import { prisma } from './infrastructure/prisma.js';
 import ownerRequest from './test-auth.js';
 import { NodeAgent } from './node-agent/agent.js';
+import { prepareWorktree, probe } from './node-agent/git.js';
 import { setOrchestratorModel, type OrchestratorModel } from './application/orchestration/planner.js';
 import { tickAllOrchestrations } from './application/orchestration/service.js';
+import { driveLocationProbes, requireProbeVolumeCapacity, type LocationProbe } from './orchestration-location.test-helper.js';
 
 const stub = fileURLToPath(new URL('../test/stub-orchestration-cli.mjs', import.meta.url));
 const previous = { runner: process.env.DOVUN_RUNNER_DIR, codex: process.env.DOVUN_CODEX_BIN, log: process.env.STUB_LOG, gh: process.env.DOVUN_GH_BIN, delay: process.env.STUB_DELAY_MS };
@@ -54,7 +56,61 @@ async function drive(agents: NodeAgent[], until: () => Promise<boolean>, timeout
 }
 const orch = (id: string) => prisma.orchestration.findUniqueOrThrow({ where: { id } });
 
-let shared: { laptop: TestNode; desk: TestNode; orchestrationId: string; remote: string } | null = null;
+async function makeCleanupFixture() {
+  await requireProbeVolumeCapacity(root);
+  const fixture = join(root, 'cleanup');
+  const repo = join(fixture, 'repo');
+  const remote = join(fixture, 'origin.git');
+  await mkdir(repo, { recursive: true });
+  git(fixture, 'init', '--bare', '-b', 'main', remote);
+  git(repo, 'init', '-b', 'main');
+  git(repo, 'commit', '--allow-empty', '-m', 'base');
+  git(repo, 'remote', 'add', 'origin', remote);
+  git(repo, 'push', '-q', 'origin', 'main');
+  const baseCommit = git(repo, 'rev-parse', 'HEAD');
+
+  const laptop = await makeNode('cleanup-laptop', [fixture]);
+  const timestamp = at();
+  const project = await prisma.project.create({ data: { name: 'Cleanup project', createdAt: timestamp, updatedAt: timestamp } });
+  created.projects.push(project.id);
+  const fingerprint = await probe(repo, [fixture]);
+  const location = await prisma.projectLocation.create({ data: {
+    projectId: project.id, nodeId: laptop.id, path: repo, status: 'verified',
+    fingerprintJson: JSON.stringify(fingerprint), verifiedAt: timestamp, createdAt: timestamp, updatedAt: timestamp,
+  } });
+  const main = await prisma.task.create({ data: { title: 'Cleanup fixture', status: 'done', completedAt: timestamp, createdAt: timestamp, updatedAt: timestamp } });
+  created.tasks.push(main.id);
+  const subtask = await prisma.task.create({ data: {
+    title: 'Cleanup subtask', parentId: main.id, status: 'done', completedAt: timestamp, createdAt: timestamp, updatedAt: timestamp,
+  } });
+
+  // Seed the finished round directly. This case exercises inventory and cleanup, with its own real upstream.
+  const integrationBranch = 'orch/cleanup-fixture-r1';
+  const subtaskBranch = 'orch/cleanup-fixture-subtask';
+  const integration = await prepareWorktree(repo, laptop.dataDir, {
+    branch: integrationBranch, startPoint: baseCommit, worktreeName: 'cleanup/integration',
+  });
+  git(integration.worktree, 'commit', '--allow-empty', '-m', 'integrated');
+  git(integration.worktree, 'push', '-q', '--set-upstream', 'origin', integrationBranch);
+  const integrationHead = git(integration.worktree, 'rev-parse', 'HEAD');
+  const develop = await prepareWorktree(repo, laptop.dataDir, {
+    branch: subtaskBranch, startPoint: baseCommit, worktreeName: 'cleanup/subtask',
+  });
+  const row = await prisma.orchestration.create({
+    data: {
+      taskId: main.id, round: 1, status: 'accepted', projectId: project.id, locationId: location.id, nodeId: laptop.id,
+      repoPath: repo, integrationBranch, integrationPath: integration.worktree, baseCommit, integrationHead,
+      createdAt: timestamp, updatedAt: timestamp, startedAt: timestamp, endedAt: timestamp, acceptedAt: timestamp, pushedAt: timestamp,
+      steps: { create: {
+        kind: 'develop', subtaskId: subtask.id, position: 0, status: 'succeeded', branch: subtaskBranch, workPath: develop.worktree,
+        nodeId: laptop.id, locationId: location.id, repoPath: repo, baseCommit, resultCommit: develop.head,
+        createdAt: timestamp, updatedAt: timestamp,
+      } },
+    },
+  });
+  created.orchestrations.push(row.id);
+  return { laptop, orchestrationId: row.id, repo, remote };
+}
 
 beforeAll(async () => {
   root = await mkdtemp(join(tmpdir(), 'wwa-orch2-'));
@@ -93,6 +149,7 @@ afterAll(async () => {
 
 describe('orchestration phase 2', () => {
   it('runs one round across two machines, transferring branches only through the shared remote, then opens a PR on request', async () => {
+    await requireProbeVolumeCapacity(root);
     const remote = join(root, 'origin.git');
     const seed = join(root, 'seed');
     await mkdir(seed, { recursive: true });
@@ -106,11 +163,11 @@ describe('orchestration phase 2', () => {
     const agents = [laptop.agent, desk.agent];
 
     const project = data(await owner().post('/api/projects').send({ name: 'cross', defaultBranch: 'main' })); created.projects.push(project.id);
-    data(await owner().post(`/api/projects/${project.id}/locations`).send({ nodeId: laptop.id, path: join(laptopCode, 'repo') }));
-    data(await owner().post(`/api/projects/${project.id}/locations`).send({ nodeId: desk.id, path: join(deskCode, 'repo') }));
-    await drive(agents, async () => (await prisma.projectLocation.count({ where: { projectId: project.id, status: 'verified' } })) === 2, 20_000);
-    const primary = await prisma.projectLocation.findFirstOrThrow({ where: { projectId: project.id, nodeId: laptop.id } });
-    const extra = await prisma.projectLocation.findFirstOrThrow({ where: { projectId: project.id, nodeId: desk.id } });
+    const primaryProbe: LocationProbe = data(await owner().post(`/api/projects/${project.id}/locations`).send({ nodeId: laptop.id, path: join(laptopCode, 'repo') }));
+    const extraProbe: LocationProbe = data(await owner().post(`/api/projects/${project.id}/locations`).send({ nodeId: desk.id, path: join(deskCode, 'repo') }));
+    await driveLocationProbes(prisma, [primaryProbe, extraProbe], (until) => drive(agents, until, 20_000));
+    const primary = await prisma.projectLocation.findUniqueOrThrow({ where: { id: primaryProbe.location.id } });
+    const extra = await prisma.projectLocation.findUniqueOrThrow({ where: { id: extraProbe.location.id } });
 
     const topic = await prisma.topic.create({ data: { name: 'cross topic', createdAt: at(), updatedAt: at() } }); created.topics.push(topic.id);
     const main = await prisma.task.create({ data: { title: 'Cross feature', topicId: topic.id, createdAt: at(), updatedAt: at() } }); created.tasks.push(main.id);
@@ -156,13 +213,11 @@ describe('orchestration phase 2', () => {
     const ghCalls = (await readFile(join(root, 'gh.log'), 'utf8')).trim().split('\n').map((line) => JSON.parse(line) as string[]);
     const createCall = ghCalls.find((args) => args[1] === 'create')!;
     expect(createCall).toEqual(expect.arrayContaining(['--head', finished.integrationBranch, '--base', 'main', '--title', 'Cross feature']));
-    shared = { laptop, desk, orchestrationId: second.id, remote };
   }, 240_000);
 
   it('lists worktrees per machine and deletes only after the confirmation card, never dirty or in-use ones', async () => {
-    expect(shared).toBeTruthy();
-    const { laptop, desk, orchestrationId } = shared!;
-    const agents = [laptop.agent, desk.agent];
+    const { laptop, orchestrationId, repo, remote } = await makeCleanupFixture();
+    const agents = [laptop.agent];
     expect((await owner().post('/api/worktree-cleanups').send({ nodeId: laptop.id, paths: ['/x'] })).body.code).toBe('INVENTORY_REQUIRED');
     data(await owner().post(`/api/nodes/${laptop.id}/inventory`).send({}));
     await drive(agents, async () => !!(await prisma.agentNode.findUniqueOrThrow({ where: { id: laptop.id } })).inventoryAt, 20_000);
@@ -173,7 +228,7 @@ describe('orchestration phase 2', () => {
     const integrationEntry = laptopView.worktrees.find((item: any) => item.path === row.integrationPath);
     expect(integrationEntry.usage).toMatchObject({ orchestrationId, role: 'integration', status: 'accepted', pushed: true });
     expect(integrationEntry.action).toBe('remove');
-    // Runner records are counted (both test agents share one process, so their runner directory is the last one configured).
+    // Runner records are counted even when the fixture has no runs.
     expect(typeof laptopView.runs.count).toBe('number');
 
     // A subtask worktree with an untracked file is never removed.
@@ -217,10 +272,9 @@ describe('orchestration phase 2', () => {
     const job = await prisma.nodeJob.findFirstOrThrow({ where: { nodeId: laptop.id, kind: 'cleanup' } });
     expect(JSON.parse(job.payloadJson).worktrees).toEqual([row.integrationPath]);
     // The node did the removal: the directory is gone, the dirty one and the branch remain.
-    const repo = join(root, 'laptop', 'repo');
     expect(git(repo, 'worktree', 'list')).not.toContain(row.integrationPath);
     expect(await readFile(join(subtask.path, 'notes.txt'), 'utf8')).toBe('keep me');
-    expect(git(shared!.remote, 'rev-parse', `refs/heads/${row.integrationBranch}`)).toBe(row.integrationHead);
+    expect(git(remote, 'rev-parse', `refs/heads/${row.integrationBranch}`)).toBe(row.integrationHead);
     laptopView = data(await owner().get('/api/worktrees')).find((item: any) => item.node.id === laptop.id);
     expect(laptopView.worktrees.map((item: any) => item.path)).not.toContain(row.integrationPath);
   }, 120_000);
