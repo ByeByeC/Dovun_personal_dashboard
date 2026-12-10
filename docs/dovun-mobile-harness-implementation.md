@@ -170,6 +170,43 @@ node --test e2e/run-harness-chromium-preflight.mjs
 
 [Chromium 的 macOS 子进程沙箱设计](https://chromium.googlesource.com/chromium/src/+/main/sandbox/mac/seatbelt_sandbox_design.md)
 
+### Chromium 宿主要求与独立编排验证
+
+独立复审 `ctx_ab65651e32f4` 放行了 `756a17f` 的 macOS 合成回归。旧入口中的 Dovun 进程使用 Node TCP/DNS 限制，只加载可信驱动。Seatbelt 子进程仅有本轮 Unix socket、lease 和指定作业的 result。复审指出父进程异常退出时的全后代回收仍缺实证。`e6efa0c` 的浏览器前置检查停在 Chromium 原生 `SIGABRT`，产品页面、SSE 和调度暂无浏览器证据。
+
+本机只读盘点发现 arm64 Playwright 1.63.0 对应的 Chromium 与 headless shell 1243、WebKit 2359 缓存，另有 headless shell 1254 和 WebKit 2388。macOS 报告硬件虚拟化可用，Docker CLI、Lima、Colima 及已有 Colima VM 数据与 socket 元数据可见。未接入现有 VM、容器或 socket，未找到明确给本轮使用且具备离线、无宿主目录挂载、含 Linux Chromium 的宿主。WebKit 可单独评估交互覆盖，Chromium 签收保留真 Chromium 要求。
+
+最窄的 Chromium 路径是已获准复用且已有匹配依赖的 Linux arm64 测试 VM。VM 无外部网卡和宿主目录挂载。以下只在该专用 VM 内执行，用独占网络命名空间启动本轮数据、Dovun 和代理，用独立的非 root 浏览器账号运行 Chromium。[Apple Virtualization 网络配置](https://developer.apple.com/documentation/virtualization/network) · [Chromium Linux 沙箱](https://chromium.googlesource.com/chromium/src/+/HEAD/docs/linux/sandboxing.md)
+
+```sh
+# 专用 VM 内。fixture-browser 为事先准备的无凭据普通用户。
+set -eu
+ns="dovun-stage6-$$"
+sudo ip netns add "$ns"
+sudo ip -n "$ns" link set lo up
+sudo ip -n "$ns" -br address
+sudo ip -n "$ns" route show
+sudo ip netns exec "$ns" runuser -u fixture-browser -- unshare -U true
+```
+
+由可信驱动持有本轮 IPv4 回环监听后，再设置该命名空间的内核出站规则。浏览器账号只可连已持有的代理端口，未匹配的 IPv4、IPv6 和 UDP 全部拒绝。代理只转到本轮 Dovun 地址与允许路径，拒绝重定向，SSE 透传。启动新 profile 时保留 Chromium 自带沙箱，例如 Playwright 显式设 `chromiumSandbox: true`。先查实际进程与内核拒绝，再跑允许的 HTTP/SSE 与假端负例。收尾回读全部进程、listener 和临时目录，正常退出及领进程中断各验一次。`sudo ip netns pids "$ns"` 回读为空后再用 `sudo ip netns del "$ns"` 删除本轮命名空间。
+
+worktree cleanup 可独立重跑。使用已审查的 NodeAgent 预加载与 Seatbelt 配置，分别给 Git 探测、两次 inventory 和 cleanup 开四个只允许 lease 与一个已知作业 result 的边界。运行前记录物理盘可用空间。租约仍读取测试卷实际可用字节，临时 RAM 卷仅用于合成小样本。
+
+```sh
+# 需现成匹配依赖。默认 /private/tmp，亦可显式指定本轮测试卷。
+DOVUN_HARNESS_FIXTURE_TMP=/path/to/owned-fixture-volume \
+  node --test e2e/orchestration-cleanup-isolation.test.mjs
+```
+
+编排服务端原套件九项（`orchestration.test.ts` 七项、`orchestration-phase2.test.ts` 两项）已接入 `79c705f` 的位置诊断，但直接跑 Vitest 会由 `supertest-stable` 另开一个未限定地址的监听，套件内的 NodeAgent 和 CLI 子进程也未经过上述 Seatbelt 边界。先把 owner 驱动、库存及作业请求接到同一个已持有的回环入口，逐条授权本轮作业的 lease、progress 和 result。执行器与合成 CLI 都应从本轮进程边界启动，Git 上游限本轮本地文件仓库，规划器注入合成返回。绑定状态、SQLite `main`、实际容量、节点配置和异常回收均需在运行时回读。桥接通过后再用现成 Vitest 先跑原单例，再跑九项。
+
+```sh
+cd server
+node ../node_modules/vitest/vitest.mjs run src/orchestration-phase2.test.ts -t 'lists worktrees per machine'
+node ../node_modules/vitest/vitest.mjs run src/orchestration.test.ts src/orchestration-phase2.test.ts
+```
+
 ## ZCode 本机账号模型
 
 Mac 执行器仍使用 ZCode 的 V4 会话协议、原生会话 ID 和原会话占用检查。恢复会话时，执行器可启动与本机 ZCode 版本匹配的账号宿主。宿主自行解析 ZCode 当前版本的模型目录、检查 CLI 账号授权，并在本机完成模型请求鉴权。手机模型列表取原生会话返回的可选项。通过原生刷新入口可以重新读取目录与授权。
