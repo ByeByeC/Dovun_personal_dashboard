@@ -2,7 +2,7 @@ import { toast } from 'sonner';
 import { Button } from '@/components/ui/button.js';
 import { handoffRunsHash } from '@/lib/handoff-navigation.js';
 import { openOrchestrationFromPush } from '@/lib/push-open.js';
-import { activityProblem, workActivityHistoryOptions } from '@/components/workspace/work-activity-api.js';
+import { activityProblem, workActivityHistoryOptions, workActivityScopeIsCurrent, type WorkActivityReadScope } from '@/components/workspace/work-activity-api.js';
 import { Surface } from '@/components/ui/surface.js';
 import { useTranslation } from 'react-i18next';
 import { useQuery } from '@tanstack/react-query';
@@ -141,7 +141,7 @@ export function AiHistoryDialog({ taskId, open, onOpenChange, activity }: {
   taskId: string;
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  activity?: { id: string; scope: string };
+  activity?: WorkActivityReadScope & { id: string };
 }) {
   const { t } = useTranslation('orchestration');
   const { t: workspace } = useTranslation('workspace');
@@ -158,7 +158,7 @@ export function AiHistoryDialog({ taskId, open, onOpenChange, activity }: {
   // Check the local owner endpoint again at the point of use, before opening a legacy route.
   const refreshActivityHistory = async () => {
     const result = await history.refetch();
-    if (result.isSuccess) return result.data;
+    if (activity && workActivityScopeIsCurrent(activity) && result.isSuccess) return result.data;
     return undefined;
   };
   const openHandoff = async (id: string, runId?: string) => {
@@ -187,7 +187,7 @@ export function AiHistoryDialog({ taskId, open, onOpenChange, activity }: {
     const opened = await openOrchestrationFromPush(`/#/runs?${params}`, {
       resolveTaskId: async (id) => {
         const original = await api<{ taskId: string }>(`/api/orchestrations/${encodeURIComponent(id)}`);
-        return original.taskId === round.taskId ? original.taskId : '';
+        return (!activity || workActivityScopeIsCurrent(activity)) && original.taskId === round.taskId ? original.taskId : '';
       },
       clearLocation: () => {},
     });

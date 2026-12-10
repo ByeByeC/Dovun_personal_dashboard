@@ -707,7 +707,7 @@
     "task": "任务来源",
     "conversation": "聊天来源",
     "openTask": "打开原任务",
-    "openConversation": "打开原会话",
+    "sourceMessageUnavailable": "暂时无法打开原消息。",
     "sourceUnavailable": "来源已不可用",
     "frozenBrief": "冻结交代",
     "sourceMessage": "来源消息 {{id}}",

@@ -717,7 +717,7 @@
     "task": "Task source",
     "conversation": "Chat source",
     "openTask": "Open original task",
-    "openConversation": "Open original conversation",
+    "sourceMessageUnavailable": "Opening the original message is currently unavailable.",
     "sourceUnavailable": "Source unavailable",
     "frozenBrief": "Frozen brief",
     "sourceMessage": "Source message {{id}}",

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { AiHistoryDialog } from '@/components/orchestration/AiHistoryDialog.js';
 import { Badge } from '@/components/ui/badge.js';
@@ -7,13 +7,13 @@ import { PanelHeader } from '@/components/ui/panel-header.js';
 import { Surface } from '@/components/ui/surface.js';
 import { intlLocale } from '../../i18n/index.js';
 import {
-  activityProblem, useWorkActivityDetail, type ActivityProblem, type WorkActivityDetail,
+  activityProblem, loadWorkActivityDetail, useWorkActivityDetail, workActivityScopeIsCurrent,
+  type ActivityProblem, type WorkActivityDetail, type WorkActivityReadScope,
   type WorkActivitySummary, type useWorkActivityList,
 } from './work-activity-api.js';
 
 type SourceActions = {
   onOpenTask: (id: string) => void;
-  onOpenConversation: (id: string) => void;
 };
 
 function activityDate(value: string) {
@@ -33,23 +33,22 @@ function SourceBadge({ sourceKind }: Pick<WorkActivitySummary, 'sourceKind'>) {
   return <Badge variant="secondary">{t(sourceKind === 'task' ? 'workActivities.task' : 'workActivities.conversation')}</Badge>;
 }
 
-function SourceAction({ activity, onOpenTask, onOpenConversation }: SourceActions & { activity: WorkActivityDetail }) {
+function SourceAction({ activity, onOpenTask }: SourceActions & { activity: WorkActivityDetail }) {
   const { t } = useTranslation('workspace');
   if (!activity.sourceAvailable) return <p className="text-sm text-muted-foreground">{t('workActivities.sourceUnavailable')}</p>;
   if (activity.sourceKind === 'task' && activity.sourceTaskId) {
     const id = activity.sourceTaskId;
     return <Button className="min-h-11" variant="outline" onClick={() => onOpenTask(id)}>{t('workActivities.openTask')}</Button>;
   }
-  if (activity.sourceKind === 'conversation' && activity.sourceConversationId) {
-    const id = activity.sourceConversationId;
-    return <Button className="min-h-11" variant="outline" onClick={() => onOpenConversation(id)}>{t('workActivities.openConversation')}</Button>;
+  if (activity.sourceKind === 'conversation') {
+    return <p className="text-sm text-muted-foreground">{t('workActivities.sourceMessageUnavailable')}</p>;
   }
   return null;
 }
 
 export function ActivityHistory({ activity, activityScope, ...sourceActions }: {
   activity: WorkActivityDetail;
-  activityScope?: string;
+  activityScope?: WorkActivityReadScope;
 } & SourceActions) {
   const { t } = useTranslation('workspace');
   const [historyOpen, setHistoryOpen] = useState(false);
@@ -60,7 +59,7 @@ export function ActivityHistory({ activity, activityScope, ...sourceActions }: {
       <SourceAction activity={activity} {...sourceActions} />
       {taskId && activityScope && <>
         <Button className="min-h-11" variant="outline" onClick={() => setHistoryOpen(true)}>{t('workActivities.openLegacyHistory')}</Button>
-        <AiHistoryDialog taskId={taskId} activity={{ id: activity.id, scope: activityScope }} open={historyOpen} onOpenChange={setHistoryOpen} />
+        <AiHistoryDialog taskId={taskId} activity={{ ...activityScope, id: activity.id }} open={historyOpen} onOpenChange={setHistoryOpen} />
       </>}
     </div>
     {activity.requests.map((request) => <Surface key={request.id} as="article" tone="sheet" className="min-w-0 space-y-4 p-4">
@@ -112,8 +111,12 @@ type ActivityProps = SourceActions & {
 
 export function WorkActivities({ feed, activityId, onSelect, ...sourceActions }: ActivityProps) {
   const { t } = useTranslation('workspace');
-  const { scope, list, available, problem } = feed;
-  const detail = useWorkActivityDetail(scope, activityId ?? '', available);
+  const { read, list, available, problem } = feed;
+  const detail = useWorkActivityDetail(read, activityId ?? '', available);
+  const hadPanelFocus = useRef(false);
+  const [sourceFailure, setSourceFailure] = useState<{ id: string; generation: number; problem: ActivityProblem }>();
+  const sourceProblem = sourceFailure?.id === activityId && sourceFailure?.generation === read.generation
+    ? sourceFailure?.problem : undefined;
   const heading = useRef<HTMLHeadingElement>(null);
   const selectedRow = useRef<HTMLButtonElement>(null);
   const lastSelected = useRef<string | undefined>(undefined);
@@ -124,20 +127,46 @@ export function WorkActivities({ feed, activityId, onSelect, ...sourceActions }:
     } else if (lastSelected.current) {
       (selectedRow.current ?? heading.current)?.focus();
     }
-  }, [activityId, available]);
+  }, [activityId]);
+  useLayoutEffect(() => {
+    if (hadPanelFocus.current && document.activeElement === document.body) heading.current?.focus();
+  }, [available, detail.isError, read.generation]);
+  const openTask = async (taskId: string) => {
+    if (!activityId || !workActivityScopeIsCurrent(read)) return;
+    setSourceFailure(undefined);
+    const origin = window.location.hash;
+    try {
+      const live = await loadWorkActivityDetail(read, activityId, AbortSignal.timeout(15_000));
+      if (!workActivityScopeIsCurrent(read) || window.location.hash !== origin) return;
+      if (!live?.sourceAvailable || live.sourceKind !== 'task' || live.sourceTaskId !== taskId) {
+        setSourceFailure({ id: activityId, generation: read.generation, problem: 'sourceUnavailable' });
+        return;
+      }
+      sourceActions.onOpenTask(taskId);
+    } catch (error) {
+      if (workActivityScopeIsCurrent(read) && window.location.hash === origin) {
+        setSourceFailure({ id: activityId, generation: read.generation, problem: activityProblem(error) });
+      }
+    }
+  };
   const rows = list.data?.pages.flatMap((page) => page.items) ?? [];
   const loading = <p role="status" className="text-sm text-muted-foreground">{t('workActivities.loading')}</p>;
   let content: ReactNode = loading;
-  if (!scope) {
+  if (!read.scope) {
     content = <ActivityError problem="unavailable" />;
   } else if (!available) {
-    if (problem) content = <ActivityError problem={problem} retry={problem === 'failed' ? () => void list.refetch() : undefined} />;
+    if (problem) content = <ActivityError problem={problem} retry={problem === 'failed' ? () => void feed.retry() : undefined} />;
   } else if (activityId) {
     if (detail.isError) {
       const reason = activityProblem(detail.error);
       content = <ActivityError problem={reason} retry={reason === 'failed' ? () => void detail.refetch() : undefined} />;
     } else if (detail.isFetchedAfterMount && detail.data) {
-      content = <ActivityHistory key={detail.data.id} activity={detail.data} activityScope={scope} {...sourceActions} />;
+      content = <>
+        <ActivityHistory key={detail.data.id}
+          activity={sourceProblem === 'sourceUnavailable' ? { ...detail.data, sourceAvailable: false } : detail.data}
+          activityScope={read} onOpenTask={(id) => void openTask(id)} />
+        {sourceProblem && sourceProblem !== 'sourceUnavailable' && <ActivityError problem={sourceProblem} />}
+      </>;
     }
   } else {
     content = <>
@@ -162,7 +191,11 @@ export function WorkActivities({ feed, activityId, onSelect, ...sourceActions }:
       </Button>}
     </>;
   }
-  return <section id="runs-panel-activities" role="tabpanel" aria-label={t('workActivities.tab')} className="space-y-4">
+  return <section id="runs-panel-activities" role="tabpanel" aria-label={t('workActivities.tab')} className="space-y-4"
+    onFocusCapture={() => { hadPanelFocus.current = true; }}
+    onBlurCapture={(event) => {
+      if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) hadPanelFocus.current = false;
+    }}>
     <PanelHeader nav={activityId ? { back: { label: t('workActivities.back'), onClick: () => onSelect(null) } } : undefined}>
       <h2 ref={heading} tabIndex={-1} className="text-lg font-semibold">{t(activityId ? 'workActivities.detail' : 'workActivities.tab')}</h2>
     </PanelHeader>

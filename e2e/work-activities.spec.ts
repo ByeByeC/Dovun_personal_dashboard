@@ -8,7 +8,7 @@ const date = '2026-11-03T02:00:00.000Z';
 test.beforeEach(resetE2eDatabase);
 test.afterAll(() => db.$disconnect());
 
-test('owner opens the real work activity list, then the original task and conversation', async ({ page }) => {
+test('owner opens activity sources and old records through the existing Runs page', async ({ page }) => {
   const conversation = await db.conversation.create({ data: { createdAt: date, updatedAt: date } });
   const message = await db.message.create({
     data: { conversationId: conversation.id, role: 'user', content: '原聊天消息只在这条会话', createdAt: date },
@@ -85,14 +85,6 @@ test('owner opens the real work activity list, then the original task and conver
     const legacy = page.getByTestId('ai-history-dialog');
     const runEntry = legacy.locator('p').filter({ hasText: '原运行的冻结结果' });
     await expect(runEntry).toBeVisible();
-    // If workspace binding changes after opening the history, the next click must revalidate.
-    await page.route(`${activityApi}/${fixture[0].id}/legacy-history`, (route) =>
-      route.fulfill({ status: 409, json: { code: 'WORK_ACTIVITY_LOCAL_ONLY', error: 'Unavailable' } }), { times: 1 });
-    await runEntry.getByRole('button', { name: '打开原运行', exact: true }).click();
-    await expect(legacy.getByRole('alert')).toHaveText('当前工作区暂不提供工作活动。');
-    await expect(page).toHaveURL(new RegExp(`activityId=${fixture[0].id}`));
-    await page.keyboard.press('Escape');
-    await panel.getByRole('button', { name: '查看任务 AI 历史', exact: true }).click();
     await runEntry.getByRole('button', { name: '打开原运行', exact: true }).click();
     await expect(page).toHaveURL(new RegExp(`handoffId=${legacyHandoff.id}&runId=${legacyRun.id}`));
     await expect(page.getByText('原运行的冻结结果', { exact: true })).toBeVisible();
@@ -102,9 +94,22 @@ test('owner opens the real work activity list, then the original task and conver
     await panel.getByRole('button', { name: '返回工作活动列表', exact: true }).click();
     await expect(taskRow).toBeFocused();
     await panel.getByRole('button', { name: /聊天的活动交代/ }).click();
-    await panel.getByRole('button', { name: '打开原会话', exact: true }).click();
-    await expect(page).toHaveURL(/#\/chat$/);
-    await expect(page.getByTestId('ai-assistant').getByText(message.content, { exact: true })).toBeVisible();
+    await expect(panel.getByText(`来源消息 ${message.id}`, { exact: true })).toBeVisible();
+    await expect(panel.getByText('暂时无法打开原消息。', { exact: true })).toBeVisible();
+    await expect(panel.getByRole('button', { name: '打开原会话', exact: true })).toHaveCount(0);
+
+    await panel.getByRole('button', { name: '返回工作活动列表', exact: true }).click();
+    await taskRow.click();
+    await panel.getByRole('button', { name: '查看任务 AI 历史', exact: true }).click();
+    await expect(runEntry).toBeVisible();
+    // A binding refusal on revalidation revokes the whole activity view in this scope.
+    await page.route(`${activityApi}/${fixture[0].id}/legacy-history`, (route) =>
+      route.fulfill({ status: 409, json: { code: 'WORK_ACTIVITY_LOCAL_ONLY', error: 'Unavailable' } }), { times: 1 });
+    await runEntry.getByRole('button', { name: '打开原运行', exact: true }).click();
+    await expect(panel.getByRole('alert')).toHaveText('当前工作区暂不提供工作活动。');
+    await expect(page).toHaveURL(new RegExp(`activityId=${fixture[0].id}`));
+    await expect(panel.getByRole('button', { name: '打开原任务', exact: true })).toHaveCount(0);
+    await expect(page.getByRole('tab', { name: '工作活动', exact: true })).toHaveCount(0);
   } finally {
     const requestIds = fixture.map((item) => item.id);
     await db.workAttempt.deleteMany({ where: { requestId: { in: requestIds } } });

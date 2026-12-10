@@ -17,7 +17,7 @@ const taskActivity: WorkActivityDetail = {
   sourceKind: 'task',
   sourceAvailable: true,
   sourceTaskId: 'task-1',
-  sourceConversationId: null,
+  sourceConversationId: null, sourceMessageId: null,
   requests: [{
     id: 'request-1',
     createdAt,
@@ -36,7 +36,7 @@ const taskActivity: WorkActivityDetail = {
 };
 
 describe('work activity UI contract', () => {
-  const open = { onOpenTask: vi.fn(), onOpenConversation: vi.fn() };
+  const open = { onOpenTask: vi.fn() };
 
   it('renders all frozen requests and only the evidence stored for an attempt', () => {
     const html = renderToStaticMarkup(<ActivityHistory activity={taskActivity} {...open} />);
@@ -54,11 +54,13 @@ describe('work activity UI contract', () => {
     expect(gone).not.toContain('打开原任务');
 
     const chat = renderToStaticMarkup(<ActivityHistory activity={{
-      ...taskActivity, sourceKind: 'conversation', sourceTaskId: null, sourceConversationId: 'original-chat',
+      ...taskActivity, sourceKind: 'conversation', sourceTaskId: null, sourceConversationId: 'original-chat', sourceMessageId: 'original-message',
       requests: [{ ...taskActivity.requests[0], source: { kind: 'conversation', messageId: 'original-message' } }],
     }} {...open} />);
     expect(chat).toContain('聊天来源');
-    expect(chat).toContain('打开原会话');
+    expect(chat).toContain('来源消息 original-message');
+    expect(chat).toContain('暂时无法打开原消息。');
+    expect(chat).not.toContain('打开原会话');
     expect(chat).not.toContain('打开原任务');
   });
 

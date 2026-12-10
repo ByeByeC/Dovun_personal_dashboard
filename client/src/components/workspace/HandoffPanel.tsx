@@ -4,7 +4,7 @@ import { NativeSelect } from '@/components/ui/native-select.js';
 import { Checkbox } from '@/components/ui/checkbox.js';
 import { Surface } from '@/components/ui/surface.js';
 import { Disclosure, DisclosureTrigger } from '@/components/ui/disclosure.js';
-import { useState, type KeyboardEvent } from 'react';
+import { useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
 import { api, type Task } from '@/lib/api.js';
@@ -66,7 +66,7 @@ export function HandoffPanel({ task, disabled = false }: { task: Task; disabled?
     {Boolean(list.data?.length) && <Surface tone="sheet" className="workspace-rows">{list.data!.map((handoff) => <HandoffCard key={handoff.id} handoff={handoff} task={task} />)}</Surface>}
   </section>;
 }
-export function RunsPage({ mobileDrawer, onOpenTask, onOpenConversation }: {
+export function RunsPage({ mobileDrawer, onOpenTask }: {
   mobileDrawer?: MobileContextDrawer;
   onOpenTask: (id: string) => void;
   onOpenConversation: (id: string) => void;
@@ -85,6 +85,14 @@ export function RunsPage({ mobileDrawer, onOpenTask, onOpenConversation }: {
   ];
   const selectTab = (id: string) => setQuery({ tab: id, sessionId: null, activityId: null, handoffId: null, runId: null });
   const tabStop = tabs.some(({ id }) => id === tab) ? tab : tabs[0].id;
+  const focusedActivityTab = useRef(false);
+  const tabList = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    if (!feed.available && focusedActivityTab.current && document.activeElement === document.body) {
+      focusedActivityTab.current = false;
+      tabList.current?.querySelector<HTMLButtonElement>('[role="tab"][tabindex="0"]')?.focus();
+    }
+  }, [feed.available]);
   const onTabKey = (event: KeyboardEvent<HTMLDivElement>) => {
     const buttons = [...event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="tab"]')];
     const current = buttons.findIndex((button) => button === event.target);
@@ -97,9 +105,11 @@ export function RunsPage({ mobileDrawer, onOpenTask, onOpenConversation }: {
     buttons[next]?.focus();
     buttons[next]?.click();
   };
-  const navigation = <div role="tablist" aria-label={t('handoff.runsTitle')} className="flex gap-2 overflow-x-auto" onKeyDown={onTabKey}>
+  const navigation = <div ref={tabList} role="tablist" aria-label={t('handoff.runsTitle')} className="flex gap-2 overflow-x-auto" onKeyDown={onTabKey}>
     {tabs.map(({ id, label }) => <Button key={id} variant="tab" size="bare" type="button" role="tab"
       aria-selected={tab === id} tabIndex={tabStop === id ? 0 : -1} data-testid={'runs-tab-' + id}
+      onFocus={() => { focusedActivityTab.current = id === 'activities'; }}
+      onBlur={(event) => { if (event.relatedTarget) focusedActivityTab.current = false; }}
       aria-controls={id === 'activities' && tab === id ? 'runs-panel-activities' : undefined}
       className="min-h-11 shrink-0 px-3 py-1 text-sm" onClick={() => { if (tab !== id) selectTab(id); }}>{label}</Button>)}
   </div>;
@@ -111,14 +121,14 @@ export function RunsPage({ mobileDrawer, onOpenTask, onOpenConversation }: {
     <header className="flex items-center justify-between gap-2"><h1 className="text-2xl font-semibold">{t('handoff.runsTitle')}</h1><div className="min-w-0" ref={setFilterTarget} /></header>
     {navigation}
     {tab !== 'activities' && !feed.available && feed.problem === 'failed' &&
-      <Button variant="outline" className="min-h-11" disabled={feed.list.isFetching}
-        onClick={() => void feed.list.refetch()}>{t('workActivities.retryAvailability')}</Button>}
+      <Button variant="outline" className="min-h-11" disabled={feed.isChecking}
+        onClick={() => void feed.retry()}>{t('workActivities.retryAvailability')}</Button>}
     {tab === 'orchestrations' && <OrchestrationRunsList filterTarget={filterTarget} />}
     {tab === 'stats' && <DispatchStatsView filterTarget={filterTarget} rangeFrom={query.from} rangeTo={query.to} />}
     {tab === 'handoffs' && <HandoffRunsList handoffId={query.handoffId} runId={query.runId}
       onBack={() => setQuery({ handoffId: null, runId: null })} />}
     {tab === 'activities' && <WorkActivities feed={feed} activityId={query.activityId}
-      onOpenTask={onOpenTask} onOpenConversation={onOpenConversation}
+      onOpenTask={onOpenTask}
       onSelect={(activityId) => setQuery({ activityId }, activityId ? 'push' : 'replace')} />}
   </section>;
 }

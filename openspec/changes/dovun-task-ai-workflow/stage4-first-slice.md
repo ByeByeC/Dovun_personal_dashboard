@@ -78,3 +78,27 @@ node_modules/.bin/playwright test e2e/work-activities.spec.ts e2e/platform.spec.
 node_modules/.bin/playwright test -c playwright.orchestration.config.ts e2e/orchestration-history.e2e.ts --project=chromium --list
 openspec validate dovun-task-ai-workflow --type change --strict --no-interactive
 ```
+
+## 活动页作用域复审
+
+基于 `1f51f4e` 和 Orca 复核 `ctx_a32eebd6ad9a`。活动集合、分页、详情和旧历史以 `EditorRuntime.scopeKey`、当前认证、已验证绑定状态及其世代共同确定读边界。只有绑定状态成功确认且本机 owner 查询通过后，页面才展示数据。绑定请求开始时停止使用当前世代。现有工作区事件、认证变化、绑定身份变化、活动 API 拒绝及 Hub 经现有 relay 报告的授权失败会使旧请求和来源动作失效。迟到响应不会回填新作用域或锁掉新 owner。旧世代查询取消并移除，活动查询离开最后一个订阅者后回收。活动页复用现有事件流，探测 5xx 保留手动重试。
+
+任务来源按钮使用同一读边界重新查活动，并核对原浏览位置及来源任务后才能走现有入口。旧历史链接仍使用原详情，跳转前重验。原消息编号保留在聊天来源的冻结详情中。原来的仅按会话打开会绕过消息定位和草稿隔离，因此本检查点暂停聊天来源跳转。原有任务、助手和其余 Runs 页签的导航接线保持原样。
+
+### 阶段 5.1 接入点
+
+从冻结提交 `9886e057fe5c01b2aef401e5139adff67044ba21` 和测试手册 `9f73efc1e69a006aad679a6feb5657acf713a4fc` 在同一后续集成检查点接入。本分支已有类型化的 `sourceMessageId`。接入顺序如下。
+
+1. 点击后像任务来源一样重新读取当前活动，检查旧详情 URL 仍有效、世代未变化、聊天来源可用，并核对同一活动返回的 `sourceConversationId` 与 `sourceMessageId`。
+2. 调用冻结接口 `requestChatSource({ scope: EditorRuntime.scopeKey, conversationId, messageId })`，其中 `scope` 使用当前已验证的 `feed.read.scope`。活动调用点要求两个 ID 都存在。公共接口的可选 `messageId` 不用于活动跳转。
+3. 公共处理器接到活动来源请求时保留当前读世代，在保存确认、目标会话验证、历史分页与实际定位前后重验。保留源会话的草稿、助手身份、来源页面和定位信息，由阶段 5 的会话和 visit 逻辑恢复。只有精确原消息已定位才处理 `opened`。收到 `cancelled` 保持原现场，收到 `unavailable` 且原活动仍在同一作用域才显示不可用。始终保留阶段 5 的旧消息分页、授权与焦点处理。
+
+低占用验证覆盖 20 项客户端聚焦单测、客户端类型、控件、i18n 和 OpenSpec 严格校验。合成 Fetch 场景覆盖绑定期间全部迟到读取、观察解除绑定后的新状态、旧账号迟到 401、同窗口身份变化、直接 403、Hub 权限拒绝的 relay 错误码和 5xx 重试。当前基线提供绑定入口，未提供可操作的解除绑定 API，解除绑定由合成响应与新的状态观察验证。浏览器焦点、实际 Hub、E2E 和公共精确消息跳转仍待集成验收。这次没有启动服务或浏览器。
+
+```sh
+(cd client && ../node_modules/.bin/vitest run src/components/workspace/work-activity-scope.test.ts src/components/workspace/WorkActivities.test.tsx src/hooks/useHashRoute.test.ts)
+node_modules/.bin/tsc --noEmit -p client
+npm run controls:check
+npm run i18n:check
+openspec validate dovun-task-ai-workflow --type change --strict --no-interactive
+```

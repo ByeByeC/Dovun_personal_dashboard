@@ -1,12 +1,15 @@
-import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
+import { useEffect, useSyncExternalStore } from 'react';
+import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, ApiError } from '@/lib/api.js';
 import { isEditorRuntimeActive, useEditorRuntime } from '@/lib/task-editor-runtime.js';
+import { workspaceReadBoundary } from '@/lib/workspace-read-boundary.js';
 
 export type WorkActivitySummary = {
   id: string;
   sourceKind: 'task' | 'conversation';
   sourceTaskId: string | null;
   sourceConversationId: string | null;
+  sourceMessageId: string | null;
   sourceAvailable: boolean;
   createdAt: string;
   instructionPreview: string;
@@ -33,9 +36,9 @@ export type ActivityProblem = 'unavailable' | 'permission' | 'missing' | 'source
 
 export function activityProblem(error: unknown, collection = false): ActivityProblem {
   if (error instanceof ApiError) {
-    if (error.status === 401 || error.status === 403) return 'permission';
+    if (error.status === 401 || error.status === 403 || error.code === 'SYNC_AUTH_FAILED') return 'permission';
     if (error.code === 'WORK_ACTIVITY_SOURCE_UNAVAILABLE') return 'sourceUnavailable';
-    if (error.code === 'WORK_ACTIVITY_LOCAL_ONLY' || error.code === 'WORKSPACE_CHANGED'
+    if (error.code === 'WORK_ACTIVITY_LOCAL_ONLY' || error.code === 'WORKSPACE_CHANGED' || error.code === 'SCOPE_CHANGED'
       || (collection && [404, 405, 501].includes(error.status ?? 0))) return 'unavailable';
     if (!collection && error.status === 404) return 'missing';
   }
@@ -52,59 +55,132 @@ export function activityDetailPath(id: string) {
   return `${endpoint}/${encodeURIComponent(id)}`;
 }
 
-async function readInWorkspace<T>(scope: string, path: string, signal: AbortSignal) {
-  const assertScope = () => {
-    signal.throwIfAborted();
-    if (!isEditorRuntimeActive(scope)) throw new ApiError('Workspace changed', 'WORKSPACE_CHANGED', 409); // i18n-ignore
-  };
-  assertScope();
-  const data = await api<T>(path, { signal: AbortSignal.any([signal, AbortSignal.timeout(15_000)]) });
-  assertScope();
-  return data;
+export type WorkActivityReadScope = { scope: string; generation: number };
+
+function queryScope({ scope, generation }: WorkActivityReadScope) {
+  return ['work-activities', scope, generation] as const;
 }
 
-export function workActivityHistoryOptions<T>(activity: { id: string; scope: string }) {
-  return {
-    queryKey: ['work-activities', activity.scope, 'legacy-history', activity.id],
-    queryFn: ({ signal }: { signal: AbortSignal }) =>
-      readInWorkspace<T>(activity.scope, `${activityDetailPath(activity.id)}/legacy-history`, signal),
-    retry: false,
+export function workActivityScopeIsCurrent(read: WorkActivityReadScope) {
+  const current = workspaceReadBoundary.get();
+  const binding = current.binding;
+  return current.generation === read.generation && !current.changing && !current.denial
+    && binding?.mode === 'local' && !binding.bound && isEditorRuntimeActive(read.scope);
+}
+
+async function readInWorkspace<T>(read: WorkActivityReadScope, path: string, signal: AbortSignal) {
+  const assertScope = () => {
+    signal.throwIfAborted();
+    if (!workActivityScopeIsCurrent(read)) throw new ApiError('Workspace changed', 'WORKSPACE_CHANGED', 409); // i18n-ignore
   };
+  assertScope();
+  try {
+    const data = await api<T>(path, { cache: 'no-store', signal: AbortSignal.any([signal, AbortSignal.timeout(15_000)]) });
+    assertScope();
+    return data;
+  } catch (error) {
+    // Requests cancelled at a scope boundary cannot revoke the new scope.
+    if (!signal.aborted && workActivityScopeIsCurrent(read)) {
+      const problem = activityProblem(error);
+      if (problem === 'permission' || problem === 'unavailable') workspaceReadBoundary.deny(read.generation, problem);
+    }
+    throw error;
+  }
+}
+
+const activityReadOptions = {
+  retry: false,
+  gcTime: 0,
+  refetchOnWindowFocus: false,
+  refetchOnReconnect: false,
+} as const;
+
+export function workActivityHistoryOptions<T>(activity: WorkActivityReadScope & { id: string }) {
+  return {
+    ...activityReadOptions,
+    queryKey: [...queryScope(activity), 'legacy-history', activity.id],
+    queryFn: ({ signal }: { signal: AbortSignal }) =>
+      readInWorkspace<T>(activity, `${activityDetailPath(activity.id)}/legacy-history`, signal),
+  };
+}
+
+export async function loadWorkActivityPage(read: WorkActivityReadScope, cursor: string | null, signal: AbortSignal) {
+  const page = await readInWorkspace<WorkActivityPage>(read, activitiesPath(cursor), signal);
+  if (!Array.isArray(page?.items) || (page.nextCursor !== null && typeof page.nextCursor !== 'string')) {
+    throw new Error('Invalid work activity list'); // i18n-ignore
+  }
+  return page;
 }
 
 export function useWorkActivityList() {
   const scope = useEditorRuntime()?.scopeKey ?? '';
-  const list = useInfiniteQuery({
-    queryKey: ['work-activities', scope, 'list'],
-    enabled: !!scope,
-    queryFn: async ({ pageParam, signal }) => {
-      const page = await readInWorkspace<WorkActivityPage>(scope, activitiesPath(pageParam), signal);
-      if (!Array.isArray(page?.items) || (page.nextCursor !== null && typeof page.nextCursor !== 'string')) {
-        throw new Error('Invalid work activity list'); // i18n-ignore
+  const boundary = useSyncExternalStore(workspaceReadBoundary.subscribe, workspaceReadBoundary.get);
+  const read = { scope, generation: boundary.generation };
+  const client = useQueryClient();
+  const verified = !!scope && workActivityScopeIsCurrent(read);
+  const authority = useQuery({
+    ...activityReadOptions,
+    queryKey: [...queryScope(read), 'authority'],
+    enabled: (query: { state: { error: unknown } }) => !!scope && !boundary.binding && !boundary.denial && !boundary.changing && !query.state.error,
+    queryFn: async ({ signal }) => {
+      try {
+        await api('/api/v1/sync/status', { cache: 'no-store', signal: AbortSignal.any([signal, AbortSignal.timeout(15_000)]) });
+      } catch (error) {
+        const problem = activityProblem(error);
+        if (!signal.aborted && (problem === 'permission' || problem === 'unavailable')) {
+          workspaceReadBoundary.deny(read.generation, problem);
+        }
+        throw error;
       }
-      return page;
+      const current = workspaceReadBoundary.get();
+      signal.throwIfAborted();
+      if (current.generation !== read.generation || !isEditorRuntimeActive(read.scope)) {
+        throw new ApiError('Workspace changed', 'WORKSPACE_CHANGED', 409); // i18n-ignore
+      }
+      if (!current.binding) throw new Error('Invalid workspace binding status'); // i18n-ignore
+      return true;
     },
+  });
+  const list = useInfiniteQuery({
+    ...activityReadOptions,
+    queryKey: [...queryScope(read), 'list'],
+    enabled: (query: { state: { error: unknown } }) => verified && !query.state.error,
+    queryFn: ({ pageParam, signal }) => loadWorkActivityPage(read, pageParam, signal),
     initialPageParam: null as string | null,
     getNextPageParam: (page) => page.nextCursor,
-    retry: false,
   });
-  const problem = list.isError ? activityProblem(list.error, true) : undefined;
-  // The authenticated collection also proves that the local workspace supports activities.
-  // Cached data alone, a rejected read, and an older server do not enable the tab.
-  const available = !!scope && list.isFetchedAfterMount && !!list.data
-    && (list.isSuccess || (list.isFetchNextPageError && problem === 'failed'));
-  return { scope, list, available, problem };
+  useEffect(() => {
+    return () => {
+      if (workspaceReadBoundary.get().generation === read.generation && isEditorRuntimeActive(read.scope)) return;
+      const filter = { queryKey: queryScope(read) };
+      void client.cancelQueries(filter);
+      client.removeQueries(filter);
+    };
+  }, [client, read.scope, read.generation]);
+  const listProblem = list.isError ? activityProblem(list.error, true) : undefined;
+  const problem = boundary.denial ?? (
+    boundary.binding && (boundary.binding.mode !== 'local' || boundary.binding.bound) ? 'unavailable' :
+      !verified ? (authority.isError ? activityProblem(authority.error) : undefined) : listProblem
+  );
+  const available = verified && list.isFetchedAfterMount && !!list.data
+    && (list.isSuccess || (list.isFetchNextPageError && listProblem === 'failed'));
+  const retry = boundary.binding ? () => list.refetch() : () => authority.refetch();
+  return { scope, read, list, available, problem, retry, isChecking: authority.isFetching || list.isFetching };
 }
 
-export function useWorkActivityDetail(scope: string, id: string, available: boolean) {
+export function loadWorkActivityDetail(read: WorkActivityReadScope, id: string, signal: AbortSignal) {
+  return readInWorkspace<WorkActivityDetail>(read, activityDetailPath(id), signal);
+}
+
+export function useWorkActivityDetail(read: WorkActivityReadScope, id: string, available: boolean) {
   return useQuery({
-    queryKey: ['work-activities', scope, 'detail', id],
-    enabled: !!scope && !!id && available,
+    ...activityReadOptions,
+    queryKey: [...queryScope(read), 'detail', id],
+    enabled: (query: { state: { error: unknown } }) => !!id && available && !query.state.error,
     queryFn: async ({ signal }) => {
-      const activity = await readInWorkspace<WorkActivityDetail>(scope, activityDetailPath(id), signal);
+      const activity = await loadWorkActivityDetail(read, id, signal);
       if (!Array.isArray(activity?.requests)) throw new Error('Invalid work activity detail'); // i18n-ignore
       return activity;
     },
-    retry: false,
   });
 }
