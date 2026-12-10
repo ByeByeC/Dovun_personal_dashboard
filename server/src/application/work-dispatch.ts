@@ -439,6 +439,9 @@ export async function startWorkDispatch(actor: Actor, raw: unknown, authority: W
     };
   }
   const target = targetResult.target;
+  if (input.sessionId && !message.content.includes(input.sessionId)) {
+    throw new DomainError('HARNESS_SESSION_NOT_SELECTED', '续接原会话必须由用户消息明确给出会话标识', 409);
+  }
   const allowedMaterials = new Set(authority.allowedMaterialIds ?? []);
   const allowedTasks = new Set(authority.allowedTaskIds ?? []);
   const materialIds = [...new Set(input.materialIds ?? [])];

@@ -293,10 +293,10 @@ describe('direct work dispatch outbox', () => {
   });
 
   it('reuses an explicitly selected ready Harness session instead of creating another', async () => {
-    const src = await source();
     const where = await target();
     const created = await createHarnessSession({ nodeId: where.nodeId, locationId: where.locationId, harness: 'codex', commandId: 'selected-start' });
     await readySession(created.sessionId);
+    const src = await source(`请把这件事交给本机 Harness，继续会话 ${created.sessionId}`);
     const started = await startWorkDispatch(ownerActor, {
       conversationId: src.conversationId, messageId: src.messageId, harness: 'codex', sessionId: created.sessionId,
     }, { identityId: 'work' });
@@ -307,6 +307,11 @@ describe('direct work dispatch outbox', () => {
     const intent = await prisma.harnessDispatch.findUniqueOrThrow({ where: { workRequestId: started.workRequestId! } });
     expect(intent.sessionId).toBe(created.sessionId);
     expect(await prisma.harnessCommand.count({ where: { sessionId: created.sessionId } })).toBe(2);
+
+    const unmentioned = await source();
+    await expect(startWorkDispatch(ownerActor, {
+      conversationId: unmentioned.conversationId, messageId: unmentioned.messageId, harness: 'codex', sessionId: created.sessionId,
+    }, { identityId: 'work' })).rejects.toMatchObject({ code: 'HARNESS_SESSION_NOT_SELECTED' });
   });
 
   it('fails when the owner changed before send instead of using another owner request', async () => {
@@ -352,9 +357,9 @@ describe('direct work dispatch outbox', () => {
   });
 
   it('fails an explicitly pinned session that disappeared instead of creating another', async () => {
-    const src = await source();
     const where = await target();
     const selected = await createHarnessSession({ nodeId: where.nodeId, locationId: where.locationId, harness: 'codex', commandId: 'pinned-start' });
+    const src = await source(`请把这件事交给本机 Harness，继续会话 ${selected.sessionId}`);
     const started = await startWorkDispatch(ownerActor, {
       conversationId: src.conversationId, messageId: src.messageId, harness: 'codex', sessionId: selected.sessionId,
     }, { identityId: 'work' });
