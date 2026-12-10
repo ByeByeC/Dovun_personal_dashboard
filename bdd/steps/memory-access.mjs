@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { basename, dirname, isAbsolute, join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { After, AfterAll, Before, Given, When, Then } from '@cucumber/cucumber';
 import { memoryAccessFlags, setMemoryAccessFlags } from '../../server/src/memory-access/flags.ts';
@@ -104,6 +105,14 @@ Given('关闭召回观测', function () { setMemoryAccessFlags({ ...memoryAccess
 Given('开启召回观测和影子评测', function () { setMemoryAccessFlags({ ...memoryAccessFlags(), diagnostics: true, shadow: true }); });
 Given('关闭召回观测和影子评测', function () { setMemoryAccessFlags({ ...memoryAccessFlags(), diagnostics: false, shadow: false }); });
 
+Then('问项目自己的连接主数据库文件在哪，状态目录就在它旁边', async function () {
+  // Ask the database itself, not the store's arithmetic: PRAGMA database_list names the main file.
+  const [main] = await db.$queryRawUnsafe('PRAGMA database_list');
+  const { memoryAccessDir } = await import('../../server/src/memory-access/store.ts');
+  assert.equal(main.name, 'main');
+  assert.ok(main.file && isAbsolute(main.file), `主数据库应当是一个磁盘上的文件：${main.file}`);
+  assert.equal(memoryAccessDir(), join(dirname(main.file), 'memory-access', basename(main.file)));
+});
 Then('这次运行没有留下召回证据', async function () {
   const runId = last(this).runId;
   assert.deepEqual(await readMemoryTraceRows(runId), [], '关闭时不应写入任何证据');
@@ -812,3 +821,97 @@ Then('旁路记录从文件里删除，建议文件一个字节都没变', async
   assert.equal(after.shadow, null, '到期的旁路记录被物理删除');
   assert.equal(after.adjustments, world(this).kept.adjustments, '建议文件一个字节都没变');
 });
+
+// ---- review MEMORY-CR-b2a878f: the last word on what a record names is the authorization read right before it is written
+const HITTING_QUESTION = '我的方案呈现习惯是什么';
+const entered = (memory) => [...memory.stats.coreIds, ...memory.stats.recallIds];
+Given('建议文件里只有一条本机所有者、在这个工作区留下的建议', async function () {
+  const { ownerActor } = await import('../../server/src/application/security.ts');
+  // Triggered by words of a question whose request itself recalls the target: only then can the record's two hits be true.
+  await leaveSuggestions([{ id: 'bdd-mine', ownerId: ownerActor.id, workspaceId: await registeredWorkspace(), terms: ['结论', '步骤'], trigger: { anchors: ['方案', '呈现', '习惯'], minHits: 2 } }]);
+  assert.equal((await listAdjustments()).length, 1);
+});
+/** The suggestion this file leaves is set off by the question the comparison is given: without that, no record is written at all and the case would prove nothing. */
+async function assertTriggeredBy(question) {
+  const { triggeredBy } = await import('../../server/src/memory-access/adjustment.ts');
+  assert.ok((await listAdjustments()).some((adjustment) => triggeredBy(adjustment, question)), `这个问题应当触发这条建议，否则不会有旁路记录：${question}`);
+}
+/** The shadow rows written for one run, as they lie on disk. Fails saying so when there is none, instead of reading a file that does not exist. */
+async function storedShadowRows(runId) {
+  const shadow = (await stateFiles()).shadow;
+  assert.ok(shadow, `这一次比较应当写入旁路记录（运行 ${runId}）`);
+  return shadow.split('\n').filter((line) => line.includes(runId));
+}
+When('旁路比较选完候选之后工作记忆「{}」被退役', async function (title) {
+  const { compareShadowSuggestions } = await import('../../server/src/memory-access/shadow.ts');
+  const { memoryScopeFor, registeredWorkspaceId, selectWorkMemory } = await import('../../server/src/memory-access/entry.ts');
+  const target = WORK_MEMORY_BY_TITLE[title];
+  const scope = memoryScopeFor({ identityId: 'work' });
+  const runId = `bdd-revoked-midway-${randomUUID()}`;
+  world(this).midway = { runId, target };
+  await assertTriggeredBy(HITTING_QUESTION);
+  const baseline = await selectWorkMemory(scope, { userText: HITTING_QUESTION });
+  assert.ok(entered(baseline).includes(target.id), '这个样例里，请求本身带上了目标');
+  await compareShadowSuggestions({
+    runId, attemptId: 'attempt-1', scenario: { identityId: 'work', topicId: null, page: 'inbox', section: null },
+    scope, question: HITTING_QUESTION, baseline, workspaceId: await registeredWorkspaceId(),
+    // The real selection; the target is retired after the candidate was chosen and before the record is written.
+  }, async (inner, input) => {
+    const memory = await selectWorkMemory(inner, input);
+    assert.ok(entered(memory).includes(target.id), '这个样例里，旁路候选在目标还有授权时带上了它');
+    await db.memory.update({ where: { id: target.id }, data: { status: 'retired' } });
+    return memory;
+  });
+});
+Then('这次比较写入的旁路记录只记原因，没有目标的编号和命中', async function () {
+  const { runId, target } = world(this).midway;
+  // Read the row as it was persisted, not the merged view.
+  const stored = await storedShadowRows(runId);
+  assert.equal(stored.length, 1, '这一次比较恰好写入一行');
+  assert.equal((await db.memory.findUniqueOrThrow({ where: { id: target.id } })).status, 'retired', '目标确实已经退役');
+  assert.ok(!stored[0].includes(target.id), '已经失去授权的目标不记编号');
+  assert.ok(!stored[0].includes(target.content.slice(0, 12)), '也不记正文');
+  const [record] = readShadowRecords(runId);
+  assert.equal(record.reason, 'target_unavailable', '记录只说明目标现在不可用');
+  assert.equal(record.targetId, null);
+  assert.equal(record.baselineHit, false, '不记命中');
+  assert.equal(record.candidateHit, false, '不记命中');
+  assert.deepEqual(record.candidateIds, []);
+  assert.deepEqual(record.candidateAdded, []);
+});
+Given('建议文件里只有一条本机所有者、在这个工作区留下的建议，触发词和扩展词换成了与目标无关的', async function () {
+  const { ownerActor } = await import('../../server/src/application/security.ts');
+  await leaveSuggestions([{ id: 'bdd-mine-unrelated', ownerId: ownerActor.id, workspaceId: await registeredWorkspace(), terms: ['天气'], trigger: { anchors: ['天气'], minHits: 1 } }]);
+  assert.equal((await listAdjustments()).length, 1);
+});
+When('旁路比较被一个带不回目标的问题触发', async function () {
+  const { compareShadowSuggestions } = await import('../../server/src/memory-access/shadow.ts');
+  const { memoryScopeFor, registeredWorkspaceId, selectWorkMemory } = await import('../../server/src/memory-access/entry.ts');
+  const message = '今天天气怎么样';
+  await assertTriggeredBy(message);
+  const scope = memoryScopeFor({ identityId: 'work' });
+  const runId = `bdd-still-readable-${randomUUID()}`;
+  world(this).readable = { runId };
+  // The ordinary selection, for the request and for the candidate alike; nothing changes while the comparison runs.
+  await compareShadowSuggestions({
+    runId, attemptId: 'attempt-1', scenario: { identityId: 'work', topicId: null, page: 'inbox', section: null },
+    scope, question: message, baseline: await selectWorkMemory(scope, { userText: message }), workspaceId: await registeredWorkspaceId(),
+  });
+});
+Then('这次比较写入的旁路记录带着目标的编号，基线和候选都未命中', async function () {
+  const { runId } = world(this).readable;
+  const target = WORK_MEMORY_BY_TITLE['方案呈现习惯'];
+  assert.equal((await db.memory.findUniqueOrThrow({ where: { id: target.id } })).status, 'active', '目标一直有授权');
+  // Read the row as it was persisted, not the merged view.
+  const stored = await storedShadowRows(runId);
+  assert.equal(stored.length, 1, '这一次比较恰好写入一行');
+  assert.ok(stored[0].includes(`"targetId":"${target.id}"`), '目标仍有授权，记录照常带它的编号');
+  const [record] = readShadowRecords(runId);
+  assert.equal(record.reason, null, '不是因为目标不可用');
+  assert.equal(record.targetId, target.id);
+  assert.equal(record.baselineHit, false, '请求本身没有命中');
+  assert.equal(record.candidateHit, false, '候选也没有把它带进来');
+  assert.ok(record.candidateIds.length > 0 && !record.candidateIds.includes(target.id), '这个样例里候选选出了别的记忆，却没有带回目标');
+  assert.equal(record.unauthorized, false);
+});
+

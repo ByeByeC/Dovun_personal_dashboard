@@ -9,6 +9,7 @@
 - **评测发现并修掉了一个问题。** 最初「共用 1 个触发词」就算同类，3 道噪声题全部被误触发。收紧到 2 个之后是 0 道，目标题 12 道照常触发。
 - **以上都只是合成数据和脚本化模型上的结论。** 没有真实用户、真实模型、真实流量的验证，见「未验证项」。
 - **评审指出的四个问题都已修复**（回执 `MEMORY-CR-4f4975a`，见下一节）：日志落了无权的编号、同目录两个数据库共用状态、关闭后不再清理、重排实际是拼关键词。每一项都先做成会失败的回归再修。
+- **评审二指出的两个问题也已修复**（回执 `MEMORY-CR-b2a878f`，见「评审修订二」）：状态目录的基准多数了一层，相对地址下状态没有落在数据库旁边；旁路记录的目标编号和命中取自过期的授权判断。也是先做成会失败的回归再修。
 
 ## 评审修订（回执 `MEMORY-CR-4f4975a`）
 
@@ -77,8 +78,82 @@
 - 重排没有进留出评测。
 - 所有数字仍只来自合成数据和脚本化模型。
 - 变异检查第一次有一处漏掉（BDD 的重排样例区分不出拼词和重排），改正样例并加了前提断言之后才被拦住。其它 BDD 场景没有逐个做过这种「样例能不能区分」的检查。
-- 「Prisma 把相对地址解析到 `server/prisma/` 下」这一点是用一次性的探针数据库确认的，没有写成常驻测试；状态目录按这个基准解析本身有单测。
+- 「Prisma 把相对地址解析到 `server/prisma/` 下」这一点是用一次性的探针数据库确认的，没有写成常驻测试；状态目录按这个基准解析本身有单测。这一条在评审修订二里被推翻：那个单测的预期是照实现的拼接写的，而实现多数了一层，见下一节。
 - 中间各阶段提交的全量没有按规范方式重跑。
+
+## 评审修订二（回执 `MEMORY-CR-b2a878f`）
+
+修订对象是 `b2a878f`。仍然只在原分支上本地提交；没有合并、推送、部署，没有碰主工作区、其它工作树、真实数据库和生产。只用一次性的合成数据库和合成记忆，没有连线上或真实模型。
+
+两项都已修复：同一套最终版测试，对 `b2a878f` 的源码跑不过，对修复后的代码通过。
+
+| 项 | 问题 | 修法 | `b2a878f` 源码上 | 修复后 | 单独改坏时 |
+| --- | --- | --- | --- | --- | --- |
+| 1 | `store.ts` 对相对的 SQLite 地址，基准多数了一层，算到 `<仓库>/prisma/`。Prisma 实际打开的是 `server/prisma/` 下的文件，所以状态没有落在数据库旁边；同一个库写成相对地址和绝对地址，会得到两份状态 | 基准改为服务端包里的 `prisma/`，也就是 `server/prisma/` | 专项 6 个失败 | 全过 | M8a、M8b、M8c、M8d |
+| 2 | `shadow.ts` 只在选候选之前核对目标的授权。选完候选之后目标才退役或迁走的，落盘的记录里仍写它的编号，并把「基线命中」记成真 | 候选全部选完之后、写入之前再读一次授权，核对全部目标和候选条目；记录里的目标编号、候选编号、新增编号和两个命中都由这一次读取决定。失去授权的目标只记原因 | 专项 2 个失败、BDD 1 个场景 | 全过；断言直接读落盘的那一行 | M9a、M9b、M9c、M9d |
+
+### 第 1 项：状态目录的位置以项目自己的连接为准
+
+- **依据换了。** `server/test/prisma-database-file.mjs` 用应用构建 `PrismaClient` 的方式打开一个一次性的合成库，只读查询 `PRAGMA database_list`，把它报告的主库文件作为预期：状态目录应当在这个文件旁边、以它的文件名命名。测试里不再出现 `store.ts` 的路径拼接。
+- **核对了什么。** `file:./x.db` 和 `file:../data/x.db`（`.env.example` 的默认写法）两种写法。从仓库根目录和从 `server` 启动，Prisma 报告的是同一个文件，状态目录也相同。同一个库用相对地址写、用绝对地址读，得到同样的记录，反过来也是。同一目录里两个带不同标记的真实库各用各的状态。旧的未分区文件和别的库的状态不被读走，也不被删。`file::memory:`、`file:`、`file:?mode=memory&cache=shared` 不写任何状态，也不出现在过去算错的位置。
+- **旧文件没有动。** 不迁移、不删除。此前按错误基准落下的状态文件如果存在，会留在原处，需要人工决定去留。
+
+### 第 2 项：落盘前的最后一次授权说了算
+
+- **回归怎么构造。** 用真实的候选选择，在它选完之后、记录写入之前把目标退役或迁到别的清单，然后直接读 `shadow.jsonl` 里落盘的那一行：不含目标的编号和正文，`reason` 为 `target_unavailable`，两个命中都是否，候选编号为空。
+- **授权正常时不变。** 目标一直有授权时照常记它的编号和两个命中（BDD 的 `@still-readable`）；候选里的常驻条目在落盘前迁走时只计数，目标照常记。
+- **出站没有受影响。** 两处改动都不在出站请求的路径上：`equivalence.test.ts` 里开关前后 27 份实际请求仍逐字节相同，BDD「影子评测只旁路比较」照常通过。记忆表的读取次数也没有变：选候选前核对目标一次，之后核对一次。
+
+### 红与绿
+
+证据在仓库外的 `07-cr-b2a878f`，有一个 README。命令同前，Node v24.17.0，新建的一次性库。
+
+| 文件 | 对象 | 结果 |
+| --- | --- | --- |
+| `red-final-unit-on-b2a878f-source.log` | 最终版测试，源码是 `b2a878f` | 44 个用例：8 失败 / 36 通过 |
+| `red-final-bdd-on-b2a878f-source.log` | 最终版 BDD，源码是 `b2a878f` | 45 场景：44 通过 / 1 失败；449 步 |
+| `green-final-targeted.log` | 修复后的专项 | 121 / 121（trace 29、entry 17、equivalence 3、adjustment 28、shadow 31、store 4、store.location 9） |
+| `green-final-bdd.log` | 修复后的 BDD 全套 | 45 场景 / 449 步全过 |
+| `green-final-tsc.log` | `cd server && npx tsc --noEmit` | 无错误 |
+| `green-final-server-full-suite.log` | 修复后的全量，在 `server/` 下跑 | 191 个文件，1682 通过，没有失败和跳过，438.51 秒 |
+
+`b2a878f` 源码上通过的 36 个里，有 5 个是这次新加的。它们守住的是原来就对、这次不能改坏的行为，所以在原源码上也通过：不落盘的三种地址不写状态（三个），授权没变时照常记目标和两个命中，候选里的条目迁走时只计数。另有一个旧用例补了断言（目标没过门槛时照常记编号），它在原源码上也通过。BDD 里「状态目录在 Prisma 实际打开的数据库文件旁边」在原源码上也通过：BDD 用的是绝对地址，碰不到相对地址的基准问题，这一项由单测在子进程里换启动目录来核对。
+
+全量是 1669 加 13：新增的定位测试 9 个，旁路测试 4 个。
+
+### 变异复核
+
+一次只改坏一处，跑完按内容恢复（`07-cr-b2a878f/mutations/`，每个变异有一份 `.diff` 和日志）。
+
+| 变异 | 改坏了什么 | 专项 | BDD |
+| --- | --- | --- | --- |
+| M8a | `store.ts` 的基准回到上一级，也就是 `b2a878f` 的算法 | 6 个失败 | 不涉及 |
+| M8b | 基准改成启动目录 | 6 个失败 | 不涉及 |
+| M8c | 基准改成 `server/data` | 2 个失败（`file:./x.db` 这种写法） | 不涉及 |
+| M8d | 把 `file::memory:` 当成磁盘上的文件 | 2 个失败 | 不涉及 |
+| M9a | 是否比较只看选候选之前的判断 | 2 个失败 | 1 个场景失败 |
+| M9b | 最后一轮读取只核对候选条目，不核对目标 | 2 个失败 | 1 个场景失败 |
+| M9c | 两个命中取自选候选之前的判断 | 2 个失败 | 1 个场景失败 |
+| M9d | 目标编号取自选候选之前的判断 | 2 个失败 | 1 个场景失败 |
+
+M9b 和 M9c 是补出来的：第一次做变异时，BDD 对这两种改法全过。前者的原因是 BDD 里没有「目标仍有授权、只是候选没带回」的记录；后者是中途退役的样例里请求本身没命中目标，「命中取自过期判断」看不出区别。两处样例改成能区分的之后才被拦住。
+
+### 这一轮测试自己出过的问题
+
+- **定位测试的清理有两处缺陷。** 第一版对目录用了不带 `recursive` 的删除，一抛错后面的用例就跟着报钩子失败，还在 worktree 里留下了空目录和样例文件。后来又发现用例在登记一次性库之前抛错时，Prisma 已建的那个库文件会留下。现在只删空目录、手工放的文件登记后一并收走、按本次运行的唯一记号匹配，并在文件结束时断言各目录里没有多出东西。
+- **变异 M8b 写到了仓库外面。** 「按启动目录解析」这种错法从仓库根目录启动时，把状态写到了 `/Users/byc/WorkSpace/data/`。用例结束时的断言报告了它，但清理对仓库外只报告、不删除。核对里面只有合成记录后已删除；探针脚本现在遇到仓库之外的状态目录不写也不删。
+- **探针脚本里仓库根目录也数错过一层。** 加上述保护时多数了一个 `..`，保护没有生效，同一处又被写了一次，同样核对后删除。现在用 `server/prisma/schema.prisma` 是否存在来校验。
+- **BDD 的中途退役样例第一版没有真正触发。** 触发词写成了整句短语，而触发是按问题里的词来数的，结果没有写记录，场景在每个版本上都以「文件不存在」失败。这种红不算数。改成问题里出现的词，并加了一步前提断言：建议确实被这个问题触发。
+
+### 这一轮仍未验证的
+
+- 构建产物和安装包里的布局（`server/dist`、镜像和桌面包）没有实际跑。`prisma/` 与 `dist/` 并列是读 `server/Dockerfile` 和 `scripts/assemble-desktop.mjs` 得出的；源码布局（`tsx`、vitest）是实际跑过的。
+- 所有数字仍只来自合成数据和脚本化模型。
+- 超出这两项、没有改的两处发现，留给评审决定：
+  - `snapshots.ts` 的 `databasePath()` 把相对地址解析到 `server/` 下，与 Prisma 的 `server/prisma/` 差一层。相对地址下它指向的路径和实际的库文件不是同一个。
+  - 项目自己的连接对 `file::memory:` 不是内存库：会在 `server/prisma/` 下建一个叫 `:memory:` 的文件。仓库里没有代码用这个地址。
+
+应用内手册没有改：这一轮没有用户可见的页面、入口或交互变化。
 
 ## 交付物
 
@@ -86,8 +161,8 @@
 | --- | --- |
 | worktree | `/Users/byc/WorkSpace/dovun-shared-memory-layer` |
 | 分支 | `feat/shared-memory-layer-20261209`，基于 main 的 `048059c` |
-| 提交（都在本地） | `f758473` 阶段 1 · `897dad4` 阶段 2 · `925ea54` 阶段 3 · `860ae22` 留出评测 · `a31732a` 触发收紧 · `4f4975a` 交付报告 · 评审修订另有一条提交 |
-| 证据 | `/Users/byc/WorkSpace/dovun-shared-memory-layer-evidence/`：`00-baseline`、`01-observation`、`02-entry`、`03-correction`、`04-holdout`、`05-final`、`06-cr`，各有一个 README |
+| 提交（都在本地） | `f758473` 阶段 1 · `897dad4` 阶段 2 · `925ea54` 阶段 3 · `860ae22` 留出评测 · `a31732a` 触发收紧 · `4f4975a` 交付报告 · `b2a878f` 评审修订 · 评审修订二另有一条提交 |
+| 证据 | `/Users/byc/WorkSpace/dovun-shared-memory-layer-evidence/`：`00-baseline`、`01-observation`、`02-entry`、`03-correction`、`04-holdout`、`05-final`、`06-cr`、`07-cr-b2a878f`，各有一个 README |
 | 行为规格 | `docs/2026-12-09_shared-memory-access-spec.md`：不变量、各阶段行为、明确不改的边界 |
 
 ## 改动清单
@@ -106,9 +181,12 @@
 | | `server/src/application/memory-recall.ts`、`server/src/memory-access/entry.ts` | 选择接受一个只给旁路用的 `promoteFirst`；实际请求从不传它 |
 | | `server/src/agent/runs.ts` | 写出站证据时带上这次运行读的清单 |
 | | `tools/memory-bench/core/src/dovun/parity.js` | 漂移锚点跟上选择入口的变化 |
-| 测试 | `server/src/memory-access/` 下 6 个 `*.test.ts` | 108 个单测 |
+| 评审修订二 | `server/src/memory-access/` 下的 `store.ts`、`shadow.ts` | 相对地址的基准改为 `server/prisma/`；旁路记录落盘前再读一次授权，由它决定全部编号和命中 |
+| | `server/src/memory-access/store.location.test.ts`、`server/test/prisma-database-file.mjs`（新增） | 用项目自己的连接查主库文件，核对状态目录的位置；`store.test.ts` 里照实现拼出来的两条预期删掉 |
+| | `server/src/memory-access/shadow.test.ts`、`bdd/memory-access.feature` 及其步骤 | 目标在选完候选之后失去授权的回归；目标仍有授权、候选没带回的对照 |
+| 测试 | `server/src/memory-access/` 下 7 个 `*.test.ts` | 121 个单测 |
 | | `server/test/` 下的 `capture-model.mjs`、`memory-fixture.ts`、`memory-golden.mjs`、`memory-access-golden.json`、`scratch-db.mjs` | 本地捕获模型、合成数据夹具、等价基准、每个测试文件各自的私有库 |
-| | `bdd/memory-access.feature`、`bdd/steps/` 和 `bdd/support/` 下的 `memory-access.mjs` | 30 个场景 |
+| | `bdd/memory-access.feature`、`bdd/steps/` 和 `bdd/support/` 下的 `memory-access.mjs` | 45 个场景 |
 | 评测台 | `tools/memory-bench/core/scripts/memory-access-eval.mjs`、`memory-access-lib-check.mjs`，`src/dovun/access-dataset.js`、`access-replay.js`、`access-split.js`（新增） | 留出评测和它的纯函数库 |
 | | `tools/memory-bench/core/src/dovun/parity.js` | 漂移锚点跟上入口：三个助手，工作记忆经入口进入组包 |
 | 文档 | `docs/2026-12-09_shared-memory-access-spec.md`、本报告 | |

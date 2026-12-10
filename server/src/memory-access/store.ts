@@ -15,9 +15,16 @@ import { fileURLToPath } from 'node:url';
 // lockstep. A default-off diagnostics and shadow feature must not cost that. An isolated database
 // always gets isolated files, nothing here is synced, and deleting the folder removes all evidence.
 
-const serverRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
-/** Prisma resolves a relative SQLite path against the folder of its schema file; the store must agree, or the state lands next to another path than the database. */
-const schemaRoot = resolve(serverRoot, 'prisma');
+// The server package this module lives in, from `src/memory-access/` here and from a built `dist/memory-access/` alike.
+const serverRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
+/**
+ * Prisma resolves a relative SQLite path against the folder of the schema file its client was generated from,
+ * `prisma/` inside the server package, whatever folder the process was started from (scripts/backup.mjs resolves
+ * the same way). The store must agree: one folder too high and the state lands next to another path than the
+ * database, and the same database written as a relative and as an absolute address gets two states.
+ * store.location.test.ts holds this against the file the project's own connection reports, not against this sum.
+ */
+const schemaRoot = join(serverRoot, 'prisma');
 const STORE_DIR = 'memory-access';
 /** A file name that can be a folder name as it is. Hashed names start with "~", which no name matching this can produce. */
 const SAFE_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
@@ -30,7 +37,9 @@ function databaseFile(): string | null {
   const url = process.env.DATABASE_URL?.trim();
   if (!url?.startsWith('file:')) return null;
   const file = url.slice('file:'.length).split('?')[0];
-  // `file::memory:` names a database without a file.
+  // An address that names no file. Nothing is recorded for it, in no folder. (The project's connection does
+  // not keep `file::memory:` in memory either: it opens, and so creates, a file called ":memory:" beside the
+  // schema. No code here uses that address; the store still records nothing for it.)
   if (!file || file === ':memory:') return null;
   return resolve(schemaRoot, file);
 }

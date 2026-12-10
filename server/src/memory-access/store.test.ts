@@ -1,6 +1,5 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { useScratchDatabase } from '../../test/scratch-db.mjs';
 import type { RecallAdjustment } from './adjustment.js';
@@ -99,10 +98,7 @@ describe('CR-2 每个数据库文件各用各的状态', () => {
     expect(odd).toMatch(/\/memory-access\/~[0-9a-f]{16}$/u);
     expect(look(`file:${join(dir, 'dovun.db')}`)).toBe(join(dir, 'memory-access', 'dovun.db'));
     expect(look(`file:${join(dir, 'dovun.db')}?connection_limit=1`)).toBe(join(dir, 'memory-access', 'dovun.db'));
-    // 相对地址按 Prisma 的基准解析：相对它的 schema 文件所在的目录（server/prisma），不是别的目录。
-    const server = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
-    expect(look('file:../data/dovun.db')).toBe(join(server, 'data', 'memory-access', 'dovun.db'));
-    expect(look('file:./dev.db')).toBe(join(server, 'prisma', 'memory-access', 'dev.db'));
+    // 相对地址解析到哪里，不在这里按路径层级推算：见 store.location.test.ts，它问的是项目自己的 Prisma 连接。
     expect(look(`file:${join(dir, '我的 工作区.db')}?connection_limit=1`)).toBe(odd);
     expect(look(`file:${join(dir, 'another one.db')}`)).not.toBe(odd);
     expect(look('file:')).toBeNull();

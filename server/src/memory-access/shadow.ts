@@ -21,8 +21,9 @@ import { openJournal } from './store.js';
 // Only suggestions of this owner, made in this workspace, count (see adjustment.ts).
 //
 // Records carry identifiers and booleans only, never the question or any memory text, and no identifier
-// this scope may not read right now: a candidate entry that may not be read is counted, a target that
-// may no longer be read is not compared and is recorded as a reason.
+// this scope may not read when the record is written: a candidate entry that may not be read is counted,
+// a target that may no longer be read is not compared and is recorded as a reason. Whether an identifier
+// may be written is read once more after the candidates were selected; that read decides every field.
 
 export const SHADOW_LIMITS = Object.freeze({
   /** Suggestions compared for one request. */
@@ -105,8 +106,8 @@ export async function compareShadowSuggestions(
     const listed = triggered.slice(0, SHADOW_LIMITS.recordsPerRun);
     const baseline = enteredIds(input.baseline);
     const now = input.now ?? new Date();
-    // Read independently of the selection: what this scope may read right now. A suggestion whose target
-    // is no longer readable is not compared, and the target is not named.
+    // A suggestion whose target is not readable now gets no candidate at all, so that its target is not put
+    // into a selection. What a record may name is decided later, by the read after the candidates.
     const targets = await readableWorkMemoryIds(input.scope.identityId, input.scope.topicId, listed.map((adjustment) => adjustment.targetId));
     const candidates = new Map<string, { memory: MemoryContext; ms: number }>();
     for (const adjustment of listed) {
@@ -116,19 +117,28 @@ export async function compareShadowSuggestions(
       const memory = await select(input.scope, shadowCandidateInput(adjustment, input.question));
       candidates.set(adjustment.id, { memory, ms: Math.round((performance.now() - started) * 10) / 10 });
     }
-    const allowed = await readableWorkMemoryIds(input.scope.identityId, input.scope.topicId, [...candidates.values()].flatMap((candidate) => [...enteredIds(candidate.memory)]));
+    // The last word on every identifier a record may name: one read, taken after the candidates were selected
+    // and before anything is written. A target that lost its authorization in the meantime is neither named
+    // nor counted as a hit; the record says only that nothing was compared.
+    const final = await readableWorkMemoryIds(input.scope.identityId, input.scope.topicId, [
+      ...listed.map((adjustment) => adjustment.targetId),
+      ...[...candidates.values()].flatMap((candidate) => [...enteredIds(candidate.memory)]),
+    ]);
     for (const adjustment of listed) {
       const candidate = candidates.get(adjustment.id);
-      const ids = candidate ? enteredIds(candidate.memory) : new Set<string>();
-      const shown = [...ids].filter((id) => allowed.has(id));
+      // Compared only if its target is still readable now. Otherwise the record is the same as for a target
+      // that was not readable to begin with.
+      const compared = candidate && final.has(adjustment.targetId) ? candidate : undefined;
+      const ids = compared ? enteredIds(compared.memory) : new Set<string>();
+      const shown = [...ids].filter((id) => final.has(id));
       const added = shown.filter((id) => !baseline.has(id));
       const withheld = ids.size - shown.length;
       const record: ShadowRecord = {
         id: randomUUID(), runId: input.runId, attemptId: input.attemptId, adjustmentId: adjustment.id, version: adjustment.version, kind: adjustment.kind,
-        targetId: candidate ? adjustment.targetId : null, reason: candidate ? null : 'target_unavailable',
+        targetId: compared ? adjustment.targetId : null, reason: compared ? null : 'target_unavailable',
         scenario: { topicId: input.scenario.topicId, page: input.scenario.page, section: input.scenario.section },
-        baselineHit: candidate ? baseline.has(adjustment.targetId) : false,
-        candidateHit: candidate ? shown.includes(adjustment.targetId) : false,
+        baselineHit: compared ? baseline.has(adjustment.targetId) : false,
+        candidateHit: compared ? shown.includes(adjustment.targetId) : false,
         candidateIds: shown.slice(0, SHADOW_LIMITS.idsPerRecord),
         candidateAdded: added.slice(0, SHADOW_LIMITS.idsPerRecord),
         candidateAddedCount: added.length,

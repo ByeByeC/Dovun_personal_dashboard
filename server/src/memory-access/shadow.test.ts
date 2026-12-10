@@ -419,11 +419,69 @@ describe('CR-4 重排是重排，不是把标题词拼进查询', () => {
     expect(rerank.stats.recallIds).toEqual([TARGET, ...plain.stats.recallIds.slice(0, 4)]);
   });
 
-  it('目标没过门槛时重排无能为力：候选就是基线，不记命中', async () => {
+  it('目标没过门槛时重排无能为力：候选就是基线，不记命中；目标仍有授权，照常记它的编号', async () => {
     await seedRerank();
     storeSuggestions([suggestion({ kind: 'rerank', terms: [], trigger: { anchors: ['天气'], minHits: 1 } })]);
     const { records } = await compare('今天天气怎么样');
     expect(records).toHaveLength(1);
-    expect(records[0]).toMatchObject({ kind: 'rerank', baselineHit: false, candidateHit: false, candidateAdded: [] });
+    // The target is readable, so it is named; it is only the candidate that did not bring it in.
+    expect(records[0]).toMatchObject({ kind: 'rerank', reason: null, targetId: TARGET, baselineHit: false, candidateHit: false, candidateAdded: [] });
+  });
+});
+
+// ---- 评审修订 MEMORY-CR-b2a878f：写进记录的每个编号和命中，都以落盘前的最后一轮授权为准 -----------------
+describe('落盘前的最后一轮授权决定记录里写什么', () => {
+  /** A question that recalls the target in the request itself, so that both hits would be true. */
+  const HITTING = '改造方案的步骤是什么';
+  const hitting = () => suggestion({ trigger: { anchors: ['方案'], minHits: 1 } });
+  /** The real candidate selection, and then one change made on purpose before the comparison writes its record. */
+  function selectingThen(change: () => Promise<unknown>, seen?: { ids: string[] }) {
+    return async (scope: Parameters<typeof entry.selectWorkMemory>[0], input: Parameters<typeof entry.selectWorkMemory>[1]) => {
+      const memory = await entry.selectWorkMemory(scope, input);
+      if (seen) seen.ids = [...memory.stats.coreIds, ...memory.stats.recallIds];
+      await change();
+      return memory;
+    };
+  }
+
+  it.each([
+    ['已退役', { status: 'retired' }],
+    ['迁到了别的清单', { topicId: 'sh-other-list' }],
+  ] as const)('目标在候选选完之后、记录写入之前%s：不记它的编号，两个命中都不记，只记原因', async (_, change) => {
+    storeSuggestions([hitting()]);
+    const candidate: { ids: string[] } = { ids: [] };
+    const { records, baseline } = await compare(HITTING, selectingThen(() => db.memory.update({ where: { id: TARGET }, data: change }), candidate));
+    // 前提：目标还有授权的时候，请求本身和旁路候选都带上了它。否则这个用例说明不了「命中也不能记」。
+    expect([...baseline.stats.coreIds, ...baseline.stats.recallIds]).toContain(TARGET);
+    expect(candidate.ids).toContain(TARGET);
+    // 直接看落盘的那一行。
+    const stored = readFileSync(shadowFile(), 'utf8');
+    expect(stored.split('\n').filter((line) => line.includes('"runId":"run-1"'))).toHaveLength(1);
+    expect(stored).not.toContain(TARGET);
+    expect(stored).not.toContain(TARGET_TEXT);
+    expect(records).toHaveLength(1);
+    expect(records[0]).toMatchObject({
+      reason: 'target_unavailable', targetId: null, baselineHit: false, candidateHit: false,
+      candidateIds: [], candidateAdded: [], candidateAddedCount: 0, withheld: 0, unauthorized: false,
+    });
+  });
+
+  it('授权没有变化时照常记下目标和两个命中', async () => {
+    storeSuggestions([hitting()]);
+    const { records } = await compare(HITTING, selectingThen(() => Promise.resolve()));
+    expect(records).toHaveLength(1);
+    expect(records[0]).toMatchObject({ reason: null, targetId: TARGET, baselineHit: true, candidateHit: true, withheld: 0, unauthorized: false });
+    expect(records[0]!.candidateIds).toContain(TARGET);
+  });
+
+  it('候选里的常驻条目在落盘前迁出清单：不记它的编号，只计数；目标照常记', async () => {
+    storeSuggestions([hitting()]);
+    const moved = 'sh-confirm';
+    const { records } = await compare(HITTING, selectingThen(() => db.memory.update({ where: { id: moved }, data: { topicId: 'sh-other-list' } })));
+    expect(records).toHaveLength(1);
+    expect(records[0]).toMatchObject({ reason: null, targetId: TARGET, baselineHit: true, candidateHit: true, withheld: 1, unauthorized: true });
+    expect(records[0]!.candidateIds).toContain(TARGET);
+    expect(records[0]!.candidateIds).not.toContain(moved);
+    expect(readFileSync(shadowFile(), 'utf8')).not.toContain(moved);
   });
 });
