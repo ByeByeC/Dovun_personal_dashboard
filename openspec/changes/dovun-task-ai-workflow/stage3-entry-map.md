@@ -2,6 +2,16 @@
 
 Baseline handoff checkpoint: `450817b` (stage-2 checkpoint `334c493` + cherry-picked shadow test fix `063ed30`). Working tree clean before this note.
 
+## Stage 3 checkpoint 4 — atomic attempt ownership and safe failure
+
+- Base `e82daf8` (`2d29a0f` + record); commits `4ed80f4`, `39404a4`, `2ae517b`, `1bb6499`; migration `20261211030000_dispatch_pinned_session`.
+- The WorkAttempt is reserved with the deterministic send command id **before** the command is queued. Crash after reserve, promote-only tracking changes, queue/attach retry and evidence replay reuse the same ids; no second send or session.
+- Terminal native evidence is sticky; a different terminal/turn cannot replace it. Lease fencing prevents an old worker from overwriting a newer claim.
+- Only the saved user text authorizes/briefs. Quoted attachment/reference text is ignored for intent; explicit targets must be named when multiple exist; memory auto-selection is disabled; frozen attachment text is in the outgoing payload.
+- Explicit pinned sessions never get a silent replacement; owner/server/Hub/bound-workspace changes fail before queue. Failed pre-send dispatch reads `failed`, not `received`.
+- Evidence: `work-dispatch` 18/18, `work-request` 32/32, migration 3/3, client receipt 4/4; tsc/i18n/OpenSpec clean. No real cross-process or native/browser run.
+- Still open: WorkRequest→outbox create orphan window, NodeAgent realpath at active send, early external-command evidence, Hub relay/authoritative write (D), real restart/CLI/E2E.
+
 ## Stage 3 checkpoint 3 — owner entry, durable dispatch outbox and chat receipt
 
 - Base `c392161`; local commits `30127c4` (server outbox + owner entry), `9f5be96` (original-chat receipt card), `ea32fb6` (offline/unverified target test) and `dfeb128` (source project binding priority).
