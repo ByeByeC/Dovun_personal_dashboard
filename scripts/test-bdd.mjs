@@ -13,6 +13,7 @@ const env = {
     .filter(key => process.env[key]).map(key => [key, process.env[key]])),
   NODE_ENV: 'test', HOME: scratch, USERPROFILE: scratch, DOVUN_DATA_DIR: scratch,
   AGENT_WORKSPACE_ROOT: scratch, DATABASE_URL: 'file:' + join(scratch, 'fixture.db').replaceAll('\\', '/'),
+  DOVUN_SYNC_URL: '', DOVUN_SYNC_TOKEN: '', DOVUN_SERVER_MODE: '0',
 };
 const options = { cwd: scratch, env };
 const loader = ['--import', import.meta.resolve('tsx')];

@@ -28,7 +28,7 @@ export default defineConfig({
   projects: [{ name: 'chromium', use: { ...devices['Desktop Chrome'], locale: 'zh-CN' } }],
   webServer: [
     { command: 'node e2e/mock-openai.mjs', cwd: root, url: 'http://127.0.0.1:4010/health', reuseExistingServer: false, timeout: 120_000 },
-    { command: 'node e2e/prepare-db.mjs && node --import tsx server/src/index.ts', cwd: root, url: `http://127.0.0.1:${apiPort}/api/v1/auth/session`, reuseExistingServer: false, timeout: 120_000, env: { PORT: apiPort, CLIENT_ORIGIN: `http://127.0.0.1:${uiPort}`, DATABASE_URL: databaseUrl, E2E_DATABASE_FILE: databaseFile, AGENT_WORKSPACE_ROOT: root, DOVUN_DATA_DIR: `${testRoot}/runtime`, KNOWLEDGE_STORAGE_ROOT: `${testRoot}/blobs`, LIBRARY_UPLOAD_ROOT: `${testRoot}/uploads`, DOVUN_RUNNER_DIR: `${testRoot}/runner` } },
+    { command: 'node e2e/prepare-db.mjs && node --import tsx server/src/index.ts', cwd: root, url: `http://127.0.0.1:${apiPort}/api/v1/auth/session`, reuseExistingServer: false, timeout: 120_000, env: { PORT: apiPort, DOVUN_SYNC_URL: '', DOVUN_SYNC_TOKEN: '', DOVUN_SERVER_MODE: '0', CLIENT_ORIGIN: `http://127.0.0.1:${uiPort}`, DATABASE_URL: databaseUrl, E2E_DATABASE_FILE: databaseFile, AGENT_WORKSPACE_ROOT: root, DOVUN_DATA_DIR: `${testRoot}/runtime`, KNOWLEDGE_STORAGE_ROOT: `${testRoot}/blobs`, LIBRARY_UPLOAD_ROOT: `${testRoot}/uploads`, DOVUN_RUNNER_DIR: `${testRoot}/runner` } },
     { command: `npm run dev -w client -- --port ${uiPort}`, cwd: root, url: `http://127.0.0.1:${uiPort}`, reuseExistingServer: false, timeout: 120_000, env: { VITE_API_URL: `http://127.0.0.1:${apiPort}` } },
   ],
 });

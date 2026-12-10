@@ -53,7 +53,7 @@ export default defineConfig({
       env: {
         PORT: apiPort, CLIENT_ORIGIN: uiUrl, DATABASE_URL: databaseUrl,
         LEARNING_WORKFLOW_E2E: '1', LEARNING_E2E_API_PORT: apiPort, LEARNING_E2E_UI_PORT: uiPort,
-        LEARNING_E2E_MODEL_PORT: modelPort, DOVUN_SERVER_MODE: '1',
+        LEARNING_E2E_MODEL_PORT: modelPort, DOVUN_SERVER_MODE: '1', DOVUN_SYNC_URL: '', DOVUN_SYNC_TOKEN: '',
         DOVUN_OWNER_KEY: 'learning-workflow-isolated-fixture-owner-key', DOVUN_PUBLIC_URL: apiUrl,
         DOVUN_DATA_DIR: resolve(root, 'e2e/.data/learning-workflow-runtime'),
         KNOWLEDGE_STORAGE_ROOT: resolve(root, 'e2e/.data/learning-workflow-blobs'),

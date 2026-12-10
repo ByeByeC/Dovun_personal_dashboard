@@ -21,6 +21,6 @@ export default defineConfig({
   ],
   webServer: {
     command: 'node e2e/prepare-db.mjs && node e2e/offline-test-server.mjs', url: `${origin}/api/v1/auth/session`, reuseExistingServer: false, timeout: 120_000,
-    env: { PORT: port, DATABASE_URL: databaseUrl, E2E_DATABASE_FILE: databaseFile, DOVUN_SERVER_MODE: '1', DOVUN_OWNER_KEY: 'offline-integration-fixture-owner-key', DOVUN_PUBLIC_URL: origin, DOVUN_STATIC_DIR: resolve(root, 'client/dist'), DOVUN_DATA_DIR: resolve(root, 'e2e/.data/offline-browser-runtime'), AGENT_WORKSPACE_ROOT: root, KNOWLEDGE_STORAGE_ROOT: resolve(root, 'e2e/.data/offline-browser-blobs'), DOVUN_RUNNER_DIR: resolve(root, 'e2e/.data/offline-browser-runner') },
+    env: { PORT: port, DOVUN_SYNC_URL: '', DOVUN_SYNC_TOKEN: '', DATABASE_URL: databaseUrl, E2E_DATABASE_FILE: databaseFile, DOVUN_SERVER_MODE: '1', DOVUN_OWNER_KEY: 'offline-integration-fixture-owner-key', DOVUN_PUBLIC_URL: origin, DOVUN_STATIC_DIR: resolve(root, 'client/dist'), DOVUN_DATA_DIR: resolve(root, 'e2e/.data/offline-browser-runtime'), AGENT_WORKSPACE_ROOT: root, KNOWLEDGE_STORAGE_ROOT: resolve(root, 'e2e/.data/offline-browser-blobs'), DOVUN_RUNNER_DIR: resolve(root, 'e2e/.data/offline-browser-runner') },
   },
 });
