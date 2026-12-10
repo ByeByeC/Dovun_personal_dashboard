@@ -813,6 +813,7 @@ export const en: Record<string, string> = {
   "这份派发方案已经确认过": "This dispatch proposal was already confirmed",
   "这份派发方案已过期，请重新提议": "This dispatch proposal expired. Propose it again.",
   "派发方案内容已变化，请重新提议": "The dispatch proposal changed. Propose it again.",
+  "执行目录已变化，请重新打开会话": "The working directory changed. Reopen the session.",
   "选择的 Harness 会话不存在": "The selected Harness session does not exist",
   "证据必须属于同一项目": "Evidence must belong to the same project",
   "来源已变化或不可用，请重新核对后提交": "The source has changed or is unavailable. Please check it again before submitting",
