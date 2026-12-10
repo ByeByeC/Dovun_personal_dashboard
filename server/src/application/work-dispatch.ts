@@ -357,6 +357,11 @@ export async function startWorkDispatch(actor: Actor, raw: unknown, authority: W
   ensureOperationAllowed(actor, authority.identityId);
   const input = dispatchInput.parse(raw);
   assertNoSecretDispatchInput(raw);
+  // Bound desktop/hub authority is the later D slice. Until the workspace and owner relay are
+  // resolved, never let a generic bound chat silently dispatch into one local database.
+  if ((await import('./sync-replica.js')).activeSyncBinding()) {
+    throw new DomainError('WORKSPACE_BOUND', '绑定工作区暂不支持直接派发，请先解除绑定或等待工作区同步完成', 409);
+  }
   const conversation = await prisma.conversation.findUnique({ where: { id: input.conversationId } });
   if (!conversation || conversation.identityId !== 'work') throw new DomainError('SOURCE_UNAVAILABLE', '来源会话不是工作助手的会话', 409);
   const message = await prisma.message.findFirst({ where: { id: input.messageId, conversationId: input.conversationId, role: 'user' } });

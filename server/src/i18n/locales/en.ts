@@ -804,6 +804,7 @@ export const en: Record<string, string> = {
   "当前用户消息没有可执行内容": "The current user message has no executable content",
   "派发参数不能携带秘密字段": "Dispatch arguments cannot contain secret fields",
   "派发未完成": "The dispatch did not complete",
+  "绑定工作区暂不支持直接派发，请先解除绑定或等待工作区同步完成": "Direct dispatch is not available in a bound workspace yet. Unbind it or wait for workspace synchronization.",
   "选择的 Harness 会话不存在": "The selected Harness session does not exist",
   "证据必须属于同一项目": "Evidence must belong to the same project",
   "来源已变化或不可用，请重新核对后提交": "The source has changed or is unavailable. Please check it again before submitting",

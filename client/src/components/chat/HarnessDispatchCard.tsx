@@ -2,6 +2,7 @@ import { useQuery } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 import type { HarnessDispatchPart } from '@/chat.js';
 import { api } from '@/lib/api.js';
+import { browserReplica } from '@/lib/offline-runtime.js';
 import { Surface } from '@/components/ui/surface.js';
 
 type Receipt = {
@@ -28,15 +29,18 @@ function statusKey(status: string) {
  * offers a resend, so an unknown result stays with its original command. */
 export function HarnessDispatchCard({ part }: { part: HarnessDispatchPart }) {
   const { t } = useTranslation('chat');
+  const workspaceId = browserReplica()?.workspaceId ?? 'local';
   const query = useQuery({
-    queryKey: ['work-request', 'receipt', part.workRequestId],
+    queryKey: ['work-request', 'receipt', workspaceId, part.workRequestId],
     queryFn: ({ signal }) => api<Receipt>(`/api/v1/work-requests/${part.workRequestId}/receipt`, { signal }),
     refetchInterval: (current) => {
+      if (current.state.error) return false;
       const status = current.state.data?.receipt.status;
       return status && !terminal.has(status) ? 2000 : false;
     },
   });
-  const receipt = query.data?.receipt;
+  // A 401/403/failed refresh must not keep showing the last receipt as current state.
+  const receipt = query.error ? undefined : query.data?.receipt;
   const status = receipt ? statusKey(receipt.status) : null;
   return (
     <Surface as="section" tone="card" className="task-batch-card" data-testid="harness-dispatch-card" aria-live="polite">
