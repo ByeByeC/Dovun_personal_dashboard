@@ -4,6 +4,7 @@ import { pauseReasonLabels } from '@/components/orchestration/labels.js';
 import { useQueryClient } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 import { toast } from 'sonner';
+import { workspaceReadBoundary } from '@/lib/workspace-read-boundary.js';
 
 /** 任务文字保存等高频变更只刷新任务相关查询；未挂载的 query 失效只标脏、不发请求。 */
 const TASK_SCOPES = ['tasks', 'task', 'changes', 'task-topic-history', 'trash'] as const;
@@ -57,6 +58,7 @@ export function useWorkspaceEvents() {
       if (timer === undefined) timer = window.setTimeout(flush, COALESCE_MS);
       try {
         const event = JSON.parse(message.data);
+        if (event.kind === 'sync-binding') workspaceReadBoundary.invalidate();
         const key = `${event.batchId}:${event.status}`;
         if (event.kind === 'orchestration' && event.attention && !notified.has(`orch:${event.orchestrationId}:${event.status}:${event.pauseReason ?? ''}`)) {
           notified.add(`orch:${event.orchestrationId}:${event.status}:${event.pauseReason ?? ''}`);
@@ -89,7 +91,12 @@ export function useWorkspaceEvents() {
       } catch { /* Other invalidation events carry no user notification. */ }
     };
     events.onmessage = refresh;
-    events.onopen = refresh;
+    let connected = false;
+    events.onopen = () => {
+      if (connected) workspaceReadBoundary.invalidate();
+      connected = true;
+      refresh();
+    };
     events.addEventListener('change', changed as EventListener);
     for (const name of ['changed', 'workspace', 'mutation']) events.addEventListener(name, refresh);
     const interval = window.setInterval(refresh, 30_000);

@@ -210,11 +210,11 @@ test('公共来源入口核对工作区后定位上一页的确切消息，并�
   await selectDraft(page);
   const scope = await page.evaluate(() => localStorage.getItem('dovun.chatScope'));
   expect(scope).toBeTruthy();
-  const navigateSource = (targetScope: string) => page.evaluate(scope => new Promise<string>(finish => {
-    const target = { scope, conversationId: 'conversation-b', messageId: 'b-exact' };
-    const accepted = !window.dispatchEvent(new CustomEvent('dovun-open-chat-source', { detail: { target, finish }, cancelable: true }));
-    if (!accepted) finish('cancelled');
-  }), targetScope);
+  const navigateSource = (targetScope: string) => page.evaluate(async (scope) => {
+    const module = '/src/lib/chat-source-navigation.ts';
+    const { requestChatSource } = await import(module) as typeof import('../client/src/lib/chat-source-navigation.js');
+    return requestChatSource({ scope, conversationId: 'conversation-b', messageId: 'b-exact' });
+  }, targetScope);
 
   await expect(navigateSource('another-workspace')).resolves.toBe('cancelled');
   await expect(input(page)).toHaveValue(draft);

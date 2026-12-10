@@ -67,7 +67,9 @@ function OrchestrationDialog({ taskId, focusId, onClose }: { taskId: string; foc
   const { t } = useTranslation('orchestration');
   const client = useQueryClient();
   const list = useQuery({ queryKey: ['orchestrations', taskId], queryFn: () => api<Orchestration[]>(`/api/orchestrations?taskId=${encodeURIComponent(taskId)}`), refetchInterval: 3000 });
-  const current = (focusId && list.data?.find((row) => row.id === focusId)) || list.data?.find((row) => OPEN.includes(row.status)) || list.data?.[0];
+  const current = focusId
+    ? list.data?.find((row) => row.id === focusId)
+    : list.data?.find((row) => OPEN.includes(row.status)) ?? list.data?.[0];
   const detail = useQuery({ queryKey: ['orchestration', current?.id], enabled: !!current && current.status !== 'draft', queryFn: () => api<Orchestration>(`/api/orchestrations/${current!.id}`), refetchInterval: 3000 });
   const [draft, setDraft] = useState<Orchestration | null>(null);
   const preview = useMutation({ mutationFn: () => api<Orchestration>('/api/orchestrations/preview', { method: 'POST', body: JSON.stringify({ taskId }) }), onSuccess: (data) => { setDraft(data); void client.invalidateQueries({ queryKey: ['orchestrations'] }); }, onError: (error) => toast.error(error.message) });
@@ -76,7 +78,11 @@ function OrchestrationDialog({ taskId, focusId, onClose }: { taskId: string; foc
     <DialogContent className="max-h-[90dvh] max-w-[min(48rem,calc(100%-2rem))] overflow-y-auto" onPointerDownOutside={(event) => { if (insideVerdictDialog(event)) event.preventDefault(); }} onInteractOutside={(event) => { if (insideVerdictDialog(event)) event.preventDefault(); }} onFocusOutside={(event) => { if (insideVerdictDialog(event)) event.preventDefault(); }}>
       <DialogHeader><DialogTitle>{t('panel.title')}</DialogTitle><DialogDescription className="sr-only">{t('panel.description')}</DialogDescription></DialogHeader>
       {showDraft ? <LaunchForm draft={showDraft} taskId={taskId} onStarted={() => { setDraft(null); void client.invalidateQueries({ queryKey: ['orchestrations'] }); }} />
-        : current && current.status !== 'draft' ? <Progress row={detail.data ?? current} onRedispatch={(next) => setDraft(next)} />
+        : focusId && (list.isError || detail.isError || !current || (current.status !== 'draft' && !detail.data)) ? (
+          list.isError || detail.isError ? <p role="alert">{t('history.loadError')}</p> :
+            list.isPending || (current && detail.isPending) ? <p role="status">{t('history.loading')}</p> :
+              <p role="alert">{t('history.roundUnavailable')}</p>)
+          : current && current.status !== 'draft' ? <Progress row={detail.data ?? current} onRedispatch={(next) => setDraft(next)} />
           : <div className="space-y-3">
             <ProjectOverride taskId={taskId} />
             <Button disabled={preview.isPending} onClick={() => preview.mutate()}>{preview.isPending ? t('panel.generating') : current?.status === 'draft' ? t('panel.regenerate') : t('panel.generate')}</Button>
