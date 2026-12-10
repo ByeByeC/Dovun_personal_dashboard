@@ -122,6 +122,24 @@ sequenceDiagram
 
 服务和执行器回归沿用 [节点代理测试](../server/src/node-agent/agent.test.ts)及[现有编排测试](../e2e/orchestration.e2e.ts)的测试入口。真机结果与受控运行分别记录，发版前再按仓库规范更新应用功能手册。
 
+### 本机 Harness 验收入口
+
+使用 Node 22、现有依赖和已生成的 Prisma Client，从仓库根目录运行同步隔离回归。
+
+```sh
+node --test e2e/harness-isolation.test.mjs
+```
+
+运行自己的合成验收驱动时使用同一入口。驱动是一个默认导出异步函数的模块，接收 `{ origin, ownerHeaders, root, db, workspace, listenLoopback }`。
+
+```sh
+node e2e/run-harness-isolated.mjs ./path/to/harness-driver.mjs
+```
+
+启动器用每次新建的 `0700` 目录存放 SQLite、运行、资料和执行器数据。它用白名单启动子进程，子进程使用独立的工作目录和用户配置目录，遇到 Prisma 可能加载的 dotenv 文件会在读取前退出。驱动拿到服务地址时，实际 relay 已确认 `activeSyncBinding() === null`，本地 `/api/v1/sync/status` 已返回 `bound: false`。服务只监听系统分配的 `127.0.0.1` 端口。驱动可用 `listenLoopback(handler)` 创建并关闭同一轮受允许的模型 mock。启动日志会打印合成数据目录，便于复核。
+
+入口用真实 Express 路由和数据库迁移，适合节点、工作区及 Harness API 的协议验证。需要浏览器或执行器时，使用本轮服务地址、合成会话、`workspace` 和 `DOVUN_NODE_DATA`。当前入口的网络限制作用于 Dovun 测试进程的 Node TCP 和 DNS 查询，进程外的浏览器、原生 CLI 和后台调度需要各自验证。真实 Harness CLI 访问模型服务时须单独获得授权，Dovun 业务接口仍使用本轮回环地址。
+
 ## ZCode 本机账号模型
 
 Mac 执行器仍使用 ZCode 的 V4 会话协议、原生会话 ID 和原会话占用检查。恢复会话时，执行器可启动与本机 ZCode 版本匹配的账号宿主。宿主自行解析 ZCode 当前版本的模型目录、检查 CLI 账号授权，并在本机完成模型请求鉴权。手机模型列表取原生会话返回的可选项。通过原生刷新入口可以重新读取目录与授权。
