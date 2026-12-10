@@ -84,6 +84,7 @@ describe('direct work dispatch outbox', () => {
     expect(hasExplicitDispatchIntent('用 Codex 在电脑上跑一下这个任务')).toBe(true);
     expect(hasExplicitDispatchIntent('能不能用 Harness 执行？')).toBe(false);
     expect(hasExplicitDispatchIntent('先不要交给电脑执行')).toBe(false);
+    expect(hasExplicitDispatchIntent('请确认是否交给电脑执行')).toBe(false);
     expect(hasExplicitDispatchIntent('我们聊聊怎么交给 Harness 执行比较好')).toBe(false);
   });
 

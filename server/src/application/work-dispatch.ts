@@ -74,6 +74,7 @@ export function hasExplicitDispatchIntent(value: string) {
   const text = value.trim().toLowerCase();
   if (!text) return false;
   if (/(不要|不用|别|先不|暂不|不需要)/.test(text)) return false;
+  if (/(请确认|确认是否|要不要|需不需要)/.test(text)) return false;
   if (/(聊聊|讨论|怎么|如何|是否|能不能|可不可以|该不该|想知道|问问|介绍一下)/.test(text)
     && !/(请|帮我|直接|现在就|立刻|马上|给我|把这件事|把这个)/.test(text)) return false;
   const target = '(harness|codex|claude|zcode|opencode|grok|dsh|kimi|电脑|本机|执行端|机器)';
