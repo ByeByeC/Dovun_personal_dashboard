@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process';
 import { execFile } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
+import http from 'node:http';
 import { createServer } from 'node:net';
 import { cp, mkdir, mkdtemp, readFile, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -13,6 +14,68 @@ const execute = promisify(execFile);
 const port = 47317;
 const origin = `http://127.0.0.1:${port}`;
 const delay = ms => new Promise(resolveDelay => setTimeout(resolveDelay, ms));
+let client;
+
+// The packaged app keeps keep-alive sockets open. Close the test's own sockets
+// before stopping it so the isolated port does not retain server-side TIME_WAIT
+// state. The app is the only process this test stops.
+function localFetch(path, init = {}) {
+  const url = path.startsWith('http') ? path : `${origin}${path}`;
+  const timeout = init.timeout ?? 10_000;
+  return new Promise((resolveRequest, rejectRequest) => {
+    const request = http.request(url, {
+      method: init.method ?? 'GET',
+      headers: init.headers ?? {},
+      agent: client,
+    }, response => {
+      const chunks = [];
+      response.on('data', chunk => chunks.push(chunk));
+      response.on('end', () => {
+        const body = Buffer.concat(chunks);
+        resolveRequest({
+          ok: response.statusCode >= 200 && response.statusCode < 300,
+          status: response.statusCode,
+          headers: response.headers,
+          text: async () => body.toString('utf8'),
+          json: async () => JSON.parse(body.toString('utf8')),
+        });
+      });
+    });
+    request.setTimeout(timeout, () => request.destroy(new Error(`Local request timed out: ${path}`)));
+    request.on('error', rejectRequest);
+    if (init.body !== undefined) request.write(init.body);
+    request.end();
+  });
+}
+
+async function probePort() {
+  const probe = createServer();
+  try {
+    await new Promise((resolveListen, rejectListen) => {
+      probe.once('error', error => {
+        if (error.code === 'EADDRINUSE') resolveListen(false);
+        else rejectListen(error);
+      });
+      probe.listen(port, '127.0.0.1', resolveListen);
+    });
+    return probe.listening;
+  } finally {
+    if (probe.listening) await new Promise(resolveClose => probe.close(resolveClose));
+  }
+}
+
+export async function assertPortFree({ probe = probePort } = {}) {
+  // Never terminate an unknown listener: the first launch requires this port free.
+  if (!(await probe())) throw new Error(`Packaged smoke requires an unused isolated port ${port}`);
+}
+
+export async function waitForPortFree({ probe = probePort, attempts = 200, intervalMs = 50, sleep = delay } = {}) {
+  for (let attempt = 0; attempt < attempts; attempt++) {
+    if (await probe()) return;
+    if (attempt + 1 < attempts) await sleep(intervalMs);
+  }
+  throw new Error(`Packaged smoke port ${port} did not become free after ${attempts} attempts`);
+}
 
 async function plist(app) {
   const { stdout } = await execute('plutil', ['-convert', 'json', '-o', '-', resolve(app, 'Contents/Info.plist')]);
@@ -29,15 +92,6 @@ async function fileSha256(path) {
   return sha256(await readFile(path));
 }
 
-async function assertPortFree() {
-  const probe = createServer();
-  await new Promise((resolveListen, reject) => {
-    probe.once('error', () => reject(new Error(`Packaged smoke requires an unused isolated port ${port}`)));
-    probe.listen(port, '127.0.0.1', resolveListen);
-  });
-  await new Promise(resolveClose => probe.close(resolveClose));
-}
-
 async function stop(child) {
   if (!child || child.exitCode !== null || child.signalCode) return;
   const exited = new Promise(resolveExit => child.once('exit', resolveExit));
@@ -47,16 +101,21 @@ async function stop(child) {
   clearTimeout(timer);
 }
 
+function closeClient() {
+  client?.destroy();
+  client = undefined;
+}
+
 async function waitForLocalApp(child, version) {
   const deadline = Date.now() + 60_000;
   while (Date.now() < deadline) {
     if (child.exitCode !== null || child.signalCode) throw new Error('Packaged app exited before its synthetic workspace was ready');
-    const response = await fetch(`${origin}/api/v1/server/info`, { signal: AbortSignal.timeout(1000) }).catch(() => null);
+    const response = await localFetch('/api/v1/server/info', { timeout: 1000 }).catch(() => null);
     if (response?.ok) {
       const { data } = await response.json();
       if (data?.mode !== 'local' || data.version !== version) throw new Error('Local packaged service does not match the DMG app');
-      const shell = await fetch(origin, { signal: AbortSignal.timeout(5000) });
-      if (!shell.ok || !shell.headers.get('content-type')?.includes('text/html')) throw new Error('Packaged app shell is unavailable');
+      const shell = await localFetch('/', { timeout: 5000 });
+      if (!shell.ok || !String(shell.headers['content-type'] ?? '').includes('text/html')) throw new Error('Packaged app shell is unavailable');
       await shell.text();
       return;
     }
@@ -83,9 +142,9 @@ async function seedSyntheticSession(data) {
 }
 
 function api(session, path, init = {}) {
-  return fetch(`${origin}${path}`, {
+  return localFetch(path, {
     ...init,
-    signal: AbortSignal.timeout(10_000),
+    timeout: 10_000,
     headers: { 'content-type': 'application/json', origin, cookie: session.cookie, 'x-csrf-token': session.csrf },
   });
 }
@@ -118,6 +177,7 @@ export async function runPackagedMacSmoke({ app, dmg }) {
     await assertPortFree();
 
     const launch = async () => {
+      client = new http.Agent({ keepAlive: true });
       child = spawn(resolve(runnable, 'Contents/MacOS', executable), [], {
         detached: true,
         stdio: 'ignore',
@@ -133,16 +193,20 @@ export async function runPackagedMacSmoke({ app, dmg }) {
     const session = await seedSyntheticSession(data);
     const created = await api(session, '/api/tasks', { method: 'POST', body: JSON.stringify({ title: '合成旧数据：重启后读取' }) });
     if (!created.ok) throw new Error(`Packaged app could not create synthetic old data: ${created.status}`);
+    await created.text();
+    closeClient();
     await stop(child); child = undefined;
-    await assertPortFree();
+    await waitForPortFree();
 
     await launch();
     const tasks = await api(session, '/api/tasks?inbox=true');
     const body = await tasks.json();
     if (!tasks.ok || !body.data?.some(task => task.title === '合成旧数据：重启后读取')) throw new Error('Packaged app could not read synthetic old data after restart');
+    closeClient();
     await stop(child); child = undefined;
     return { bundleIdentifier: sourceInfo.CFBundleIdentifier, version: sourceInfo.CFBundleShortVersionString, appExecutableSha256, syntheticOldDataRead: true };
   } finally {
+    closeClient();
     await stop(child);
     if (attached) await execute('hdiutil', ['detach', mount]).catch(() => {});
     await rm(work, { recursive: true, force: true });
