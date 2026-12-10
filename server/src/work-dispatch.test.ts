@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { prisma } from './infrastructure/prisma.js';
 import { ownerActor } from './application/security.js';
 import { HARNESS_FEATURE } from './node-agent/harness-protocol.js';
-import { syncHarness, dropHarnessCacheForTest, queueHarnessCommand, createHarnessSession } from './application/harness-sessions.js';
+import { syncHarness, dropHarnessCacheForTest, queueHarnessCommand, createHarnessSession, leaseHarness } from './application/harness-sessions.js';
 import {
   authorizeWorkDispatchPlan, createWorkDispatchPlan, hasExplicitDispatchIntent, processWorkDispatch, runWorkDispatchOnce, startWorkDispatch,
 } from './application/work-dispatch.js';
@@ -169,6 +169,39 @@ describe('direct work dispatch outbox', () => {
     await expect(authorizeWorkDispatchPlan(ownerActor, plan.planId)).rejects.toMatchObject({ code: 'DISPATCH_PLAN_USED' });
     expect(await prisma.workRequest.count()).toBe(1);
     expect(await prisma.harnessDispatch.count()).toBe(1);
+  });
+
+  it('does not lease a direct command without a current authorization', async () => {
+    const src = await source();
+    const where = await target();
+    const started = await start(ownerActor, { conversationId: src.conversationId, messageId: src.messageId, harness: 'codex' });
+    const intent = await prisma.harnessDispatch.findUniqueOrThrow({ where: { workRequestId: started.workRequestId! } });
+    await readySession(intent.sessionId!);
+    await queueHarnessCommand(intent.sessionId!, {
+      commandId: intent.sendCommandId, operation: 'send', text: src.content, expectedEpoch: 1,
+    });
+    await prisma.harnessDispatch.update({ where: { id: intent.id }, data: { authorizedAt: null, authorizationId: null } });
+    const node = await prisma.agentNode.findUniqueOrThrow({ where: { id: where.nodeId } });
+    const blocked = await leaseHarness(node.id, node.tokenHash);
+    expect(blocked?.commands.some(({ command }) => command.commandId === intent.sendCommandId)).toBe(false);
+
+    await prisma.harnessDispatch.update({ where: { id: intent.id }, data: { authorizedAt: now(), authorizationId: 'plan-test' } });
+    const allowed = await leaseHarness(node.id, node.tokenHash);
+    expect(allowed?.commands.some(({ command }) => command.commandId === intent.sendCommandId)).toBe(true);
+  });
+
+  it('does not lease a direct command after pairing or workspace changes', async () => {
+    const src = await source();
+    const where = await target();
+    const started = await start(ownerActor, { conversationId: src.conversationId, messageId: src.messageId, harness: 'codex' });
+    const intent = await prisma.harnessDispatch.findUniqueOrThrow({ where: { workRequestId: started.workRequestId! } });
+    await readySession(intent.sessionId!);
+    await queueHarnessCommand(intent.sessionId!, { commandId: intent.sendCommandId, operation: 'send', text: src.content, expectedEpoch: 1 });
+    const node = await prisma.agentNode.findUniqueOrThrow({ where: { id: where.nodeId } });
+    await prisma.agentNode.update({ where: { id: node.id }, data: { pairingRevision: 2 } });
+    const paired = await leaseHarness(node.id, node.tokenHash);
+    expect(paired?.commands.some(({ command }) => command.commandId === intent.sendCommandId)).toBe(false);
+    await prisma.agentNode.update({ where: { id: node.id }, data: { pairingRevision: node.pairingRevision } });
   });
 
   it('reads explicit dispatch intent and rejects discussion', () => {

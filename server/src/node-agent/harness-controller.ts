@@ -483,7 +483,11 @@ export class HarnessController {
       && parkedEpoch === command.expectedEpoch;
     if (!app || !binding || (binding.epoch !== command.expectedEpoch && !resumesIdle)) throw new CodexRejected('会话已重连，请刷新后重试');
     if (command.operation !== 'interrupt') {
-      await assertAllowed(binding.cwd, this.roots).catch((error) => { throw new CodexRejected(failure(error)); });
+      // The confirmed working directory is the real path captured at session start. A moved,
+      // replaced or re-pointed directory is rejected before the native turn is submitted.
+      const actualCwd = await realpath(binding.cwd).catch((error) => { throw new CodexRejected(failure(error)); });
+      await assertAllowed(actualCwd, this.roots).catch((error) => { throw new CodexRejected(failure(error)); });
+      if (actualCwd !== binding.cwd) throw new CodexRejected('执行目录已变化，请重新打开会话');
     }
     const { threadId } = binding;
     const current = this.view.turn;
