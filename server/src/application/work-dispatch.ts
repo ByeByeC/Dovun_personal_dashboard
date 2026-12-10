@@ -68,10 +68,20 @@ export function dispatchCommandIds(request: Pick<WorkRequest, 'id'>) {
 
 /**
  * A deterministic, conservative reading of the saved user turn. The model's own text is never
- * treated as authorization; only an explicit imperative in the user's message is.
+ * treated as authorization; only an explicit imperative in the user's message is. Quoted code,
+ * blockquotes and quoted spans are reference data, so they are removed before matching.
  */
+export function dispatchIntentText(value: string) {
+  return value
+    .replace(/```[\s\S]*?```/g, '')
+    .replace(/`[^`]*`/g, '')
+    .replace(/^>.*$/gm, '')
+    .replace(/["“][^"”]{0,1000}["”]/g, ' ')
+    .trim();
+}
+
 export function hasExplicitDispatchIntent(value: string) {
-  const text = value.trim().toLowerCase();
+  const text = dispatchIntentText(value).toLowerCase();
   if (!text) return false;
   if (/(不要|不用|别|先不|暂不|不需要)/.test(text)) return false;
   if (/(请确认|确认是否|要不要|需不需要)/.test(text)) return false;
