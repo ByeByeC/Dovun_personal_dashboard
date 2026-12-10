@@ -450,6 +450,7 @@
     "instruction": "交代：{{instruction}}",
     "command": "原命令：{{command}}",
     "updated": "更新于 {{at}}",
+    "loading": "正在读取回执…",
     "loadFailed": "暂时读不到回执；这张卡不会自动重发。",
     "status": {
       "received": "已保存，尚未关联执行",

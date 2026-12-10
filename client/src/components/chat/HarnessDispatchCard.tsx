@@ -37,14 +37,14 @@ export function HarnessDispatchCard({ part }: { part: HarnessDispatchPart }) {
     },
   });
   const receipt = query.data?.receipt;
-  const status = receipt ? statusKey(receipt.status) : 'received';
+  const status = receipt ? statusKey(receipt.status) : null;
   return (
     <Surface as="section" tone="card" className="task-batch-card" data-testid="harness-dispatch-card" aria-live="polite">
       <h2 className="task-batch-title">{t('harnessDispatch.title')}</h2>
       <p className="task-batch-summary">{t('harnessDispatch.target', { target: part.targetLabel || t('harnessDispatch.targetPending') })}</p>
       {part.instruction && <p className="task-batch-summary">{t('harnessDispatch.instruction', { instruction: part.instruction })}</p>}
       <div role="status" className="task-batch-summary">
-        <span className="font-medium">{t(`harnessDispatch.status.${status}`)}</span>
+        {status ? <span className="font-medium">{t(`harnessDispatch.status.${status}`)}</span> : <span>{t('harnessDispatch.loading')}</span>}
         {receipt?.detail ? <span> · {receipt.detail}</span> : null}
       </div>
       {query.error ? <p role="alert" className="task-batch-summary text-destructive">{t('harnessDispatch.loadFailed')}</p> : null}
