@@ -219,6 +219,23 @@ describe('direct work dispatch outbox', () => {
     expect(await processWorkDispatch(intent.id)).toBe('waiting');
   });
 
+  it('does not dispatch to an offline or unverified target', async () => {
+    const src = await source();
+    const offline = await target({ name: '离线电脑' });
+    await prisma.agentNode.update({ where: { id: offline.nodeId }, data: { lastSeenAt: '2000-01-01T00:00:00.000Z' } });
+    const waiting = await startWorkDispatch(ownerActor, { conversationId: src.conversationId, messageId: src.messageId, harness: 'codex' }, { identityId: 'work' });
+    expect(waiting.status).toBe('needs_target');
+    expect(await prisma.workRequest.count()).toBe(0);
+    expect(await prisma.harnessSession.count()).toBe(0);
+
+    const unverified = await target({ name: '未验证电脑', path: '/tmp/work-dispatch-unverified', verified: false });
+    const unverifiedResult = await startWorkDispatch(ownerActor, {
+      conversationId: src.conversationId, messageId: src.messageId, harness: 'codex', nodeId: unverified.nodeId,
+    }, { identityId: 'work' });
+    expect(unverifiedResult.status).toBe('needs_target');
+    expect(await prisma.harnessCommand.count()).toBe(0);
+  });
+
   it('reuses an explicitly selected ready Harness session instead of creating another', async () => {
     const src = await source();
     const where = await target();
