@@ -8,17 +8,20 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest';
 import { app } from './app.js';
+import { executeBuiltinTool } from './agent/builtin-tools.js';
 import { migrateDatabase } from './db-migrate.js';
 import { pairSyncDevice } from './application/sync-log.js';
 import { identityMiddleware, ownerActor, requireOwner } from './application/security.js';
 import { isReplicaRequest } from './application/replica-identity.js';
 import { activeSyncBinding, workRecordBinding } from './application/sync-replica.js';
 import { acceptReplicaRelay, relayBoundWorkspace } from './application/workspace-relay.js';
-import { dispatchCommandIds } from './application/work-dispatch.js';
+import { processWorkDispatch } from './application/work-dispatch.js';
+import { dispatchCommandIds } from './application/work-dispatch-ids.js';
 import { reserveWorkAttempt } from './application/work-requests.js';
 import { HARNESS_FEATURE } from './node-agent/harness-protocol.js';
 import { workActivitiesRouter } from './routes/work-activities.js';
 import { workRequestsRouter } from './routes/work-requests.js';
+import { workDispatchPlansRouter } from './routes/work-dispatch-plans.js';
 import type { DomainError } from './domain/task.js';
 
 type Workspace = { db: PrismaClient; dataDir: string; hub: boolean };
@@ -51,6 +54,7 @@ vi.mock('./application/desktop-paths.js', async (original) => {
 const hubUrl = 'https://work-hub.example.test';
 const requests = '/api/v1/work-requests';
 const activities = '/api/v1/work-activities';
+const plans = '/api/v1/work-dispatch-plans';
 const relay = '/api/v1/sync/relay';
 const sync = '/api/v1/sync';
 const scope = 'x-dovun-workspace-id';
@@ -130,14 +134,15 @@ async function seed(fixture: Workspace) {
 }
 
 async function bind(overrides: Record<string, unknown> = {}) {
-  await writeFile(bindingFile, JSON.stringify({ url: hubUrl, token: deviceToken, workspaceId: workspaceId(hub), ...overrides }));
+  await writeFile(bindingFile, JSON.stringify({ url: hubUrl, token: deviceToken, workspaceId: workspaceId(hub), ...overrides }), { mode: 0o600 });
 }
 
 async function promoteFixture(tag: string) {
   const db = desktop.db;
   const conversationId = tag + '-conversation';
   const sourceUserMessageId = tag + '-user';
-  const instruction = '用于组合验收的已保存交代';
+  const assistantMessageId = tag + '-assistant';
+  const instruction = '请把这件事交给本机的 Harness 执行';
   const createdAt = new Date().toISOString();
   const topic = await db.topic.create({ data: { name: tag + '-scope' } });
   const task = await db.task.create({ data: { title: tag + '-task-attachment', topicId: topic.id, status: 'doing', revision: 7 } });
@@ -154,15 +159,16 @@ async function promoteFixture(tag: string) {
   await db.conversation.create({ data: { id: conversationId, identityId: 'work', createdAt, updatedAt: createdAt } });
   await db.message.createMany({ data: [
     { id: sourceUserMessageId, conversationId, role: 'user', content: instruction, createdAt },
+    { id: assistantMessageId, conversationId, role: 'assistant', content: '', createdAt },
     { id: tag + '-other-user', conversationId, role: 'user', content: '另一个没有选中清单的消息', createdAt },
   ] });
-  await db.agentRun.create({ data: {
+  const run = await db.agentRun.create({ data: {
     conversationId, sourceUserMessageId, requestKey: tag + '-run', requestHash: tag, state: 'completed',
     contextJson: JSON.stringify({ schemaVersion: 3, scope: { kind: 'topic', topicId: topic.id }, taskId: task.id }),
     modelMessagesJson: '[]', cursorJson: '{}', createdAt, updatedAt: createdAt,
   } });
   return {
-    task, location, createdAt,
+    task, location, createdAt, run, assistantMessageId,
     otherSource: { kind: 'conversation', conversationId, messageId: tag + '-other-user' },
     input: {
       requestId: tag + '-record',
@@ -171,6 +177,34 @@ async function promoteFixture(tag: string) {
       target: { nodeId, locationId: location.id, harness: 'codex' },
     },
   };
+}
+
+function proposeFixture(fixture: Awaited<ReturnType<typeof promoteFixture>>, taskIds = [fixture.task.id]) {
+  return workspace.run(desktop, () => executeBuiltinTool({
+    name: 'dispatch_harness',
+    args: { ...fixture.input.target, taskIds },
+    run: {
+      id: fixture.run.id, leaseToken: 'synthetic-run-lease', conversationId: fixture.run.conversationId,
+      sourceUserMessageId: fixture.run.sourceUserMessageId, assistantMessageId: fixture.assistantMessageId,
+    },
+    context: {
+      schemaVersion: 2, page: 'chat', scope: { kind: 'topic', topicId: fixture.task.topicId! },
+      taskId: fixture.task.id, materialId: null, selectedTaskIds: [fixture.task.id], taskFilter: null,
+      timeZone: 'Asia/Shanghai', referencedApprovalId: null, identityId: 'work', timeZoneSource: 'default',
+    },
+    toolCallId: 'propose-' + fixture.run.id,
+  }));
+}
+
+async function planFixture(fixture: Awaited<ReturnType<typeof promoteFixture>>) {
+  const proposal = await proposeFixture(fixture);
+  expect(proposal).toMatchObject({ success: true, data: { status: 'pending_authorization' } });
+  const { planId } = proposal.part as { planId: string };
+  return desktop.db.harnessDispatchPlan.findUniqueOrThrow({ where: { id: planId } });
+}
+
+function dispatchCounts(db: PrismaClient) {
+  return Promise.all([db.workRequest.count(), db.harnessDispatch.count(), db.harnessSession.count(), db.harnessCommand.count(), db.workAttempt.count()]);
 }
 
 const unexpected: string[] = [];
@@ -189,13 +223,17 @@ beforeAll(async () => {
   root = await mkdtemp(join(tmpdir(), 'dovun-work-record-relay-'));
   const dataDir = join(root, 'desktop');
   const hubDir = join(root, 'hub');
-  await mkdir(dataDir);
-  await mkdir(hubDir);
+  await mkdir(dataDir, { mode: 0o700 });
+  await mkdir(hubDir, { mode: 0o700 });
   const desktopUrl = `file:${join(dataDir, 'fixture.db')}`;
   await migrateDatabase(desktopUrl);
   await copyFile(join(dataDir, 'fixture.db'), join(hubDir, 'fixture.db'));
   desktop = { db: new PrismaClient({ datasourceUrl: desktopUrl }), dataDir, hub: false };
   hub = { db: new PrismaClient({ datasourceUrl: `file:${join(hubDir, 'fixture.db')}` }), dataDir: hubDir, hub: true };
+  for (const fixture of [desktop, hub]) {
+    const databases = await fixture.db.$queryRawUnsafe<Array<{ name: string; file: string }>>('PRAGMA database_list');
+    expect(databases.find(entry => entry.name === 'main')?.file).toBe(join(fixture.dataDir, 'fixture.db'));
+  }
   bindingFile = join(dataDir, 'sync-device.json');
   await seed(desktop);
   await seed(hub);
@@ -225,6 +263,126 @@ afterAll(async () => {
   if (root) await rm(root, { recursive: true, force: true });
 });
 
+it('plan-acceptance: owner confirms one frozen plan and promotes its original reserved attempt', async () => {
+  const { db } = desktop;
+  const fixture = await promoteFixture('authorization');
+  const auth = owner(desktop);
+  const handlers = (app.router.stack as Array<{ handle: unknown }>).map(layer => layer.handle);
+  expect(handlers.filter(handler => handler === workDispatchPlansRouter)).toHaveLength(1);
+  expect(handlers.filter(handler => handler === workRequestsRouter)).toHaveLength(1);
+  expect(workRequestsRouter.stack.filter(layer => layer.handle === workActivitiesRouter)).toHaveLength(1);
+  expect(handlers.indexOf(identityMiddleware)).toBeLessThan(handlers.indexOf(workDispatchPlansRouter));
+  const before = await dispatchCounts(db);
+  expect(await proposeFixture(fixture, ['not-selected'])).toMatchObject({ success: false, code: 'ATTACHMENT_NOT_ALLOWED' });
+  const plan = await planFixture(fixture);
+  const path = plans + '/' + plan.id;
+  const authorize = path + '/authorize';
+  const message = await db.message.findUniqueOrThrow({ where: { id: fixture.assistantMessageId } });
+  expect(JSON.parse(message.partsJson!)).toMatchObject([{ type: 'harness_dispatch', planId: plan.id, status: 'pending_authorization' }]);
+  const pending = await request(desktop, path);
+  expect(pending.json.data).toMatchObject({ status: 'pending', workRequestId: null });
+  expect(pending.response.headers.get('cache-control')).toBe('no-store');
+  expect((await request(desktop, authorize, 'POST', {}, {})).response.status).toBe(401);
+  expect((await request(desktop, authorize, 'POST', { cookie: auth.cookie }, {})).json.code).toBe('CSRF_REQUIRED');
+  expect((await request(desktop, authorize, 'POST', { ...auth, [scope]: workspaceId(hub) }, {})).json.code).toBe('WORKSPACE_CHANGED');
+  expect((await request(desktop, authorize, 'POST', auth, { nodeId: 'other-target' })).response.status).toBe(400);
+  expect(await dispatchCounts(db)).toEqual(before);
+
+  await db.syncWorkspace.update({ where: { id: 'workspace' }, data: { workspaceId: 'changed-desktop-scope' } });
+  expect((await request(desktop, authorize, 'POST', auth, {})).json.code).toBe('WORKSPACE_CHANGED');
+  await db.syncWorkspace.update({ where: { id: 'workspace' }, data: { workspaceId: workspaceId(desktop) } });
+  await db.agentRun.update({ where: { id: fixture.run.id }, data: { contextJson: '{"scope":{"kind":"inbox"}}' } });
+  expect((await request(desktop, authorize, 'POST', auth, {})).json.code).toBe('DISPATCH_PLAN_INVALID');
+  await db.agentRun.update({ where: { id: fixture.run.id }, data: { contextJson: fixture.run.contextJson } });
+  const userTurn = { id: fixture.run.sourceUserMessageId };
+  await db.message.update({ where: userTurn, data: { content: 'changed-after-proposal' } });
+  expect((await request(desktop, authorize, 'POST', auth, {})).json.code).toBe('DISPATCH_PLAN_INVALID');
+  await db.message.update({ where: userTurn, data: { content: fixture.input.brief.instruction } });
+  await db.projectLocation.update({ where: { id: fixture.location.id }, data: { path: join(desktop.dataDir, 'moved') } });
+  expect((await request(desktop, authorize, 'POST', auth, {})).json.code).toBe('DISPATCH_PLAN_INVALID');
+  await db.projectLocation.update({ where: { id: fixture.location.id }, data: { path: fixture.location.path } });
+  expect(await dispatchCounts(db)).toEqual(before);
+  expect((await db.harnessDispatchPlan.findUniqueOrThrow({ where: { id: plan.id } })).usedAt).toBeNull();
+
+  const confirmed = await request(desktop, authorize, 'POST', auth, {});
+  expect(confirmed.response.status).toBe(200);
+  expect(confirmed.response.headers.get('cache-control')).toBe('no-store');
+  expect(confirmed.json.data).toMatchObject({ planId: plan.id, requestId: plan.operationId, status: 'waiting_device' });
+  const id = confirmed.json.data.workRequestId;
+  const record = await db.workRequest.findUniqueOrThrow({ where: { id } });
+  const intent = await db.harnessDispatch.findUniqueOrThrow({ where: { workRequestId: id } });
+  expect(intent).toMatchObject({ authorizationId: plan.id, requestHash: record.requestHash, workspaceId: plan.workspaceId, authorizedAt: expect.any(String) });
+  expect((await db.harnessDispatchPlan.findUniqueOrThrow({ where: { id: plan.id } })).usedAt).toBe(intent.authorizedAt);
+  expect((await request(desktop, authorize, 'POST', auth, {})).json.code).toBe('DISPATCH_PLAN_USED');
+  expect((await request(desktop, path)).json.data).toMatchObject({ status: 'used', workRequestId: id });
+  const duplicate = await planFixture(fixture);
+  expect((await request(desktop, plans + '/' + duplicate.id)).json.data).toMatchObject({ status: 'pending', workRequestId: null });
+  expect((await request(desktop, plans + '/' + duplicate.id + '/authorize', 'POST', auth, {})).json.code).toBe('DISPATCH_PLAN_USED');
+  expect(await dispatchCounts(db)).toEqual([before[0] + 1, before[1] + 1, before[2] + 1, before[3] + 1, before[4]]);
+  expect(await db.harnessCommand.count({ where: { commandId: intent.sendCommandId } })).toBe(0);
+  expect(intent.sessionId).toBeTruthy();
+  const attempt = await workspace.run(desktop, () => reserveWorkAttempt(ownerActor, id, { sessionId: intent.sessionId!, commandId: intent.sendCommandId }));
+  // A stored synthetic result exercises its projected ID without creating a send command.
+  await db.workAttemptEvidence.create({ data: {
+    attemptId: attempt.id, sessionId: intent.sessionId!, commandId: intent.sendCommandId, epoch: 1, seq: 1,
+    nativeTurnId: 'synthetic-result-turn', turnStatus: 'completed', source: 'snapshot', observedAt: timestamp,
+  } });
+  const receiptPath = requests + '/' + id + '/receipt';
+  const beforeReceipt = await request(desktop, receiptPath);
+  expect(beforeReceipt.json.data.attempts[0].evidence.resultId).toMatch(/^[0-9a-f]{64}$/);
+  expect(beforeReceipt.json.data.receipt.status).toBe('waiting_device');
+  const promote = activities + '/' + id + '/promote';
+  const promoted = await request(desktop, promote, 'POST', auth, {});
+  expect(promoted.response.status).toBe(200);
+  expect(promoted.json.data.requests).toMatchObject([{
+    id, requestHash: record.requestHash, sourceMessageId: record.sourceMessageId,
+    attempts: [{ id: attempt.id, sessionId: intent.sessionId, commandId: intent.sendCommandId }],
+  }]);
+  expect((await request(desktop, promote, 'POST', auth, {})).json.data.replayed).toBe(true);
+  const afterReceipt = await request(desktop, receiptPath);
+  expect(afterReceipt.response.headers.get('cache-control')).toBe('no-store');
+  expect(afterReceipt.json.data).toEqual({ ...beforeReceipt.json.data, tracking: 'activity' });
+  expect(await db.workRequest.findUnique({ where: { id } })).toEqual({ ...record, tracking: 'activity' });
+  expect(await db.task.findUnique({ where: { id: fixture.task.id } })).toEqual(fixture.task);
+  expect(await db.harnessDispatch.findUnique({ where: { workRequestId: id } })).toEqual(intent);
+  expect(await dispatchCounts(db)).toEqual([before[0] + 1, before[1] + 1, before[2] + 1, before[3] + 1, before[4] + 1]);
+  expect(fetchHub).not.toHaveBeenCalled();
+});
+
+it('plan-acceptance: legacy intents and bound workspaces fail before enqueue', async () => {
+  const { db } = desktop;
+  const auth = owner(desktop);
+  const fixture = await promoteFixture('legacy-authorization');
+  const plan = await planFixture(fixture);
+  const path = plans + '/' + plan.id;
+  const local = await request(desktop, requests, 'POST', auth, fixture.input);
+  expect(local.response.status).toBe(200);
+  const record = await db.workRequest.findUniqueOrThrow({ where: { id: local.json.data.id } });
+  const legacy = await db.harnessDispatch.create({ data: {
+    workRequestId: record.id, ownerId: record.ownerId, conversationId: fixture.run.conversationId,
+    sourceMessageId: fixture.run.sourceUserMessageId, targetJson: record.targetJson, briefHash: record.briefHash,
+    ...dispatchCommandIds(record.id), createdAt: timestamp, updatedAt: timestamp,
+  } });
+  expect(legacy.authorizedAt).toBeNull();
+  const before = await dispatchCounts(db);
+  const beforeHub = await dispatchCounts(hub.db);
+  expect(await workspace.run(desktop, () => processWorkDispatch(legacy.id))).toBe('failed');
+  expect(await db.harnessDispatch.findUnique({ where: { id: legacy.id } })).toMatchObject({ lastError: 'DISPATCH_AUTHORIZATION_MISSING' });
+  expect(await dispatchCounts(db)).toEqual(before);
+
+  await bind();
+  expect((await request(desktop, path + '/authorize', 'POST', auth, {})).json.code).toBe('WORKSPACE_BOUND');
+  expect((await request(hub, path + '/authorize', 'POST', owner(hub), {})).json.code).toBe('WORKSPACE_BOUND');
+  expect((await request(hub, relay + path + '/authorize', 'POST', { authorization: 'Bearer ' + deviceToken, [scope]: workspaceId(hub) }, {})).json.code).toBe('SCOPE_DENIED');
+  await db.syncState.create({ data: { id: 'local', updatedAt: timestamp } });
+  await rm(bindingFile);
+  expect((await request(desktop, path + '/authorize', 'POST', auth, {})).json.code).toBe('WORK_BINDING_INVALID');
+  expect(await dispatchCounts(db)).toEqual(before);
+  expect(await dispatchCounts(hub.db)).toEqual(beforeHub);
+  expect((await db.harnessDispatchPlan.findUniqueOrThrow({ where: { id: plan.id } })).usedAt).toBeNull();
+  expect(fetchHub).not.toHaveBeenCalled();
+});
+
 it('c-activity: promotes the exact frozen request and preserves its reserved attempt without queueing', async () => {
   const { db } = desktop;
   const { task, location, createdAt, otherSource, input } = await promoteFixture('promote-only');
@@ -241,7 +399,7 @@ it('c-activity: promotes the exact frozen request and preserves its reserved att
   expect(otherRework.json.code).toBe('WORK_SOURCE_MISMATCH');
 
   // Ready is seeded on the isolated database. This test invokes no dispatcher or runner.
-  const { startCommandId, sendCommandId } = dispatchCommandIds(before);
+  const { startCommandId, sendCommandId } = dispatchCommandIds(before.id);
   const harness = await db.harnessSession.create({ data: {
     nodeId: location.nodeId, activeNodeId: location.nodeId, locationId: location.id, harness: 'codex',
     projectName: 'promote-only', cwd: location.path, threadId: 'fixture-native-thread', startCommandId,

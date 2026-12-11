@@ -51,6 +51,7 @@ import { learningRead, learningMapAggregate } from './application/learning.js';
 import { createNodeRouter, createOrchestrationRouter } from './routes/orchestration.js';
 import { harnessSessionsRouter } from './routes/harness-sessions.js';
 import { workRequestsRouter } from './routes/work-requests.js';
+import { workDispatchPlansRouter } from './routes/work-dispatch-plans.js';
 import { createSyncRouter } from './routes/sync.js';
 import { acceptReplicaRelay, relayBoundWorkspace } from './application/workspace-relay.js';
 import { createLearningPracticeRouter } from './routes/learning-practice.js';
@@ -73,11 +74,15 @@ app.use('/api/v1', securityRouter);
 // Local executors (wwa-node) use their own token; they never get owner or MCP access.
 app.use('/api/v1/node', createNodeRouter(personalIntegration.node));
 app.use('/api/v1/sync', createSyncRouter());
+app.use('/api/v1/work-dispatch-plans', (_req, res, next) => {
+  res.setHeader('Cache-Control', 'no-store');
+  next();
+});
 app.use('/api/v1', identityMiddleware);
 app.get('/api/v1/identity', (req, res) => { res.json({ data: { actor: getActor(req) }, error: null }); });
 app.use('/api/v1/connections', connectionRouter);
 app.use('/api/v1/server', createServerRouter());
-app.use('/api/v1', commandsRouter, workspaceQueryRouter, handoffRouter, harnessSessionsRouter, workRequestsRouter);
+app.use('/api/v1', commandsRouter, workspaceQueryRouter, handoffRouter, harnessSessionsRouter, workRequestsRouter, workDispatchPlansRouter);
 app.use('/api/v1/knowledge', createKnowledgeRouter());
 app.use('/api/v1/library', createLibraryRouter());
 export const reviewService = new ReviewService(new OrganizationService(), generateExternalReview);

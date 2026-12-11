@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { prisma } from '../infrastructure/prisma.js';
 
 /**
@@ -35,6 +36,11 @@ export function isTerminalTurnStatus(status: string) {
  * but it does not block a later completed/ failed observation from replacing it. */
 export function isSettledTurnStatus(status: string) {
   return isTerminalTurnStatus(status) || status === 'unknown';
+}
+
+/** Stable identity for a persisted native result; it never depends on the current session turn. */
+export function evidenceResultId(attemptId: string, evidence: Pick<AttemptEvidence, 'epoch' | 'nativeTurnId' | 'turnStatus'>) {
+  return createHash('sha256').update([attemptId, String(evidence.epoch), evidence.nativeTurnId, evidence.turnStatus].join('\0')).digest('hex');
 }
 
 const terminal = new Set(['completed', 'failed', 'interrupted']);

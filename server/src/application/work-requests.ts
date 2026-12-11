@@ -9,7 +9,8 @@ import { harnessCommandTurn, harnessProjection, supportsHarness } from './harnes
 import { takeKnowledgeSnapshot } from './knowledge.js';
 import { canonical, runSerializedCommand } from './commands.js';
 import { HARNESS_TEXT_LIMIT, harnessKind, type HarnessKind } from '../node-agent/harness-protocol.js';
-import { isSettledTurnStatus, pickAttemptEvidence, readAttemptEvidence, recordWorkAttemptEvidence, type AttemptEvidence } from './work-attempt-evidence.js';
+import { evidenceResultId, isSettledTurnStatus, pickAttemptEvidence, readAttemptEvidence, recordWorkAttemptEvidence, type AttemptEvidence } from './work-attempt-evidence.js';
+import { dispatchCommandIds } from './work-dispatch-ids.js';
 
 /**
  * Work requests are the immutable server-side record of a dispatch: the source it came
@@ -113,6 +114,7 @@ type ResolvedSource = {
   sourceTaskId: string | null;
   sourceConversationId: string | null;
   sourceMessageId: string | null;
+  contextHash?: string;
   snapshot: Record<string, unknown>;
   dto: Record<string, unknown>;
 };
@@ -168,6 +170,7 @@ async function resolveSource(tx: Db, input: WorkSourceInput, tracking: WorkTrack
   return {
     kind: 'conversation', topicId, revision: null,
     sourceTaskId: null, sourceConversationId: conversation.id, sourceMessageId: message.id,
+    contextHash: digest(run?.contextJson ?? null),
     snapshot: { version: 1, kind: 'conversation', conversationId: conversation.id, messageId: message.id, topicId, ...content, capturedAt },
     dto: { kind: 'conversation', conversationId: conversation.id, messageId: message.id, role: message.role,
       contentHash: digest(content), capturedAt },
@@ -458,12 +461,20 @@ async function attemptDto(attempt: WorkAttempt): Promise<Record<string, unknown>
   return {
     id: attempt.id, sequence: attempt.sequence, sessionId: attempt.sessionId, commandId: attempt.commandId,
     nativeThreadId: attempt.nativeThreadId, nativeTurnId: attempt.nativeTurnId, createdAt: attempt.createdAt,
-    evidence: evidence ? { epoch: evidence.epoch, nativeTurnId: evidence.nativeTurnId, turnStatus: evidence.turnStatus, observedAt: evidence.observedAt, source: evidence.source } : null,
+    evidence: evidence ? { epoch: evidence.epoch, nativeTurnId: evidence.nativeTurnId, turnStatus: evidence.turnStatus, observedAt: evidence.observedAt, source: evidence.source, resultId: evidenceResultId(attempt.id, evidence) } : null,
     receipt: { ...receipt, attemptId: attempt.id },
   };
 }
 
-export async function persistWorkRequest(actor: Actor, raw: unknown, tracking: WorkTracking) {
+export type WorkDispatchIntentOptions = {
+  operationId: string;
+  workspaceId: string;
+  sessionId?: string;
+  pinnedSession?: boolean;
+  confirmation?: { planId: string; planHash: string; contextHash: string; path: string; pairingRevision: number; projectId: string | null };
+};
+
+export async function persistWorkRequest(actor: Actor, raw: unknown, tracking: WorkTracking, dispatch?: WorkDispatchIntentOptions) {
   assertOwner(actor);
   assertWorkRequestSafe(raw);
   const input = (tracking === 'activity' ? activityCreateInput : createInput).parse(raw);
@@ -476,7 +487,13 @@ export async function persistWorkRequest(actor: Actor, raw: unknown, tracking: W
     const prior = await tx.workRequest.findUnique({ where: { ownerId_requestId: { ownerId: actor.id, requestId: input.requestId } } });
     if (prior) {
       if (prior.requestHash !== requestHash) throw new DomainError('REQUEST_CONFLICT', '相同请求 ID 不能对应不同内容', 409);
-      return { id: prior.id, replayed: true };
+      const outbox = dispatch && await tx.harnessDispatch.findUnique({
+        where: { workRequestId: prior.id }, select: { authorizedAt: true, authorizationId: true },
+      });
+      if (outbox?.authorizedAt && dispatch?.confirmation && outbox.authorizationId !== dispatch.confirmation.planId) {
+        throw new DomainError('DISPATCH_PLAN_USED', '这份派发方案已经确认过', 409);
+      }
+      return { id: prior.id, replayed: true, orphan: Boolean(dispatch && !outbox?.authorizedAt) };
     }
     const previous = input.previousRequestId
       ? await tx.workRequest.findFirst({ where: { id: input.previousRequestId, ownerId: actor.id } })
@@ -493,6 +510,30 @@ export async function persistWorkRequest(actor: Actor, raw: unknown, tracking: W
       throw new DomainError('ACTIVITY_ATTEMPT_REQUIRES_DISPATCH', '活动的返工需要通过执行入口创建', 409);
     }
     const target = await resolveTarget(tx, input.target);
+    const confirmation = dispatch?.confirmation;
+    let authorizedAt: string | undefined;
+    if (dispatch && confirmation) {
+      const workspace = await tx.syncWorkspace.findUnique({ where: { id: 'workspace' } });
+      if (workspace?.workspaceId !== dispatch.workspaceId) {
+        throw new DomainError('WORKSPACE_CHANGED', '工作区身份缺失或已变化，请核对绑定', 409);
+      }
+      if (source.contextHash !== confirmation.contextHash || typeof source.snapshot.content !== 'string'
+        || source.snapshot.content.trim() !== input.brief.instruction || target.snapshot.path !== confirmation.path
+        || target.snapshot.pairingRevision !== confirmation.pairingRevision
+        || (target.snapshot.projectId ?? null) !== confirmation.projectId) {
+        throw new DomainError('DISPATCH_PLAN_INVALID', '派发方案内容已变化，请重新提议', 409);
+      }
+      authorizedAt = now();
+      const claimed = await tx.harnessDispatchPlan.updateMany({
+        where: {
+          id: confirmation.planId, planHash: confirmation.planHash, ownerId: actor.id, operationId: dispatch.operationId,
+          workspaceId: dispatch.workspaceId, conversationId: source.sourceConversationId ?? '',
+          sourceMessageId: source.sourceMessageId ?? '', usedAt: null, expiresAt: { gt: authorizedAt },
+        },
+        data: { usedAt: authorizedAt },
+      });
+      if (!claimed.count) throw new DomainError('DISPATCH_PLAN_USED', '这份派发方案已经确认过', 409);
+    }
     const knowledge = await takeKnowledgeSnapshot(actor, {
       topicId: source.topicId,
       materialIds: input.brief.materialIds ?? [], memoryIds: input.brief.memoryIds ?? [], taskIds: input.brief.taskIds ?? [],
@@ -516,13 +557,33 @@ export async function persistWorkRequest(actor: Actor, raw: unknown, tracking: W
         groupId: previous?.groupId ?? randomUUID(), previousRequestId: previous?.id ?? null, createdAt: now(),
       },
     });
-    return { id: row.id, replayed: false };
+    if (dispatch) {
+      const authorization = {
+        ownerId: actor.id, workspaceId: dispatch.workspaceId, nodeId: target.nodeId, locationId: target.locationId,
+        path: target.snapshot.path ?? null, projectId: target.snapshot.projectId ?? null,
+        pairingRevision: target.snapshot.pairingRevision ?? null, harness: target.harness,
+      };
+      await tx.harnessDispatch.create({ data: {
+        workRequestId: row.id, ownerId: actor.id, operationId: dispatch.operationId,
+        conversationId: source.sourceConversationId ?? '', sourceMessageId: source.sourceMessageId ?? '',
+        targetJson: JSON.stringify(target.snapshot),
+        inputJson: JSON.stringify({
+          operationId: dispatch.operationId, requestId: input.requestId, source: input.source, brief: input.brief,
+          target: input.target, sessionId: dispatch.sessionId ?? null, pinnedSession: Boolean(dispatch.pinnedSession), tracking,
+        }),
+        authorizationJson: JSON.stringify(authorization), requestHash, briefHash: row.briefHash,
+        workspaceId: dispatch.workspaceId, sessionId: dispatch.sessionId ?? null, pinnedSession: Boolean(dispatch.pinnedSession),
+        authorizedAt: authorizedAt ?? null, authorizationId: confirmation?.planId ?? null,
+        ...dispatchCommandIds(row.id), state: 'pending_session', createdAt: now(), updatedAt: now(),
+      } });
+    }
+    return { id: row.id, replayed: false, orphan: false };
   });
 }
 
-export async function createWorkRequest(actor: Actor, raw: unknown) {
-  const result = await persistWorkRequest(actor, raw, 'direct');
-  return { ...(await readWorkRequest(actor, result.id)), replayed: result.replayed };
+export async function createWorkRequest(actor: Actor, raw: unknown, options: { dispatch?: WorkDispatchIntentOptions } = {}) {
+  const result = await persistWorkRequest(actor, raw, 'direct', options.dispatch);
+  return { ...(await readWorkRequest(actor, result.id)), replayed: result.replayed, ...(result.orphan ? { orphan: true } : {}) };
 }
 
 export function frozenWorkRequestDto(row: WorkRequest) {
