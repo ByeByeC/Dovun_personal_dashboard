@@ -16,6 +16,7 @@
     "db:migrate": "npm run db:migrate -w server",
     "e2e": "playwright test",
     "e2e:orchestration": "playwright test -c playwright.orchestration.config.ts",
+    "e2e:stage6-browser": "playwright test -c playwright.stage6-browser.config.ts",
     "test:library:migration": "tsx scripts/library-migration.ts",
     "test:library:performance": "tsx scripts/library-performance.ts",
     "e2e:real": "node e2e/run-real.mjs",

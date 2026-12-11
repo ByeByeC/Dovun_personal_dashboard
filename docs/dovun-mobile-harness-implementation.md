@@ -211,6 +211,39 @@ DOVUN_HARNESS_FIXTURE_TMP=/path/to/owned-fixture-volume \
 
 第一条只选择原 cleanup 单例。第二条运行 `orchestration.test.ts` 七项和 `orchestration-phase2.test.ts` 两项。日志记录两个 SQLite `main` 路径、节点本轮配置、允许的作业回报、内核拒绝、假端连接和退出后残留。每个文件完成后回收其夹具。RAM 测试卷的空间数值只用于这两个小套件，物理盘容量独立记录。
 
+### 真实浏览器的本机验收路径
+
+`e6efa0c` 的 Chromium 前置在 `(deny default)` 外层沙箱下以 `SIGABRT` 停在首个请求之前。本机崩溃报告的故障线程给出完整原因：`ChromeMain` 调用 `TransformProcessType`，LaunchServices 的 `_RegisterApplication` 无法完成注册后 `abort()`。栈为 `__pthread_kill` → `abort` → `___RegisterApplication_block_invoke` → `_RegisterApplication` → `TransformProcessType` → `ChromeMain`。单独放行 `mach-lookup` 后该 abort 消失，随后才暴露被拒绝的 crashpad 子进程与该轮外面的 Chromium SingletonSocket 临时目录。也就是说，旧模板挡住的是浏览器启动所需的系统注册和自有临时目录，不是 Chromium 沙箱与本轮配置冲突；不能把它继续当作唯一入口。
+
+本机验收改为把真实 Chromium/WebKit 当作独立宿主，保留浏览器自己的进程沙箱，不叠加外层 Seatbelt：
+
+- Playwright 显式 `chromiumSandbox: true`（否则 Playwright 默认追加 `--no-sandbox`）。
+- 每轮使用全新 `0700` 临时 profile、HOME 与 TMPDIR，不复用用户浏览器会话。
+- 允许路径只在本轮 `127.0.0.1` 回环；其他目的走本轮 deny-only 代理并记录拒绝，另关闭 QUIC 与非代理 UDP。
+- Dovun、NodeAgent、SQLite、工作区与 node 配置全部落在本轮合成目录，沿用 e2e 的合成 owner 会话、桩 CLI 与 mock 模型服务；不接正式 Dovun/Hub、既有设备绑定、真实项目或供应商账户。
+
+先证明两条独立的接线（Chromium 与 WebKit 各自正向、反向）：
+
+```sh
+node --test e2e/run-real-browser-preflight.mjs
+```
+
+| 引擎 | 实测版本 | 正向 | 反向 | 进程证据 |
+| --- | --- | --- | --- | --- |
+| Chromium | 153.0.8010.12（Playwright 1.63.0 `chromium-1243`） | 允许的 `/preflight` 页面渲染标记，`/events` SSE 收到事件 | `blocked.invalid` 直连与允许地址 307 重定向都只到 deny 代理并返回 403，未直连 | 6 个 helper 带 `--seatbelt-client`，未出现 `--no-sandbox` |
+| WebKit | 26.6（`webkit-2359`） | 同上 | 同上 | 未出现 `--no-sandbox`；托管进程不带本轮路径参数，故此处只记录接线结果 |
+
+前置通过后再跑原有阶段 6 浏览器用例。专用配置复用 `e2e/harness-sessions.spec.ts`，固定本轮端口与独立 SQLite，对两个项目启用同一条 deny-only 代理；开跑前用合成 owner 会话确认本轮工作区 `bound:false`，浏览器 HOME、TMPDIR 与 XDG 也指向本轮目录。`/api/v1/sync/*` 绑定入口没有正式凭据。
+
+```sh
+npx playwright test -c playwright.stage6-browser.config.ts --project=chromium \
+  -g "desktop and phone open and control the same Harness session|compresses a long phone screenshot"
+npx playwright test -c playwright.stage6-browser.config.ts --project=webkit-chat \
+  -g "desktop and phone open and control the same Harness session|compresses a long phone screenshot"
+```
+
+两条命令的逐项目结果、原始日志位置和产出文件见 [阶段 6 浏览器验收记录](../openspec/changes/dovun-task-ai-workflow/stage6-browser-acceptance-2026-12-11.md)。旧的 Seatbelt 前置脚本保留为历史证据，不再单独作为通过门槛。
+
 ## ZCode 本机账号模型
 
 Mac 执行器仍使用 ZCode 的 V4 会话协议、原生会话 ID 和原会话占用检查。恢复会话时，执行器可启动与本机 ZCode 版本匹配的账号宿主。宿主自行解析 ZCode 当前版本的模型目录、检查 CLI 账号授权，并在本机完成模型请求鉴权。手机模型列表取原生会话返回的可选项。通过原生刷新入口可以重新读取目录与授权。
