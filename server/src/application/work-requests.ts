@@ -109,22 +109,21 @@ type ResolvedSource = {
   sourceConversationId: string | null;
   sourceMessageId: string | null;
   snapshot: Record<string, unknown>;
-  dto: Record<string, unknown>;
+  dto: Record<string, unknown> & { contentHash: string };
 };
 type ResolvedTarget = {
   nodeId: string;
   locationId: string;
   harness: HarnessKind;
-  snapshot: Record<string, unknown>;
+  snapshot: Record<string, unknown> & { pairingRevision: number; path: string };
 };
-type FrozenBrief = {
+export type FrozenBrief = {
   version: 1; instruction: string; scope: string; acceptance: string;
-  attachments: Array<{ type: string; id: string; revision: number; hash: string; title: string; content: string }>;
+  attachments: Array<{ type: string; id: string; revision: number; hash: string; title: string; content: string; selectionId?: string }>;
   truncated: boolean; capturedAt: string;
 };
 
-async function resolveSource(tx: Db, input: WorkSourceInput): Promise<ResolvedSource> {
-  const capturedAt = now();
+export async function resolveSource(tx: Db, input: WorkSourceInput, capturedAt = now(), turnTopic?: { topicId: string | null }): Promise<ResolvedSource> {
   if (input.kind === 'task') {
     const task = await tx.task.findUnique({ where: { id: input.taskId }, include: { topic: true } });
     if (!task) throw new DomainError('SOURCE_NOT_FOUND', '来源任务不存在', 404);
@@ -146,11 +145,11 @@ async function resolveSource(tx: Db, input: WorkSourceInput): Promise<ResolvedSo
   if (message.role !== 'user') throw new DomainError('SOURCE_NOT_USER', '只有用户发出的消息才能作为派发来源', 409);
   // Reuse the saved assistant page context so explicit attachments are checked against the
   // same topic the user was looking at, rather than guessing from message text.
-  const run = await tx.agentRun.findFirst({
+  const run = turnTopic ? null : await tx.agentRun.findFirst({
     where: { sourceUserMessageId: message.id, conversationId: conversation.id },
     orderBy: { createdAt: 'desc' }, select: { contextJson: true },
   });
-  let topicId: string | null = null;
+  let topicId = turnTopic?.topicId ?? null;
   try {
     const context = run ? JSON.parse(run.contextJson) as { scope?: { kind?: string; topicId?: string } } : null;
     if (context?.scope?.kind === 'topic' && typeof context.scope.topicId === 'string') topicId = context.scope.topicId;
@@ -165,8 +164,7 @@ async function resolveSource(tx: Db, input: WorkSourceInput): Promise<ResolvedSo
   };
 }
 
-async function resolveTarget(tx: Db, input: WorkTargetInput): Promise<ResolvedTarget> {
-  const capturedAt = now();
+export async function resolveTarget(tx: Db, input: WorkTargetInput, capturedAt = now()): Promise<ResolvedTarget> {
   const node = await tx.agentNode.findFirst({ where: { id: input.nodeId, status: 'active', deletedAt: null } });
   if (!node) throw new DomainError('NODE_UNAVAILABLE', '这台电脑已断开或尚未配对', 409);
   if (!isOnline(node)) throw new DomainError('NODE_OFFLINE', '这台电脑当前离线', 409);
@@ -204,7 +202,7 @@ async function ownedRequest(db: Db | typeof prisma, actor: Actor, requestId: str
 function frozenBriefDto(brief: FrozenBrief) {
   return {
     instruction: brief.instruction, scope: brief.scope, acceptance: brief.acceptance,
-    attachments: brief.attachments.map(({ type, id: sourceId, revision, hash, title }) => ({ type, id: sourceId, revision, hash, title })),
+    attachments: brief.attachments.map(({ type, id: sourceId, revision, hash, title, selectionId }) => ({ type, id: sourceId, revision, hash, title, ...(selectionId ? { selectionId } : {}) })),
     truncated: brief.truncated, capturedAt: brief.capturedAt,
   };
 }
@@ -215,7 +213,7 @@ const frozenBriefSchema = z.object({
   scope: z.string(),
   acceptance: z.string(),
   attachments: z.array(z.object({
-    type: z.string(), id: z.string(), revision: z.number().int(), hash: z.string(), title: z.string(), content: z.string(),
+    type: z.string(), id: z.string(), revision: z.number().int(), hash: z.string(), title: z.string(), content: z.string(), selectionId: z.string().optional(),
   })),
   truncated: z.boolean(),
   capturedAt: z.string(),
@@ -462,6 +460,7 @@ export type WorkDispatchIntentOptions = {
   authorizedAt?: string;
   authorizationId?: string;
   authorizationHash?: string;
+  authorizationFacts?: { planHash: string; sourceBinding: unknown; continuation: unknown };
 };
 
 export async function createWorkRequest(actor: Actor, raw: unknown, options: { dispatch?: WorkDispatchIntentOptions } = {}) {
@@ -497,54 +496,64 @@ export async function createWorkRequest(actor: Actor, raw: unknown, options: { d
       attachments: knowledge.sources.map((item) => ({ type: item.type, id: item.id, revision: item.revision, hash: item.hash ?? digest(item.content), title: item.title, content: item.content })),
       truncated: knowledge.truncated, capturedAt: now(),
     };
-    if (workDispatchText(frozen).length > HARNESS_TEXT_LIMIT) {
-      throw new DomainError('BRIEF_TOO_LONG', '交代超过 Harness 单次发送上限，请拆分后再派发', 409);
-    }
-    const row = await tx.workRequest.create({
-      data: {
-        ownerId: actor.id, requestId: input.requestId, requestHash,
-        sourceKind: source.kind, sourceTaskId: source.sourceTaskId, sourceConversationId: source.sourceConversationId,
-        sourceMessageId: source.sourceMessageId, sourceRevision: source.revision,
-        sourceSnapshotJson: JSON.stringify(source.snapshot), briefJson: JSON.stringify(frozen), briefHash: digest(frozen),
-        targetNodeId: target.nodeId, targetLocationId: target.locationId, targetHarness: target.harness,
-        targetJson: JSON.stringify(target.snapshot), tracking: input.tracking,
-        groupId: previous?.groupId ?? randomUUID(), previousRequestId: previous?.id ?? null, createdAt: now(),
-      },
-    });
-    let dispatch = null;
-    if (options.dispatch) {
-      const ids = dispatchCommandIds(row.id);
-      const authorization = {
-        ownerId: actor.id, workspaceId: options.dispatch.workspaceId, nodeId: target.nodeId,
-        locationId: target.locationId,
-        path: typeof target.snapshot.path === 'string' ? target.snapshot.path : null,
-        projectId: typeof target.snapshot.projectId === 'string' ? target.snapshot.projectId : null,
-        pairingRevision: typeof target.snapshot.pairingRevision === 'number' ? target.snapshot.pairingRevision : null,
-        harness: target.harness,
-      };
-      const inputJson = {
-        operationId: options.dispatch.operationId, requestId: input.requestId,
-        source: input.source, brief: input.brief, target: input.target,
-        sessionId: options.dispatch.sessionId ?? null, pinnedSession: Boolean(options.dispatch.pinnedSession),
-        tracking: input.tracking,
-      };
-      dispatch = await tx.harnessDispatch.create({ data: {
-        workRequestId: row.id, ownerId: actor.id, operationId: options.dispatch.operationId,
-        conversationId: input.source.kind === 'conversation' ? input.source.conversationId : '',
-        sourceMessageId: input.source.kind === 'conversation' ? input.source.messageId : '',
-        targetJson: JSON.stringify(target.snapshot), inputJson: JSON.stringify(inputJson),
-        authorizationJson: JSON.stringify(authorization), requestHash, briefHash: digest(frozen),
-        workspaceId: options.dispatch.workspaceId, sessionId: options.dispatch.sessionId ?? null,
-        pinnedSession: Boolean(options.dispatch.pinnedSession), authorizedAt: options.dispatch.authorizedAt ?? null,
-        authorizationId: options.dispatch.authorizationId ?? null, authorizationHash: options.dispatch.authorizationHash ?? '',
-        startCommandId: ids.startCommandId,
-        sendCommandId: ids.sendCommandId, state: 'pending_session', createdAt: now(), updatedAt: now(),
-      } });
-    }
-    return { id: row.id, replayed: false, dispatch, orphan: false };
+    return persistFrozenWorkRequest(tx, actor, input, requestHash, source, target, frozen, previous, options.dispatch);
   });
   const dto = await readWorkRequest(actor, result.id);
   return { ...dto, replayed: result.replayed, dispatch: result.dispatch, orphan: result.orphan };
+}
+
+/** Shared write step. The plan caller supplies the verified snapshot and owns the transaction. */
+export async function persistFrozenWorkRequest(
+  tx: Db, actor: Actor, input: z.infer<typeof createInput>, requestHash: string,
+  source: ResolvedSource, target: ResolvedTarget, frozen: FrozenBrief,
+  previous: Pick<WorkRequest, 'id' | 'groupId'> | null, intent?: WorkDispatchIntentOptions,
+) {
+  if (workDispatchText(frozen).length > HARNESS_TEXT_LIMIT) {
+    throw new DomainError('BRIEF_TOO_LONG', '交代超过 Harness 单次发送上限，请拆分后再派发', 409);
+  }
+  const row = await tx.workRequest.create({
+    data: {
+      ownerId: actor.id, requestId: input.requestId, requestHash,
+      sourceKind: source.kind, sourceTaskId: source.sourceTaskId, sourceConversationId: source.sourceConversationId,
+      sourceMessageId: source.sourceMessageId, sourceRevision: source.revision,
+      sourceSnapshotJson: JSON.stringify(source.snapshot), briefJson: JSON.stringify(frozen), briefHash: digest(frozen),
+      targetNodeId: target.nodeId, targetLocationId: target.locationId, targetHarness: target.harness,
+      targetJson: JSON.stringify(target.snapshot), tracking: input.tracking,
+      groupId: previous?.groupId ?? randomUUID(), previousRequestId: previous?.id ?? null, createdAt: now(),
+    },
+  });
+  let dispatch = null;
+  if (intent) {
+    const ids = dispatchCommandIds(row.id);
+    const authorization = {
+      ...intent.authorizationFacts,
+      ownerId: actor.id, workspaceId: intent.workspaceId, nodeId: target.nodeId,
+      locationId: target.locationId,
+      path: typeof target.snapshot.path === 'string' ? target.snapshot.path : null,
+      projectId: typeof target.snapshot.projectId === 'string' ? target.snapshot.projectId : null,
+      pairingRevision: typeof target.snapshot.pairingRevision === 'number' ? target.snapshot.pairingRevision : null,
+      harness: target.harness,
+    };
+    const inputJson = {
+      operationId: intent.operationId, requestId: input.requestId,
+      source: input.source, brief: input.brief, target: input.target,
+      sessionId: intent.sessionId ?? null, pinnedSession: Boolean(intent.pinnedSession),
+      tracking: input.tracking,
+    };
+    dispatch = await tx.harnessDispatch.create({ data: {
+      workRequestId: row.id, ownerId: actor.id, operationId: intent.operationId,
+      conversationId: input.source.kind === 'conversation' ? input.source.conversationId : '',
+      sourceMessageId: input.source.kind === 'conversation' ? input.source.messageId : '',
+      targetJson: JSON.stringify(target.snapshot), inputJson: JSON.stringify(inputJson),
+      authorizationJson: JSON.stringify(authorization), requestHash, briefHash: digest(frozen),
+      workspaceId: intent.workspaceId, sessionId: intent.sessionId ?? null,
+      pinnedSession: Boolean(intent.pinnedSession), authorizedAt: intent.authorizedAt ?? null,
+      authorizationId: intent.authorizationId ?? null, authorizationHash: intent.authorizationHash ?? '',
+      startCommandId: ids.startCommandId,
+      sendCommandId: ids.sendCommandId, state: 'pending_session', createdAt: now(), updatedAt: now(),
+    } });
+  }
+  return { id: row.id, replayed: false, dispatch, orphan: false };
 }
 
 export async function readWorkRequest(actor: Actor, requestId: string) {

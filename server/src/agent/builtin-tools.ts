@@ -438,21 +438,15 @@ export async function executeBuiltinTool(input: {
         ...(typeof args.acceptance === 'string' ? { acceptance: args.acceptance } : {}),
         ...(Array.isArray(args.materialIds) ? { materialIds: args.materialIds.filter((item): item is string => typeof item === 'string') } : {}),
         ...(Array.isArray(args.taskIds) ? { taskIds: args.taskIds.filter((item): item is string => typeof item === 'string') } : {}),
-      }, {
-        identityId: input.context.identityId ?? 'work',
-        allowedMaterialIds: [
-          ...(input.context.schemaVersion === 3 ? input.context.selectedMaterialIds : []),
-          ...(input.context.materialId ? [input.context.materialId] : []),
-        ],
-        allowedTaskIds: [...input.context.selectedTaskIds, ...(input.context.taskId ? [input.context.taskId] : [])],
-      });
+        ...(Array.isArray(args.attachmentIds) ? { attachmentIds: args.attachmentIds.filter((item): item is string => typeof item === 'string') } : {}),
+      }, { runId: input.run.id });
       if ('needsTarget' in result) {
         return { success: false, code: 'TARGET_REQUIRED', error: result.reason, data: { status: 'needs_target', candidates: result.needsTarget } };
       }
       const part = {
         schemaVersion: 1, type: 'harness_dispatch',
         id: createHash('sha256').update(`${input.run.assistantMessageId}:${input.toolCallId}`).digest('hex').slice(0, 32),
-        planId: result.planId, requestId: result.operationId, targetLabel: result.target.label,
+        planId: result.planId, conversationId: result.conversationId, requestId: result.operationId, targetLabel: result.target.label,
         instruction: result.instruction, status: result.status,
       };
       const row = await prisma.message.findUnique({ where: { id: input.run.assistantMessageId }, select: { partsJson: true } });
@@ -461,7 +455,7 @@ export async function executeBuiltinTool(input: {
       await prisma.message.update({ where: { id: input.run.assistantMessageId }, data: { partsJson: JSON.stringify(parts) } });
       return {
         success: true,
-        data: { status: result.status, planId: result.planId, target: result.target, instruction: result.instruction, expiresAt: result.expiresAt, note: result.note },
+        data: { status: result.status, planId: result.planId, conversationId: result.conversationId, target: result.target, instruction: result.instruction, expiresAt: result.expiresAt, note: result.note },
         part,
       };
     }
