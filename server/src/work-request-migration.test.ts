@@ -143,6 +143,8 @@ describe('work execution additive migration', () => {
       expect(db.prepare('SELECT authorized_at, authorization_id FROM harness_dispatches WHERE id = ?').get('dispatch-row'))
         .toEqual({ authorized_at: null, authorization_id: null });
       expect(db.prepare("SELECT count(*) AS count FROM sqlite_master WHERE type = 'table' AND name = 'harness_dispatch_plans'").get()).toEqual({ count: 1 });
+      migrate(db, '20261211060000_dispatch_authorization_hash');
+      expect(db.prepare('SELECT authorization_hash FROM harness_dispatches WHERE id = ?').get('dispatch-row')).toEqual({ authorization_hash: '' });
       expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
       const sql = readFileSync(join(migrationRoot, dispatchMigration, 'migration.sql'), 'utf8');
       expect(sql).not.toMatch(/^\s*(?:ALTER|DROP|DELETE|UPDATE)\b/im);

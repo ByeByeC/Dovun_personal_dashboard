@@ -18,7 +18,7 @@ import { changeClaudeSelection, changeCodexSelection, changeGrokSelection, chang
 import { codexHarnessTool, harnessFilePaths, harnessFileDiffs, harnessOutput } from './harness-tools.js';
 import { assertAllowed } from './git.js';
 import {
-  applyHarnessEvent, HARNESS_ATTACHMENT_TEXT_PREFIX, HARNESS_EVENTS, HARNESS_TEXT_LIMIT, harnessEventForClient, harnessNames, harnessSnapshotForClient, requiresAdvancedPermissions, requiresHarnessWorkspace, requiresNativePermissionSettings,
+  applyHarnessEvent, directDispatchCommandId, HARNESS_ATTACHMENT_TEXT_PREFIX, HARNESS_EVENTS, HARNESS_TEXT_LIMIT, harnessEventForClient, harnessNames, harnessSnapshotForClient, requiresAdvancedPermissions, requiresHarnessWorkspace, requiresNativePermissionSettings,
   type HarnessDelivery, type HarnessEvent, type HarnessLease,
   type HarnessApproval, type HarnessCommand, type HarnessInputAttachment, type HarnessKind, type HarnessQueue, type HarnessQueueItem, type HarnessReceipt,
   type HarnessSettingsSelection, type HarnessSnapshot, type HarnessSync, type HarnessView,
@@ -345,6 +345,9 @@ export class HarnessController {
     let cwd: string;
     try {
       cwd = await assertAllowed(requested, this.roots);
+      // A direct dispatch already froze the registered path. Do not bind a new
+      // native session to a different real directory when that path was re-pointed.
+      if (directDispatchCommandId.test(commandId) && cwd !== requested) throw new Error('执行目录已变化，请重新打开会话');
       if (!(await stat(cwd)).isDirectory()) throw new Error('项目位置不是目录');
       await this.open(cwd);
     } catch (error) { throw new CodexRejected(failure(error)); }
@@ -483,7 +486,11 @@ export class HarnessController {
       && parkedEpoch === command.expectedEpoch;
     if (!app || !binding || (binding.epoch !== command.expectedEpoch && !resumesIdle)) throw new CodexRejected('会话已重连，请刷新后重试');
     if (command.operation !== 'interrupt') {
-      await assertAllowed(binding.cwd, this.roots).catch((error) => { throw new CodexRejected(failure(error)); });
+      // The confirmed working directory is the real path captured at session start. A moved,
+      // replaced or re-pointed directory is rejected before the native turn is submitted.
+      const actualCwd = await realpath(binding.cwd).catch((error) => { throw new CodexRejected(failure(error)); });
+      await assertAllowed(actualCwd, this.roots).catch((error) => { throw new CodexRejected(failure(error)); });
+      if (actualCwd !== binding.cwd) throw new CodexRejected('执行目录已变化，请重新打开会话');
     }
     const { threadId } = binding;
     const current = this.view.turn;

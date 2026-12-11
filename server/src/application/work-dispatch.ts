@@ -636,7 +636,7 @@ export async function authorizeWorkDispatchPlan(actor: Actor, planId: string, ra
     }, plan.planHash, source, target, preview.brief, null, {
       operationId: plan.operationId, workspaceId: plan.workspaceId,
       sessionId: preview.continuation?.sessionId, pinnedSession: Boolean(preview.continuation),
-      authorizationId: plan.id, authorizedAt,
+      authorizationId: plan.id, authorizationHash: plan.planHash, authorizedAt,
       authorizationFacts: { planHash: plan.planHash, sourceBinding: preview.source.binding, continuation: preview.continuation },
     });
     return requestId;
@@ -660,9 +660,7 @@ export async function startWorkDispatch(actor: Actor, raw: unknown, authority: W
   // Only the user-authored text authorizes and becomes the brief. Quoted attachment/draft text
   // is reference data; it must not manufacture an intent or become executable instructions.
   const instruction = message.content.trim();
-  if (!authority.authorization && !hasExplicitDispatchIntent(instruction)) {
-    throw new DomainError('DISPATCH_NOT_AUTHORIZED', '当前用户消息没有明确要求交给 Harness 执行，未派发', 409);
-  }
+  if (!authority.authorization) throw new DomainError('DISPATCH_AUTHORIZATION_REQUIRED', '需要用户明确确认派发方案后才能执行', 409);
   const targetResult = await resolveWorkDispatchTarget(input, instruction, await boundProjectForSource(input.conversationId, input.messageId), Boolean(authority.authorization));
   if ('needsTarget' in targetResult) {
     return {
@@ -703,6 +701,7 @@ export async function startWorkDispatch(actor: Actor, raw: unknown, authority: W
   }, { dispatch: {
     operationId: requestId, workspaceId, sessionId: input.sessionId, pinnedSession: Boolean(input.sessionId),
     authorizedAt: authority.authorization ? now() : undefined, authorizationId: authority.authorization?.planId,
+    authorizationHash: authority.authorization?.planHash,
   } });
   if (created.orphan) {
     return {

@@ -465,6 +465,7 @@ export type WorkDispatchIntentOptions = {
   pinnedSession?: boolean;
   authorizedAt?: string;
   authorizationId?: string;
+  authorizationHash?: string;
   authorizationFacts?: { planHash: string; sourceBinding: unknown; continuation: unknown };
 };
 
@@ -565,7 +566,7 @@ export async function persistFrozenWorkRequest(
       authorizationJson: JSON.stringify(authorization), requestHash, briefHash: digest(frozen),
       workspaceId: intent.workspaceId, sessionId: intent.sessionId ?? null,
       pinnedSession: Boolean(intent.pinnedSession), authorizedAt: intent.authorizedAt ?? null,
-      authorizationId: intent.authorizationId ?? null,
+      authorizationId: intent.authorizationId ?? null, authorizationHash: intent.authorizationHash ?? '',
       startCommandId: ids.startCommandId,
       sendCommandId: ids.sendCommandId, state: 'pending_session', createdAt: now(), updatedAt: now(),
     } });

@@ -6,9 +6,10 @@ import { DomainError } from '../domain/task.js';
 import { isOnline } from './orchestration/nodes.js';
 import { canBrowse } from './harness-directories.js';
 import { notifyHarnessNode } from './harness-wake.js';
+import { isServerMode } from './desktop-paths.js';
 import { nodeHarnesses, requestHarnessRead, supportsHarnessLibrary, supportsHarnessOrganization, supportsHarnessWorkspace } from './harness-library.js';
 import {
-  applyHarnessEvent, HARNESS_ADVANCED_PERMISSIONS_FEATURE, HARNESS_DSH_SETTINGS_FEATURE, HARNESS_EVENTS, HARNESS_LIBRARY_LEASES, HARNESS_PERMISSIONS_FEATURE, HARNESS_SETTINGS_FEATURE, HARNESS_OPENCODE_SETTINGS_FEATURE, HARNESS_ZCODE_LIVE_FEATURE, harnessCommandSchema, harnessCreateSchema, harnessSyncSchema,
+  applyHarnessEvent, directDispatchCommandId, HARNESS_ADVANCED_PERMISSIONS_FEATURE, HARNESS_DSH_SETTINGS_FEATURE, HARNESS_EVENTS, HARNESS_LIBRARY_LEASES, HARNESS_PERMISSIONS_FEATURE, HARNESS_SETTINGS_FEATURE, HARNESS_OPENCODE_SETTINGS_FEATURE, HARNESS_ZCODE_LIVE_FEATURE, harnessCommandSchema, harnessCreateSchema, harnessSyncSchema,
   HARNESS_IMAGE_FILE_LIMIT, HARNESS_LARGE_IMAGES_FEATURE, HARNESS_LEGACY_IMAGE_LIMIT, HARNESS_MESSAGE_ORIGIN_FEATURE, HARNESS_ZCODE_CREATE_FEATURE,
   imageAttachmentBytes,
   harnessCatalogQuerySchema, harnessFilesQuerySchema, harnessHistoryQuerySchema, harnessIndexQuerySchema, harnessMetadataSchema,
@@ -551,6 +552,66 @@ export async function leaseHarnessLibrary(nodeId: string, tokenHash: string): Pr
   return leases;
 }
 
+/** Direct work-dispatch commands may only be leased while their owner authorization, workspace,
+ * pairing and target root still match. Manual Harness commands never match this namespace. */
+async function blockedDirectCommands(tx: Prisma.TransactionClient, node: AgentNode, commandIds: string[]) {
+  const direct = commandIds.filter((commandId) => directDispatchCommandId.test(commandId));
+  if (!direct.length) return new Set<string>();
+  if (isServerMode() || (await import('./sync-replica.js')).activeSyncBinding()) return new Set(direct);
+  const rows = await tx.harnessDispatch.findMany({
+    where: { OR: [{ startCommandId: { in: direct } }, { sendCommandId: { in: direct } }] },
+    select: {
+      startCommandId: true, sendCommandId: true, authorizedAt: true, authorizationId: true, authorizationHash: true,
+      state: true, workspaceId: true, targetJson: true, ownerId: true, operationId: true, conversationId: true, sourceMessageId: true,
+    },
+  });
+  const byCommand = new Map<string, typeof rows[number]>();
+  for (const row of rows) {
+    byCommand.set(row.startCommandId, row);
+    byCommand.set(row.sendCommandId, row);
+  }
+  const workspace = await tx.syncWorkspace.findUnique({ where: { id: 'workspace' }, select: { workspaceId: true } });
+  const planIds = [...new Set(rows.map((row) => row.authorizationId).filter((value): value is string => Boolean(value)))];
+  const plans = planIds.length ? await tx.harnessDispatchPlan.findMany({
+    where: { id: { in: planIds } },
+    select: { id: true, planHash: true, usedAt: true, workspaceId: true, ownerId: true, operationId: true, conversationId: true, sourceMessageId: true },
+  }) : [];
+  const planById = new Map(plans.map((plan) => [plan.id, plan]));
+  const blocked = new Set<string>();
+  for (const commandId of direct) {
+    const intent = byCommand.get(commandId);
+    if (!intent || !intent.authorizedAt || !intent.authorizationId || intent.state === 'failed') { blocked.add(commandId); continue; }
+    const plan = planById.get(intent.authorizationId);
+    if (!plan || !plan.usedAt || !intent.authorizationHash || plan.planHash !== intent.authorizationHash || plan.workspaceId !== intent.workspaceId
+      || plan.ownerId !== intent.ownerId || plan.operationId !== intent.operationId
+      || plan.conversationId !== intent.conversationId || plan.sourceMessageId !== intent.sourceMessageId) {
+      blocked.add(commandId);
+      continue;
+    }
+    if (intent.workspaceId && workspace?.workspaceId !== intent.workspaceId) { blocked.add(commandId); continue; }
+    if (intent.conversationId && intent.sourceMessageId) {
+      const [conversation, message] = await Promise.all([
+        tx.conversation.findUnique({ where: { id: intent.conversationId }, select: { identityId: true } }),
+        tx.message.findFirst({ where: { id: intent.sourceMessageId, conversationId: intent.conversationId, role: 'user' }, select: { id: true } }),
+      ]);
+      if (!conversation || conversation.identityId !== 'work' || !message) { blocked.add(commandId); continue; }
+    }
+    let target: { nodeId?: unknown; pairingRevision?: unknown; kind?: unknown; locationId?: unknown; path?: unknown };
+    try { target = JSON.parse(intent.targetJson) as typeof target; } catch { blocked.add(commandId); continue; }
+    if (target.nodeId !== node.id || target.pairingRevision !== node.pairingRevision || typeof target.locationId !== 'string' || typeof target.path !== 'string') {
+      blocked.add(commandId); continue;
+    }
+    if (target.kind === 'directory') {
+      const directory = await tx.harnessDirectory.findFirst({ where: { id: target.locationId, nodeId: node.id } });
+      if (!directory || directory.path !== target.path) blocked.add(commandId);
+      continue;
+    }
+    const location = await tx.projectLocation.findFirst({ where: { id: target.locationId, nodeId: node.id }, include: { project: true } });
+    if (!location || location.path !== target.path || location.status !== 'verified' || location.project.archivedAt) blocked.add(commandId);
+  }
+  return blocked;
+}
+
 async function dispatchHarness(id: string, nodeId: string, tokenHash: string, library: boolean, byteBudget: number):
   Promise<{ lease: HarnessLibraryLease; bytes: number } | undefined> {
   await expireQueued(id);
@@ -580,13 +641,15 @@ async function dispatchHarness(id: string, nodeId: string, tokenHash: string, li
       where: { NOT: excluded, sessionId: row.id, OR: [{ status: 'dispatched' }, { status: 'queued', expiresAt: { gt: dispatchTime } }] },
       orderBy: [{ createdAt: 'asc' }, { commandId: 'asc' }], take: 16, select: { commandId: true },
     });
+    const blocked = await blockedDirectCommands(tx, node, candidates.map(({ commandId }) => commandId));
+    const allowedCandidates = candidates.filter(({ commandId }) => !blocked.has(commandId));
     const ids: string[] = [];
     let bytes = 0;
-    if (candidates.length && byteBudget > 0) {
+    if (allowedCandidates.length && byteBudget > 0) {
       // Read sizes before loading payloads so an image backlog cannot fill one poll response.
       const sizes = await tx.$queryRaw<Array<{ commandId: string; bytes: bigint | number }>>`
         SELECT "commandId", length(CAST("payload" AS BLOB)) AS "bytes" FROM "harness_commands"
-        WHERE "sessionId" = ${row.id} AND "commandId" IN (${Prisma.join(candidates.map(({ commandId }) => commandId))})
+        WHERE "sessionId" = ${row.id} AND "commandId" IN (${Prisma.join(allowedCandidates.map(({ commandId }) => commandId))})
         ${imageLimitForNode(node) === HARNESS_LEGACY_IMAGE_LIMIT ? Prisma.sql`
           AND NOT EXISTS (
             SELECT 1 FROM json_each("payload", '$.attachments') AS attachment
@@ -595,7 +658,7 @@ async function dispatchHarness(id: string, nodeId: string, tokenHash: string, li
           )` : Prisma.empty}
       `;
       const sizesById = new Map(sizes.map((item) => [item.commandId, Number(item.bytes)]));
-      for (const { commandId } of candidates) {
+      for (const { commandId } of allowedCandidates) {
         const size = sizesById.get(commandId);
         if (size === undefined) continue;
         if (bytes + size > byteBudget) break;
