@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { once } from 'node:events';
 import { lstatSync, mkdirSync, mkdtempSync, realpathSync, rmSync, statfsSync, writeFileSync } from 'node:fs';
 import { request } from 'node:http';
@@ -20,6 +20,7 @@ const queries = [
   '/api/v1/work-requests/same-request/receipt', '/api/v1/work-activities?limit=1', '/api/v1/work-activities/same-activity',
 ];
 const history = '/api/v1/work-activities/same-activity/legacy-history';
+const plans = '/api/v1/work-dispatch-authority/plans';
 const scope = 'x-dovun-workspace-id';
 const approvedPorts = new Set();
 const ownOrigin = port => 'http://' + host + ':' + port;
@@ -87,9 +88,9 @@ function reply(child, command) {
   return next.finally(() => cleanup.abort());
 }
 
-async function launch(root, role, canaryPort, peers, hubPort) {
+async function launch(root, role, canaryPort, peers, hubPort, { authority = false, restartPort = 0 } = {}) {
   const base = join(root, role);
-  for (const path of [base, ...['data', 'home', 'tmp', 'bin'].map(name => join(base, name))]) mkdirSync(path, { mode: 0o700 });
+  if (!restartPort) for (const path of [base, ...['data', 'home', 'tmp', 'bin'].map(name => join(base, name))]) mkdirSync(path, { mode: 0o700 });
   const prismaPackage = realpathSync(fileURLToPath(import.meta.resolve('prisma/package.json')));
   const engines = join(dirname(dirname(prismaPackage)), '@prisma/engines');
   const schemaEngine = realpathSync(join(engines, 'schema-engine-darwin-' + process.arch));
@@ -97,6 +98,7 @@ async function launch(root, role, canaryPort, peers, hubPort) {
   const esbuild = realpathSync(fileURLToPath(import.meta.resolve('@esbuild/darwin-' + process.arch + '/bin/esbuild')));
   const env = {
     DOVUN_FIXTURE_ROLE: role, DOVUN_FIXTURE_HUB: hubPort ? ownOrigin(hubPort) : '',
+    DOVUN_FIXTURE_AUTHORITY: authority ? '1' : '0', DOVUN_FIXTURE_RESTART_PORT: String(restartPort),
     DOVUN_FIXTURE_CANARY_PORT: String(canaryPort), DOVUN_DATA_DIR: join(base, 'data'),
     DOVUN_SERVER_MODE: role === 'hub' ? '1' : '0', DOVUN_PUBLIC_URL: 'http://127.0.0.1',
     DATABASE_URL: 'file:' + join(base, 'data', 'fixture.db'), HOME: join(base, 'home'),
@@ -105,9 +107,9 @@ async function launch(root, role, canaryPort, peers, hubPort) {
   };
   const readRoots = [...new Set([
     checkout, realpathSync(join(checkout, 'node_modules')), dirname(dirname(prismaPackage)),
-    realpathSync(join(checkout, 'server/node_modules')),
+    realpathSync(join(checkout, 'server/node_modules')), dirname(dirname(esbuild)),
   ])];
-  const profilePath = join(base, 'peer.sb');
+  const profilePath = join(base, restartPort ? 'peer-restart.sb' : 'peer.sb');
   writeFileSync(profilePath, profile({ root: base, readRoots, programs: [node, schemaEngine, esbuild], hubPort }), { mode: 0o600, flag: 'wx' });
   const child = spawn('/usr/bin/sandbox-exec', ['-f', profilePath, node, '--import', import.meta.resolve('tsx'),
     fileURLToPath(new URL('./work-relay-loopback-peer.mjs', import.meta.url))],
@@ -150,9 +152,12 @@ async function launch(root, role, canaryPort, peers, hubPort) {
   return peer;
 }
 
-function read(peer, path, { method = 'GET', headers = {} } = {}) {
-  assert.ok(approvedPorts.has(peer.port) && /^\/api\/v1\/(?:sync\/relay\/api\/v1\/)?work-(?:requests|activities)(?:[/?]|$)/.test(path));
-  assert.ok(['GET', 'HEAD'].includes(method));
+function read(peer, path, { method = 'GET', headers = {}, body: input } = {}) {
+  const authority = /^\/api\/v1\/(?:sync\/relay\/api\/v1\/)?work-dispatch-authority\/plans\/[\w-]+(\/authorize)?(?:\?|$)/.exec(path);
+  assert.ok(approvedPorts.has(peer.port) && (authority || /^\/api\/v1\/(?:sync\/relay\/api\/v1\/)?work-(?:requests|activities)(?:[/?]|$)/.test(path)));
+  assert.ok(authority?.[1] ? method === 'POST' : ['GET', 'HEAD'].includes(method));
+  const payload = input === undefined ? undefined : JSON.stringify(input);
+  if (payload) headers = { ...headers, 'content-type': 'application/json', 'content-length': Buffer.byteLength(payload) };
   return new Promise((resolve, reject) => {
     const wire = request({ host, port: peer.port, path, method, headers, agent: false, signal: AbortSignal.timeout(6_000) }, async res => {
       try {
@@ -169,7 +174,7 @@ function read(peer, path, { method = 'GET', headers = {} } = {}) {
       } catch (error) { res.destroy(); reject(error); }
     });
     wire.once('error', reject);
-    wire.end();
+    wire.end(payload);
   });
 }
 
@@ -306,5 +311,147 @@ test('work record reads over isolated two-process loopback', { timeout: 60_000 }
       t.diagnostic(result.reason.message);
     }
     if (stopped.length === 2 && stopped.every(result => result.status === 'fulfilled')) t.diagnostic('Both fixture PIDs and process groups exited cleanly');
+  }
+});
+
+test('Hub frozen dispatch authority over isolated two-process loopback', { timeout: 70_000 }, async t => {
+  assert.equal(process.platform, 'darwin');
+  assert.ok(!Object.keys(process.env).some(name => /^(?:DOVUN_|WWA_|DATABASE_URL$|VITEST$)|PROXY/i.test(name)));
+  const root = mkdtempSync('/private/tmp/dovun-dispatch-authority.');
+  const restoreSockets = restrictDriverSockets();
+  const peers = [];
+  let canaryHits = 0;
+  const canary = createServer(socket => { canaryHits += 1; socket.destroy(); });
+  try {
+    canary.listen(0, host);
+    await once(canary, 'listening');
+    const canaryPort = canary.address().port;
+    const options = { authority: true };
+    const hub = await launch(root, 'hub', canaryPort, peers, undefined, options);
+    const desktop = await launch(root, 'desktop', canaryPort, peers, hub.port, options);
+    assert.equal(canaryHits, 0);
+    assert.notEqual(hub.database, desktop.database);
+    t.diagnostic('Hub SQLite main=' + hub.database + ', desktop SQLite main=' + desktop.database);
+    const owner = () => {
+      const session = randomBytes(32).toString('base64url');
+      return { session, headers: { cookie: 'dovun_session=' + session, [scope]: 'hub-scope',
+        'x-csrf-token': createHash('sha256').update('csrf:' + session).digest('hex') } };
+    };
+    const hubOwner = owner(), desktopOwner = owner();
+    const token = await hub.control('seed', hubOwner.session);
+    await desktop.control('seed', desktopOwner.session);
+    await desktop.control('bind', token);
+    const device = { authorization: 'Bearer ' + token, [scope]: 'hub-scope' };
+    const plan = await hub.control('seedPlan', 'frozen');
+    const planPath = plans + '/' + plan.id;
+    const query = planPath + '?conversationId=' + plan.conversationId;
+    const post = (peer, headers, body = { conversationId: plan.conversationId, planHash: plan.planHash }, prefix = '') =>
+      read(peer, prefix + planPath + '/authorize', { method: 'POST', headers, body });
+    const beforeDesktop = await desktop.control('snapshot');
+    const beforeHub = await hub.control('dispatchState', plan.operationId);
+    const preview = await read(desktop, query, { headers: desktopOwner.headers });
+    assert.equal(preview.status, 200);
+    assert.equal(preview.headers['cache-control'], 'no-store');
+    assert.deepEqual(preview.json, (await read(hub, query, { headers: hubOwner.headers })).json);
+    assert.equal(preview.json.data.planHash, plan.planHash);
+    assert.equal(preview.json.data.operationId, plan.operationId);
+    assert.equal(preview.json.data.workspaceId, 'hub-scope');
+    assert.equal(preview.json.data.preview.source.messageId, plan.sourceMessageId);
+    assert.equal(preview.json.data.preview.target.nodeId, 'fixture-dispatch-node');
+    assert.equal(preview.json.data.preview.continuation.sessionId, 'frozen-native-session');
+    assert.equal(preview.json.data.preview.brief.attachments[0].id, 'same-task');
+    assert.equal(preview.json.data.preview.brief.attachments[0].title, 'hub-task');
+    assert.ok(preview.json.data.preview.brief.attachments[0].hash);
+    assert.equal((await read(desktop, query, { method: 'HEAD', headers: desktopOwner.headers })).body, '');
+    assert.equal((await read(desktop, query.replace(plan.conversationId, 'wrong-conversation'), { headers: desktopOwner.headers })).json.code, 'DISPATCH_PLAN_NOT_FOUND');
+    t.diagnostic('Hub and relayed GET/HEAD share the original conversation, target, attachment version and plan hash');
+
+    assert.equal((await post(desktop, { [scope]: 'hub-scope' })).status, 401);
+    assert.equal((await post(desktop, { ...desktopOwner.headers, 'x-csrf-token': '' })).json.code, 'CSRF_REQUIRED');
+    assert.equal((await post(hub, { ...hubOwner.headers, 'x-csrf-token': '' })).json.code, 'CSRF_REQUIRED');
+    assert.equal((await post(desktop, { ...desktopOwner.headers, [scope]: 'desktop-scope' })).json.code, 'WORKSPACE_CHANGED');
+    assert.equal((await post(hub, { [scope]: 'hub-scope', 'x-dovun-replica': '1' }, undefined, relay)).status, 401);
+    assert.equal((await post(hub, { ...device, authorization: 'Bearer ' + randomBytes(32).toString('base64url') }, undefined, relay)).status, 401);
+    assert.equal((await post(hub, device, undefined, relay)).json.code, 'HUB_OWNER_CONFIRMATION_REQUIRED');
+    assert.equal((await post(desktop, desktopOwner.headers)).json.code, 'HUB_OWNER_CONFIRMATION_REQUIRED');
+    assert.equal((await post(hub, hubOwner.headers, { conversationId: plan.conversationId, planHash: 'f'.repeat(64) })).json.code, 'DISPATCH_PLAN_CHANGED');
+    await hub.control('configuration', 'move');
+    assert.equal((await post(hub, hubOwner.headers)).json.code, 'HARNESS_TARGET_MISMATCH');
+    await hub.control('configuration', 'move-back');
+    await hub.control('configuration', 'change-task');
+    assert.equal((await post(hub, hubOwner.headers)).json.code, 'DISPATCH_PLAN_CHANGED');
+    await hub.control('configuration', 'restore-task');
+    await hub.control('redirect');
+    const beforeRedirect = (await hub.control('traffic')).received.length;
+    assert.equal((await post(desktop, desktopOwner.headers)).json.code, 'SYNC_UNAVAILABLE');
+    assert.equal((await hub.control('traffic')).received.length, beforeRedirect + 1);
+    assert.deepEqual(await hub.control('dispatchState', plan.operationId), beforeHub);
+    assert.deepEqual(await desktop.control('snapshot'), beforeDesktop);
+    t.diagnostic('Identity, CSRF, workspace, hash, attachment, cwd and redirect rejections wrote no business state');
+
+    await hub.control('loseReply');
+    await assert.rejects(post(hub, hubOwner.headers), { code: 'ECONNRESET' });
+    const committed = await hub.control('dispatchState', plan.operationId);
+    assert.ok(committed.plan.usedAt);
+    assert.equal(committed.requests.length, 1);
+    assert.equal(committed.requests[0].requestHash, plan.planHash);
+    assert.deepEqual(committed.requests[0].attempts, []);
+    assert.equal(committed.outbox.length, 1);
+    assert.equal(committed.outbox[0].authorizationId, plan.id);
+    assert.equal(committed.outbox[0].state, 'awaiting_hub_lease');
+    assert.equal(committed.outbox[0].requestHash, plan.planHash);
+    assert.equal(committed.sessions, beforeHub.sessions);
+    assert.equal(committed.commands, 0);
+    await hub.control('tick');
+    assert.deepEqual(await hub.control('dispatchState', plan.operationId), committed);
+    // Exercise recovery with a preexisting reserved attempt without scheduling its send.
+    const attempt = await hub.control('reserveExistingAttempt', plan.operationId);
+    const accepted = await hub.control('dispatchState', plan.operationId);
+    assert.equal(accepted.requests[0].attempts[0].id, attempt.id);
+    assert.equal(accepted.commands, 0);
+    await hub.stop();
+    approvedPorts.delete(hub.port);
+    assert.equal((await post(desktop, desktopOwner.headers)).json.code, 'SYNC_UNAVAILABLE');
+    assert.deepEqual(await desktop.control('snapshot'), beforeDesktop);
+
+    const restarted = await launch(root, 'hub', canaryPort, peers, undefined, { ...options, restartPort: hub.port });
+    assert.notEqual(restarted.child.pid, hub.child.pid);
+    assert.equal(restarted.database, hub.database);
+    const retry = await post(desktop, desktopOwner.headers);
+    assert.equal(retry.status, 200);
+    assert.equal(retry.headers['cache-control'], 'no-store');
+    assert.equal(retry.json.data.operationId, plan.operationId);
+    assert.equal(retry.json.data.execution, 'awaiting_hub_lease');
+    assert.equal(retry.json.data.workRequestId, committed.requests[0].id);
+    assert.equal(retry.json.data.attempts[0].id, attempt.id);
+    assert.equal(retry.json.data.attempts[0].commandId, committed.outbox[0].sendCommandId);
+    assert.deepEqual(retry.json, (await post(restarted, hubOwner.headers)).json);
+    assert.deepEqual(await restarted.control('dispatchState', plan.operationId), accepted);
+    assert.deepEqual(await desktop.control('snapshot'), beforeDesktop);
+    t.diagnostic('Lost response, offline window and same-Hub restart recovered the same operation and frozen receipt');
+
+    await restarted.control('configuration', 'same-port-new-workspace');
+    assert.equal((await post(desktop, desktopOwner.headers)).json.code, 'WORKSPACE_CHANGED');
+    await desktop.control('configuration', 'drop-binding');
+    const sent = (await desktop.control('traffic')).sent.length;
+    assert.equal((await post(desktop, desktopOwner.headers)).json.code, 'WORK_BINDING_INVALID');
+    assert.equal((await desktop.control('traffic')).sent.length, sent);
+    assert.deepEqual((await desktop.control('dispatchState', plan.operationId)).requests, []);
+    assert.equal(canaryHits, 0);
+  } catch (error) {
+    for (const peer of peers) if (peer.output()) t.diagnostic(peer.role + ':\n' + peer.output());
+    throw error;
+  } finally {
+    const stopped = await Promise.allSettled(peers.map(peer => peer.stop()));
+    const closed = once(canary, 'close');
+    canary.close();
+    await closed;
+    restoreSockets();
+    approvedPorts.clear();
+    rmSync(root, { recursive: true });
+    assert.equal(lstatSync(root, { throwIfNoEntry: false }), undefined);
+    t.diagnostic('Removed owned fixture ' + root);
+    for (const result of stopped) if (result.status === 'rejected') throw result.reason;
+    t.diagnostic('All fixture PIDs and process groups exited cleanly');
   }
 });

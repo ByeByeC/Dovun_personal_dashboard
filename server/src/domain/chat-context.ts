@@ -32,7 +32,7 @@ const short = z.string().max(300);
 export const chatAttachment = z.object({
   id: short.min(1), kind: z.enum(['draft', 'selection']), title: short,
   text: z.string().refine((value) => [...value].length <= 20000, '单个附件最多 20,000 字符'),
-  taskId: short.optional(), materialId: short.optional(), unsaved: z.boolean(),
+  taskId: short.optional(), materialId: short.optional(), materialRevision: z.number().int().positive().optional(), unsaved: z.boolean(),
   learningNodeId: short.optional(), learningMapId: short.optional(),
   learningRevision: z.number().int().positive().optional(),
   learningSessionId: short.min(1).optional(), learningItemId: short.min(1).optional(), learningAttemptId: short.min(1).optional(),

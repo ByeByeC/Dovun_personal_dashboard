@@ -52,6 +52,7 @@ import { createNodeRouter, createOrchestrationRouter } from './routes/orchestrat
 import { harnessSessionsRouter } from './routes/harness-sessions.js';
 import { workRequestsRouter } from './routes/work-requests.js';
 import { workDispatchPlansRouter } from './routes/work-dispatch-plans.js';
+import { hubWorkDispatchPlans } from './routes/hub-work-dispatch-plans.js';
 import { createSyncRouter } from './routes/sync.js';
 import { acceptReplicaRelay, relayBoundWorkspace } from './application/workspace-relay.js';
 import { createLearningPracticeRouter } from './routes/learning-practice.js';
@@ -62,7 +63,7 @@ app.use(cors(corsOptions));
 app.use(express.json({ limit: '12mb' }));
 // After the body parser: its stream callbacks would otherwise drop the request's locale context.
 app.use(localeMiddleware);
-app.use(acceptReplicaRelay, relayBoundWorkspace);
+app.use(hubWorkDispatchPlans, acceptReplicaRelay, relayBoundWorkspace);
 registerKnowledgeCommands();
 registerGraphCommands();
 registerLibraryCommands();

@@ -1,24 +1,28 @@
 import { z } from 'zod';
-import type { HarnessDispatch, WorkRequest } from '@prisma/client';
+import type { HarnessDispatch, HarnessDispatchPlan, Prisma } from '@prisma/client';
 import { prisma } from '../infrastructure/prisma.js';
 import { DomainError } from '../domain/task.js';
 import { assertOwner, ownerActor, type Actor } from './security.js';
 import { isOnline } from './orchestration/nodes.js';
-import { commandDigest } from './commands.js';
+import { commandDigest, runSerializedCommand } from './commands.js';
+import { coordinatorWork } from './coordinator-work.js';
 import { createHarnessSession, harnessProjection, queueHarnessCommand, supportsHarness } from './harness-sessions.js';
-import { createWorkRequest, readWorkReceipt, assertWorkDispatchBoundary, attachWorkAttempt, reserveWorkAttempt, type WorkDispatchIntentOptions } from './work-requests.js';
+import {
+  readWorkReceipt, assertWorkDispatchBoundary, attachWorkAttempt, reserveWorkAttempt,
+  persistFrozenWorkRequest, resolveTarget, workDispatchText, type FrozenBrief,
+} from './work-requests.js';
+import { dispatchSources } from './work-dispatch-sources.js';
 import { HARNESS_TEXT_LIMIT, harnessKind, harnessNames, type HarnessKind } from '../node-agent/harness-protocol.js';
 import { isServerMode } from './desktop-paths.js';
 import { dispatchRequestId } from './work-dispatch-ids.js';
 import { withWorkspaceBindingLock, workRecordBinding } from './sync-replica.js';
-import { verifyWorkWorkspace } from './work-record-authority.js';
+import { assertWorkWorkspace, verifyWorkWorkspace } from './work-record-authority.js';
 
 /**
  * Direct work dispatch from the saved owner chat turn.
  *
- * The saved user message is the authorization and the brief instruction. The model may propose
- * a target and organize scope/acceptance, but it cannot invent the instruction, attach sources
- * the user did not select, or reach another owner. A durable HarnessDispatch row makes session
+ * The saved user message provides the instruction. The owner authorizes its frozen plan.
+ * A durable HarnessDispatch row makes session
  * creation, command queueing and attempt attachment retryable without sending twice.
  */
 
@@ -54,8 +58,6 @@ export type DispatchTarget = {
   projectName: string;
   harness: HarnessKind;
 };
-
-export type DispatchTargetResult = { target: DispatchTarget } | { needsTarget: DispatchTarget[]; reason: string };
 
 const now = () => new Date().toISOString();
 const waitIso = (ms: number) => new Date(Date.now() + ms).toISOString();
@@ -98,8 +100,8 @@ function targetView(target: DispatchTarget) {
   return { ...target, label: `${target.nodeName} · ${target.projectName}` };
 }
 
-export async function workDispatchTargetCandidates(harness?: HarnessKind, nodeId?: string, locationId?: string): Promise<DispatchTarget[]> {
-  const nodes = await prisma.agentNode.findMany({
+export async function workDispatchTargetCandidates(harness?: HarnessKind, nodeId?: string, locationId?: string, tx: Prisma.TransactionClient = prisma, allDirectories = false): Promise<DispatchTarget[]> {
+  const nodes = await tx.agentNode.findMany({
     where: { status: 'active', deletedAt: null, ...(nodeId ? { id: nodeId } : {}) },
     orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
   });
@@ -111,13 +113,13 @@ export async function workDispatchTargetCandidates(harness?: HarnessKind, nodeId
       if (!supportsHarness(node, kind)) continue;
       // A verified project location is the normal target. A picked harness folder is used when
       // the node has no verified project, or when the user explicitly selected that folder.
-      const locations = await prisma.projectLocation.findMany({
+      const locations = await tx.projectLocation.findMany({
         where: { nodeId: node.id, status: 'verified', project: { archivedAt: null } },
         include: { project: true }, orderBy: [{ updatedAt: 'desc' }, { id: 'asc' }],
       });
       const directories = locationId
-        ? await prisma.harnessDirectory.findMany({ where: { nodeId: node.id, id: locationId }, orderBy: { id: 'asc' } })
-        : locations.length ? [] : await prisma.harnessDirectory.findMany({ where: { nodeId: node.id }, orderBy: { id: 'asc' } });
+        ? await tx.harnessDirectory.findMany({ where: { nodeId: node.id, id: locationId }, orderBy: { id: 'asc' } })
+        : locations.length && !allDirectories ? [] : await tx.harnessDirectory.findMany({ where: { nodeId: node.id }, orderBy: { id: 'asc' } });
       targets.push(
         ...locations.map((location) => ({
           nodeId: node.id, nodeName: node.name, pairingRevision: node.pairingRevision, locationId: location.id, path: location.path,
@@ -137,67 +139,6 @@ export async function workDispatchTargetCandidates(harness?: HarnessKind, nodeId
     seen.add(key);
     return true;
   });
-}
-
-function mentionedInUserTurn(target: DispatchTarget, text: string) {
-  const value = text.toLowerCase();
-  return value.includes(target.nodeName.toLowerCase())
-    || value.includes(target.projectName.toLowerCase())
-    || value.includes(target.path.toLowerCase())
-    || value.includes(harnessNames[target.harness].toLowerCase())
-    || value.includes(target.harness);
-}
-
-export async function resolveWorkDispatchTarget(input: WorkDispatchInput, userText: string, boundProjectId: string | null = null, allowExplicit = false): Promise<DispatchTargetResult> {
-  const candidates = await workDispatchTargetCandidates(input.harness, input.nodeId, input.locationId);
-  const filtered = candidates.filter((target) =>
-    (!input.nodeId || target.nodeId === input.nodeId)
-    && (!input.locationId || target.locationId === input.locationId)
-    && (!input.harness || target.harness === input.harness));
-  if (filtered.length === 1) {
-    const chosen = filtered[0]!;
-    // An explicit node/location is still the model's proposal. When more than one target could
-    // run, the saved user text must name this target; otherwise ask instead of guessing.
-    if (!allowExplicit && (input.nodeId || input.locationId) && candidates.length > 1 && !mentionedInUserTurn(chosen, userText)) {
-      return { needsTarget: candidates.slice(0, 12), reason: '有多个可执行目标，请明确选择电脑和项目位置后再派发。' };
-    }
-    return { target: chosen };
-  }
-  if (!filtered.length) {
-    return { needsTarget: candidates.slice(0, 12), reason: '当前没有唯一可用的已配对目标，请先确认电脑、项目位置和 Harness。' };
-  }
-  // A target the user chose explicitly is already represented by args; the source task's
-  // verified project binding is the next priority and must not be guessed around when absent.
-  const explicitChoice = Boolean(input.nodeId || input.locationId);
-  if (!explicitChoice && boundProjectId) {
-    const bound = filtered.filter((target) => target.projectId === boundProjectId);
-    if (bound.length === 1) return { target: bound[0]! };
-    if (!bound.length) {
-      return { needsTarget: filtered.slice(0, 12), reason: '来源任务绑定的项目当前没有可用的已验证位置，请确认目标。' };
-    }
-  }
-  const named = filtered.filter((target) => mentionedInUserTurn(target, userText));
-  if (named.length === 1) return { target: named[0]! };
-  return { needsTarget: filtered.slice(0, 12), reason: '有多个可执行目标，请明确选择电脑和项目位置后再派发。' };
-}
-
-/** Resolve the saved task/topic context of the user turn to one project binding, if any. */
-async function boundProjectForSource(conversationId: string, messageId: string) {
-  const run = await prisma.agentRun.findFirst({
-    where: { conversationId, sourceUserMessageId: messageId }, orderBy: { createdAt: 'desc' }, select: { contextJson: true },
-  });
-  if (!run) return null;
-  try {
-    const context = JSON.parse(run.contextJson) as { taskId?: unknown; scope?: { kind?: string; topicId?: string } };
-    const taskId = typeof context.taskId === 'string' ? context.taskId : null;
-    const topicId = context.scope?.kind === 'topic' && typeof context.scope.topicId === 'string' ? context.scope.topicId : null;
-    for (const [scopeType, scopeId] of [['task', taskId], ['topic', topicId]] as const) {
-      if (!scopeId) continue;
-      const binding = await prisma.projectBinding.findUnique({ where: { scopeType_scopeId: { scopeType, scopeId } } });
-      if (binding) return binding.projectId;
-    }
-  } catch { /* an old or malformed context leaves the source project unresolved */ }
-  return null;
 }
 
 let sessionQueue = Promise.resolve();
@@ -416,174 +357,263 @@ export type WorkDispatchStart = {
   error?: string;
 };
 
-export type WorkDispatchPlanView = {
-  status: 'pending_authorization';
-  planId: string;
-  operationId: string;
-  target: ReturnType<typeof targetView>;
-  instruction: string;
-  expiresAt: string;
-  note: string;
-};
 
-/**
- * Create a proposal but no WorkRequest, outbox, session or command. The owner must submit/click
- * the plan explicitly; text keywords and model prose are not executable authorization.
- */
-export async function createWorkDispatchPlan(actor: Actor, raw: unknown, authority: WorkDispatchAuthority = {}): Promise<WorkDispatchPlanView | { needsTarget: ReturnType<typeof targetView>[]; reason: string }> {
-  ensureOperationAllowed(actor, authority.identityId);
-  const input = dispatchInput.parse(raw);
-  assertNoSecretDispatchInput(raw);
-  await requireUnboundDispatch();
-  const conversation = await prisma.conversation.findUnique({ where: { id: input.conversationId } });
-  if (!conversation || conversation.identityId !== 'work') throw new DomainError('SOURCE_UNAVAILABLE', '来源会话不是工作助手的会话', 409);
-  const message = await prisma.message.findFirst({ where: { id: input.messageId, conversationId: input.conversationId, role: 'user' } });
-  if (!message) throw new DomainError('SOURCE_NOT_FOUND', '当前用户消息不存在或不是用户发出的', 404);
-  const instruction = message.content.trim();
-  if (!instruction) throw new DomainError('BRIEF_INVALID', '当前用户消息没有可执行内容', 409);
-  const targetResult = await resolveWorkDispatchTarget(input, instruction, await boundProjectForSource(input.conversationId, input.messageId), true);
-  if ('needsTarget' in targetResult) return { needsTarget: targetResult.needsTarget.map(targetView), reason: targetResult.reason };
-  const target = targetResult.target;
-  if (input.sessionId && !message.content.includes(input.sessionId)) {
-    throw new DomainError('HARNESS_SESSION_NOT_SELECTED', '续接原会话必须由用户消息明确给出会话标识', 409);
-  }
-  const allowedMaterials = new Set(authority.allowedMaterialIds ?? []);
-  const allowedTasks = new Set(authority.allowedTaskIds ?? []);
-  const materialIds = [...new Set(input.materialIds ?? [])];
-  const taskIds = [...new Set(input.taskIds ?? [])];
-  if (materialIds.some((item) => !allowedMaterials.has(item))) throw new DomainError('ATTACHMENT_NOT_ALLOWED', '只能引用当前消息已授权选择的资料', 403);
-  if (taskIds.some((item) => !allowedTasks.has(item))) throw new DomainError('ATTACHMENT_NOT_ALLOWED', '只能引用当前消息已授权选择的任务', 403);
-  if (input.sessionId) {
-    const selected = await prisma.harnessSession.findUnique({ where: { id: input.sessionId }, select: { nodeId: true, locationId: true, harness: true } });
-    if (!selected) throw new DomainError('HARNESS_NOT_FOUND', '选择的 Harness 会话不存在', 404);
-    if (selected.nodeId !== target.nodeId || selected.locationId !== target.locationId || selected.harness !== target.harness) {
-      throw new DomainError('HARNESS_TARGET_MISMATCH', '选择的 Harness 会话不属于这个目标电脑和项目位置', 409);
-    }
-  }
-  const operationId = dispatchRequestId(input.conversationId, input.messageId);
-  const workspaceId = (await (await import('./sync-log.js')).syncWorkspaceIdentity()).workspaceId;
-  const run = await prisma.agentRun.findUnique({
-    where: { sourceUserMessageId: message.id, conversationId: conversation.id }, select: { contextJson: true },
-  });
-  const planInput = {
-    conversationId: input.conversationId, messageId: input.messageId, instruction,
-    nodeId: target.nodeId, locationId: target.locationId, harness: target.harness,
-    path: target.path, pairingRevision: target.pairingRevision, projectId: target.projectId,
-    contextHash: commandDigest(run?.contextJson ?? null),
-    sessionId: input.sessionId ?? null, scope: input.scope, acceptance: input.acceptance,
-    materialIds, taskIds, operationId, workspaceId, pinnedSession: Boolean(input.sessionId),
-  };
-  const planHash = commandDigest(planInput);
-  const createdAt = now();
-  const expiresAt = new Date(Date.now() + 10 * 60_000).toISOString();
-  const plan = await prisma.harnessDispatchPlan.create({ data: {
-    ownerId: actor.id, operationId, conversationId: input.conversationId, sourceMessageId: input.messageId,
-    workspaceId, inputJson: JSON.stringify(planInput), targetJson: JSON.stringify(targetView(target)),
-    planHash, createdAt, expiresAt,
-  } });
-  return {
-    status: 'pending_authorization', planId: plan.id, operationId,
-    target: targetView(target), instruction: instruction.slice(0, 500), expiresAt,
-    note: '只生成了待授权方案，没有创建会话或发送命令。用户在卡片上确认后才创建冻结请求并交给 Harness。',
-  };
-}
+const planProposal = dispatchInput.extend({ attachmentIds: z.array(id).max(20).optional() });
+const planConfirmation = z.object({ conversationId: id, planHash: z.string().regex(/^[a-f0-9]{64}$/) }).strict();
+export const parseWorkDispatchPlanConfirmation = (input: unknown) => planConfirmation.parse(input);
+type PlanProposal = z.infer<typeof planProposal>;
+type PlanDb = Prisma.TransactionClient;
 
-export async function readWorkDispatchPlan(actor: Actor, planId: string) {
-  assertOwner(actor);
-  await requireUnboundDispatch();
-  const plan = await prisma.harnessDispatchPlan.findFirst({ where: { id: planId, ownerId: actor.id } });
-  if (!plan) throw new DomainError('DISPATCH_PLAN_NOT_FOUND', '派发方案不存在', 404);
-  await verifyWorkWorkspace(plan.workspaceId);
-  const request = plan.usedAt ? await prisma.harnessDispatch.findFirst({
-    where: { ownerId: actor.id, authorizationId: plan.id, workspaceId: plan.workspaceId }, select: { workRequestId: true },
-  }) : null;
-  const status = plan.usedAt ? 'used' : plan.expiresAt <= now() ? 'expired' : 'pending';
-  return { planId: plan.id, operationId: plan.operationId, status, expiresAt: plan.expiresAt, workRequestId: request?.workRequestId ?? null };
-}
+// Only the dedicated authority entry constructs a Hub scope. A replica can read or replay
+// an accepted receipt, while an independent owner session and CSRF protect the first confirmation.
+export type WorkDispatchPlanScope = { workspaceId: string; source: 'hub-owner' | 'replica' };
 
-export function authorizeWorkDispatchPlan(actor: Actor, planId: string) {
-  return withWorkspaceBindingLock(() => authorizeWorkDispatchPlanLocked(actor, planId));
-}
-
-async function authorizeWorkDispatchPlanLocked(actor: Actor, planId: string) {
+async function assertPlanScope(actor: Actor, scope?: WorkDispatchPlanScope) {
   ensureOperationAllowed(actor, 'work');
-  await requireUnboundDispatch();
-  const plan = await prisma.harnessDispatchPlan.findFirst({ where: { id: planId, ownerId: actor.id } });
-  if (!plan) throw new DomainError('DISPATCH_PLAN_NOT_FOUND', '派发方案不存在', 404);
-  await verifyWorkWorkspace(plan.workspaceId);
-  if (plan.usedAt) throw new DomainError('DISPATCH_PLAN_USED', '这份派发方案已经确认过', 409);
-  if (plan.expiresAt <= now()) throw new DomainError('DISPATCH_PLAN_EXPIRED', '这份派发方案已过期，请重新提议', 409);
-  const raw = JSON.parse(plan.inputJson) as unknown;
-  const parsed = dispatchInput.extend({
-    nodeId: id, locationId: id, harness: harnessKind, sessionId: id.nullable(),
-    instruction: z.string().trim().min(1).max(HARNESS_TEXT_LIMIT),
-    path: z.string().min(1), pairingRevision: z.number().int(), projectId: id.nullable(), contextHash: z.string().length(64),
-    operationId: id, workspaceId: id, pinnedSession: z.boolean(),
-  }).safeParse(raw);
-  if (!parsed.success || commandDigest(raw) !== plan.planHash || parsed.data.workspaceId !== plan.workspaceId
-    || parsed.data.operationId !== plan.operationId || parsed.data.conversationId !== plan.conversationId
-    || parsed.data.messageId !== plan.sourceMessageId) {
-    throw new DomainError('DISPATCH_PLAN_INVALID', '派发方案内容已变化，请重新提议', 409);
-  }
-  const input = parsed.data;
-  const result = await startAuthorizedWorkDispatch(actor, input, {
-    planId: plan.id, planHash: plan.planHash, path: input.path,
-    pairingRevision: input.pairingRevision, contextHash: input.contextHash, projectId: input.projectId,
-  });
-  return { ...result, planId: plan.id };
+  if (!scope) await requireUnboundDispatch();
+  else if (!isServerMode()) throw new DomainError('SCOPE_DENIED', '工作区派发入口无效', 403);
 }
 
-async function startAuthorizedWorkDispatch(
-  actor: Actor,
-  input: Omit<WorkDispatchInput, 'sessionId'> & {
-    operationId: string; workspaceId: string; instruction: string;
-    nodeId: string; locationId: string; harness: HarnessKind; sessionId: string | null;
-  },
-  confirmation: NonNullable<WorkDispatchIntentOptions['confirmation']>,
-): Promise<WorkDispatchStart> {
-  if (input.sessionId) {
-    const selected = await prisma.harnessSession.findUnique({ where: { id: input.sessionId }, select: { nodeId: true, locationId: true, harness: true } });
-    if (!selected) throw new DomainError('HARNESS_NOT_FOUND', '选择的 Harness 会话不存在', 404);
-    if (selected.nodeId !== input.nodeId || selected.locationId !== input.locationId || selected.harness !== input.harness) {
-      throw new DomainError('HARNESS_TARGET_MISMATCH', '选择的 Harness 会话不属于这个目标电脑和项目位置', 409);
-    }
-  }
-  const { operationId: requestId, workspaceId, instruction } = input;
-  const target = { nodeId: input.nodeId, locationId: input.locationId, harness: input.harness };
-  // The frozen request and its durable send intent are one transaction. A crash cannot leave a
-  // dispatchable request without an outbox row; an older request without one stays unverified.
-  const created = await createWorkRequest(actor, {
-    requestId,
-    source: { kind: 'conversation', conversationId: input.conversationId, messageId: input.messageId },
-    brief: { instruction, scope: input.scope, acceptance: input.acceptance, materialIds: input.materialIds ?? [], taskIds: input.taskIds ?? [], memoryIds: [] },
-    target,
-    tracking: 'direct',
-  }, { dispatch: {
-    operationId: requestId, workspaceId, sessionId: input.sessionId ?? undefined, pinnedSession: Boolean(input.sessionId), confirmation,
-  } });
-  if (created.orphan) {
-    return {
-      status: 'failed', workRequestId: created.id, requestId: created.requestId,
-      instruction: instruction.slice(0, 500), note: '这次派发只有历史工作请求，没有可核对的发送意向；不会自动重发，请重新发起或人工核对。',
-      error: 'HISTORICAL_DISPATCH_UNVERIFIED',
-    };
-  }
-  const intent = await prisma.harnessDispatch.findUniqueOrThrow({ where: { workRequestId: created.id } });
-  if (intent.pinnedSession !== Boolean(input.sessionId) || input.sessionId && input.sessionId !== intent.sessionId) {
-    throw new DomainError('DISPATCH_SESSION_CONFLICT', '同一次派发不能改到另一条 Harness 会话', 409);
-  }
-  await processWorkDispatchLocked(intent.id);
-  const receipt = await readWorkReceipt(actor, created.id);
-  const currentIntent = await prisma.harnessDispatch.findUnique({ where: { id: intent.id } });
-  const failed = currentIntent?.state === 'failed' || receipt.receipt.status === 'failed';
-  return {
-    status: failed ? 'failed' : receipt.receipt.status === 'received' || receipt.receipt.status === 'waiting_device' ? 'waiting_device' : 'started',
-    workRequestId: created.id, requestId: created.requestId,
-    instruction: instruction.slice(0, 500),
-    receipt: receipt.receipt, attempts: receipt.attempts,
-    ...(failed ? { error: currentIntent?.lastError ?? receipt.receipt.error ?? 'DISPATCH_FAILED' } : {}),
-    note: '已保存冻结交代并交给现有 Harness 队列；直接记录不创建任务或清单活动，也不代表人工验收。',
+async function writeDispatchPlan<T>(
+  actor: Actor, scope: WorkDispatchPlanScope | undefined, write: (tx: PlanDb) => Promise<T>,
+  { initializeLocalWorkspace = false } = {},
+) {
+  const run = async () => {
+    await assertPlanScope(actor, scope);
+    const result = await coordinatorWork(async () => {
+      if (!scope && initializeLocalWorkspace) await (await import('./sync-log.js')).syncWorkspaceIdentity();
+      return runSerializedCommand(write);
+    });
+    if (result === undefined) throw new DomainError('WORKSPACE_BOUND', '工作区正在切换，暂不能确认派发', 409);
+    return result;
   };
+  return scope ? run() : withWorkspaceBindingLock(run);
+}
+
+function namedValue(text: string, value: string) {
+  if (!value.trim()) return false;
+  const escaped = value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return new RegExp(`(^|[^a-z0-9_./-])${escaped}(?=$|[^a-z0-9_./-])`, 'i').test(text);
+}
+
+async function buildDispatchPlan(
+  tx: PlanDb, actor: Actor, proposal: PlanProposal, runId: string, workspaceId: string, capturedAt: string,
+) {
+  const saved = await dispatchSources(tx, actor, runId, proposal, capturedAt);
+  const text = dispatchIntentText(saved.instruction);
+  const sessionId = proposal.sessionId;
+  const wantsContinuation = /(?:继续|续接|恢复|沿用).{0,10}(?:会话|线程)|\b(?:resume|continue|reuse)\b.{0,24}\b(?:session|thread)\b/i.test(text);
+  if ((wantsContinuation || sessionId) && (!sessionId || !wantsContinuation || !namedValue(text, sessionId))) {
+    throw new DomainError('HARNESS_SESSION_NOT_SELECTED', '续接原会话必须由用户在原消息明确选择', 409);
+  }
+  const session = sessionId ? await tx.harnessSession.findUnique({ where: { id: sessionId } }) : null;
+  if (sessionId && (!session || !session.threadId || !session.cwd || session.archivedAt || session.status !== 'ready' || session.activeNodeId !== session.nodeId)) {
+    throw new DomainError('HARNESS_SESSION_RETIRED', '选择的会话没有可核对的原生线程或已不可用', 409);
+  }
+  const candidates = await workDispatchTargetCandidates(undefined, undefined, undefined, tx, true);
+  const namesNode = (candidate: DispatchTarget) => namedValue(text, candidate.nodeId) || namedValue(text, candidate.nodeName);
+  const namesLocation = (candidate: DispatchTarget) => namedValue(text, candidate.locationId)
+    || namedValue(text, candidate.path) || namedValue(text, candidate.projectName);
+  const namedNodes = candidates.some(namesNode);
+  const namedLocations = candidates.some(namesLocation);
+  const namedHarnesses = harnessKind.options.filter(kind => namedValue(text, kind) || namedValue(text, harnessNames[kind]));
+  const targets = candidates.filter(candidate =>
+    (!namedHarnesses.length || namedHarnesses.includes(candidate.harness))
+    && (!namedNodes || namesNode(candidate))
+    && (!namedLocations || namesLocation(candidate)));
+  const bound = saved.sourceBinding?.projectId;
+  const eligible = session
+    ? targets.filter(candidate => candidate.nodeId === session.nodeId && candidate.locationId === session.locationId && candidate.harness === session.harness)
+    : targets.filter(candidate => (candidate.kind !== 'directory' || namesLocation(candidate))
+      && (!bound || candidate.projectId === bound || namesLocation(candidate)));
+  // Model arguments can check consistency with the resolved target, never reduce ambiguity.
+  const choice = eligible.length === 1 ? eligible[0] : undefined;
+  if (!choice || (proposal.nodeId && proposal.nodeId !== choice.nodeId)
+    || (proposal.locationId && proposal.locationId !== choice.locationId) || (proposal.harness && proposal.harness !== choice.harness)) {
+    return { kind: 'needs_target' as const, needsTarget: (eligible.length ? eligible : targets).slice(0, 12).map(targetView), reason: '请在原消息明确选择电脑、项目位置和 Harness' };
+  }
+  const target = await resolveTarget(tx, choice, capturedAt);
+  if (session && session.cwd !== target.snapshot.path) {
+    throw new DomainError('HARNESS_TARGET_MISMATCH', '原会话已登记的目录与目标位置不一致', 409);
+  }
+  const continuation = session && { sessionId: session.id, nativeThreadId: session.threadId!, epoch: session.epoch, registeredCwd: session.cwd! };
+  const brief: FrozenBrief = {
+    version: 1, instruction: saved.instruction, scope: proposal.scope, acceptance: proposal.acceptance,
+    attachments: saved.attachments, truncated: false, capturedAt,
+  };
+  const sendText = workDispatchText(brief);
+  if (sendText.length > HARNESS_TEXT_LIMIT) {
+    throw new DomainError('BRIEF_TOO_LONG', '交代超过 Harness 单次发送上限，请拆分后再派发', 409);
+  }
+  const preview = {
+    source: {
+      conversationId: proposal.conversationId, messageId: proposal.messageId, runId,
+      scope: saved.scope, contextMode: saved.contextMode, taskId: saved.sourceTaskId, binding: saved.sourceBinding,
+      contentHash: saved.source.dto.contentHash,
+    },
+    target: { ...targetView(choice), registeredCwd: choice.path, pairingRevision: target.snapshot.pairingRevision },
+    continuation, brief, sendText,
+  };
+  return {
+    kind: 'resolved' as const,
+    sourceRef: saved.sourceRef, source: saved.source, target, preview,
+    proof: { version: 2 as const, ownerId: actor.id, workspaceId, runId,
+      operationId: dispatchRequestId(proposal.conversationId, proposal.messageId), proposal, preview },
+  };
+}
+
+export async function createWorkDispatchPlan(actor: Actor, raw: unknown, authority: { runId: string }) {
+  ensureOperationAllowed(actor, 'work');
+  const scope = isServerMode() ? { workspaceId: await existingPlanWorkspace(), source: 'hub-owner' as const } : undefined;
+  await assertPlanScope(actor, scope);
+  assertNoSecretDispatchInput(raw);
+  const proposal = planProposal.parse(raw);
+  return writeDispatchPlan(actor, scope, async tx => {
+    const { workspaceId } = await tx.syncWorkspace.findUniqueOrThrow({ where: { id: 'workspace' } });
+    if (scope) assertWorkWorkspace(scope.workspaceId, workspaceId);
+    const createdAt = now();
+    const built = await buildDispatchPlan(tx, actor, proposal, authority.runId, workspaceId, createdAt);
+    if (built.kind === 'needs_target') return { needsTarget: built.needsTarget, reason: built.reason };
+    const planHash = commandDigest(built.proof);
+    const expiresAt = waitIso(10 * 60_000);
+    const plan = await tx.harnessDispatchPlan.create({ data: {
+      ownerId: actor.id, operationId: built.proof.operationId, conversationId: proposal.conversationId,
+      sourceMessageId: proposal.messageId, workspaceId, planHash, createdAt, expiresAt,
+      inputJson: JSON.stringify(built.proof), targetJson: JSON.stringify(built.preview.target),
+    } });
+    return {
+      status: 'pending_authorization' as const, planId: plan.id, operationId: plan.operationId,
+      conversationId: plan.conversationId, target: built.preview.target, instruction: built.preview.brief.instruction.slice(0, 500),
+      expiresAt, note: '派发方案等待用户确认',
+    };
+  }, { initializeLocalWorkspace: true });
+}
+
+async function existingPlanWorkspace() {
+  const workspace = await prisma.syncWorkspace.findUnique({ where: { id: 'workspace' } });
+  if (!workspace) throw new DomainError('WORKSPACE_CHANGED', '工作区身份缺失或已变化，请核对绑定', 409);
+  return workspace.workspaceId;
+}
+
+async function scopedDispatchPlan(tx: PlanDb, actor: Actor, planId: string, conversationId: string, scope?: WorkDispatchPlanScope) {
+  const plan = await tx.harnessDispatchPlan.findFirst({ where: { id: planId, ownerId: actor.id, conversationId } });
+  const workspace = await tx.syncWorkspace.findUnique({ where: { id: 'workspace' } });
+  if (scope) assertWorkWorkspace(scope.workspaceId, workspace?.workspaceId);
+  const conversation = plan && await tx.conversation.findFirst({ where: { id: conversationId, identityId: 'work' } });
+  if (!plan || plan.workspaceId !== workspace?.workspaceId || !conversation) {
+    throw new DomainError('DISPATCH_PLAN_NOT_FOUND', '当前会话和工作区内没有这份派发方案', 404);
+  }
+  return plan;
+}
+
+function frozenDispatchProof(plan: HarnessDispatchPlan) {
+  let proof: {
+    version?: number; runId?: unknown; proposal?: unknown;
+    ownerId?: string; workspaceId?: string; operationId?: string;
+  } | null = null;
+  try { proof = JSON.parse(plan.inputJson); } catch { /* Checked below. */ }
+  if (proof?.version !== 2 || typeof proof.runId !== 'string' || commandDigest(proof) !== plan.planHash
+    || proof.ownerId !== plan.ownerId || proof.workspaceId !== plan.workspaceId || proof.operationId !== plan.operationId) {
+    throw new DomainError('DISPATCH_PLAN_INVALID', '派发方案无法核对，请重新提议', 409);
+  }
+  return { proposal: planProposal.parse(proof.proposal), runId: proof.runId };
+}
+
+async function rebuildDispatchPlan(tx: PlanDb, actor: Actor, plan: HarnessDispatchPlan) {
+  const { proposal, runId } = frozenDispatchProof(plan);
+  const rebuilt = await buildDispatchPlan(tx, actor, proposal, runId, plan.workspaceId, plan.createdAt);
+  if (rebuilt.kind === 'needs_target' || commandDigest(rebuilt.proof) !== plan.planHash
+    || rebuilt.proof.operationId !== plan.operationId || proposal.conversationId !== plan.conversationId
+    || proposal.messageId !== plan.sourceMessageId) {
+    throw new DomainError('DISPATCH_PLAN_CHANGED', '方案的来源、附件、目标或原会话已变化，请重新提议', 409);
+  }
+  return rebuilt;
+}
+
+async function planWorkRequest(tx: PlanDb, plan: HarnessDispatchPlan, hub: boolean) {
+  if (!plan.usedAt) return null;
+  if (hub) frozenDispatchProof(plan);
+  const dispatch = await tx.harnessDispatch.findFirst({
+    where: {
+      authorizationId: plan.id, ownerId: plan.ownerId, workspaceId: plan.workspaceId, operationId: plan.operationId,
+      conversationId: plan.conversationId, sourceMessageId: plan.sourceMessageId, authorizedAt: { not: null },
+      request: { ownerId: plan.ownerId, requestId: plan.operationId, sourceConversationId: plan.conversationId, sourceMessageId: plan.sourceMessageId },
+    },
+    select: { workRequestId: true, requestHash: true, authorizedAt: true, request: { select: { requestHash: true } } },
+  });
+  if (!dispatch) return null;
+  // Earlier valid authorizations predate the request hash binding, but still carry their original plan id.
+  const proof = JSON.parse(plan.inputJson) as { version?: number };
+  if (proof.version === 2 && (dispatch.requestHash !== plan.planHash || dispatch.request.requestHash !== plan.planHash
+    || dispatch.authorizedAt !== plan.usedAt)) return null;
+  return dispatch.workRequestId;
+}
+
+export async function readWorkDispatchPlan(actor: Actor, planId: string, conversationId: unknown, scope?: WorkDispatchPlanScope) {
+  const read = async () => {
+    await assertPlanScope(actor, scope);
+    return prisma.$transaction(async tx => {
+      const plan = await scopedDispatchPlan(tx, actor, planId, id.parse(conversationId), scope);
+      const workRequestId = await planWorkRequest(tx, plan, Boolean(scope));
+      const status = plan.usedAt ? (workRequestId ? 'used' : 'unverified') : plan.expiresAt <= now() ? 'expired' : 'pending';
+      const preview = status === 'pending' ? (await rebuildDispatchPlan(tx, actor, plan)).preview : null;
+      return {
+        planId: plan.id, operationId: plan.operationId, workspaceId: plan.workspaceId, conversationId: plan.conversationId,
+        status, planHash: plan.planHash, expiresAt: plan.expiresAt, workRequestId, preview,
+      };
+    });
+  };
+  return scope ? read() : withWorkspaceBindingLock(read);
+}
+
+export async function authorizeWorkDispatchPlan(actor: Actor, planId: string, raw: unknown, scope?: WorkDispatchPlanScope) {
+  const confirmation = parseWorkDispatchPlanConfirmation(raw);
+  const confirmed = await writeDispatchPlan(actor, scope, async tx => {
+    const plan = await scopedDispatchPlan(tx, actor, planId, confirmation.conversationId, scope);
+    if (confirmation.planHash !== plan.planHash) {
+      throw new DomainError('DISPATCH_PLAN_CHANGED', '当前确认与显示的方案不一致', 409);
+    }
+    if (plan.usedAt) {
+      const existing = await planWorkRequest(tx, plan, Boolean(scope));
+      if (existing) return { workRequestId: existing, operationId: plan.operationId };
+      throw new DomainError('DISPATCH_PLAN_UNVERIFIED', '历史确认与派发记录无法核对', 409);
+    }
+    if (plan.expiresAt <= now()) throw new DomainError('DISPATCH_PLAN_EXPIRED', '这份派发方案已过期，请重新提议', 409);
+    const { source, sourceRef, target, proof, preview } = await rebuildDispatchPlan(tx, actor, plan);
+    const existing = await tx.workRequest.findUnique({
+      where: { ownerId_requestId: { ownerId: actor.id, requestId: plan.operationId } },
+      select: { id: true, requestHash: true },
+    });
+    if (existing) {
+      throw new DomainError(existing.requestHash === plan.planHash ? 'DISPATCH_PLAN_CONFLICT' : 'REQUEST_CONFLICT',
+        '这个用户轮已关联另一份工作请求', 409);
+    }
+    if (scope?.source === 'replica') {
+      throw new DomainError('HUB_OWNER_CONFIRMATION_REQUIRED', '请在 Hub 的原会话确认派发方案', 403);
+    }
+    const authorizedAt = now();
+    const claimed = await tx.harnessDispatchPlan.updateMany({
+      where: { id: plan.id, usedAt: null, planHash: confirmation.planHash, expiresAt: { gt: authorizedAt } },
+      data: { usedAt: authorizedAt },
+    });
+    if (!claimed.count) throw new DomainError('DISPATCH_PLAN_EXPIRED', '这份派发方案已过期，请重新提议', 409);
+
+    const { id: requestId } = await persistFrozenWorkRequest(tx, actor, {
+      requestId: plan.operationId, source: sourceRef, tracking: 'direct',
+      target: { nodeId: target.nodeId, locationId: target.locationId, harness: target.harness },
+      brief: {
+        instruction: preview.brief.instruction, scope: preview.brief.scope, acceptance: preview.brief.acceptance,
+        materialIds: proof.proposal.materialIds, taskIds: proof.proposal.taskIds,
+      },
+    }, plan.planHash, source, target, preview.brief, null, {
+      operationId: plan.operationId, workspaceId: plan.workspaceId,
+      sessionId: preview.continuation?.sessionId, pinnedSession: Boolean(preview.continuation),
+      authorizationId: plan.id, authorizedAt, deferExecution: Boolean(scope),
+      authorizationFacts: { planHash: plan.planHash, sourceBinding: preview.source.binding, continuation: preview.continuation },
+    });
+    return { workRequestId: requestId, operationId: plan.operationId };
+  });
+  return { planId, ...confirmed, ...(await readWorkReceipt(actor, confirmed.workRequestId)), ...(scope ? { execution: 'awaiting_hub_lease' as const } : {}) };
 }
 
 function assertNoSecretDispatchInput(raw: unknown) {

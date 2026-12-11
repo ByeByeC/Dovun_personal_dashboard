@@ -142,7 +142,7 @@ async function promoteFixture(tag: string) {
   const conversationId = tag + '-conversation';
   const sourceUserMessageId = tag + '-user';
   const assistantMessageId = tag + '-assistant';
-  const instruction = '请把这件事交给本机的 Harness 执行';
+  const instruction = `请在 ${tag}-node 交给 codex 执行`;
   const createdAt = new Date().toISOString();
   const topic = await db.topic.create({ data: { name: tag + '-scope' } });
   const task = await db.task.create({ data: { title: tag + '-task-attachment', topicId: topic.id, status: 'doing', revision: 7 } });
@@ -164,7 +164,9 @@ async function promoteFixture(tag: string) {
   ] });
   const run = await db.agentRun.create({ data: {
     conversationId, sourceUserMessageId, requestKey: tag + '-run', requestHash: tag, state: 'completed',
-    contextJson: JSON.stringify({ schemaVersion: 3, scope: { kind: 'topic', topicId: topic.id }, taskId: task.id }),
+    contextJson: JSON.stringify({ schemaVersion: 2, page: 'chat', scope: { kind: 'topic', topicId: topic.id },
+      taskId: null, materialId: null, selectedTaskIds: [task.id], taskFilter: null,
+      timeZone: 'Asia/Shanghai', referencedApprovalId: null, identityId: 'work' }),
     modelMessagesJson: '[]', cursorJson: '{}', createdAt, updatedAt: createdAt,
   } });
   return {
@@ -277,47 +279,51 @@ it('plan-acceptance: owner confirms one frozen plan and promotes its original re
   const plan = await planFixture(fixture);
   const path = plans + '/' + plan.id;
   const authorize = path + '/authorize';
+  const confirmation = { conversationId: plan.conversationId, planHash: plan.planHash };
+  const previewPath = path + '?conversationId=' + plan.conversationId;
   const message = await db.message.findUniqueOrThrow({ where: { id: fixture.assistantMessageId } });
   expect(JSON.parse(message.partsJson!)).toMatchObject([{ type: 'harness_dispatch', planId: plan.id, status: 'pending_authorization' }]);
-  const pending = await request(desktop, path);
+  const pending = await request(desktop, previewPath);
   expect(pending.json.data).toMatchObject({ status: 'pending', workRequestId: null });
   expect(pending.response.headers.get('cache-control')).toBe('no-store');
   expect((await request(desktop, authorize, 'POST', {}, {})).response.status).toBe(401);
   expect((await request(desktop, authorize, 'POST', { cookie: auth.cookie }, {})).json.code).toBe('CSRF_REQUIRED');
-  expect((await request(desktop, authorize, 'POST', { ...auth, [scope]: workspaceId(hub) }, {})).json.code).toBe('WORKSPACE_CHANGED');
+  expect((await request(desktop, authorize, 'POST', { ...auth, [scope]: workspaceId(hub) }, confirmation)).json.code).toBe('WORKSPACE_CHANGED');
   expect((await request(desktop, authorize, 'POST', auth, { nodeId: 'other-target' })).response.status).toBe(400);
   expect(await dispatchCounts(db)).toEqual(before);
 
   await db.syncWorkspace.update({ where: { id: 'workspace' }, data: { workspaceId: 'changed-desktop-scope' } });
-  expect((await request(desktop, authorize, 'POST', auth, {})).json.code).toBe('WORKSPACE_CHANGED');
+  expect((await request(desktop, authorize, 'POST', auth, confirmation)).json.code).toBe('DISPATCH_PLAN_NOT_FOUND');
   await db.syncWorkspace.update({ where: { id: 'workspace' }, data: { workspaceId: workspaceId(desktop) } });
-  await db.agentRun.update({ where: { id: fixture.run.id }, data: { contextJson: '{"scope":{"kind":"inbox"}}' } });
-  expect((await request(desktop, authorize, 'POST', auth, {})).json.code).toBe('DISPATCH_PLAN_INVALID');
+  await db.agentRun.update({ where: { id: fixture.run.id }, data: { contextJson: JSON.stringify({ ...JSON.parse(fixture.run.contextJson), selectedTaskIds: [] }) } });
+  expect((await request(desktop, authorize, 'POST', auth, confirmation)).json.code).toBe('ATTACHMENT_NOT_ALLOWED');
   await db.agentRun.update({ where: { id: fixture.run.id }, data: { contextJson: fixture.run.contextJson } });
   const userTurn = { id: fixture.run.sourceUserMessageId };
   await db.message.update({ where: userTurn, data: { content: 'changed-after-proposal' } });
-  expect((await request(desktop, authorize, 'POST', auth, {})).json.code).toBe('DISPATCH_PLAN_INVALID');
+  expect((await request(desktop, authorize, 'POST', auth, confirmation)).json.code).toBe('DISPATCH_PLAN_CHANGED');
   await db.message.update({ where: userTurn, data: { content: fixture.input.brief.instruction } });
   await db.projectLocation.update({ where: { id: fixture.location.id }, data: { path: join(desktop.dataDir, 'moved') } });
-  expect((await request(desktop, authorize, 'POST', auth, {})).json.code).toBe('DISPATCH_PLAN_INVALID');
+  expect((await request(desktop, authorize, 'POST', auth, confirmation)).json.code).toBe('DISPATCH_PLAN_CHANGED');
   await db.projectLocation.update({ where: { id: fixture.location.id }, data: { path: fixture.location.path } });
   expect(await dispatchCounts(db)).toEqual(before);
   expect((await db.harnessDispatchPlan.findUniqueOrThrow({ where: { id: plan.id } })).usedAt).toBeNull();
 
-  const confirmed = await request(desktop, authorize, 'POST', auth, {});
+  const confirmed = await request(desktop, authorize, 'POST', auth, confirmation);
   expect(confirmed.response.status).toBe(200);
   expect(confirmed.response.headers.get('cache-control')).toBe('no-store');
-  expect(confirmed.json.data).toMatchObject({ planId: plan.id, requestId: plan.operationId, status: 'waiting_device' });
+  expect(confirmed.json.data).toMatchObject({ planId: plan.id, requestId: plan.operationId, receipt: { status: 'received' } });
   const id = confirmed.json.data.workRequestId;
   const record = await db.workRequest.findUniqueOrThrow({ where: { id } });
-  const intent = await db.harnessDispatch.findUniqueOrThrow({ where: { workRequestId: id } });
+  const pendingIntent = await db.harnessDispatch.findUniqueOrThrow({ where: { workRequestId: id } });
+  expect(await workspace.run(desktop, () => processWorkDispatch(pendingIntent.id))).toBe('waiting');
+  const intent = await db.harnessDispatch.findUniqueOrThrow({ where: { id: pendingIntent.id } });
   expect(intent).toMatchObject({ authorizationId: plan.id, requestHash: record.requestHash, workspaceId: plan.workspaceId, authorizedAt: expect.any(String) });
   expect((await db.harnessDispatchPlan.findUniqueOrThrow({ where: { id: plan.id } })).usedAt).toBe(intent.authorizedAt);
-  expect((await request(desktop, authorize, 'POST', auth, {})).json.code).toBe('DISPATCH_PLAN_USED');
-  expect((await request(desktop, path)).json.data).toMatchObject({ status: 'used', workRequestId: id });
+  expect((await request(desktop, authorize, 'POST', auth, confirmation)).json.data).toMatchObject({ workRequestId: id });
+  expect((await request(desktop, previewPath)).json.data).toMatchObject({ status: 'used', workRequestId: id });
   const duplicate = await planFixture(fixture);
-  expect((await request(desktop, plans + '/' + duplicate.id)).json.data).toMatchObject({ status: 'pending', workRequestId: null });
-  expect((await request(desktop, plans + '/' + duplicate.id + '/authorize', 'POST', auth, {})).json.code).toBe('DISPATCH_PLAN_USED');
+  expect((await request(desktop, plans + '/' + duplicate.id + '?conversationId=' + duplicate.conversationId)).json.data).toMatchObject({ status: 'pending', workRequestId: null });
+  expect((await request(desktop, plans + '/' + duplicate.id + '/authorize', 'POST', auth, { conversationId: duplicate.conversationId, planHash: duplicate.planHash })).json.code).toBe('REQUEST_CONFLICT');
   expect(await dispatchCounts(db)).toEqual([before[0] + 1, before[1] + 1, before[2] + 1, before[3] + 1, before[4]]);
   expect(await db.harnessCommand.count({ where: { commandId: intent.sendCommandId } })).toBe(0);
   expect(intent.sessionId).toBeTruthy();
@@ -355,6 +361,7 @@ it('plan-acceptance: legacy intents and bound workspaces fail before enqueue', a
   const fixture = await promoteFixture('legacy-authorization');
   const plan = await planFixture(fixture);
   const path = plans + '/' + plan.id;
+  const confirmation = { conversationId: plan.conversationId, planHash: plan.planHash };
   const local = await request(desktop, requests, 'POST', auth, fixture.input);
   expect(local.response.status).toBe(200);
   const record = await db.workRequest.findUniqueOrThrow({ where: { id: local.json.data.id } });
@@ -371,12 +378,12 @@ it('plan-acceptance: legacy intents and bound workspaces fail before enqueue', a
   expect(await dispatchCounts(db)).toEqual(before);
 
   await bind();
-  expect((await request(desktop, path + '/authorize', 'POST', auth, {})).json.code).toBe('WORKSPACE_BOUND');
-  expect((await request(hub, path + '/authorize', 'POST', owner(hub), {})).json.code).toBe('WORKSPACE_BOUND');
+  expect((await request(desktop, path + '/authorize', 'POST', auth, confirmation)).json.code).toBe('WORKSPACE_BOUND');
+  expect((await request(hub, path + '/authorize', 'POST', owner(hub), confirmation)).json.code).toBe('WORKSPACE_BOUND');
   expect((await request(hub, relay + path + '/authorize', 'POST', { authorization: 'Bearer ' + deviceToken, [scope]: workspaceId(hub) }, {})).json.code).toBe('SCOPE_DENIED');
   await db.syncState.create({ data: { id: 'local', updatedAt: timestamp } });
   await rm(bindingFile);
-  expect((await request(desktop, path + '/authorize', 'POST', auth, {})).json.code).toBe('WORK_BINDING_INVALID');
+  expect((await request(desktop, path + '/authorize', 'POST', auth, confirmation)).json.code).toBe('WORK_BINDING_INVALID');
   expect(await dispatchCounts(db)).toEqual(before);
   expect(await dispatchCounts(hub.db)).toEqual(beforeHub);
   expect((await db.harnessDispatchPlan.findUniqueOrThrow({ where: { id: plan.id } })).usedAt).toBeNull();

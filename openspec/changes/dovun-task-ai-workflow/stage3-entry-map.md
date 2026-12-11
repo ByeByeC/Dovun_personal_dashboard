@@ -2,6 +2,14 @@
 
 Baseline handoff checkpoint: `450817b` (stage-2 checkpoint `334c493` + cherry-picked shadow test fix `063ed30`). Working tree clean before this note.
 
+## Stage 3D verification checkpoint — Hub confirmation and receipt recovery
+
+- Baseline `7e82b512`. The Hub uses the original conversation and frozen plan contract from `c690e027`. `GET /api/v1/work-dispatch-authority/plans/:id?conversationId=…` displays the Hub preview. `POST /api/v1/work-dispatch-authority/plans/:id/authorize` takes exactly `conversationId` and `planHash`. Both require an explicit matching `X-Dovun-Workspace-Id` and return `Cache-Control: no-store`.
+- The first confirmation uses the Hub owner session and CSRF. The bound desktop checks its own owner session and CSRF before its dedicated relay authenticates the paired device at the Hub. A paired device can read the preview or replay an already accepted confirmation. A pending plan returns `HUB_OWNER_CONFIRMATION_REQUIRED` through that relay. Local owner credentials stay on the desktop.
+- The same Hub transaction verifies the saved user turn, selected attachment versions, target/pairing and optional native continuation, then sets `usedAt` and stores one `WorkRequest` and outbox. Accepted retries resolve the request by the same plan, owner, workspace, operation and hash. The receipt keeps the same request ID and attempt list. The outbox starts at `awaiting_hub_lease`, which the runner ignores. No new database table or sync entity is needed.
+- The next integration must use the combined `036c940` lease fence with `authorizationHash`, the Hub scope and the frozen preview proof at lease time. Confirm activation and recovery semantics before making any parked row runnable. Desktop-origin first confirmation also needs a trusted owner proof at the Hub. The existing device credential alone proves pairing.
+- Isolated loopback runs over two fresh SQLite databases, refuses redirects and binding/workspace drift and recovers an accepted receipt after response loss and a Hub process restart. Client route integration and actual execution remain open.
+
 ## Stage 3 checkpoint 4 — atomic attempt ownership and safe failure
 
 - Base `e82daf8` (`2d29a0f` + record); commits `4ed80f4`, `39404a4`, `2ae517b`, `1bb6499`, `01a9d30`; migration `20261211030000_dispatch_pinned_session`.

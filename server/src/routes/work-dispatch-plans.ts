@@ -4,6 +4,7 @@ import { getActor, ownerMiddleware } from '../application/security.js';
 import { authorizeWorkDispatchPlan, readWorkDispatchPlan } from '../application/work-dispatch.js';
 
 const route = (action: (req: Request) => Promise<unknown>) => async (req: Request, res: Response, next: NextFunction) => {
+  res.set('Cache-Control', 'no-store');
   try { res.json({ data: await action(req), error: null }); } catch (error) { next(error); }
 };
 
@@ -13,8 +14,5 @@ const route = (action: (req: Request) => Promise<unknown>) => async (req: Reques
  */
 export const workDispatchPlansRouter = Router();
 workDispatchPlansRouter.use('/work-dispatch-plans', ownerMiddleware);
-workDispatchPlansRouter.get('/work-dispatch-plans/:id', route((req) => readWorkDispatchPlan(getActor(req), String(req.params.id))));
-workDispatchPlansRouter.post('/work-dispatch-plans/:id/authorize', route((req) => {
-  z.object({}).strict().parse(req.body ?? {});
-  return authorizeWorkDispatchPlan(getActor(req), String(req.params.id));
-}));
+workDispatchPlansRouter.get('/work-dispatch-plans/:id', route((req) => readWorkDispatchPlan(getActor(req), String(req.params.id), req.query.conversationId)));
+workDispatchPlansRouter.post('/work-dispatch-plans/:id/authorize', route((req) => authorizeWorkDispatchPlan(getActor(req), String(req.params.id), req.body)));
