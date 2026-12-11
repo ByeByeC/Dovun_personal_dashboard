@@ -282,6 +282,7 @@ openspec validate dovun-task-ai-workflow --type change --strict --no-interactive
 
 ### 验证
 
-- 新建隔离 SQLite 并运行真实 `server/src/db-migrate.ts`，迁移全部应用。服务端和客户端 `tsc --noEmit` 通过。
-- 新增活产物 5 项、owner 路由/取消 10 项；与既有验收、证据、产物、取消、活动测试一起运行通过。覆盖：真实 Express owner 入口、CSRF、跨 owner、缺终稿、错误 resultId、运行中取消、自然完成、unknown、重复 operationId 不补发、产物正例、文件变动、共享根撤销、断连、越界路径、跨轮、超限和恶意 native ID。
+- 检查点提交为 `4ca28a8`；验收环境 Node v22.17.1，Darwin arm64，本地临时合成 SQLite。
+- 新建隔离 SQLite 并运行真实 `server/src/db-migrate.ts`，迁移全部应用。服务端和客户端 `tsc --noEmit` 通过，`i18n-check` 与 `git diff --check` 通过。
+- 新增活产物 5 项、owner 路由/取消 10 项；与既有验收、证据、产物、取消、活动、工作请求、迁移、派发和 Harness 会话测试一起运行：**11 个文件通过、1 个按设计跳过；167 项通过、1 项跳过、0 失败**。覆盖：真实 Express owner 入口、CSRF、跨 owner、缺终稿、错误 resultId、运行中取消、自然完成、unknown、重复 operationId 不补发、产物正例、文件变动、共享根撤销、断连、越界路径、跨轮、超限和恶意 native ID。
 - 未运行全量、浏览器、Hub、真实供应商账户、真实 Vendor/CLI、正式数据或用户钥匙串；未推送、未合入其他分支、未发布。4.1–4.4 仍未勾选。剩余依赖：真实 Vendor/CLI 的活轮次与产物矩阵、浏览器/Hub Worker 的集成验收、活动新发/续跑/返工通过同一 plan/outbox，以及全量旧基线。
