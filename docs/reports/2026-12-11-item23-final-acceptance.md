@@ -5,6 +5,9 @@
 - Local commits added for this acceptance round:
   - `e749838` — per-file SQLite isolation, compiled-dist exclusion, item 23 tool inventory and memory golden.
   - `3ce4e7f` — two-Express + real NodeAgent Hub lease test; opt-in real-vendor smoke.
+  - `4826d39` — real-Chromium owner trust acceptance and first evidence round.
+  - `c5006db` — restore legacy chat drafts without shadowing an explicit new conversation (six v7 regressions fixed).
+  - `1706bbd` — run the stateful sync suites before the shared per-file-reset suite.
   - This report and the OpenSpec/stage-6 updates.
 - Scope: local acceptance only. No push, merge, release, production service, real Dovun data directory or real project.
 
@@ -21,7 +24,10 @@ Result:
 
 ```sh
 npm test
-# server: 206 files passed, 3 skipped; 1860 passed, 10 skipped, 0 failed
+# sync-replica first: 22/22
+# work-record relay: 13/13
+# remaining server suite: 204 files passed, 3 skipped; 1825 passed, 10 skipped, 0 failed
+# server total: 1860 passed, 10 skipped, 0 failed
 # client: 148 files; 946/946 passed
 # exit 0
 ```
@@ -104,6 +110,7 @@ OpenCode minimum repro and required manual action: start an isolated OpenCode 2.
 
 - `openspec validate dovun-task-ai-workflow --type change --strict --no-interactive`: valid.
 - `npm run build`: passed (`release:preflight` + server + client).
+- `npm test`: passed (server 1860 passed/10 skipped, client 946/946).
 - `npm run i18n:check`: passed.
 - `npm run controls:check`: passed.
 - `git diff --check`: clean.
