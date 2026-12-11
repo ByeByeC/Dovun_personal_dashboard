@@ -2,6 +2,7 @@ import { defineConfig, devices } from '@playwright/test';
 import { mkdirSync, rmSync } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
 import { createHash } from 'node:crypto';
+import { pathToFileURL } from 'node:url';
 
 // Browser isolation from e3a904b, with a separate workspace and item 23 test selection.
 const root = process.cwd();
@@ -18,7 +19,7 @@ const databaseUrl = `file:${resolve(root, 'e2e/.data', databaseFile)}`;
 const apiPort = process.env.E2E_API_PORT ?? '3315';
 const uiPort = process.env.E2E_UI_PORT ?? '5475';
 const services = {
-  NODE_OPTIONS: '--import=' + new URL('./e2e/item23-loopback-only.mjs', import.meta.url).href,
+  NODE_OPTIONS: '--import=' + pathToFileURL(resolve(root, 'e2e/item23-loopback-only.mjs')).href,
   DOVUN_ITEM23_LOOPBACK_PORTS: [apiPort, uiPort, mockPort, proxyPort].join(','),
 };
 const proxy = { server: `http://127.0.0.1:${proxyPort}`, bypass: '127.0.0.1,localhost' };

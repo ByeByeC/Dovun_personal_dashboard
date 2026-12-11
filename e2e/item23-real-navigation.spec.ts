@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { mkdir } from 'node:fs/promises';
 import type { APIResponse } from '@playwright/test';
 import { test, expect, type APIRequestContext, type Page } from './fixtures.js';
+import { assistantHeaderAction } from './assistant-toolbar.js';
 import { e2eDatabase as db, resetE2eDatabase } from './database.js';
 import { HARNESS_FEATURE, type HarnessLease, type HarnessSync } from '../server/src/node-agent/harness-protocol.js';
 import { NODE_PROTOCOL_VERSION } from '../server/src/node-agent/protocol.js';
@@ -200,7 +201,7 @@ test('real plan rejects other conversation, drift and stale readback while retai
   expect(await db.harnessCommand.count()).toBe(0);
 });
 
-test('real work activity opens the exact original conversation message and Back retains its previous chat draft', async ({ page, request }, testInfo) => {
+test('real work activity focuses the exact message and the previous conversation keeps its own draft', async ({ page, request }, testInfo) => {
   const target = await fixture(request, testInfo.outputPath(), false);
   const makeConversation = () => db.conversation.create({ data: { identityId: 'work', createdAt: now(), updatedAt: now() } });
   const old = await makeConversation();
@@ -231,6 +232,10 @@ test('real work activity opens the exact original conversation message and Back 
   await page.goBack();
   await expect(activity).toBeVisible();
   await page.goBack();
+  await expect(page).toHaveURL(/#\/chat$/);
+  await (await assistantHeaderAction(page, '历史对话')).click();
+  await page.getByRole('button', { name: /^已有原会话正文/ }).click();
+  await expect(assistant(page)).toContainText('已有原会话正文');
   await expect(input(page)).toHaveValue(draft);
   expect(await db.workRequest.count({ where: { tracking: 'activity' } })).toBe(1);
   expect(await db.harnessDispatch.count()).toBe(0);
