@@ -8,7 +8,7 @@ Baseline handoff checkpoint: `450817b` (stage-2 checkpoint `334c493` + cherry-pi
 - Owner-only activity plan/read/authorize routes. Plans freeze existing activity brief/target and action; no request/outbox/session/command is created until explicit authorize.
 - First send rejects an already-started activity; continue pins the original authorized session and adds an attempt; rework creates a same-group child WorkRequest with independent outbox/attempt and preserves old receipts/reviews.
 - View/review/promotion are not send triggers; connection tokens are rejected. Multiple dispatches per activity request are supported.
-- Evidence: activity contract 4/4, real NodeAgent activity first-send + seven adapters 8/8, existing dispatch/request/migration 70/70, Harness sessions 10/10, client 4/4.
+- Evidence: activity contract 4/4, real NodeAgent activity first-send + seven adapters 8/8, isolated cwd-drift boundary 1/1, existing dispatch/request/migration + Harness sessions 80/80. Commits `fc63955`/`1934f3d`/`4969377`/`17e78e3`.
 - Still open: activity worker review/completion UI, Hub identity/relay, task-source UI, failed first-send repair, real supplier/native/browser, and direct-plan usedAt/preview checkpoint.
 
 ## Stage 7 checkpoint — real NodeAgent final-result regression
