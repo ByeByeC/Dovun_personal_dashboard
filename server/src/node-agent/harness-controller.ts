@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, readFile, realpath, rename, stat, writeFile } from 'node:fs/promises';
-import { dirname, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { exclusiveDataGuard } from '../shared/data-guard.js';
 import { asObject, CodexRejected, type HarnessNotification, type HarnessRuntime } from './harness-codex.js';
 import { ClaudeHarnessRuntime } from './harness-claude.js';
@@ -18,7 +18,7 @@ import { changeClaudeSelection, changeCodexSelection, changeGrokSelection, chang
 import { codexHarnessTool, harnessFilePaths, harnessFileDiffs, harnessOutput } from './harness-tools.js';
 import { assertAllowed } from './git.js';
 import {
-  applyHarnessEvent, HARNESS_ATTACHMENT_TEXT_PREFIX, HARNESS_EVENTS, HARNESS_TEXT_LIMIT, harnessEventForClient, harnessNames, harnessSnapshotForClient, requiresAdvancedPermissions, requiresHarnessWorkspace, requiresNativePermissionSettings,
+  applyHarnessEvent, directDispatchCommandId, HARNESS_ATTACHMENT_TEXT_PREFIX, HARNESS_EVENTS, HARNESS_TEXT_LIMIT, harnessEventForClient, harnessNames, harnessSnapshotForClient, requiresAdvancedPermissions, requiresHarnessWorkspace, requiresNativePermissionSettings,
   type HarnessDelivery, type HarnessEvent, type HarnessLease,
   type HarnessApproval, type HarnessCommand, type HarnessInputAttachment, type HarnessKind, type HarnessQueue, type HarnessQueueItem, type HarnessReceipt,
   type HarnessSettingsSelection, type HarnessSnapshot, type HarnessSync, type HarnessView,
@@ -345,9 +345,13 @@ export class HarnessController {
     let cwd: string;
     try {
       cwd = await assertAllowed(requested, this.roots);
-      // The registered path was already checked by the server lease; the executor still
-      // canonicalizes it and keeps the realpath as the binding. Symlinked system aliases
-      // such as /var -> /private/var are not a re-point.
+      // A direct dispatch froze the registered path. Reject it if the final path component
+      // was swapped for a symlink pointing elsewhere. Ancestor aliases such as
+      // /var -> /private/var are canonicalized first and are not a re-point.
+      if (directDispatchCommandId.test(commandId)) {
+        const expected = join(await realpath(dirname(requested)), basename(requested));
+        if (cwd !== expected) throw new Error('执行目录已变化，请重新打开会话');
+      }
       if (!(await stat(cwd)).isDirectory()) throw new Error('项目位置不是目录');
       await this.open(cwd);
     } catch (error) { throw new CodexRejected(failure(error)); }
