@@ -18,6 +18,7 @@ import { dispatchRequestId } from './work-dispatch-ids.js';
 import { withWorkspaceBindingLock, workRecordBinding } from './sync-replica.js';
 import { assertWorkWorkspace, verifyWorkWorkspace } from './work-record-authority.js';
 import { desktopOwnerKeyHash, desktopOwnerProofFresh, verifyDesktopOwnerProof, type DesktopOwnerProofHeaders } from './desktop-owner-proof.js';
+import { activeDesktopDispatchTrust } from './desktop-dispatch-trust.js';
 
 /**
  * Direct work dispatch from the saved owner chat turn.
@@ -574,11 +575,11 @@ export async function readWorkDispatchPlan(actor: Actor, planId: string, convers
 
 async function assertDesktopOwnerConfirmation(tx: PlanDb, scope: WorkDispatchPlanScope, plan: HarnessDispatchPlan) {
   const proof = scope.desktopOwner;
-  const workspace = await tx.syncWorkspace.findUnique({ where: { id: 'workspace' } });
-  if (!proof || !workspace?.ownerPublicKey || !workspace.ownerDeviceId
-    || workspace.ownerDeviceId !== proof.deviceId || workspace.ownerPublicKey !== proof.publicKey) {
-    throw new DomainError('HUB_OWNER_CONFIRMATION_REQUIRED', '请在 Hub 的原会话确认派发方案', 403);
-  }
+  if (!proof) throw new DomainError('HUB_OWNER_TRUST_REQUIRED', '请先在 Hub 原会话批准这台桌面的派发确认权限', 403);
+  const trust = await activeDesktopDispatchTrust(tx, {
+    workspaceId: plan.workspaceId, deviceId: proof.deviceId, ownerId: plan.ownerId, publicKey: proof.publicKey,
+  });
+  if (!trust) throw new DomainError('HUB_OWNER_TRUST_REQUIRED', '请先在 Hub 原会话批准这台桌面的派发确认权限', 403);
   const facts = {
     planId: plan.id, planHash: plan.planHash, conversationId: plan.conversationId,
     workspaceId: plan.workspaceId, ownerId: plan.ownerId, signedAt: proof.signedAt,
@@ -589,6 +590,7 @@ async function assertDesktopOwnerConfirmation(tx: PlanDb, scope: WorkDispatchPla
   if (!verifyDesktopOwnerProof(proof.publicKey, facts, proof.signature)) {
     throw new DomainError('DESKTOP_OWNER_PROOF_INVALID', '桌面确认与派发方案不一致，请重新确认', 409);
   }
+  return trust;
 }
 
 export async function authorizeWorkDispatchPlan(actor: Actor, planId: string, raw: unknown, scope?: WorkDispatchPlanScope) {
@@ -613,7 +615,7 @@ export async function authorizeWorkDispatchPlan(actor: Actor, planId: string, ra
       throw new DomainError(existing.requestHash === plan.planHash ? 'DISPATCH_PLAN_CONFLICT' : 'REQUEST_CONFLICT',
         '这个用户轮已关联另一份工作请求', 409);
     }
-    if (scope?.source === 'replica') await assertDesktopOwnerConfirmation(tx, scope, plan);
+    const desktopTrust = scope?.source === 'replica' ? await assertDesktopOwnerConfirmation(tx, scope, plan) : null;
     const authorizedAt = now();
     const claimed = await tx.harnessDispatchPlan.updateMany({
       where: { id: plan.id, usedAt: null, planHash: confirmation.planHash, expiresAt: { gt: authorizedAt } },
@@ -634,9 +636,10 @@ export async function authorizeWorkDispatchPlan(actor: Actor, planId: string, ra
       authorizationId: plan.id, authorizedAt, deferExecution: Boolean(scope),
       authorizationFacts: {
         planHash: plan.planHash, sourceBinding: preview.source.binding, continuation: preview.continuation,
-        ...(scope?.desktopOwner ? { desktopOwner: {
+        ...(scope?.desktopOwner && desktopTrust ? { desktopOwner: {
           deviceId: scope.desktopOwner.deviceId, signedAt: scope.desktopOwner.signedAt,
           publicKeyHash: desktopOwnerKeyHash(scope.desktopOwner.publicKey),
+          trustId: desktopTrust.id, trustRevision: desktopTrust.revision,
         } } : {}),
       },
     });

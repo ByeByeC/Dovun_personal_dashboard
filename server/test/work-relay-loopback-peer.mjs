@@ -23,7 +23,9 @@ const queries = ['/api/v1/work-requests', '/api/v1/work-requests/same-request',
 const history = queries[4] + '/legacy-history';
 const plan = '/api/v1/work-dispatch-authority/plans';
 const planRoute = /^\/api\/v1\/work-dispatch-authority\/plans\/[\w-]+(\/authorize)?$/;
-const ownerKeyRoute = '/api/v1/work-dispatch-authority/desktop-key';
+const ownerTrustRoute = '/api/v1/work-dispatch-authority/desktop-trust';
+const ownerTrustsRoute = /^\/api\/v1\/work-dispatch-authority\/desktop-trusts(?:\/[\w-]+\/(?:approve|revoke))?(?:\?.*)?$/;
+const workReceiptRoute = /^\/api\/v1\/(?:sync\/relay\/api\/v1\/)?work-requests\/[\w-]+\/receipt$/;
 const readRoutes = new Set([...queries, history, ...queries.map(path => relay + path), relay + history]);
 const hash = value => createHash('sha256').update(value).digest('hex');
 const when = '2026-01-01T00:00:00.000Z';
@@ -70,7 +72,7 @@ if (role === 'desktop') await probe(Number(new URL(hubOrigin).port));
 const fetchNative = globalThis.fetch;
 function authorityRoute(method, path) {
   if (authorityMode !== '1') return false;
-  if (method === 'POST' && path === ownerKeyRoute) return true;
+  if (method === 'POST' && path === ownerTrustRoute) return true;
   const match = planRoute.exec(path);
   return Boolean(match && (match[1] ? method === 'POST' : ['GET', 'HEAD'].includes(method)));
 }
@@ -80,19 +82,22 @@ globalThis.fetch = (url, init) => {
   traffic.sent.push({ method: init?.method, path: target.pathname });
   assert.ok(role === 'desktop' && target.origin === hubOrigin && !target.username && !target.password && !target.hash
     && init.redirect === 'error' && !init.headers.has('cookie') && !init.headers.has('x-csrf-token')
-    && (authorityRoute(init.method, target.pathname.slice(relay.length))
-      && (target.pathname.startsWith(relay + plan + '/') || target.pathname === relay + ownerKeyRoute)
-      || ['GET', 'HEAD'].includes(init?.method) && queries.some(path => target.pathname === relay + path)), 'Unexpected peer egress');
+    && ((authorityRoute(init.method, target.pathname.slice(relay.length))
+      && (target.pathname.startsWith(relay + plan + '/') || target.pathname === relay + ownerTrustRoute))
+      || ['GET', 'HEAD'].includes(init?.method)
+        && (queries.some(path => target.pathname === relay + path) || workReceiptRoute.test(target.pathname))), 'Unexpected peer egress');
   return fetchNative(target, init);
 };
 
 let app;
 let redirect = false;
 let loseReply = false;
+const previousOwnerKeys = [];
 const server = createServer((req, res) => {
   const path = req.url.split('?', 1)[0];
   const dispatchPath = path.startsWith(relay + '/') ? path.slice(relay.length) : path;
-  if (!authorityRoute(req.method, dispatchPath) && (!['GET', 'HEAD'].includes(req.method) || !readRoutes.has(path))) {
+  if (!authorityRoute(req.method, dispatchPath) && !ownerTrustsRoute.test(req.url) && !workReceiptRoute.test(path)
+    && (!['GET', 'HEAD'].includes(req.method) || !readRoutes.has(path))) {
     res.writeHead(405).end();
     return;
   }
@@ -263,8 +268,12 @@ const actions = {
     const saved = JSON.parse(readFileSync(bindingFile, 'utf8'));
     assert.ok(stat.isFile() && stat.uid === process.getuid() && (stat.mode & 0o777) === 0o600 && realpathSync(bindingFile) === bindingFile
       && saved.url === hubOrigin && saved.token === token && saved.workspaceId === 'hub-scope'
-      && (!ownerKey || saved.ownerKey?.publicKey === ownerKey.publicKey && saved.ownerKey.deviceId === ownerKey.deviceId));
-    return ownerKey ? { deviceId: ownerKey.deviceId, publicKey: ownerKey.publicKey } : null;
+      && (!ownerKey || saved.ownerKey?.publicKey === ownerKey.publicKey && saved.ownerKey.deviceId === ownerKey.deviceId)
+      && (!ownerKey || saved.ownerTrustRequested === true));
+    return ownerKey ? {
+      deviceId: ownerKey.deviceId, publicKey: ownerKey.publicKey,
+      trustId: ownerKey.trustId, state: ownerKey.trustState,
+    } : null;
   },
   async pairDevice(name) {
     assert.equal(role, 'hub');
@@ -274,8 +283,36 @@ const actions = {
   },
   async ownerState() {
     assert.equal(role, 'hub');
-    const workspace = await prisma.syncWorkspace.findUniqueOrThrow({ where: { id: 'workspace' } });
-    return { ownerPublicKey: workspace.ownerPublicKey, ownerDeviceId: workspace.ownerDeviceId };
+    const rows = await prisma.desktopDispatchTrust.findMany({
+      where: { workspaceId: 'hub-scope' }, orderBy: [{ requestedAt: 'desc' }, { id: 'asc' }],
+    });
+    return rows.map(row => ({
+      id: row.id, workspaceId: row.workspaceId, deviceId: row.deviceId, ownerId: row.ownerId,
+      publicKey: row.publicKey, state: row.state, revision: row.revision, scope: JSON.parse(row.scopeJson),
+    }));
+  },
+  async rotateOwnerKey() {
+    assert.equal(role, 'desktop');
+    const binding = readSyncBinding();
+    assert.ok(binding?.ownerKey?.privateKey);
+    previousOwnerKeys.push(binding.ownerKey);
+    const { desktopOwnerKeyPair } = await import('../src/application/desktop-owner-proof.ts');
+    const { ensureDesktopOwnerKey } = await import('../src/application/sync-replica.ts');
+    const keys = desktopOwnerKeyPair();
+    writeSyncBinding({ ...binding, ownerKey: keys, ownerTrustRequested: false });
+    const requested = await ensureDesktopOwnerKey({ ...binding, ownerKey: keys, ownerTrustRequested: false });
+    return { publicKey: requested.publicKey, deviceId: requested.deviceId, trustId: requested.trustId, state: requested.trustState };
+  },
+  async signWithPreviousKey(facts) {
+    assert.equal(role, 'desktop');
+    const previous = previousOwnerKeys.at(-1);
+    assert.ok(previous?.privateKey && previous.publicKey);
+    const { signDesktopOwnerProof } = await import('../src/application/desktop-owner-proof.ts');
+    return { publicKey: previous.publicKey, signedAt: facts.signedAt, signature: signDesktopOwnerProof(previous.privateKey, facts) };
+  },
+  async trustOwner(ownerId) {
+    assert.equal(role, 'hub');
+    return prisma.desktopDispatchTrust.updateMany({ where: { workspaceId: 'hub-scope', state: 'active' }, data: { ownerId } });
   },
   async forgeOwnerProof(facts) {
     assert.ok(role === 'hub' || role === 'desktop');

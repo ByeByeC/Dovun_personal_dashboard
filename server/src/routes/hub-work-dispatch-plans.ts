@@ -7,7 +7,8 @@ import { ensureDesktopOwnerKey, withWorkspaceBindingLock, workRecordBinding } fr
 import { assertWorkWorkspace, requireWorkWorkspace } from '../application/work-record-authority.js';
 import { authorizeWorkDispatchPlan, parseWorkDispatchPlanConfirmation, readWorkDispatchPlan } from '../application/work-dispatch.js';
 import { prisma } from '../infrastructure/prisma.js';
-import { desktopOwnerProofHeaderValues, readDesktopOwnerProofHeaders, signDesktopOwnerProof, validDesktopOwnerPublicKey } from '../application/desktop-owner-proof.js';
+import { desktopOwnerProofHeaderValues, readDesktopOwnerProofHeaders, signDesktopOwnerProof } from '../application/desktop-owner-proof.js';
+import { requestDesktopDispatchTrust } from '../application/desktop-dispatch-trust.js';
 import { syncDevice } from './sync.js';
 
 const prefix = '/api/v1/work-dispatch-authority/plans';
@@ -20,38 +21,25 @@ const workspaceHeader = 'x-dovun-workspace-id';
 // the offline cache, rewrites commands, or forwards a browser cookie or CSRF credential.
 export async function hubWorkDispatchPlans(req: Request, res: Response, next: NextFunction) {
   const rawPath = req.url.split('?', 1)[0];
-  const keyPath = relay + '/api/v1/work-dispatch-authority/desktop-key';
-  const replica = rawPath.startsWith(relay + prefix + '/') || rawPath === keyPath;
+  const trustPath = relay + '/api/v1/work-dispatch-authority/desktop-trust';
+  const replica = rawPath.startsWith(relay + prefix + '/') || rawPath === trustPath;
   const base = replica ? relay + prefix : prefix;
-  if (rawPath !== keyPath && !rawPath.startsWith(base + '/')) { next(); return; }
+  if (rawPath !== trustPath && !rawPath.startsWith(base + '/')) { next(); return; }
   res.set('Cache-Control', 'no-store');
   try {
-    // The bound desktop registers the one workspace owner-confirmation key over its paired
-    // device channel. Later devices receive a conflict and can only read or replay.
-    if (rawPath === keyPath) {
+    // A paired device may only ask the Hub owner for trust. The owner session approves it;
+    // a sync bearer or registration order never makes the key active.
+    if (rawPath === trustPath) {
       if (!replica || !isServerMode() || req.method !== 'POST' || req.url.includes('?')) {
         throw new DomainError('SCOPE_DENIED', '工作区派发入口无效', 403);
       }
       const device = await syncDevice(req, { readOnlyWorkspace: true });
       const body = z.object({ publicKey: z.string().trim().min(40).max(200) }).strict().parse(req.body ?? {});
-      if (!validDesktopOwnerPublicKey(body.publicKey)) throw new DomainError('VALIDATION_ERROR', '桌面确认凭据无效', 400);
       const workspaceId = requireWorkWorkspace(req.headers[workspaceHeader]);
       const workspace = await prisma.syncWorkspace.findUnique({ where: { id: 'workspace' } });
       if (!workspace || workspace.workspaceId !== workspaceId) throw new DomainError('WORKSPACE_CHANGED', '工作区身份已变化，请核对绑定', 409);
-      if ((workspace.ownerDeviceId && workspace.ownerDeviceId !== device.id)
-        || (workspace.ownerPublicKey && workspace.ownerPublicKey !== body.publicKey)) {
-        throw new DomainError('DESKTOP_OWNER_KEY_CONFLICT', '这个工作区已由另一台桌面建立确认权限', 409);
-      }
-      if (!workspace.ownerPublicKey) {
-        await prisma.syncWorkspace.updateMany({
-          where: { id: 'workspace', ownerPublicKey: null }, data: { ownerPublicKey: body.publicKey, ownerDeviceId: device.id },
-        });
-        const pinned = await prisma.syncWorkspace.findUniqueOrThrow({ where: { id: 'workspace' } });
-        if (pinned.ownerPublicKey !== body.publicKey || pinned.ownerDeviceId !== device.id) {
-          throw new DomainError('DESKTOP_OWNER_KEY_CONFLICT', '这个工作区已由另一台桌面建立确认权限', 409);
-        }
-      }
-      res.json({ data: { deviceId: device.id, pinned: true }, error: null });
+      const trust = await requestDesktopDispatchTrust({ workspaceId, deviceId: device.id, publicKey: body.publicKey });
+      res.json({ data: trust, error: null });
       return;
     }
     const match = planPath.exec(rawPath.slice(base.length));

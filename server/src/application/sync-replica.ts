@@ -30,10 +30,8 @@ export type SyncBinding = {
   legacyDraftsImported?: boolean;
   /** Private material stays in the desktop binding file; the Hub only stores the public key. */
   ownerKey?: DesktopOwnerKeyPair & { deviceId?: string };
-  /** The key was accepted by the Hub; a crash between registration and this flag retries safely. */
-  ownerKeyRegistered?: boolean;
-  /** Set when the Hub already chose another device for owner confirmation. */
-  ownerKeyUnavailable?: boolean;
+  /** A pending owner-trust request was delivered; the Hub owner still has to approve it. */
+  ownerTrustRequested?: boolean;
 };
 
 export type ReplicaTransport = {
@@ -67,7 +65,7 @@ export function readSyncBinding(): SyncBinding | null {
     const parsed = JSON.parse(readFileSync(path, 'utf8')) as {
       url?: string; token?: string; workspaceId?: string; legacyDraftsImported?: boolean;
       ownerKey?: { publicKey?: unknown; privateKey?: unknown; deviceId?: unknown };
-      ownerKeyRegistered?: unknown; ownerKeyUnavailable?: unknown;
+      ownerTrustRequested?: unknown;
     };
     if (!parsed.url || !parsed.token) return null;
     const ownerKey = parsed.ownerKey && typeof parsed.ownerKey.publicKey === 'string' && typeof parsed.ownerKey.privateKey === 'string'
@@ -78,8 +76,7 @@ export function readSyncBinding(): SyncBinding | null {
       ...(typeof parsed.workspaceId === 'string' ? { workspaceId: parsed.workspaceId } : {}),
       ...(parsed.legacyDraftsImported === true ? { legacyDraftsImported: true } : {}),
       ...(ownerKey ? { ownerKey } : {}),
-      ...(parsed.ownerKeyRegistered === true ? { ownerKeyRegistered: true } : {}),
-      ...(parsed.ownerKeyUnavailable === true ? { ownerKeyUnavailable: true } : {}),
+      ...(parsed.ownerTrustRequested === true ? { ownerTrustRequested: true } : {}),
     };
   } catch (error) {
     if (error instanceof DomainError) throw error;
@@ -103,8 +100,7 @@ export function writeSyncBinding(binding: SyncBinding) {
     url, token,
     ...(binding.workspaceId ? { workspaceId: binding.workspaceId } : {}),
     ...(ownerKey ? { ownerKey } : {}),
-    ...(binding.ownerKeyRegistered ? { ownerKeyRegistered: true } : {}),
-    ...(binding.ownerKeyUnavailable ? { ownerKeyUnavailable: true } : {}),
+    ...(binding.ownerTrustRequested ? { ownerTrustRequested: true } : {}),
   }), { mode: 0o600 });
   chmodSync(path, 0o600);
   workspaceEvents.emit('sync-bound');
@@ -133,10 +129,10 @@ export async function workRecordBinding(): Promise<(SyncBinding & { workspaceId:
       return null;
     }
     if (!entry.isFile()) throw new Error();
-    const { url, token, workspaceId, ownerKey, ownerKeyRegistered, ownerKeyUnavailable } = JSON.parse(readFileSync(path, 'utf8')) as {
+    const { url, token, workspaceId, ownerKey, ownerTrustRequested } = JSON.parse(readFileSync(path, 'utf8')) as {
       url?: unknown; token?: unknown; workspaceId?: unknown;
       ownerKey?: { publicKey?: unknown; privateKey?: unknown; deviceId?: unknown };
-      ownerKeyRegistered?: unknown; ownerKeyUnavailable?: unknown;
+      ownerTrustRequested?: unknown;
     };
     if (typeof url !== 'string' || typeof token !== 'string' || !/^[\w-]{20,200}$/.test(token)) throw new Error();
     const key = ownerKey && typeof ownerKey.publicKey === 'string' && typeof ownerKey.privateKey === 'string'
@@ -145,8 +141,7 @@ export async function workRecordBinding(): Promise<(SyncBinding & { workspaceId:
     return {
       url: assertSyncUrl(url), token, workspaceId: requireWorkWorkspace(workspaceId),
       ...(key ? { ownerKey: key } : {}),
-      ...(ownerKeyRegistered === true ? { ownerKeyRegistered: true } : {}),
-      ...(ownerKeyUnavailable === true ? { ownerKeyUnavailable: true } : {}),
+      ...(ownerTrustRequested === true ? { ownerTrustRequested: true } : {}),
     };
   } catch (error) {
     if (error instanceof DomainError && error.code === 'WORKSPACE_CHANGED') throw error;
@@ -154,48 +149,47 @@ export async function workRecordBinding(): Promise<(SyncBinding & { workspaceId:
   }
 }
 
-const ownerKeyRoute = '/api/v1/sync/relay/api/v1/work-dispatch-authority/desktop-key';
+const ownerTrustRoute = '/api/v1/sync/relay/api/v1/work-dispatch-authority/desktop-trust';
 
 /**
- * Register this desktop as the workspace's owner-confirmation device. The Hub pins the first
- * device/key and rejects later ones; a sync credential by itself never registers a second key.
- * A conflict is not a bind failure: the desktop can still synchronize and only the Hub owner
- * session can perform the first confirmation.
+ * Ask the Hub owner to trust this device/key. The request stays pending until an authenticated
+ * Hub owner session approves it; a sync bearer cannot grant itself first-confirmation authority.
  */
-export async function registerDesktopOwnerKey(binding: SyncBinding, keys = desktopOwnerKeyPair()) {
+export async function requestDesktopOwnerTrust(binding: SyncBinding, keys = desktopOwnerKeyPair()) {
   if (isServerMode()) return null;
-  let response: Response;
   const headers = new Headers({ accept: 'application/json', 'content-type': 'application/json', authorization: `Bearer ${binding.token}` });
   if (binding.workspaceId) headers.set('x-dovun-workspace-id', binding.workspaceId);
+  let response: Response;
   try {
-    response = await fetch(new URL(ownerKeyRoute, binding.url), {
+    response = await fetch(new URL(ownerTrustRoute, binding.url), {
       method: 'POST', headers, body: JSON.stringify({ publicKey: keys.publicKey }),
       redirect: 'error', signal: AbortSignal.timeout(10_000),
     });
   } catch {
     throw new DomainError('SYNC_UNAVAILABLE', '共享工作区暂不可用，请稍后重试', 502);
   }
-  if (response.status === 409) return null;
   if (!response.ok) throw new DomainError('SYNC_UNAVAILABLE', '共享工作区暂不可用，请稍后重试', 502);
-  const body = await response.json().catch(() => null) as { data?: { deviceId?: unknown } } | null;
+  const body = await response.json().catch(() => null) as { data?: { deviceId?: unknown; id?: unknown; state?: unknown } } | null;
   const deviceId = body?.data?.deviceId;
   if (typeof deviceId !== 'string' || !deviceId) throw new DomainError('SYNC_UNAVAILABLE', '共享工作区暂不可用，请稍后重试', 502);
-  return { ...keys, deviceId };
+  return {
+    ...keys, deviceId,
+    ...(typeof body?.data?.id === 'string' ? { trustId: body.data.id } : {}),
+    ...(typeof body?.data?.state === 'string' ? { trustState: body.data.state } : {}),
+  };
 }
 
-/** Lazily establish the key for a desktop bound before this authority existed. */
+/** Ensure a key exists and its pending trust request reached the Hub; approval stays with the owner. */
 export async function ensureDesktopOwnerKey(binding: SyncBinding): Promise<DesktopOwnerKeyPair | null> {
   const existing = binding.ownerKey?.publicKey && binding.ownerKey.privateKey ? binding.ownerKey : null;
-  if (existing && binding.ownerKeyRegistered) return existing;
-  if (binding.ownerKeyUnavailable) return null;
   const keys = existing ?? desktopOwnerKeyPair();
-  const registered = await registerDesktopOwnerKey(binding, keys);
-  if (!registered) {
-    writeSyncBinding({ ...binding, ownerKey: keys, ownerKeyRegistered: false, ownerKeyUnavailable: true });
-    return null;
+  if (!existing) writeSyncBinding({ ...binding, ownerKey: keys });
+  if (!binding.ownerTrustRequested) {
+    const requested = await requestDesktopOwnerTrust(binding, keys);
+    writeSyncBinding({ ...binding, ownerKey: requested ?? keys, ownerTrustRequested: true });
+    return requested ?? keys;
   }
-  writeSyncBinding({ ...binding, ownerKey: registered, ownerKeyRegistered: true, ownerKeyUnavailable: false });
-  return registered;
+  return keys;
 }
 
 export async function syncStatus() {
@@ -603,15 +597,13 @@ export async function bindReplica(binding: SyncBinding) {
     const previous = readSyncBinding();
     const existingKey = previous?.url === normalized.url && previous.token === normalized.token ? previous.ownerKey : undefined;
     const keys = existingKey ?? desktopOwnerKeyPair();
-    // Persist the private key before the Hub sees the public key, so a crash cannot leave a
-    // pinned workspace key whose private half was lost.
+    // Persist the private key before asking the Hub, so a later confirmation reuses the same key.
     const result = writeSyncBinding({ ...nextBinding, ownerKey: keys });
     bound = true;
     try {
-      const registered = await registerDesktopOwnerKey(nextBinding, keys);
-      writeSyncBinding({ ...nextBinding, ownerKey: registered ?? keys, ownerKeyRegistered: Boolean(registered), ownerKeyUnavailable: !registered });
+      await ensureDesktopOwnerKey({ ...nextBinding, ownerKey: keys });
     } catch {
-      // The binding is usable; a later confirmation retries registration with the same key.
+      // Binding still succeeds; a later confirmation retries the pending request.
     }
     return result;
     } finally { if (!bound) resume(); }
