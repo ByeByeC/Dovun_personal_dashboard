@@ -6,17 +6,20 @@ const stamp = '2026-12-10T06:00:00.000Z';
 const conversationId = 'plan-chat';
 const messageId = 'plan-source-message';
 const assistantId = 'planning-assistant-message';
-const operationId = 'dispatch-' + createHash('sha256').update(`${conversationId}\0${messageId}`).digest('hex').slice(0, 40);
+const runId = 'plan-source-run';
+const digest = (value: string) => createHash('sha256').update(value).digest('hex');
+const operationId = 'dispatch-' + digest(`${conversationId}\0${messageId}`).slice(0, 40);
 const sessionId = 'explicit-native-session';
-const instruction = `请核对原会话 ${sessionId} 中的工作。\n${'这是必须能展开核对的原始交代。'.repeat(42)}\n核对完整正文的末尾。`;
+const instruction = `请续接原会话 ${sessionId} 并核对工作。\n${'这是必须能展开核对的原始交代。'.repeat(42)}\n核对完整正文的末尾。`;
 const root = '/api/v1/work-dispatch-plans/owner-plan';
 const recentDraft = '授权旁边保留这段尚未发送的草稿';
 const target = {
   nodeId: 'mac-node', nodeName: '真实目标电脑', locationId: 'work-location', projectName: '真实目标项目',
-  path: '/synthetic/authorized/project', harness: 'codex', label: '真实目标电脑 · 真实目标项目',
+  path: '/synthetic/authorized/project', registeredCwd: '/synthetic/authorized/project',
+  kind: 'project', projectId: 'target-project', pairingRevision: 3, harness: 'codex', label: '真实目标电脑 · 真实目标项目',
 };
 const part = {
-  schemaVersion: 1, type: 'harness_dispatch', id: 'original-plan-card', planId: 'owner-plan', requestId: operationId,
+  schemaVersion: 1, type: 'harness_dispatch', id: 'original-plan-card', planId: 'owner-plan', conversationId, requestId: operationId,
   targetLabel: target.label, instruction: instruction.slice(0, 500), status: 'pending_authorization',
 };
 const isPath = (path: string) => (url: URL) => url.pathname === path;
@@ -31,19 +34,37 @@ const native = () => ({
 test.beforeEach(resetE2eDatabase);
 test.afterAll(() => e2eDatabase.$disconnect());
 
-async function mockNormalConversation(page: Page, options: { initiallyProposed?: boolean; attachments?: boolean; expired?: boolean } = {}) {
+async function mockNormalConversation(page: Page, options: { initiallyProposed?: boolean; selection?: 'match' | 'drift'; expired?: boolean } = {}) {
   let proposed = Boolean(options.initiallyProposed);
   let workRequestId: string | null = null;
   let denied = false;
+  let drifted = false;
   const writes: string[] = [];
-  const reads: string[] = [];
   const expiresAt = new Date(Date.now() + (options.expired ? -60_000 : 120_000)).toISOString();
-  const args = { sessionId, scope: '核对现有记录', acceptance: '保留原数据', ...(options.attachments ? { materialIds: ['selected-document'] } : {}) };
+  const planHash = 'a'.repeat(64);
+  const selection = { id: 'original-selection', kind: 'selection', materialId: 'selected-document', materialRevision: 3,
+    title: '选中的资料', text: '实际精确冻结的选段', unsaved: false };
+  const scope = { kind: 'all' };
+  const context = { schemaVersion: 3, page: 'chat', scope, mode: 'follow', identityId: 'work', label: 'Dovun 工作助手',
+    section: null, taskId: null, taskRevision: null, taskFilter: null, timeZone: 'UTC', referencedApprovalId: null,
+    materialId: options.selection ? selection.materialId : null, materialRevision: options.selection ? 7 : null,
+    materialVersionMode: 'historical', selectedTaskIds: [], selectedMaterialIds: [], pageState: {},
+    attachments: options.selection ? [selection] : [] };
+  const args = { sessionId, scope: '核对现有记录', acceptance: '保留原数据', ...(options.selection ? { attachmentIds: [selection.id] } : {}) };
+  const frozen = { type: 'material', id: selection.materialId, selectionId: selection.id, revision: options.selection === 'drift' ? 7 : 3,
+    hash: 'b'.repeat(64), title: selection.title, content: selection.text };
+  const preview = {
+    source: { conversationId, messageId, runId, scope, contextMode: 'follow', taskId: null, binding: null,
+      contentHash: digest(JSON.stringify({ content: instruction, createdAt: stamp, role: 'user' })) },
+    target,
+    continuation: { sessionId, nativeThreadId: 'verified-native-thread', registeredCwd: target.path, epoch: 1 },
+    brief: { version: 1, instruction, scope: args.scope, acceptance: args.acceptance, attachments: options.selection ? [frozen] : [],
+      truncated: false, capturedAt: stamp },
+    sendText: instruction + '\n\n范围：核对现有记录\n\n验收：保留原数据' + (options.selection ? '\n\n【附件：选中的资料】\n' + selection.text : ''),
+  };
   const history = [
-    { ...row(messageId, instruction, 'user'), ...(options.attachments ? { context: { schemaVersion: 3, materialId: 'selected-document', materialRevision: 7,
-      attachments: [{ id: 'selected-reference', materialId: 'selected-document', unsaved: false, title: '选中的资料', text: '选中的资料引用' }],
-    } } : {}) },
-    { ...row(assistantId, '这里是方案。', 'assistant'), partsJson: JSON.stringify([part]),
+    { ...row(messageId, instruction, 'user'), context },
+    { ...row(assistantId, '这里是方案。', 'assistant'), runId, partsJson: JSON.stringify([part]),
       toolCalls: JSON.stringify([{ id: 'same-tool', function: { name: 'dispatch_harness', arguments: JSON.stringify(args) } }]) },
     { ...row('same-tool-result', JSON.stringify({ assistantMessageId: assistantId, success: true, data: {
       status: 'pending_authorization', planId: part.planId, instruction: part.instruction, target,
@@ -63,21 +84,20 @@ async function mockNormalConversation(page: Page, options: { initiallyProposed?:
     return route.fulfill({ contentType: 'text/event-stream', body: 'event: done\ndata: ' + JSON.stringify({ conversationId }) + '\n\n' });
   });
   await page.route(isPath(root), route => {
-    reads.push('plan');
+    expect(new URL(route.request().url()).searchParams.get('conversationId')).toBe(conversationId);
     if (denied) return route.fulfill({ status: 403, json: { error: 'Revoked plan access' } });
+    if (drifted) return route.fulfill({ status: 409, json: { code: 'DISPATCH_PLAN_CHANGED', error: 'Frozen target changed' } });
     const status = workRequestId ? 'used' : options.expired ? 'expired' : 'pending';
-    return route.fulfill({ json: { data: { planId: part.planId, operationId, status, expiresAt, workRequestId } } });
+    return route.fulfill({ json: { data: { planId: part.planId, conversationId, workspaceId: 'isolated-local-workspace',
+      operationId, status, expiresAt, workRequestId, planHash, preview: status === 'pending' ? preview : null } } });
   });
   await page.route(isPath(root + '/authorize'), route => {
     writes.push(route.request().method() + ' authorize');
+    expect(route.request().postDataJSON()).toEqual({ conversationId, planHash });
     workRequestId = 'confirmed-work';
     // The action took effect but its response did not reach the page.
     return route.abort('failed');
   });
-  await page.route(isPath('/api/v1/work-requests/confirmed-work'), route => route.fulfill({ json: { data: {
-    id: 'confirmed-work', requestId: operationId, tracking: 'direct', sourceKind: 'conversation', sourceConversationId: conversationId,
-    sourceMessageId: messageId, target, brief: { instruction, scope: args.scope, acceptance: args.acceptance, attachments: [] }, attempts: [{ sessionId }],
-  } } }));
   await page.route(isPath('/api/v1/work-requests/confirmed-work/receipt'), route => {
     const receipt = native();
     return route.fulfill({ json: { data: { id: 'confirmed-work', requestId: operationId, tracking: 'direct', receipt,
@@ -88,7 +108,7 @@ async function mockNormalConversation(page: Page, options: { initiallyProposed?:
     const url = new URL(request.url());
     if (request.method() !== 'GET' && /\/(work-activities|work-requests|tasks)(\/|$)/.test(url.pathname)) writes.push(url.pathname);
   });
-  return { writes, reads, deny: () => { denied = true; } };
+  return { writes, deny: () => { denied = true; }, changeTarget: () => { drifted = true; } };
 }
 
 test('normal chat proposes without dispatch, then one trusted click recovers the same receipt without replaying or replacing the draft', async ({ page }) => {
@@ -103,6 +123,7 @@ test('normal chat proposes without dispatch, then one trusted click recovers the
   await expect(card(page)).toContainText('核对完整正文的末尾。');
   await expect(card(page)).toContainText('工作目录：/synthetic/authorized/project');
   await expect(card(page)).toContainText('续接原会话：' + sessionId);
+  await expect(card(page)).toContainText('原生线程：verified-native-thread');
   await composer(page).fill(recentDraft);
   await authorize.dispatchEvent('click');
   expect(fixture.writes).toEqual(['chat']);
@@ -130,12 +151,21 @@ test('normal chat proposes without dispatch, then one trusted click recovers the
   } finally { await second.close(); }
 });
 
-test('a selected attachment shows its original reference version and holds authorization while the frozen version is unavailable', async ({ page }) => {
-  const fixture = await mockNormalConversation(page, { initiallyProposed: true, attachments: true });
+test('the card displays the exact frozen selection revision rather than the surrounding material page revision', async ({ page }) => {
+  const fixture = await mockNormalConversation(page, { initiallyProposed: true, selection: 'match' });
   await page.goto('/#/chat');
   await card(page).getByText('查看完整派发详情', { exact: true }).click();
-  await expect(card(page)).toContainText('选中的资料 · 聊天引用版本 7');
-  await expect(card(page)).toContainText('派发方案尚未提供实际冻结的附件版本');
+  await expect(card(page)).toContainText('选中的资料 · 冻结版本 3');
+  await expect(card(page)).toContainText('实际精确冻结的选段');
+  await expect(card(page).getByRole('button', { name: '交给 Harness', exact: true })).toBeEnabled();
+  expect(fixture.writes).toEqual([]);
+});
+
+test('a mismatched historical selection revision cannot be shown as reviewed or authorized', async ({ page }) => {
+  const fixture = await mockNormalConversation(page, { initiallyProposed: true, selection: 'drift' });
+  await page.goto('/#/chat');
+  await expect(card(page)).toContainText('暂时无法核实原消息与派发详情。');
+  await expect(card(page).getByText('查看完整派发详情')).toHaveCount(0);
   await expect(card(page).getByRole('button', { name: '交给 Harness', exact: true })).toHaveCount(0);
   expect(fixture.writes).toEqual([]);
 });
@@ -147,6 +177,21 @@ test('a revoked proposal cannot be authorized from the original card', async ({ 
   await expect(authorize).toBeVisible();
   await composer(page).fill(recentDraft);
   fixture.deny();
+  await authorize.click();
+  await expect(card(page).getByRole('alert')).toHaveText('暂时读不到派发方案。');
+  await expect(authorize).toHaveCount(0);
+  await expect(card(page).getByText('查看完整派发详情')).toHaveCount(0);
+  await expect(composer(page)).toHaveValue(recentDraft);
+  expect(fixture.writes).toEqual([]);
+});
+
+test('target drift on the fresh GET hides the old preview and leaves the originating draft intact', async ({ page }) => {
+  const fixture = await mockNormalConversation(page, { initiallyProposed: true });
+  await page.goto('/#/chat');
+  const authorize = card(page).getByRole('button', { name: '交给 Harness', exact: true });
+  await expect(authorize).toBeVisible();
+  await composer(page).fill(recentDraft);
+  fixture.changeTarget();
   await authorize.click();
   await expect(card(page).getByRole('alert')).toHaveText('暂时读不到派发方案。');
   await expect(authorize).toHaveCount(0);

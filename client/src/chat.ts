@@ -67,7 +67,7 @@ type HarnessDispatchMessagePart = {
   status: string;
 };
 export type HarnessDispatchReceiptPart = HarnessDispatchMessagePart & { workRequestId: string; planId?: never };
-export type HarnessDispatchPlanPart = HarnessDispatchMessagePart & { planId: string; workRequestId?: never };
+export type HarnessDispatchPlanPart = HarnessDispatchMessagePart & { planId: string; conversationId?: string; workRequestId?: never };
 export type HarnessDispatchPart = HarnessDispatchReceiptPart | HarnessDispatchPlanPart;
 
 export type ChatPart = ExternalPromptPart | WorktreeCleanupPart | LearningCardPart | HarnessDispatchPart;
@@ -82,6 +82,7 @@ export type ChatMessage = {
   sources?: AssistantSource[];
   citationSources?: AssistantSource[];
   id?: string;
+  createdAt?: string;
   role: 'user' | 'assistant' | 'tool' | 'system';
   content: string;
   status?: 'streaming' | 'completed' | 'failed';
@@ -247,7 +248,7 @@ export function toolPreview(name: string, args: Record<string, unknown> = {}, re
   if (name === 'dispatch_harness') {
     const reported = result?.data && typeof result.data === 'object' ? (result.data as { status?: unknown }).status : undefined;
     if (reported === 'needs_target') return t('chat:toolPreview.dispatchNeedsTarget');
-    if (reported === 'failed' || result?.success === false) return t('chat:toolPreview.runFailed');
+    if (reported === 'failed') return t('chat:toolPreview.runFailed');
     if (reported === 'pending_authorization' || !result) return t('chat:toolPreview.dispatchProposal');
     if (reported === 'started') return t('chat:toolPreview.dispatchStarted');
     return t(reported === 'waiting_device' ? 'chat:harnessDispatch.status.waiting_device' : 'chat:harnessDispatch.status.unknown');
@@ -302,7 +303,7 @@ export function groupToolActivities(tools: ToolActivity[]): ToolGroup[] {
   return groups;
 }
 
-type StoredCall = { id: string; function: { name: string; arguments: string | null } };
+type StoredCall = { id: string; function: { name: string; arguments: string } };
 
 function parseStoredCalls(raw: string | null | undefined): StoredCall[] {
   if (!raw) return [];
@@ -314,7 +315,7 @@ function parseStoredCalls(raw: string | null | undefined): StoredCall[] {
       const call = item as { id?: unknown; function?: { name?: unknown; arguments?: unknown } };
       const id = typeof call.id === 'string' ? call.id : '';
       const name = typeof call.function?.name === 'string' ? call.function.name : '';
-      const args = typeof call.function?.arguments === 'string' ? call.function.arguments : null;
+      const args = typeof call.function?.arguments === 'string' ? call.function.arguments : '{}';
       if (!id || !name) return [];
       return [{ id, function: { name, arguments: args } }];
     });
@@ -323,20 +324,14 @@ function parseStoredCalls(raw: string | null | undefined): StoredCall[] {
   }
 }
 
-function parseArgs(raw: string | null): Record<string, unknown> | undefined {
-  if (raw === null) return undefined;
+function parseArgs(raw: string): Record<string, unknown> {
   try {
     const parsed = JSON.parse(raw) as unknown;
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return undefined;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
     return parsed as Record<string, unknown>;
   } catch {
-    return undefined;
+    return {};
   }
-}
-
-export function readStoredToolArguments(message: ChatMessage, activity: ToolActivity) {
-  const calls = parseStoredCalls(message.toolCalls).filter(call => call.id === activity.toolCallId && call.function.name === activity.name);
-  return calls.length === 1 ? parseArgs(calls[0].function.arguments) : undefined;
 }
 
 function parseToolBody(content: string): ToolResult & { toolName?: string } {
@@ -360,7 +355,7 @@ function findApproval(callId: string, name: string, args: Record<string, unknown
 }
 
 function activityForCall(call: StoredCall, row: ChatMessage | undefined, approvals: Approval[], used: Set<string>): ToolActivity {
-  const args = parseArgs(call.function.arguments) ?? {};
+  const args = parseArgs(call.function.arguments);
   const body = row ? parseToolBody(row.content) : undefined;
   const approval = findApproval(call.id, call.function.name, args, approvals, used);
   if (approval) used.add(approval.approvalId);
@@ -658,7 +653,8 @@ function isChatPart(value: unknown): value is ChatPart {
   if (!value || typeof value !== 'object') return false;
   const raw = value as Record<string, unknown>;
   if (raw.type === 'harness_dispatch') {
-    const plan = typeof raw.planId === 'string' && raw.planId.length > 0 && raw.workRequestId === undefined;
+    const plan = typeof raw.planId === 'string' && raw.planId.length > 0 && raw.workRequestId === undefined
+      && (raw.conversationId === undefined || typeof raw.conversationId === 'string' && raw.conversationId.length > 0);
     const receipt = typeof raw.workRequestId === 'string' && raw.workRequestId.length > 0 && raw.planId === undefined;
     return raw.schemaVersion === 1 && (plan || receipt) && [raw.id, raw.requestId].every((id) => typeof id === 'string' && id.length > 0)
       && (raw.attemptId === undefined || typeof raw.attemptId === 'string' && raw.attemptId.length > 0)

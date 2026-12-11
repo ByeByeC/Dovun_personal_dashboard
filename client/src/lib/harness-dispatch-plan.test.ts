@@ -2,136 +2,192 @@ import { createHash } from 'node:crypto';
 import { IDBFactory } from 'fake-indexeddb';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { applyMessageEvent, parseExternalParts, toolPreview, type ChatMessage, type HarnessDispatchPlanPart } from '@/chat.js';
+import { setCsrfToken } from '@/lib/api.js';
 import { workspaceReadBoundary } from './workspace-read-boundary.js';
 import { dispatchClaimed, reserveDispatchClaim } from './harness-dispatch-claims.js';
-import { authorizeDispatchPlan, canAuthorizeDispatch, dispatchClaimKey, readDispatchPlan, resolveDispatchDetails, verifyPlanWorkRequest } from './harness-dispatch-plan.js';
+import { authorizeDispatchPlan, dispatchClaimKey, findDispatchSource, readDispatchPlan, verifyDispatchPreview, type DispatchPlan, type DispatchPreview } from './harness-dispatch-plan.js';
 
 vi.mock('@/lib/task-editor-runtime.js', () => ({ isEditorRuntimeActive: (scope: string) => scope === 'local-owner/workspace' }));
+const digest = (value: string) => createHash('sha256').update(value).digest('hex');
 const conversationId = 'original-chat';
+const runId = 'original-run';
 const sessionId = 'original-native-session';
-const original = { id: 'source-user', role: 'user', content: `请核对原会话 ${sessionId} 的数据。 ${'保留完整工作交代。'.repeat(90)}` } satisfies ChatMessage;
-const requestId = 'dispatch-' + createHash('sha256').update(`${conversationId}\0${original.id}`).digest('hex').slice(0, 40);
-const target = { nodeId: 'owner-computer', nodeName: '本机电脑', locationId: 'verified-project', projectName: '目标项目', path: '/synthetic/project', harness: 'codex', label: '本机电脑 · 目标项目' };
+const stamp = '2026-12-10T06:00:00.000Z';
+const context = {
+  schemaVersion: 3, page: 'chat', scope: { kind: 'topic', topicId: 'original-list' }, taskId: null, materialId: 'selected-doc',
+  selectedTaskIds: [], taskFilter: null, timeZone: 'UTC', referencedApprovalId: null, identityId: 'work',
+  label: 'Original reference', section: null, mode: 'pinned', taskRevision: null, materialRevision: 7, materialVersionMode: 'historical',
+  selectedMaterialIds: [], pageState: {}, attachments: [],
+} as const;
+const selection = { id: 'selected-excerpt', kind: 'selection', materialId: 'selected-doc', materialRevision: 3,
+  title: 'Selected source', text: '精确选中的原文', unsaved: false } as const;
+const original = {
+  id: 'source-user', role: 'user', createdAt: stamp,
+  content: `请续接原会话 ${sessionId} 核对数据。 ${'保留完整工作交代。'.repeat(90)}`,
+  context: { ...context, selectedTaskIds: [], selectedMaterialIds: [], attachments: [selection] },
+} satisfies ChatMessage;
+const operationId = 'dispatch-' + digest(conversationId + '\0' + original.id).slice(0, 40);
+const target: DispatchPreview['target'] = {
+  nodeId: 'owner-computer', nodeName: '本机电脑', locationId: 'verified-project', projectName: '目标项目', projectId: 'project',
+  kind: 'project', path: '/synthetic/project', registeredCwd: '/synthetic/project', harness: 'codex', pairingRevision: 2,
+  label: '本机电脑 · 目标项目',
+};
 const part: HarnessDispatchPlanPart = {
-  schemaVersion: 1, type: 'harness_dispatch', id: 'proposed-card', planId: 'owner-plan', requestId,
+  schemaVersion: 1, type: 'harness_dispatch', id: 'proposed-card', planId: 'owner-plan', conversationId, requestId: operationId,
   instruction: original.content.slice(0, 500), targetLabel: target.label, status: 'pending_authorization',
 };
-const assistant: ChatMessage = {
-  id: 'assistant', role: 'assistant', content: '提议',
-  tools: [
-    { toolCallId: 'other', name: 'dispatch_harness', arguments: { taskIds: ['other-task'] }, preview: '', status: 'done', result: { planId: 'other-plan', target: { ...target, path: '/synthetic/wrong' } } },
-    { toolCallId: 'original', name: 'dispatch_harness', arguments: { sessionId, scope: '说明范围', acceptance: '检查结果' }, preview: '', status: 'done',
-      result: { planId: part.planId, status: part.status, instruction: part.instruction, target } },
-  ],
+const assistant: ChatMessage = { id: 'assistant', runId, role: 'assistant', content: '提议', parts: [part] };
+const preview: DispatchPreview = {
+  source: {
+    conversationId, messageId: original.id, runId, scope: original.context.scope, contextMode: 'pinned', taskId: null,
+    binding: { scopeType: 'topic', scopeId: 'original-list', projectId: target.projectId!, updatedAt: stamp },
+    contentHash: digest(JSON.stringify({ content: original.content, createdAt: stamp, role: 'user' })),
+  },
+  target,
+  continuation: { sessionId, nativeThreadId: 'real-thread', epoch: 3, registeredCwd: target.registeredCwd },
+  brief: { version: 1, instruction: original.content, scope: '说明范围', acceptance: '检查结果',
+    attachments: [{ type: 'material', id: selection.materialId, revision: selection.materialRevision, hash: 'a'.repeat(64),
+      title: selection.title, content: selection.text, selectionId: selection.id }], truncated: false, capturedAt: stamp },
+  sendText: original.content + '\n\n范围：说明范围\n\n验收：检查结果\n\n【附件：Selected source】\n' + selection.text,
 };
-const nowPlan = () => ({ planId: part.planId, operationId: requestId, status: 'pending' as const, workRequestId: null, expiresAt: new Date(Date.now() + 60_000).toISOString() });
+const nowPlan = () => ({
+  planId: part.planId, operationId, conversationId, workspaceId: 'workspace', status: 'pending' as const, preview,
+  planHash: 'b'.repeat(64), workRequestId: null, expiresAt: new Date(Date.now() + 60_000).toISOString(),
+});
 const read = () => ({ scope: 'local-owner/workspace', generation: workspaceReadBoundary.get().generation });
-const noSignal = () => new AbortController().signal;
-const storeCalls = (message: ChatMessage) => ({ ...message, toolCalls: JSON.stringify(message.tools!.map(tool => ({
-  id: tool.toolCallId, function: { name: tool.name, arguments: JSON.stringify(tool.arguments) },
-}))) });
-const load = (message = assistant, rows: ChatMessage[] = [original, message]) => resolveDispatchDetails(part, conversationId, storeCalls(message), rows, noSignal());
+const signal = () => new AbortController().signal;
 const endpoint = '/api/v1/work-dispatch-plans/' + part.planId;
+const scopedEndpoint = endpoint + '?conversationId=' + conversationId;
 const binding = { mode: 'local', bound: false, workspaceId: 'workspace' };
 const ok = (data: unknown) => Response.json({ data });
 
 beforeEach(() => {
+  setCsrfToken('synthetic-owner-csrf');
   workspaceReadBoundary.invalidate();
   workspaceReadBoundary.observeStatus(workspaceReadBoundary.get().generation, binding);
   vi.stubGlobal('indexedDB', new IDBFactory());
 });
 
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => { setCsrfToken(''); vi.unstubAllGlobals(); });
 
-describe('explicit dispatch authorization in the original chat', () => {
-  it('renders a proposal part on its original message and verifies the full source rather than the nearest matching preview', async () => {
+describe('owner authorization of the frozen preview', () => {
+  it('reads a conversation-scoped preview without dispatch and confirms the exact original row, scope and selection revision', async () => {
+    const plan = nowPlan();
+    const fetch = vi.fn<typeof globalThis.fetch>().mockImplementation(async () => ok(plan));
+    vi.stubGlobal('fetch', fetch);
     expect(parseExternalParts(JSON.stringify([part, { ...part, workRequestId: 'another' }]))).toEqual([part]);
     expect(applyMessageEvent([original], { type: 'external_prompt', messageId: assistant.id, part })[1]).toMatchObject({ id: assistant.id, parts: [part] });
     expect(toolPreview('dispatch_harness', {}, { success: true, data: { status: 'pending_authorization' } })).not.toBe(
       toolPreview('dispatch_harness', {}, { success: true, data: { status: 'started' } }),
     );
-    const neighbor = { ...original, id: 'later-unrelated-user', content: part.instruction + '追加无关内容' } satisfies ChatMessage;
-    const verified = await load(assistant, [original, neighbor, assistant]);
-    expect(verified).toMatchObject({ sourceMessageId: original.id, instruction: original.content, sessionId,
-      target: { path: target.path, locationId: target.locationId }, scope: '说明范围', acceptance: '检查结果' });
-    expect(await load(assistant, [neighbor, assistant])).toBeNull();
+    const loaded = await readDispatchPlan(read(), part, conversationId, signal());
+    expect(fetch.mock.calls.map(([path, init]) => [path, init?.method, init?.cache])).toEqual([[scopedEndpoint, undefined, 'no-store']]);
+    expect(loaded).toEqual(plan);
+    const neighbor = { ...original, id: 'later-unrelated-user', content: part.instruction + '追加无关内容' };
+    expect(findDispatchSource(preview, assistant, [original, neighbor, assistant])).toBe(original);
+    expect(findDispatchSource(preview, assistant, [neighbor, assistant])).toBeUndefined();
+    await expect(verifyDispatchPreview(plan, original, assistant, signal())).resolves.toBe(true);
+    await expect(verifyDispatchPreview(plan, { ...original, content: original.content + '新内容' }, assistant, signal())).resolves.toBe(false);
+    await expect(verifyDispatchPreview(plan, { ...original, createdAt: '2026-12-10T06:00:01.000Z' }, assistant, signal())).resolves.toBe(false);
+    await expect(verifyDispatchPreview(plan, { ...original, context: { ...original.context, scope: { kind: 'inbox' } } }, assistant, signal())).resolves.toBe(false);
+    const wrongRevision = { ...selection, materialRevision: 7 };
+    await expect(verifyDispatchPreview(plan, { ...original, context: { ...original.context, attachments: [wrongRevision] } }, assistant, signal())).resolves.toBe(false);
+    await expect(verifyDispatchPreview(plan, { ...original, context: { ...original.context, attachments: [] } }, assistant, signal())).resolves.toBe(false);
   });
 
-  it('waits for readable stored arguments and rejects a conflicting target or unselected session', async () => {
-    const malformed = JSON.stringify([{ id: 'original', function: { name: 'dispatch_harness', arguments: '[invalid]' } }]);
-    for (const toolCalls of [null, malformed]) {
-      const unreadable = { ...assistant, toolCalls };
-      await expect(resolveDispatchDetails(part, conversationId, unreadable, [original, unreadable], noSignal())).resolves.toBeNull();
-    }
-    const mutate = (args: Record<string, unknown>) => ({ ...assistant, tools: assistant.tools!.map(tool => tool.toolCallId === 'original'
-      ? { ...tool, arguments: { ...tool.arguments, ...args } } : tool) });
-    await expect(load(mutate({ locationId: 'wrong-location' }))).resolves.toBeNull();
-    await expect(load(mutate({ sessionId: 'unselected-session' }))).resolves.toBeNull();
-  });
-
-  it('retains the selected attachment identifiers and fences authorization when the frozen versions cannot be read', async () => {
-    const withAttachments: ChatMessage = { ...assistant, tools: assistant.tools!.map(tool => tool.toolCallId === 'original'
-      ? { ...tool, arguments: { ...tool.arguments, materialIds: ['selected-doc'], taskIds: ['selected-task'] } } : tool) };
-    const details = await load(withAttachments);
-    expect(details?.attachments).toEqual([{ kind: 'material', id: 'selected-doc' }, { kind: 'task', id: 'selected-task' }]);
-    expect(canAuthorizeDispatch(nowPlan(), details)).toBe(false);
-    expect(canAuthorizeDispatch({ ...nowPlan(), expiresAt: '2000-01-01T00:00:00.000Z' }, await load())).toBe(false);
-  });
-
-  it('reads without dispatching and atomically fences concurrent clicks and a lost authorization response', async () => {
-    const issued: string[] = [];
+  it('rejects an altered target directory or incomplete preview and never reads another conversation', async () => {
     const plan = nowPlan();
-    vi.stubGlobal('fetch', vi.fn<typeof fetch>().mockImplementation(async (path, init) => {
-      issued.push((init?.method ?? 'GET') + ' ' + String(path));
+    const fetch = vi.fn<typeof globalThis.fetch>();
+    vi.stubGlobal('fetch', fetch);
+    await expect(readDispatchPlan(read(), part, 'different-chat', signal())).rejects.toThrow('source conversation changed');
+    expect(fetch).not.toHaveBeenCalled();
+    for (const candidate of [
+      { ...plan, preview: null },
+      { ...plan, preview: { ...preview, sendText: undefined } },
+      { ...plan, preview: { ...preview, target: { ...target, registeredCwd: '/wrong' } } },
+      { ...plan, preview: { ...preview, continuation: { ...preview.continuation, nativeThreadId: '' } } },
+      { ...plan, preview: { ...preview, brief: { ...preview.brief, attachments: [{ ...preview.brief.attachments[0], revision: undefined }] } } },
+      { ...plan, workspaceId: 'other-workspace' },
+    ]) {
+      fetch.mockResolvedValueOnce(ok(candidate));
+      await expect(readDispatchPlan(read(), part, conversationId, signal())).rejects.toThrow('Unrecognized');
+    }
+  });
+
+  it('fences concurrent claims and sends only the viewed proof and original conversation using the owner CSRF', async () => {
+    const plan = nowPlan();
+    const fetch = vi.fn<typeof globalThis.fetch>().mockImplementation(async (path, init) => {
       if (path === '/api/v1/sync/status') return ok(binding);
-      if (path === endpoint) return ok(plan);
+      if (path === scopedEndpoint) return ok(plan);
       if (path === endpoint + '/authorize' && init?.method === 'POST') throw new TypeError('response lost');
       throw new Error(String(path));
-    }));
-    await expect(readDispatchPlan(read(), part, noSignal())).resolves.toEqual(plan);
-    expect(issued).toEqual(['GET ' + endpoint]);
-    const details = (await load())!;
-    const submit = () => authorizeDispatchPlan(read(), part, details, noSignal(), () => true, reserveDispatchClaim);
+    });
+    vi.stubGlobal('fetch', fetch);
+    const submit = () => authorizeDispatchPlan(read(), part, plan, signal(), () => true, reserveDispatchClaim);
     await Promise.all([submit(), submit()]);
-    expect(issued.filter(item => item.startsWith('POST '))).toEqual(['POST ' + endpoint + '/authorize']);
-    expect(await dispatchClaimed(dispatchClaimKey(read(), part))).toBe(true);
     await submit();
-    expect(issued.filter(item => item.startsWith('POST '))).toHaveLength(1);
+    const posts = fetch.mock.calls.filter(([, init]) => init?.method === 'POST');
+    expect(posts).toHaveLength(1);
+    expect(posts[0][0]).toBe(endpoint + '/authorize');
+    expect(JSON.parse(String(posts[0][1]?.body))).toEqual({ conversationId, planHash: plan.planHash });
+    expect(new Headers(posts[0][1]?.headers).get('X-CSRF-Token')).toBe('synthetic-owner-csrf');
+    expect(await dispatchClaimed(dispatchClaimKey(read(), plan))).toBe(true);
   });
 
-  it('does not submit after a changed local binding, conflicting operation, or revoked plan read', async () => {
-    const details = (await load())!;
+  it('stops before reserving on drift, revoked owner, an expired plan or cancellation', async () => {
+    const plan = nowPlan();
     const reserve = vi.fn(async () => true);
     const fetch = vi.fn<typeof globalThis.fetch>();
     vi.stubGlobal('fetch', fetch);
+    const submit = (active = () => true) => authorizeDispatchPlan(read(), part, plan, signal(), active, reserve);
     fetch.mockResolvedValueOnce(ok({ ...binding, bound: true }));
-    await expect(authorizeDispatchPlan(read(), part, details, noSignal(), () => true, reserve)).rejects.toMatchObject({ name: 'AbortError' });
+    await expect(submit()).rejects.toMatchObject({ name: 'AbortError' });
     expect(fetch).toHaveBeenCalledTimes(1);
     workspaceReadBoundary.observeStatus(workspaceReadBoundary.get().generation, binding);
     fetch.mockResolvedValueOnce(ok({ mode: 'local' }));
-    await expect(authorizeDispatchPlan(read(), part, details, noSignal(), () => true, reserve)).rejects.toThrow('Unrecognized local owner status');
-    fetch.mockResolvedValueOnce(ok(binding)).mockResolvedValueOnce(ok({ ...nowPlan(), operationId: 'other' }));
-    await expect(authorizeDispatchPlan(read(), part, details, noSignal(), () => true, reserve)).rejects.toThrow('Unrecognized');
+    await expect(submit()).rejects.toThrow('Unrecognized local owner status');
     fetch.mockResolvedValueOnce(ok(binding)).mockResolvedValueOnce(Response.json({ error: 'denied' }, { status: 403 }));
-    await expect(authorizeDispatchPlan(read(), part, details, noSignal(), () => true, reserve)).rejects.toMatchObject({ status: 403 });
+    await expect(submit()).rejects.toMatchObject({ status: 403 });
+    for (const shifted of [
+      { ...plan, planHash: 'c'.repeat(64) },
+      { ...plan, preview: { ...preview, sendText: preview.sendText + '\nNew content' } },
+    ]) {
+      fetch.mockResolvedValueOnce(ok(binding)).mockResolvedValueOnce(ok(shifted));
+      await expect(submit()).rejects.toThrow('confirmation changed');
+    }
+    fetch.mockResolvedValueOnce(ok(binding)).mockResolvedValueOnce(ok({ ...plan, status: 'expired', preview: null }));
+    await expect(submit()).resolves.toBe('checked');
+    await expect(submit(() => false)).rejects.toMatchObject({ name: 'AbortError' });
     expect(reserve).not.toHaveBeenCalled();
     expect(fetch.mock.calls.every(([, init]) => init?.method !== 'POST')).toBe(true);
   });
 
-  it('matches a used plan to its original work request and refuses a different working directory or session', async () => {
-    const details = (await load())!;
-    const used = { ...nowPlan(), status: 'used' as const, workRequestId: 'stored-work' };
-    const work = {
-      id: 'stored-work', requestId, tracking: 'direct', sourceKind: 'conversation', sourceConversationId: conversationId, sourceMessageId: original.id,
-      target, brief: { instruction: original.content, scope: details.scope, acceptance: details.acceptance, attachments: [] },
-      attempts: [{ sessionId }],
-    };
-    const fetch = vi.fn<typeof globalThis.fetch>();
+  it('does not POST if the app leaves the source visit while its claim is being stored', async () => {
+    const plan = nowPlan();
+    let active = true;
+    const fetch = vi.fn<typeof globalThis.fetch>().mockResolvedValueOnce(ok(binding)).mockResolvedValueOnce(ok(plan));
     vi.stubGlobal('fetch', fetch);
-    fetch.mockResolvedValueOnce(ok(work)).mockResolvedValueOnce(ok({ ...work, target: { ...target, path: '/other' } }))
-      .mockResolvedValueOnce(ok({ ...work, attempts: [{ sessionId: 'another-session' }] }));
-    await expect(verifyPlanWorkRequest(read(), part, used, details, noSignal())).resolves.toMatchObject({ id: work.id });
-    await expect(verifyPlanWorkRequest(read(), part, used, details, noSignal())).resolves.toBeNull();
-    await expect(verifyPlanWorkRequest(read(), part, used, details, noSignal())).resolves.toBeNull();
+    const reserve = async () => { active = false; return true; };
+    await expect(authorizeDispatchPlan(read(), part, plan, signal(), () => active, reserve)).rejects.toMatchObject({ name: 'AbortError' });
+    expect(fetch.mock.calls).toHaveLength(2);
+    expect(fetch.mock.calls.every(([, init]) => init?.method !== 'POST')).toBe(true);
+  });
+
+  it('recovers a used legacy card only from its scoped workRequestId and retains an unverified receipt state', async () => {
+    const { conversationId: _conversationId, ...oldPart } = part;
+    const plan = nowPlan();
+    const used: DispatchPlan = { ...plan, status: 'used', preview: null, workRequestId: 'original-work' };
+    const unverified: DispatchPlan = { ...plan, status: 'unverified', preview: null, workRequestId: null };
+    const fetch = vi.fn<typeof globalThis.fetch>()
+      .mockResolvedValueOnce(ok(used))
+      .mockResolvedValueOnce(ok({ ...used, workRequestId: null }))
+      .mockResolvedValueOnce(ok(unverified))
+      .mockResolvedValueOnce(ok(plan));
+    vi.stubGlobal('fetch', fetch);
+    await expect(readDispatchPlan(read(), oldPart, conversationId, signal())).resolves.toEqual(used);
+    await expect(readDispatchPlan(read(), oldPart, conversationId, signal())).rejects.toThrow('Unrecognized');
+    await expect(readDispatchPlan(read(), oldPart, conversationId, signal())).resolves.toEqual(unverified);
+    await expect(readDispatchPlan(read(), oldPart, conversationId, signal())).rejects.toThrow('Unrecognized');
+    expect(fetch.mock.calls.every(([path, init]) => path === scopedEndpoint && init?.method !== 'POST')).toBe(true);
   });
 });
