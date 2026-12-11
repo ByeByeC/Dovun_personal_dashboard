@@ -648,6 +648,7 @@ model WorkRequest {
   previousRequest    WorkRequest? @relation("WorkRequestRework", fields: [previousRequestId], references: [id], onDelete: Restrict)
   nextRequests       WorkRequest[] @relation("WorkRequestRework")
   attempts           WorkAttempt[]
+  dispatch           HarnessDispatch?
   reviews            WorkActivityReview[]
   artifacts          WorkArtifactReference[]
 
@@ -674,6 +675,7 @@ model WorkAttempt {
   continuationOf       WorkAttempt? @relation("WorkAttemptContinuation", fields: [continuationOfId], references: [id], onDelete: Restrict)
   continuations        WorkAttempt[] @relation("WorkAttemptContinuation")
   session              HarnessSession? @relation(fields: [sessionId], references: [id], onDelete: Restrict)
+  evidence             WorkAttemptEvidence[]
   reviews              WorkActivityReview[]
   artifacts            WorkArtifactReference[]
 
@@ -681,6 +683,86 @@ model WorkAttempt {
   @@unique([sessionId, commandId])
   @@index([sessionId, createdAt])
   @@map("work_attempts")
+}
+
+/// A pending direct-dispatch proposal. It is created by the owner chat but creates no WorkRequest
+/// or Harness command until the owner explicitly authorizes this exact plan.
+model HarnessDispatchPlan {
+  id             String   @id @default(cuid())
+  ownerId        String   @map("owner_id")
+  operationId    String   @map("operation_id")
+  conversationId String   @map("conversation_id")
+  sourceMessageId String  @map("source_message_id")
+  workspaceId    String   @map("workspace_id")
+  inputJson      String   @map("input_json")
+  targetJson     String   @map("target_json")
+  planHash       String   @map("plan_hash")
+  createdAt      String   @map("created_at")
+  expiresAt      String   @map("expires_at")
+  usedAt         String?  @map("used_at")
+
+  @@index([ownerId, createdAt])
+  @@index([ownerId, operationId])
+  @@map("harness_dispatch_plans")
+}
+
+/// Durable send intent for a direct work request. The row survives a crash between session
+/// creation, command queueing and attempt attachment; the deterministic command ids make every
+/// retry read the first command instead of sending a second one.
+model HarnessDispatch {
+  id             String   @id @default(cuid())
+  workRequestId  String   @unique @map("work_request_id")
+  ownerId        String   @map("owner_id")
+  operationId    String?  @map("operation_id")
+  conversationId String   @map("conversation_id")
+  sourceMessageId String  @map("source_message_id")
+  targetJson     String   @map("target_json")
+  inputJson      String   @default("{}") @map("input_json")
+  authorizationJson String @default("{}") @map("authorization_json")
+  requestHash    String   @default("") @map("request_hash")
+  briefHash      String   @map("brief_hash")
+  workspaceId    String?  @map("workspace_id")
+  authorizedAt   String?  @map("authorized_at")
+  authorizationId String? @map("authorization_id")
+  sessionId      String?  @map("session_id")
+  pinnedSession  Boolean  @default(false) @map("pinned_session")
+  startCommandId String   @map("start_command_id")
+  sendCommandId  String   @map("send_command_id")
+  state          String   @default("pending_session")
+  attemptCount   Int      @default(0) @map("attempt_count")
+  lastError      String?  @map("last_error")
+  nextTryAt      String?  @map("next_try_at")
+  leaseUntil     String?  @map("lease_until")
+  createdAt      String   @map("created_at")
+  updatedAt      String   @map("updated_at")
+  request        WorkRequest @relation(fields: [workRequestId], references: [id], onDelete: Restrict)
+
+  @@unique([ownerId, operationId])
+  @@index([state, nextTryAt])
+  @@index([sessionId, state])
+  @@map("harness_dispatches")
+}
+
+/// Append-only native evidence for one attempt. A row is written only when the node reports a
+/// message whose clientCommandId is the attempt's stable command id, so another command or a
+/// desktop message in the same session can never supply this attempt's turn or result.
+model WorkAttemptEvidence {
+  id             String   @id @default(cuid())
+  attemptId      String   @map("attempt_id")
+  sessionId      String   @map("session_id")
+  commandId      String   @map("command_id")
+  epoch          Int
+  seq            Int?
+  nativeThreadId String?  @map("native_thread_id")
+  nativeTurnId   String   @map("native_turn_id")
+  turnStatus     String   @map("turn_status")
+  observedAt     String   @map("observed_at")
+  source         String
+  attempt        WorkAttempt @relation(fields: [attemptId], references: [id], onDelete: Restrict)
+
+  @@unique([attemptId, epoch, nativeTurnId, turnStatus])
+  @@index([attemptId, observedAt])
+  @@map("work_attempt_evidence")
 }
 
 model WorkActivityReview {

@@ -14,8 +14,9 @@ import {
   harnessCatalogQuerySchema, harnessFilesQuerySchema, harnessHistoryQuerySchema, harnessIndexQuerySchema, harnessMetadataSchema,
   harnessOpenThreadSchema, harnessStartSchema, harnessKind, harnessNames, harnessOrganizationSchema, harnessProjectPinsSchema,
   harnessEventForClient, harnessSnapshotForClient, HARNESS_WORKSPACE_OPERATIONS, requiresAdvancedPermissions, requiresHarnessWorkspace, requiresNativePermissionSettings,
-  type HarnessDelivery, type HarnessEvent, type HarnessKind, type HarnessLease, type HarnessLibraryLease, type HarnessOrganization, type HarnessReceipt, type HarnessSnapshot,
+  type HarnessDelivery, type HarnessEvent, type HarnessKind, type HarnessLease, type HarnessLibraryLease, type HarnessOrganization, type HarnessReceipt, type HarnessSnapshot, type HarnessView,
 } from '../node-agent/harness-protocol.js';
+import { recordWorkAttemptEvidence, type AttemptEvidenceFact } from './work-attempt-evidence.js';
 
 type Frame = { seq: number; event: HarnessEvent };
 type Cache = { snapshot: HarnessSnapshot; frames: Frame[]; stale: boolean };
@@ -709,6 +710,8 @@ export async function syncHarness(node: AgentNode, id: string, raw: unknown) {
     refresh.delete(id);
     publish(id, input);
     pruneInactiveSnapshots();
+    const facts = commandEvidenceFacts(input.view, input.threadId);
+    if (facts.length) await recordWorkAttemptEvidence(id, input.epoch, input.seq, 'snapshot', facts);
     return { seq: input.seq };
   }
   if (!current || current.stale || input.epoch !== current.snapshot.epoch || input.epoch !== row.epoch) {
@@ -734,6 +737,8 @@ export async function syncHarness(node: AgentNode, id: string, raw: unknown) {
     const now = new Date().toISOString();
     await prisma.harnessSession.updateMany({ where: { id, epoch: input.epoch, updatedAt: { lt: now } }, data: { updatedAt: now } });
   }
+  const facts = commandEvidenceFacts(current.snapshot.view, current.snapshot.threadId);
+  if (facts.length) await recordWorkAttemptEvidence(id, input.epoch, current.snapshot.seq, 'events', facts);
   return { seq: current.snapshot.seq };
 }
 
@@ -756,6 +761,44 @@ export function harnessProjection(id: string, sessionEpoch?: number): HarnessPro
     approvals: entry.snapshot.view.approvals.length,
     queued: entry.snapshot.view.queue?.items.length ?? 0,
   };
+}
+
+/**
+ * Find the native turn that carries one stable command id. Only a user message with a matching
+ * clientCommandId qualifies; the session's current turn is never used as a substitute.
+ */
+export type HarnessCommandTurn = { epoch: number; threadId: string; turnId: string; turnStatus: string | null; seq: number };
+export function harnessCommandTurn(id: string, commandId: string, sessionEpoch?: number): HarnessCommandTurn | null {
+  const entry = cache.get(id);
+  if (!entry || entry.stale) return null;
+  if (sessionEpoch !== undefined && entry.snapshot.epoch !== sessionEpoch) return null;
+  const message = entry.snapshot.view.messages.filter((item) => item.role === 'user' && item.clientCommandId === commandId).at(-1);
+  if (!message) return null;
+  const turn = entry.snapshot.view.turns?.find((item) => item.id === message.turnId)
+    ?? (entry.snapshot.view.turn?.id === message.turnId ? entry.snapshot.view.turn : null);
+  return { epoch: entry.snapshot.epoch, threadId: entry.snapshot.threadId, turnId: message.turnId, turnStatus: turn?.status ?? null, seq: entry.snapshot.seq };
+}
+
+function commandEvidenceFacts(view: HarnessView, threadId: string): AttemptEvidenceFact[] {
+  const statuses = new Map<string, string>();
+  for (const turn of view.turns ?? []) statuses.set(turn.id, turn.status);
+  if (view.turn) statuses.set(view.turn.id, view.turn.status);
+  const facts = new Map<string, AttemptEvidenceFact>();
+  for (const message of view.messages) {
+    if (message.role !== 'user' || !message.clientCommandId) continue;
+    const turnStatus = statuses.get(message.turnId);
+    if (!turnStatus) continue;
+    facts.set(`${message.clientCommandId}\0${message.turnId}\0${turnStatus}`, {
+      commandId: message.clientCommandId, nativeThreadId: threadId, nativeTurnId: message.turnId, turnStatus,
+    });
+  }
+  return [...facts.values()];
+}
+
+/** Test-only: drop in-memory projections so a read can only use persisted Harness/evidence rows. */
+export function dropHarnessCacheForTest() {
+  cache.clear();
+  refresh.clear();
 }
 
 export function subscribeHarness(id: string, after: { epoch: number; seq: number } | null, emit: (event: StreamEvent) => void,

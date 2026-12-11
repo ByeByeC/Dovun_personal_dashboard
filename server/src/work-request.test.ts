@@ -4,11 +4,15 @@ import supertest from 'supertest';
 import { app } from './app.js';
 import { prisma } from './infrastructure/prisma.js';
 import ownerRequest from './test-auth.js';
-import { HARNESS_FEATURE } from './node-agent/harness-protocol.js';
-import { receiptFromHarness, workBriefDigest, type WorkReceipt } from './application/work-requests.js';
+import { HARNESS_FEATURE, HARNESS_MESSAGE_ORIGIN_FEATURE } from './node-agent/harness-protocol.js';
+import { receiptFromHarness, workBriefDigest, workDispatchText, type WorkReceipt } from './application/work-requests.js';
+import { dropHarnessCacheForTest, syncHarness } from './application/harness-sessions.js';
+import { relayPathAllowed } from './application/workspace-relay.js';
 import { appKnowledge } from './agent/app-knowledge.js';
 
 const api = (path: string) => `/api/v1${path}`;
+const brief = { instruction: '实现一个可验证的测试功能', scope: '只改测试夹具', acceptance: '测试通过' };
+const dispatchText = workDispatchText(brief);
 let topicId = '';
 let taskId = '';
 let nodeId = '';
@@ -44,10 +48,24 @@ async function createSession(overrides: Record<string, unknown> = {}) {
 async function addCommand(sessionId: string, overrides: Record<string, unknown> = {}) {
   const commandId = `cmd-${randomUUID()}`;
   await prisma.harnessCommand.create({ data: {
-    sessionId, commandId, payload: JSON.stringify({ commandId, operation: 'send', text: '执行', expectedEpoch: 1 }),
+    sessionId, commandId, payload: JSON.stringify({ commandId, operation: 'send', text: dispatchText, expectedEpoch: 1 }),
     status: 'queued', createdAt: now(), expiresAt: new Date(Date.now() + 30_000).toISOString(), ...overrides,
   } });
   return commandId;
+}
+
+type SnapshotInput = {
+  epoch?: number; seq?: number; threadId?: string;
+  messages?: Array<{ id: string; turnId: string; role: 'user' | 'assistant'; text: string; clientCommandId?: string }>;
+  turn?: { id: string; status: 'inProgress' | 'completed' | 'failed' | 'interrupted' | 'unknown' } | null;
+  turns?: Array<{ id: string; status: 'inProgress' | 'completed' | 'failed' | 'interrupted' | 'unknown' }>;
+};
+async function syncSnapshot(sessionId: string, input: SnapshotInput = {}) {
+  const node = await prisma.agentNode.findUniqueOrThrow({ where: { id: nodeId } });
+  return syncHarness(node, sessionId, {
+    type: 'snapshot', threadId: input.threadId ?? 'wr-thread', epoch: input.epoch ?? 1, seq: input.seq ?? 1,
+    view: { messages: input.messages ?? [], turn: input.turn ?? null, approvals: [], error: null, ...(input.turns ? { turns: input.turns } : {}) },
+  });
 }
 
 beforeEach(async () => {
@@ -64,7 +82,7 @@ beforeEach(async () => {
   const timestamp = now();
   await prisma.agentNode.create({ data: {
     id: nodeId, name: '工作请求测试电脑', tokenHash: `token-${nodeId}`, status: 'active', platform: 'darwin', version: 'test',
-    capabilitiesJson: JSON.stringify({ harnessSessions: HARNESS_FEATURE }), lastSeenAt: timestamp, createdAt: timestamp, updatedAt: timestamp,
+    capabilitiesJson: JSON.stringify({ harnessSessions: HARNESS_FEATURE, harnessMessageOrigin: HARNESS_MESSAGE_ORIGIN_FEATURE }), lastSeenAt: timestamp, createdAt: timestamp, updatedAt: timestamp,
   } });
   await prisma.project.create({ data: { id: projectId, name: '工作请求测试项目', createdAt: timestamp, updatedAt: timestamp } });
   await prisma.projectLocation.create({ data: {
@@ -76,6 +94,7 @@ beforeEach(async () => {
 afterEach(async () => {
   await prisma.workArtifactReference.deleteMany({});
   await prisma.workActivityReview.deleteMany({});
+  await prisma.workAttemptEvidence.deleteMany({});
   await prisma.workAttempt.deleteMany({});
   // A rework chain references an earlier request; remove the newest links before the roots.
   for (;;) {
@@ -326,6 +345,18 @@ describe('owner-only boundary and external MCP isolation', () => {
     expect(await prisma.workRequest.count()).toBe(1);
   });
 
+  it('hides another owner work request from reads and attachments', async () => {
+    const created = await ownerRequest(app).post(api('/work-requests')).send(body());
+    expect(created.status).toBe(200);
+    await prisma.workRequest.update({ where: { id: created.body.data.id }, data: { ownerId: 'another-owner' } });
+    const read = await ownerRequest(app).get(api(`/work-requests/${created.body.data.id}`));
+    expect(read.status).toBe(404);
+    const attach = await ownerRequest(app).post(api(`/work-requests/${created.body.data.id}/attempts`))
+      .send({ sessionId: await createSession() });
+    expect(attach.status).toBe(404);
+    expect(await prisma.workAttempt.count()).toBe(0);
+  });
+
   it('keeps external business approvals pending while a work request is recorded', async () => {
     const connection = await ownerRequest(app).post(api('/connections')).send({
       name: 'work-request-approval', host: 'codex', topicIds: [topicId], includeInbox: true, autoActions: [],
@@ -416,42 +447,274 @@ describe('unified receipts projected from Harness facts', () => {
     expect(await prisma.workAttempt.count()).toBe(1);
   });
 
-  it('rejects a session that is not on the frozen target', async () => {
+  it('rejects a session whose workspace is not the frozen target', async () => {
     const created = await ownerRequest(app).post(api('/work-requests')).send(body());
-    const session = await createSession({ locationId: 'another-location' });
+    const session = await createSession({ locationId: 'another-location', cwd: '/tmp/another-project' });
     const rejected = await ownerRequest(app).post(api(`/work-requests/${created.body.data.id}/attempts`)).send({ sessionId: session });
     expect(rejected.status).toBe(409);
-    expect(rejected.body.code).toBe('HARNESS_TARGET_MISMATCH');
+    expect(rejected.body.code).toBe('HARNESS_CWD_MISMATCH');
   });
 
-  it('projects every Harness terminal state and ignores an old epoch', () => {
+  it('keeps interleaved commands in one session on their own native turns', async () => {
+    const first = await ownerRequest(app).post(api('/work-requests')).send(body());
+    const second = await ownerRequest(app).post(api('/work-requests')).send(body());
+    const session = await createSession();
+    const commandA = await addCommand(session);
+    const commandB = await addCommand(session);
+    const messages = [
+      { id: 'message-a', turnId: 'turn-a', role: 'user' as const, text: dispatchText, clientCommandId: commandA },
+      { id: 'message-b', turnId: 'turn-b', role: 'user' as const, text: dispatchText, clientCommandId: commandB },
+    ];
+    await syncSnapshot(session, { threadId: 'thread-shared', seq: 1, messages,
+      turns: [{ id: 'turn-a', status: 'completed' }, { id: 'turn-b', status: 'inProgress' }],
+      turn: { id: 'turn-b', status: 'inProgress' } });
+
+    // Command A's turn already finished before it was attached; it must not borrow B's current turn.
+    const attachedA = await ownerRequest(app).post(api(`/work-requests/${first.body.data.id}/attempts`)).send({ sessionId: session, commandId: commandA });
+    expect(attachedA.status).toBe(200);
+    expect(attachedA.body.data.receipt).toMatchObject({ status: 'completed', turnId: 'turn-a', turnStatus: 'completed' });
+    expect(attachedA.body.data.attempts[0]).toMatchObject({ nativeTurnId: 'turn-a' });
+
+    const attachedB = await ownerRequest(app).post(api(`/work-requests/${second.body.data.id}/attempts`)).send({ sessionId: session, commandId: commandB });
+    expect(attachedB.body.data.receipt).toMatchObject({ status: 'running', turnId: 'turn-b', turnStatus: 'inProgress' });
+
+    await syncSnapshot(session, { threadId: 'thread-shared', seq: 2, messages,
+      turns: [{ id: 'turn-a', status: 'completed' }, { id: 'turn-b', status: 'completed' }],
+      turn: { id: 'turn-b', status: 'completed' } });
+    const finalA = await ownerRequest(app).get(api(`/work-requests/${first.body.data.id}/receipt`));
+    const finalB = await ownerRequest(app).get(api(`/work-requests/${second.body.data.id}/receipt`));
+    expect(finalA.body.data.receipt).toMatchObject({ status: 'completed', turnId: 'turn-a' });
+    expect(finalB.body.data.receipt).toMatchObject({ status: 'completed', turnId: 'turn-b' });
+
+    // A late non-terminal snapshot cannot reopen the finished turn A.
+    await syncSnapshot(session, { threadId: 'thread-shared', seq: 3, messages,
+      turns: [{ id: 'turn-a', status: 'inProgress' }, { id: 'turn-b', status: 'completed' }],
+      turn: { id: 'turn-b', status: 'completed' } });
+    const late = await ownerRequest(app).get(api(`/work-requests/${first.body.data.id}/receipt`));
+    expect(late.body.data.receipt).toMatchObject({ status: 'completed', turnId: 'turn-a', turnStatus: 'completed' });
+  });
+
+  it('reads the terminal result after the in-memory projection is gone', async () => {
+    const created = await ownerRequest(app).post(api('/work-requests')).send(body());
+    const session = await createSession();
+    const commandId = await addCommand(session);
+    await syncSnapshot(session, { threadId: 'thread-restart', seq: 1 }); // establishes the session
+    await syncSnapshot(session, { threadId: 'thread-restart', seq: 2,
+      messages: [{ id: 'message-restart', turnId: 'turn-restart', role: 'user', text: dispatchText, clientCommandId: commandId }],
+      turns: [{ id: 'turn-restart', status: 'completed' }], turn: { id: 'turn-restart', status: 'completed' } });
+    const attached = await ownerRequest(app).post(api(`/work-requests/${created.body.data.id}/attempts`)).send({ sessionId: session, commandId });
+    expect(attached.body.data.receipt.status).toBe('completed');
+    const attemptId = attached.body.data.attempts[0].id as string;
+    const createdAt = attached.body.data.attempts[0].createdAt as string;
+    const evidenceAt = attached.body.data.attempts[0].evidence.observedAt as string;
+
+    dropHarnessCacheForTest();
+    const afterRestart = await ownerRequest(app).get(api(`/work-requests/${created.body.data.id}/receipt`));
+    expect(afterRestart.status).toBe(200);
+    expect(afterRestart.body.data.receipt).toMatchObject({ status: 'completed', commandId, turnStatus: 'completed' });
+    expect(afterRestart.body.data.attempts[0]).toMatchObject({ id: attemptId, createdAt, nativeTurnId: 'turn-restart' });
+    expect(afterRestart.body.data.attempts[0].evidence).toMatchObject({ turnStatus: 'completed', observedAt: evidenceAt });
+  });
+
+  it('does not use an unmatched current turn as evidence', async () => {
+    const first = await ownerRequest(app).post(api('/work-requests')).send(body());
+    const second = await ownerRequest(app).post(api('/work-requests')).send(body());
+    const session = await createSession();
+    const commandA = await addCommand(session, { status: 'accepted' });
+    const commandB = await addCommand(session);
+    const attachedA = await ownerRequest(app).post(api(`/work-requests/${first.body.data.id}/attempts`)).send({ sessionId: session, commandId: commandA });
+    expect(attachedA.body.data.receipt.status).toBe('accepted');
+
+    // The session's current turn belongs to command B only.
+    await syncSnapshot(session, { threadId: 'thread-unmatched', seq: 1,
+      messages: [{ id: 'message-b', turnId: 'turn-b', role: 'user', text: dispatchText, clientCommandId: commandB }],
+      turns: [{ id: 'turn-b', status: 'completed' }], turn: { id: 'turn-b', status: 'completed' } });
+    const stillAccepted = await ownerRequest(app).get(api(`/work-requests/${first.body.data.id}/receipt`));
+    expect(stillAccepted.body.data.receipt).toMatchObject({ status: 'accepted' });
+    expect(stillAccepted.body.data.receipt.turnId).toBeUndefined();
+
+    await syncSnapshot(session, { threadId: 'thread-unmatched', seq: 2,
+      messages: [
+        { id: 'message-b', turnId: 'turn-b', role: 'user', text: dispatchText, clientCommandId: commandB },
+        { id: 'message-a', turnId: 'turn-a', role: 'user', text: dispatchText, clientCommandId: commandA },
+      ],
+      turns: [{ id: 'turn-b', status: 'completed' }, { id: 'turn-a', status: 'completed' }], turn: { id: 'turn-a', status: 'completed' } });
+    const completed = await ownerRequest(app).get(api(`/work-requests/${first.body.data.id}/receipt`));
+    expect(completed.body.data.receipt).toMatchObject({ status: 'completed', turnId: 'turn-a' });
+    expect((await ownerRequest(app).post(api(`/work-requests/${second.body.data.id}/attempts`)).send({ sessionId: session, commandId: commandB })).body.data.receipt).toMatchObject({ status: 'completed', turnId: 'turn-b' });
+  });
+
+  it('binds the actual harness, directory and pairing instead of trusting stored ids', async () => {
+    const created = await ownerRequest(app).post(api('/work-requests')).send(body());
+    const requestPath = api(`/work-requests/${created.body.data.id}/attempts`);
+
+    const otherHarness = await createSession({ harness: 'claude' });
+    const harnessRejected = await ownerRequest(app).post(requestPath).send({ sessionId: otherHarness });
+    expect(harnessRejected.status).toBe(409);
+    expect(harnessRejected.body.code).toBe('HARNESS_KIND_MISMATCH');
+
+    const session = await createSession();
+    await prisma.projectLocation.update({ where: { id: locationId }, data: { path: '/tmp/work-request-moved' } });
+    const moved = await ownerRequest(app).post(requestPath).send({ sessionId: session });
+    expect(moved.status).toBe(409);
+    expect(moved.body.code).toBe('LOCATION_CHANGED');
+    await prisma.projectLocation.update({ where: { id: locationId }, data: { path: '/tmp/work-request-project' } });
+
+    await prisma.agentNode.update({ where: { id: nodeId }, data: { pairingRevision: 2 } });
+    const paired = await ownerRequest(app).post(requestPath).send({ sessionId: session });
+    expect(paired.status).toBe(409);
+    expect(paired.body.code).toBe('PAIRING_CHANGED');
+    await prisma.agentNode.update({ where: { id: nodeId }, data: { pairingRevision: 1 } });
+
+    await prisma.agentNode.update({ where: { id: nodeId }, data: { status: 'revoked' } });
+    const retired = await ownerRequest(app).post(requestPath).send({ sessionId: session });
+    expect(retired.status).toBe(409);
+    expect(retired.body.code).toBe('TARGET_RETIRED');
+    await prisma.agentNode.update({ where: { id: nodeId }, data: { status: 'active' } });
+  });
+
+  it('accepts an old location id as an alias only when project and path still match', async () => {
+    const created = await ownerRequest(app).post(api('/work-requests')).send(body());
+    const session = await createSession({ locationId: 'old-location-id' });
+    const attached = await ownerRequest(app).post(api(`/work-requests/${created.body.data.id}/attempts`)).send({ sessionId: session });
+    expect(attached.status).toBe(200);
+    expect(attached.body.data.receipt.status).toBe('waiting_device');
+  });
+
+  it('binds a selected harness folder and rejects it after the folder path changes', async () => {
+    const directoryId = `wr-directory-${randomUUID()}`;
+    await prisma.harnessDirectory.create({ data: { id: directoryId, nodeId, path: '/tmp/work-request-folder', name: '文件夹目标' } });
+    try {
+      const created = await ownerRequest(app).post(api('/work-requests'))
+        .send(body({ target: { nodeId, locationId: directoryId, harness: 'codex' } }));
+      expect(created.status).toBe(200);
+      expect(created.body.data.target).toMatchObject({ kind: 'directory', path: '/tmp/work-request-folder' });
+      const session = await createSession({ locationId: directoryId, cwd: '/tmp/work-request-folder' });
+      const attached = await ownerRequest(app).post(api(`/work-requests/${created.body.data.id}/attempts`)).send({ sessionId: session });
+      expect(attached.status).toBe(200);
+      await prisma.harnessDirectory.update({ where: { id: directoryId }, data: { path: '/tmp/changed-folder' } });
+      const second = await createSession({ locationId: directoryId, cwd: '/tmp/changed-folder' });
+      const changed = await ownerRequest(app).post(api(`/work-requests/${created.body.data.id}/attempts`)).send({ sessionId: second });
+      expect(changed.status).toBe(409);
+      expect(changed.body.code).toBe('LOCATION_CHANGED');
+    } finally {
+      await prisma.harnessDirectory.deleteMany({ where: { id: directoryId } });
+    }
+  });
+
+  it('is not exposed through the bound-workspace relay', () => {
+    expect(relayPathAllowed('/api/v1/work-requests', 'POST')).toBe(false);
+    expect(relayPathAllowed('/api/v1/work-requests/abc/receipt', 'GET')).toBe(false);
+    expect(relayPathAllowed('/api/v1/work-requests/abc/attempts', 'POST')).toBe(false);
+  });
+
+  it('rejects commands that are not a send produced from the frozen brief', async () => {
+    const created = await ownerRequest(app).post(api('/work-requests')).send(body());
+    const session = await createSession();
+    const mismatchId = `cmd-${randomUUID()}`;
+    await prisma.harnessCommand.create({ data: {
+      sessionId: session, commandId: mismatchId, payload: JSON.stringify({ commandId: mismatchId, operation: 'send', text: '执行别的事情', expectedEpoch: 1 }),
+      status: 'accepted', createdAt: now(), expiresAt: new Date(Date.now() + 30_000).toISOString(),
+    } });
+    const mismatch = await ownerRequest(app).post(api(`/work-requests/${created.body.data.id}/attempts`)).send({ sessionId: session, commandId: mismatchId });
+    expect(mismatch.status).toBe(409);
+    expect(mismatch.body.code).toBe('COMMAND_MISMATCH');
+
+    const startId = `cmd-${randomUUID()}`;
+    await prisma.harnessCommand.create({ data: {
+      sessionId: session, commandId: startId, payload: JSON.stringify({ commandId: startId, operation: 'start', cwd: '/tmp/work-request-project' }),
+      status: 'accepted', createdAt: now(), expiresAt: new Date(Date.now() + 30_000).toISOString(),
+    } });
+    const start = await ownerRequest(app).post(api(`/work-requests/${created.body.data.id}/attempts`)).send({ sessionId: session, commandId: startId });
+    expect(start.status).toBe(409);
+    expect(start.body.code).toBe('COMMAND_TYPE_MISMATCH');
+  });
+
+  it('rejects a tampered brief hash and an attachment retired after the dispatch', async () => {
+    const created = await ownerRequest(app).post(api('/work-requests')).send(body());
+    const session = await createSession();
+    const row = await prisma.workRequest.findUniqueOrThrow({ where: { id: created.body.data.id } });
+    await prisma.workRequest.update({ where: { id: row.id }, data: { briefJson: JSON.stringify({ ...JSON.parse(row.briefJson), instruction: '被改过的交代' }) } });
+    const tampered = await ownerRequest(app).post(api(`/work-requests/${row.id}/attempts`)).send({ sessionId: session });
+    expect(tampered.status).toBe(409);
+    expect(tampered.body.code).toBe('BRIEF_INVALID');
+
+    const memory = await prisma.memory.create({ data: {
+      id: `wr-memory-${randomUUID()}`, identityId: 'work', topicId, kind: 'fact', title: '会被撤回的记忆',
+      content: '绑定前复核附件', status: 'active', revision: 1, evidence: '[]', importance: 3,
+      labels: '[]', origin: 'manual', createdAt: now(), updatedAt: now(),
+    } });
+    const withAttachment = await ownerRequest(app).post(api('/work-requests'))
+      .send(body({ brief: { instruction: '使用附件', scope: '', acceptance: '', memoryIds: [memory.id] } }));
+    expect(withAttachment.status).toBe(200);
+    await prisma.memory.update({ where: { id: memory.id }, data: { status: 'retired' } });
+    const retired = await ownerRequest(app).post(api(`/work-requests/${withAttachment.body.data.id}/attempts`)).send({ sessionId: session });
+    expect(retired.status).toBe(409);
+    expect(retired.body.code).toBe('ATTACHMENT_RETIRED');
+  });
+
+  it('refuses an assistant message as a trusted user turn and an oversized dispatch text', async () => {
+    const conversationId = `wr-conversation-${randomUUID()}`;
+    const messageId = `wr-message-${randomUUID()}`;
+    await prisma.conversation.create({ data: { id: conversationId, createdAt: now(), updatedAt: now() } });
+    await prisma.message.create({ data: { id: messageId, conversationId, role: 'assistant', content: '助手自己说的话', createdAt: now() } });
+    try {
+      const rejected = await ownerRequest(app).post(api('/work-requests')).send(body({
+        source: { kind: 'conversation', conversationId, messageId },
+      }));
+      expect(rejected.status).toBe(409);
+      expect(rejected.body.code).toBe('SOURCE_NOT_USER');
+      const oversized = await ownerRequest(app).post(api('/work-requests'))
+        .send(body({ brief: { instruction: 'x'.repeat(24_001), scope: '', acceptance: '' } }));
+      expect(oversized.status).toBe(409);
+      expect(oversized.body.code).toBe('BRIEF_TOO_LONG');
+    } finally {
+      await prisma.message.deleteMany({ where: { id: messageId } });
+      await prisma.conversation.deleteMany({ where: { id: conversationId } });
+    }
+  });
+
+  it('projects every native turn state only from this attempt evidence', () => {
     const session = { id: 's', epoch: 2, status: 'ready', error: null, updatedAt: '2026-01-01T00:00:00.000Z', threadId: 't' };
     const command = { commandId: 'c', status: 'accepted', error: null, createdAt: '2026-01-01T00:00:00.000Z', expiresAt: '2026-01-01T00:01:00.000Z', dispatchedAt: null };
-    const at = (status: string) => ({ epoch: 2, turn: { id: 'turn', status }, approvals: 0, queued: 0 });
-    expect(receiptFromHarness(command, session, at('inProgress')).status).toBe('running');
-    expect(receiptFromHarness(command, session, at('completed')).status).toBe('completed');
-    expect(receiptFromHarness(command, session, at('failed')).status).toBe('failed');
-    expect(receiptFromHarness(command, session, at('interrupted')).status).toBe('interrupted');
-    expect(receiptFromHarness(command, session, at('unknown')).status).toBe('unknown');
-    expect(receiptFromHarness({ ...command, status: 'expired' }, session, at('completed')).status).toBe('expired');
+    const evidence = (status: string, epoch = 2) => ({
+      epoch, seq: 1, nativeThreadId: 't', nativeTurnId: 'turn', turnStatus: status,
+      observedAt: '2026-01-01T00:00:10.000Z', source: 'snapshot',
+    });
+    expect(receiptFromHarness(command, session, evidence('inProgress'), true).status).toBe('running');
+    // Without live projection a non-terminal observation is only accepted, not guessed.
+    expect(receiptFromHarness(command, session, evidence('inProgress'), false).status).toBe('accepted');
+    expect(receiptFromHarness(command, session, evidence('completed'), false).status).toBe('completed');
+    expect(receiptFromHarness(command, session, evidence('failed'), false).status).toBe('failed');
+    expect(receiptFromHarness(command, session, evidence('interrupted'), false).status).toBe('interrupted');
+    expect(receiptFromHarness(command, session, evidence('unknown'), true).status).toBe('unknown');
+    // A native unknown verdict is a settled result and survives a restart without live projection.
+    expect(receiptFromHarness(command, session, evidence('unknown'), false).status).toBe('unknown');
+    expect(receiptFromHarness({ ...command, status: 'expired' }, session, evidence('completed'), false).status).toBe('expired');
     const expiredAt = '2026-01-01T00:00:00.000Z';
-    expect(receiptFromHarness({ ...command, status: 'queued', expiresAt: expiredAt }, session, null).status).toBe('expired');
-    expect(receiptFromHarness({ ...command, status: 'dispatched', expiresAt: expiredAt }, session, null).status).toBe('unknown');
-    const old = receiptFromHarness(command, session, { ...at('completed'), epoch: 1 });
-    expect(old.status).toBe('accepted');
+    expect(receiptFromHarness({ ...command, status: 'queued', expiresAt: expiredAt }, session, null, false).status).toBe('expired');
+    expect(receiptFromHarness({ ...command, status: 'dispatched', expiresAt: expiredAt }, session, null, false).status).toBe('unknown');
+    // An old-epoch terminal result stays readable; an old-epoch running frame does not.
+    expect(receiptFromHarness(command, session, evidence('completed', 1), false).status).toBe('completed');
+    expect(receiptFromHarness(command, session, evidence('inProgress', 1), true).status).toBe('accepted');
+    const old = receiptFromHarness(command, session, evidence('inProgress', 1), true);
     expect(old.turnStatus).toBeUndefined();
-    const duplicate = receiptFromHarness(command, session, at('completed'));
-    expect(duplicate).toEqual(receiptFromHarness(command, session, at('completed')));
-    const failed = receiptFromHarness({ ...command, status: 'rejected', error: '拒绝' }, session, null);
+    const duplicate = receiptFromHarness(command, session, evidence('completed'), false);
+    expect(duplicate).toEqual(receiptFromHarness(command, session, evidence('completed'), false));
+    const failed = receiptFromHarness({ ...command, status: 'rejected', error: '拒绝' }, session, null, false);
     expect(failed).toMatchObject({ status: 'failed', error: '拒绝' });
-    expect(receiptFromHarness(null, null, null).status).toBe('unknown');
+    // A lost server receipt stays unknown, but a terminal native result found by the original
+    // command id resolves that same attempt instead of being discarded.
+    expect(receiptFromHarness({ ...command, status: 'unknown' }, session, evidence('completed'), false).status).toBe('completed');
+    expect(receiptFromHarness(null, null, null, false).status).toBe('unknown');
   });
 
   it('labels completed as unaccepted, never as human acceptance', () => {
     const receipt = receiptFromHarness(
       { commandId: 'c', status: 'accepted', error: null, createdAt: now(), expiresAt: now(), dispatchedAt: null },
       { id: 's', epoch: 1, status: 'ready', error: null, updatedAt: now(), threadId: null },
-      { epoch: 1, turn: { id: 'turn', status: 'completed' }, approvals: 0, queued: 0 },
+      { epoch: 1, seq: 1, nativeThreadId: null, nativeTurnId: 'turn', turnStatus: 'completed', observedAt: now(), source: 'snapshot' },
+      false,
     );
     expect(receipt.status).toBe('completed');
     expect(receipt.label).toContain('未验收');
@@ -468,5 +731,7 @@ describe('app knowledge covers the visible receipt boundary', () => {
     expect(runs!.content).toContain('受理');
     expect(runs!.content).toContain('人工验收');
     expect(runs!.content).toContain('不会自动');
+    expect(runs!.content).toContain('交给本机 Harness');
+    expect(runs!.content).toContain('结果未知时不自动重发');
   });
 });
