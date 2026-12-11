@@ -7,7 +7,7 @@
   - `27dc129` — Hub activation lease, authorization hash and immutable final results.
   - `300cfba` — English translations and the wrong-trust-generation lease negative.
   - `1807a08` — explicit re-request marker reset after revoke/replacement.
-  - The evidence report commit is the tip of this local branch.
+  - The evidence report is committed on this local branch after `1807a08`.
 - This report does not cover activity rerun, artifacts, full browser acceptance, real Codex/Claude/other harnesses, push, merge or publish.
 
 ## Trust boundary
