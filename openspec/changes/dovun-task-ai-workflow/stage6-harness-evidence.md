@@ -137,3 +137,12 @@ DOVUN_REAL_VENDORS=1 ../node_modules/.bin/vitest run src/real-vendor-node-proces
 - 最小修复：执行器启动时读取 `<dataDir>/harness/*/session.json` 里持久化的 sessionId，在前三次 lease 用 `X-Dovun-Harness-Resume` 上报；服务端只对 `nodeId`/`activeNodeId` 属于该认证节点且未归档的会话加入 `refresh`（与客户端重连同一栅栏），不派发命令、不绕过 epoch。
 - 修复后真实结果（探针不做客户端 refresh）：DSH 1→2、同一 thread、`NATIVE_RECOVERY_OK`、旧消息仅一次、1.16 s；Grok 0.68 s；Kimi 0.64 s；Grok 运行中/取消后重启 0.67 s 且终态 completed。
 - 聚焦回归：`harness-resume` 1/1、`harness-sessions` 10/10、`harness-session-list` 1/1；服务端 `tsc`、`git diff --check` 通过。未重跑七家基础矩阵、已绿取消/审批项和 37 条旧红。
+
+## 多会话恢复覆盖与 6.9 受影响流程（2026-12-12 第五轮）
+
+- 执行器改为 `persistedSessionIds()` 跳过无效/撕裂绑定后去重，按 12 个一页、每 lease 一页、最多 3 轮（≤12 次 lease）分批上报；服务端用独立 `resumeNeeded` 保存恢复请求，客户端快速订阅/退订只清 `refresh`，不会再吞掉恢复。归属、归档过滤和 epoch 防护不变，不派发命令。
+- `harness-resume` 4/4：5 个合法绑定全被租到且 `snapshotRequested`、无命令；归档/别家/未知 id 被忽略；快速订阅/退订后仍恢复；12 个排队命令占满首个 library lease 后，下一 lease 仍返回待恢复会话；7 个有效绑定排在空目录/坏 JSON 之后仍被读取，12-id 分页覆盖 7/13/25 个 id 且无重复。
+- 代表性真实复验：DSH `0.2.2-rc.5` 完成轮重启自动恢复，epoch 1→2、同一 thread、旧消息一次、`NATIVE_RECOVERY_OK`、1.17 s。
+- 受影响 6.9：`harness-sessions` chromium 7/7、`harness-entry`+`harness-dispatch-authorization` chromium 20/20、`playwright.orchestration.config.ts` 15/15、`harness-recovery-ui` chromium 1/1。恢复 UI 改为真实服务端 + Harness sync：unavailable → 显式重新同步 → epoch 2 快照 → 已连接，且只在就绪后发出一次显式 `send`（`expectedEpoch: 2`），之前无命令 POST。
+- 37 条基线红灯中仅 22 条消息呈现红与本轮交叉，复跑 chromium 8/11、mobile 7/10、webkit-html 7/9，全部仍是既有 `连接中断` 断言失败，与 `8baaaeb` 同因；不宣称整套通过，原始 15 条保留既有依据。
+- 服务端回归 `harness-sessions` 10/10、`harness-session-list` 1/1、`orchestration` 7/7、`work-activity-live-artifacts` 5/5；server/client `tsc`、`git diff --check` 通过。未跑完整 `npm run e2e` 与 `test:all`。

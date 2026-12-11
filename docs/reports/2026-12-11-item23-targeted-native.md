@@ -243,6 +243,100 @@ the controller wrote under that temp data dir. `activeSyncBinding()` and `readSy
 `null` before and after. No real workspace, login, global config or credential was read or changed;
 spawned executors/native processes and temporary files were cleaned up.
 
+## Round 8: multi-session resume coverage and the affected 6.9 flows
+
+### Why the round-7 patch needed this
+
+Round 7 found that a restarted executor was never leased its library session and added
+`X-Dovun-Harness-Resume`. Two gaps remained: the executor read only the first four binding
+directories (invalid/archived/foreign entries could fill them) and sent them only during the first
+three leases; and the server stored the request in `refresh`, which a quick client
+subscribe/unsubscribe deletes. This round fixes both and proves the capacity path.
+
+### Executor batching
+
+`persistedSessionIds()` now skips unreadable/torn entries instead of counting them, deduplicates,
+and caps at four pages of 12. `resumeLeaseIds(ids, lease)` sends one 12-id page per lease (the
+server's library lease capacity), repeats the pages three times (up to 12 leases) so a lease filled
+by normal commands cannot starve a restored session, then stops. The server keeps the marks until it
+receives a snapshot, so ids are not permanently missed even after the announcement window.
+
+### Server marks
+
+`resumeNeeded` is separate from `refresh`: a client subscribe/unsubscribe clears only `refresh`, so
+the executor's resume request survives. `dispatchHarness` reports `snapshotRequested` for either
+mark; the library lease selection includes both; a snapshot upload clears both. Ownership,
+archived filtering and the epoch fence are unchanged, and no command is dispatched.
+
+### Tests
+
+`server/src/harness-resume.test.ts` (4/4):
+
+- five live bindings plus archived/foreign/missing ids: all five are leased with
+  `snapshotRequested` and zero commands; the other ids are ignored;
+- a quick subscribe/unsubscribe before the next lease does not clear the resume mark;
+- 12 sessions with queued commands fill the first library lease and the resumed session is absent;
+  after those commands are accepted the next lease returns the resumed session with
+  `snapshotRequested` and no commands;
+- seven valid bindings ordered after empty/torn/directory entries are all read, and the 12-id pages
+  cover 7, 13 and 25-id sets within the bounded window with no duplicates.
+
+Real re-check (one representative vendor, DSH 0.2.2-rc.5): restart after a completed turn restored
+automatically with epoch 1→2, the same thread, one baseline message, `NATIVE_RECOVERY_OK` and a
+1.17 s restore.
+
+### Affected 6.9 Harness / orchestration E2E
+
+```sh
+E2E_DATABASE_FILE=<unique>.db npx playwright test e2e/harness-sessions.spec.ts --project=chromium
+E2E_DATABASE_FILE=<unique>.db npx playwright test e2e/harness-entry.spec.ts e2e/harness-dispatch-authorization.spec.ts --project=chromium
+npx playwright test -c playwright.orchestration.config.ts
+E2E_DATABASE_FILE=<unique>.db npx playwright test e2e/harness-recovery-ui.spec.ts --project=chromium
+```
+
+| Run | Result |
+| --- | --- |
+| `harness-sessions` chromium | 7/7 passed (1.2 m) |
+| `harness-entry` + `harness-dispatch-authorization` chromium | 20/20 passed (1.6 m) |
+| `playwright.orchestration.config.ts` | 15/15 passed (2.9 m) |
+| `harness-recovery-ui` chromium | 1/1 passed (5.6 s) |
+
+The recovery UI test now uses the real server (node lease + Harness sync) instead of a mocked
+stream: the client receives a real snapshot, the executor reports `unavailable`, the user clicks
+`重新同步`, a snapshot at epoch 2 makes the session ready, and exactly one explicit `send` is posted
+with `expectedEpoch: 2`; no command is posted before that, and the session id/history are unchanged.
+
+### 37 baseline reds: message-presentation cross-check
+
+Only the 22 `assistant-html-blocks`/`assistant-process` reds cross message presentation, so they
+were re-run on the three projects; the original 15 mobile/WebKit reds keep their prior evidence.
+
+| Project | Result |
+| --- | --- |
+| chromium | 8 failed / 11 passed |
+| mobile | 7 failed / 10 passed |
+| webkit-html | 7 failed / 9 passed |
+| total | 22 failed / 30 passed |
+
+Every failure is the recorded pre-existing class (`expect(...).toHaveText` against the
+`连接中断` status), matching the `8baaaeb` reproduction. They are **not** green, so the full suite is
+still not claimed green; they are outside the changed surface (no Harness lease/restore code is on
+that path).
+
+### Server regressions
+
+- `harness-resume`: 4/4; `harness-sessions`: 10/10; `harness-session-list`: 1/1;
+  `orchestration`: 7/7; `work-activity-live-artifacts`: 5/5.
+- server and client `tsc --noEmit`: clean; `git diff --check`: clean.
+
+### The earlier native-handshake suspicion
+
+Round 6 recorded a "blocked native handshake" after restart. Round 7's lease trace showed the
+executor never received the session at all, so it never spawned the CLI; the spawns that were seen
+came from the rare polls where the session happened to be selected. The native process restart was
+fine all along (Grok ~150 ms, DSH ~1.1 s). The reproduction record stays in the round-6 and round-7
+sections; this round's capacity test uses the same lease gate.
+
 ## Remaining
 
 - OpenCode live SSE recovery now passes the controlled drop probe; broader project rules and settings are still unverified.

@@ -60,6 +60,40 @@ function durationMs(createdAt: string | null, endedAt: string | null): number | 
   const ms = Math.max(0, Math.round(end - start));
   return ms <= 2_147_483_647 ? ms : null;
 }
+/** One lease page matches the server's library lease capacity, so one page can be served per lease. */
+export const HARNESS_RESUME_BATCH = 12;
+const HARNESS_RESUME_ROUNDS = 3;
+const HARNESS_RESUME_MAX_LEASES = 12;
+const HARNESS_RESUME_MAX_IDS = HARNESS_RESUME_BATCH * 4;
+
+/** Bindings written by this executor's controllers. Invalid entries are skipped, never counted. */
+export async function persistedSessionIds(dataDir: string): Promise<string[]> {
+  const base = resolve(dataDir, 'harness');
+  const ids: string[] = [];
+  for (const entry of await readdir(base).catch(() => [] as string[])) {
+    const raw = await readFile(resolve(base, entry, 'session.json'), 'utf8').catch(() => null);
+    if (!raw) continue;
+    try {
+      const parsed = JSON.parse(raw) as { sessionId?: unknown };
+      if (typeof parsed.sessionId === 'string' && parsed.sessionId) ids.push(parsed.sessionId);
+    } catch { /* torn bindings are ignored; the lease still restores on the next command */ }
+  }
+  return [...new Set(ids)].slice(0, HARNESS_RESUME_MAX_IDS);
+}
+
+/**
+ * Page through the persisted bindings on successive leases, then repeat the pages twice so a
+ * lease filled by normal commands cannot starve a restored session. After the window the server
+ * keeps the marks until it receives a snapshot, so no id is left permanently unrequested.
+ */
+export function resumeLeaseIds(ids: string[], lease: number): string[] {
+  if (!ids.length) return [];
+  const pages = Math.ceil(ids.length / HARNESS_RESUME_BATCH);
+  if (lease < 0 || lease >= Math.min(HARNESS_RESUME_MAX_LEASES, pages * HARNESS_RESUME_ROUNDS)) return [];
+  const start = (lease % pages) * HARNESS_RESUME_BATCH;
+  return ids.slice(start, start + HARNESS_RESUME_BATCH);
+}
+
 export class NodeAgent {
   private active = new Map<string, Promise<void>>();
   private stopped = false;
@@ -121,16 +155,7 @@ export class NodeAgent {
   }
   /** Session ids persisted by controllers before this executor started; used once to ask for a fresh snapshot. */
   private async persistedSessions() {
-    if (this.resumeIds) return this.resumeIds;
-    const base = resolve(this.config.dataDir, 'harness');
-    const ids: string[] = [];
-    for (const entry of await readdir(base).catch(() => [] as string[])) {
-      try {
-        const raw = JSON.parse(await readFile(resolve(base, entry, 'session.json'), 'utf8')) as { sessionId?: unknown };
-        if (typeof raw.sessionId === 'string' && raw.sessionId) ids.push(raw.sessionId);
-      } catch { /* unreadable bindings are ignored; the lease still restores on the next command */ }
-    }
-    return this.resumeIds = [...new Set(ids)].slice(0, 4);
+    return this.resumeIds ??= await persistedSessionIds(this.config.dataDir);
   }
 
   private async api(path: string, body: unknown, harnessWaitMs = 0, personalReadResult = false, resume: string[] = []) {
@@ -335,8 +360,8 @@ export class NodeAgent {
     const activeJobIds = [...new Set([...this.active.keys(), ...pending])];
     const max = Math.max(0, (this.config.maxConcurrent ?? 2) - activeJobIds.length);
     const capabilities = await this.capabilities();
-    // Only the first few leases announce persisted bindings; later polls would keep requesting snapshots.
-    const resume = this.resumeLeases < 3 ? await this.persistedSessions() : [];
+    // Announce persisted bindings in bounded pages; later polls would keep requesting snapshots.
+    const resume = resumeLeaseIds(await this.persistedSessions(), this.resumeLeases);
     const lease = await this.api('/lease', { capabilities, activeJobIds, max }, harnessWaitMs, false, resume) as { jobs: LeasedJob[]; cancel: string[]; accepts?: unknown; nodeId?: unknown;
       harness?: unknown; harnesses?: unknown; harnessReads?: unknown; directoryRequests?: unknown; harnessWakeCursor?: unknown };
     this.harnessWakeCursor = typeof lease.harnessWakeCursor === 'string' ? lease.harnessWakeCursor : undefined;

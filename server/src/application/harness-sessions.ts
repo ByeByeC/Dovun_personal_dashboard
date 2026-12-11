@@ -31,6 +31,9 @@ type StreamEvent =
 
 const cache = new Map<string, Cache>();
 const refresh = new Set<string>();
+// Bindings reported by a restarted executor. Unlike `refresh`, a client subscribe/unsubscribe
+// must not clear these: they persist until the executor actually uploads a snapshot.
+const resumeNeeded = new Set<string>();
 const listeners = new Map<string, Set<(event: StreamEvent) => void>>();
 const expiresAfter = 30_000;
 const leaseCommandBytes = 8 * 1024 * 1024;
@@ -581,7 +584,7 @@ export async function markHarnessResume(nodeId: string, ids: string[]) {
     select: { id: true },
   });
   if (!rows.length) return;
-  for (const row of rows) refresh.add(row.id);
+  for (const row of rows) resumeNeeded.add(row.id);
   notifyHarnessNode(nodeId);
 }
 
@@ -606,7 +609,7 @@ export async function leaseHarnessLibrary(nodeId: string, tokenHash: string): Pr
   if (rows.length < HARNESS_LIBRARY_LEASES) {
     const pending = rows.map((row) => row.id);
     rows.push(...await prisma.harnessSession.findMany({
-      where: { activeNodeId: nodeId, id: { notIn: pending }, OR: [{ library: false }, { id: { in: [...refresh] } }] },
+      where: { activeNodeId: nodeId, id: { notIn: pending }, OR: [{ library: false }, { id: { in: [...refresh, ...resumeNeeded] } }] },
       orderBy: [{ updatedAt: 'desc' }, { id: 'asc' }], take: HARNESS_LIBRARY_LEASES - rows.length, select: { id: true },
     }));
   }
@@ -770,7 +773,7 @@ async function dispatchHarness(id: string, nodeId: string, tokenHash: string, li
     });
     return { bytes, lease: {
       sessionId: row.id, threadId: row.threadId, epoch: row.epoch,
-      snapshotRequested: row.status === 'unavailable' || refresh.has(row.id) || !cache.has(row.id),
+      snapshotRequested: row.status === 'unavailable' || refresh.has(row.id) || resumeNeeded.has(row.id) || !cache.has(row.id),
       commands: commands.map(({ sessionId, expiresAt, payload }) => ({ sessionId, expiresAt, command: JSON.parse(payload) as HarnessDelivery['command'] })),
       library: row.library,
       ...(row.harness === 'codex' ? {} : { harness: harnessKind.parse(row.harness) }),
@@ -864,6 +867,7 @@ export async function syncHarness(node: AgentNode, id: string, raw: unknown) {
     if (!result.count || latest && (latest.epoch > input.epoch || latest.epoch === input.epoch && latest.seq > input.seq)) return {};
     cache.set(id, { snapshot: input, frames: current?.snapshot.epoch === input.epoch && current.snapshot.seq === input.seq ? current.frames : [], stale: false });
     refresh.delete(id);
+    resumeNeeded.delete(id);
     publish(id, input);
     pruneInactiveSnapshots();
     const facts = commandEvidenceFacts(input.view, input.threadId);
@@ -981,6 +985,7 @@ function commandEvidenceFacts(view: HarnessView, threadId: string): AttemptEvide
 export function dropHarnessCacheForTest() {
   cache.clear();
   refresh.clear();
+  resumeNeeded.clear();
 }
 
 export function subscribeHarness(id: string, after: { epoch: number; seq: number } | null, emit: (event: StreamEvent) => void,

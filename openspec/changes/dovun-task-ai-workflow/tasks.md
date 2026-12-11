@@ -71,6 +71,6 @@
 - 6.6 Grok：真实 `grok 1.0.50` ACP 完成一次派发、流式和终稿；ACP `session/cancel` 改为通知后同一轮 `interrupted`；执行器重启（纯完成轮及取消后）自动恢复，epoch 1→2、同一 native thread、`NATIVE_RECOVERY_OK`、旧消息仅一次。审批未出现；模式切换、图片反馈和完整矩阵仍未跑，不勾选。
 - 6.7 DSH：真实 `0.2.2-rc.5` ACP 完成一次派发、流式和终稿；取消 interrupted；定位到重启恢复的首个差异是 `library: true` 会话在服务端没有被 lease（`refresh` 为空），修复执行器上报持久化绑定后自动恢复：epoch 1→2、同一 native thread、`NATIVE_RECOVERY_OK`、旧消息仅一次、1.16 s。审批未出现；有/无桥、写锁、权限档和错误分类仍未跑，不勾选。
 - 6.8 Kimi Code：真实 `2.9.0` ACP 完成一次派发、流式和终稿；原生 approval approved、取消 interrupted；同一 lease 修复后纯完成轮重启自动恢复：epoch 1→2、同一 native thread、`NATIVE_RECOVERY_OK`、旧消息仅一次、0.64 s。图片、fork、占用和完整恢复矩阵仍未跑，不勾选。
-- 6.9：`npm test` 通过（服务端 1860/10 skip/0 fail，客户端 946/946）；受影响 item23 浏览器矩阵 54/54；原版 15 条稳定浏览器红灯逐项复现（11 mobile + 4 WebKit），未改弱断言。完整 `npm run e2e` 1374 passed / 254 skipped / 49 failed：其中 6 条 `work-assistant-v7` 草稿恢复回归已修复并 6/6 复验，22 条 `assistant-html-blocks`/`assistant-process` 在 `8baaaeb` 同样失败，6 条单跑通过（共享服务长跑抖动）。不把基线红灯或未修分支红灯算作通过。
+- 6.9：本轮恢复补丁影响的流程已复跑：`harness-sessions` chromium 7/7、`harness-entry`+`harness-dispatch-authorization` 20/20、`orchestration` 配置 15/15、`harness-recovery-ui` 1/1（真实服务端：恢复后 ready，只发一条显式新请求）。37 条基线红灯中 22 条消息呈现红跨本轮，复跑 chromium 8/11、mobile 7/10、webkit-html 7/9，全部仍是既有 `连接中断` 断言失败（与 `8baaaeb` 同因），不宣称整套通过；原始 15 条保留既有依据。未跑完整 `npm run e2e`/`test:all`。
 - 桌面信任 UI：Settings → 关于 → 「桌面派发确认」已接入真实 Chromium；待批准/批准/换机撤销/再撤销 2/2 通过，未把 API-only 当成 UI 验收。
 - 6.10：`npm run build`、`openspec validate ... --strict`、`i18n:check`、`controls:check`、`git diff --check` 通过；迁移新增列的删除/重建已在合成库验证。完整真实端矩阵和 OpenCode 未完成，保持未勾选。

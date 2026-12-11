@@ -151,3 +151,33 @@ No assertion was weakened. The 22 `assistant-html-blocks`/`assistant-process` fa
 - Per-vendor native approvals, cancellation, restart/resume, native settings and the rest of the 6.2–6.8 matrix. The basic dispatch/stream/final-result matrix is now 7/7.
 - Desktop trust UI is now implemented and browser-verified; rotation/replacement is verified through the same owner UI.
 - Real user projects, production sync, push, merge, release and install.
+
+## 10. Addendum (2026-12-12): item 23 recovery patch re-check
+
+The Harness restart recovery patch (executor announces persisted bindings; server requests a fresh
+snapshot) changed the lease path, so the 6.9 flows that cross it were re-run on this candidate.
+Every run used an isolated `E2E_DATABASE_FILE`/temp SQLite; `DOVUN_SYNC_URL=''` and
+`DOVUN_SERVER_MODE=0` unless the orchestration config sets its own ports.
+
+| Command | Result |
+| --- | --- |
+| `playwright test e2e/harness-sessions.spec.ts --project=chromium` | 7 passed |
+| `playwright test e2e/harness-entry.spec.ts e2e/harness-dispatch-authorization.spec.ts --project=chromium` | 20 passed |
+| `playwright test -c playwright.orchestration.config.ts` | 15 passed |
+| `playwright test e2e/harness-recovery-ui.spec.ts --project=chromium` | 1 passed |
+
+`harness-recovery-ui` now uses the real node lease + Harness sync instead of a mocked stream and
+asserts the complete final state: `unavailable` banner, explicit `重新同步`, epoch-2 snapshot,
+`已连接`, then exactly one explicit new `send` with `expectedEpoch: 2` and no earlier command POST.
+
+For the 37-item list, only the 22 message-presentation reds (`assistant-html-blocks` 20 +
+`assistant-process` 2) cross this change. Re-run on the three projects they still fail with the same
+pre-existing `连接中断` assertion: chromium 8 failed / 11 passed, mobile 7 failed / 10 passed,
+webkit-html 7 failed / 9 passed (22 failed / 30 passed total). They remain red and are not caused by
+the lease change; the original 15 stable reds keep their earlier evidence. The suite is therefore
+still not all green, and no assertion was weakened.
+
+Server-side regressions for the patch: `harness-resume` 4/4, `harness-sessions` 10/10,
+`harness-session-list` 1/1, `orchestration` 7/7, `work-activity-live-artifacts` 5/5; server/client
+`tsc` and `git diff --check` clean. The full `npm run e2e`/`npm run test:all` monolithic run was not
+repeated this round.
