@@ -129,3 +129,11 @@ DOVUN_REAL_VENDORS=1 ../node_modules/.bin/vitest run src/real-vendor-node-proces
 - 重启恢复（纯完成轮）：Grok、DSH、Kimi 在 60 s 内都没有新 epoch。执行器持续轮询（`lastSeenAt` 每 ~4 s 前进），所以不是执行器停止；DSH 停在 `dsh acp spawned` 后无 `initialize` 响应，Grok 生成 CLI 后收不到 initialize 响应，Kimi 停在同一 native resume 调用。Grok 原生日志显示进程已 `agent initialized`，而原生独立重启（Grok ~150 ms、DSH ~1.1 s）均正常，说明原生会话与 resume 能力可用，阻塞在重启后执行器的原生启动/stdio 握手。
 - 适配器附带加固：Grok 子进程 `exit` 现在会拒绝 pending 调用，`close()` 等待 `close` 事件有上限，避免死 CLI 永久挂住 restore；未伪造任何轮次状态，也未解决上述重启边界。
 - 聚焦回归：`harness-grok` 6/6、`harness-grok-library` 4/4、`harness-sessions` 10/10；服务端 `tsc`、`git diff --check` 通过。未重跑七家基础矩阵、ZCode/Kimi 已绿项和 37 条旧红。
+
+## 执行器重启恢复定位与修复：Grok/DSH/Kimi 完成轮（2026-12-12 第四轮）
+
+- 三路对照（DSH 最完整，Grok/Kimi 复验）：首次连接时执行器 → `dsh-desktop-host` ACP 子进程，fd 0/1/2 为 Node `stdio` 的 socketpair，`initialize` 有响应；重启后的执行器 45 s 内没有任何子进程，fd 类型恒定（未新增 socketpair 对端），每次 lease 的 `caps/accepts/nodeId` 都为真但响应里没有 `harness`/`harnesses`；同一 launcher 在普通 Node 父进程下能启动并 resume（DSH ~1.1 s、Grok ~150 ms）。
+- 首个实际差异在**服务端 lease 选择**：会话为 `library: true` 时，`leaseHarnessLibrary` 只选择有排队命令、creating、有排队输入或已标记 `refresh` 的会话。执行器重启后这些条件都不满足，`refresh` 为空，restarted executor 根本拿不到任务，因此从未 spawn CLI 或调用 resume；此前观察到的“原生握手卡住”来自少数被选中的轮次。
+- 最小修复：执行器启动时读取 `<dataDir>/harness/*/session.json` 里持久化的 sessionId，在前三次 lease 用 `X-Dovun-Harness-Resume` 上报；服务端只对 `nodeId`/`activeNodeId` 属于该认证节点且未归档的会话加入 `refresh`（与客户端重连同一栅栏），不派发命令、不绕过 epoch。
+- 修复后真实结果（探针不做客户端 refresh）：DSH 1→2、同一 thread、`NATIVE_RECOVERY_OK`、旧消息仅一次、1.16 s；Grok 0.68 s；Kimi 0.64 s；Grok 运行中/取消后重启 0.67 s 且终态 completed。
+- 聚焦回归：`harness-resume` 1/1、`harness-sessions` 10/10、`harness-session-list` 1/1；服务端 `tsc`、`git diff --check` 通过。未重跑七家基础矩阵、已绿取消/审批项和 37 条旧红。

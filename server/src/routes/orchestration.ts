@@ -11,7 +11,7 @@ import { dispatchStats, parseStatsQuery } from '../application/orchestration/sta
 import { assertTimeZone } from '../application/reviews-clock.js';
 import { WorktreeService } from '../application/orchestration/worktrees.js';
 import { isServerMode, publicWorkspaceUrl } from '../application/desktop-paths.js';
-import { leaseHarness, leaseHarnessLibrary, syncHarness } from '../application/harness-sessions.js';
+import { leaseHarness, leaseHarnessLibrary, markHarnessResume, syncHarness } from '../application/harness-sessions.js';
 import { pendingHarnessReads, reportHarnessRead } from '../application/harness-library.js';
 import { HARNESS_ADAPTERS_FEATURE, HARNESS_ADVANCED_PERMISSIONS_FEATURE, HARNESS_DSH_FEATURE, HARNESS_DSH_SETTINGS_FEATURE, HARNESS_FEATURE, HARNESS_KIMI_FEATURE, HARNESS_LIBRARY_FEATURE, HARNESS_MESSAGE_ORIGIN_FEATURE, HARNESS_ORGANIZATION_FEATURE, HARNESS_PERMISSIONS_FEATURE, HARNESS_SETTINGS_FEATURE, HARNESS_OPENCODE_SETTINGS_FEATURE, HARNESS_MODEL_SELECTION_FEATURE, HARNESS_TIMELINE_FEATURE, HARNESS_LARGE_IMAGES_FEATURE, HARNESS_WORKSPACE_FEATURE, HARNESS_ZCODE_CREATE_FEATURE, HARNESS_ZCODE_LIVE_FEATURE, HARNESS_ZCODE_SESSION_MODEL_FEATURE } from '../node-agent/harness-protocol.js';
 import { DIRECTORY_FEATURE } from '../node-agent/directory-protocol.js';
@@ -151,6 +151,9 @@ export function createNodeRouter(personal?: ReturnType<typeof createReadNodeAdap
     if (req.get('X-Dovun-Directory-Browser') === DIRECTORY_FEATURE) accepts.push(DIRECTORY_FEATURE);
     const supportsHarness = req.body.capabilities.harnessSessions === HARNESS_FEATURE;
     const library = supportsHarness && accepts.includes(HARNESS_LIBRARY_FEATURE) && req.body.capabilities.harnessLibrary === HARNESS_LIBRARY_FEATURE;
+    // A restarted executor resends the sessions it persisted so the owner sees a live snapshot again.
+    const resume = supportsHarness ? (req.get('X-Dovun-Harness-Resume') ?? '').split(',').map((item) => item.trim()).filter(Boolean) : [];
+    if (resume.length) await markHarnessResume(node.id, resume);
     const harness = supportsHarness && !library ? await leaseHarness(node.id, node.tokenHash) : undefined;
     const harnesses = library ? await leaseHarnessLibrary(node.id, node.tokenHash) : [];
     const workspace = accepts.includes(HARNESS_WORKSPACE_FEATURE) && req.body.capabilities.harnessWorkspace === HARNESS_WORKSPACE_FEATURE;

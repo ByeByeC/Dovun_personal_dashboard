@@ -175,6 +175,74 @@ not modified. `activeSyncBinding()` and `readSyncBinding()` were both `null` bef
 
 The seven basic real dispatches and the 37 stable E2E reds were not rerun.
 
+## Round 7: restart recovery root cause and fix (Grok/DSH/Kimi completed turns)
+
+### Three-way comparison (DSH, then confirmed for Grok/Kimi)
+
+| Observation | First start (baseline) | Restarted executor | Minimal native process |
+| --- | --- | --- | --- |
+| Process tree | executor 36287 → `DeepSeek Harness … dsh-desktop-host` 36318 (ACP host) | executor 36391 with **no child for 45 s** | same launcher under a plain Node parent → ACP host and `initialize` reply |
+| fd 0/1/2 | `unix` socketpairs (Node `stdio: 'pipe'`) | executor fd types stayed `unix=3,PIPE=4,REG=4,…` with no peer ends added | same socketpair shape |
+| Lease response | `harness`/`harnesses` with the session, `snapshotRequested` at creation | **no `harness`/`harnesses` entry** although `caps=true, accepts=true, nodeId=true` on every poll | n/a |
+| Native protocol | `initialize` answered, `session/resume` ~1.1 s | `thread/resume` was **never called**; `openDshAcp` never ran | resumes the same native session |
+
+The first actual difference is the **server lease selection**, before any native spawn: the session is
+`library: true`, and `leaseHarnessLibrary` only selects it when it has queued commands, is creating,
+has queued input, or is in the server's `refresh` set. After an executor restart none of those hold and
+`refresh` is empty, so the restarted executor is never given the assignment. It therefore never spawns
+the CLI and never reaches `resume`. This also explains the earlier misleading "native handshake stall":
+the spawns seen in those runs came from the rare polls where the session happened to be selected.
+
+- Not a CLI refusal: the native CLI answers `initialize`/`session/resume` in a plain process.
+- Not a native resume gap: DSH resumes the same thread in ~1.1 s, Grok in ~150 ms.
+- Not ready/epoch propagation: no snapshot was ever requested, so no epoch could advance.
+- The `refresh` set is exactly what a client SSE reconnect with a mismatching cursor already triggers;
+  a stale-cursor `/events` request made the same session restore in 7 ms in a control run.
+
+### Minimal fix
+
+- `NodeAgent` reads its persisted controller bindings (`<dataDir>/harness/*/session.json`) once at
+  startup (at most four) and sends their `sessionId`s in `X-Dovun-Harness-Resume` on its first three leases.
+- `POST /api/v1/node/lease` passes those ids to `markHarnessResume`, which marks only sessions whose
+  `nodeId` and `activeNodeId` are this authenticated node and that are not archived, for a fresh
+  snapshot (`refresh`). No command is dispatched and the epoch fence is untouched.
+
+### Real results after the fix (no client refresh in the probe)
+
+| Vendor | Epoch | Same native thread | Recovery turn | Baseline message | Time |
+| --- | --- | --- | --- | --- | --- |
+| DSH 0.2.2-rc.5 | 1 → 2 | `0ad89879…` | `accepted`, `NATIVE_RECOVERY_OK` | exactly once | 1.16 s |
+| Grok 1.0.50 | 1 → 2 | `01a266ee…` | `accepted`, `NATIVE_RECOVERY_OK` | exactly once | 0.68 s |
+| Kimi Code 2.9.0 | 1 → 2 | `session_a374…` | `accepted`, `NATIVE_RECOVERY_OK` | exactly once | 0.64 s |
+| Grok, restart after an interrupted running turn | 1 → 2 | `01a266ef…` | `accepted`, `NATIVE_RECOVERY_OK` | exactly once | 0.67 s, final turn `completed` |
+
+Commands:
+
+```sh
+DOVUN_REAL_ZGDK=1 DATABASE_URL=file:<tmp>/test.db DOVUN_DATA_DIR=<tmp> \
+  npx vitest run src/real-vendor-zgdk.test.ts -t 'real <Vendor> restart after completed turn'
+DOVUN_REAL_ZGDK=1 … -t 'real Grok restart after interrupted turn'
+```
+
+The probe still refuses to send until a snapshot carries an epoch above the baseline, and asserts the
+same `threadId`, the baseline text exactly once, and the new turn's final text.
+
+### Regression
+
+- `npx vitest run src/harness-resume.test.ts`: 1/1 (idle binding not leased; own binding leased with
+  `snapshotRequested` and no commands; another computer cannot claim it).
+- `npx vitest run src/harness-sessions.test.ts`: 10/10 (existing executor-restart test).
+- `npx vitest run src/harness-session-list.test.ts`: 1/1.
+- `tsc --noEmit -p server/tsconfig.json`: clean.
+- `git diff --check`: clean.
+
+### Isolation
+
+Temporary SQLite/data dirs and synthetic projects only; the bindings used by the probe are the ones
+the controller wrote under that temp data dir. `activeSyncBinding()` and `readSyncBinding()` were
+`null` before and after. No real workspace, login, global config or credential was read or changed;
+spawned executors/native processes and temporary files were cleaned up.
+
 ## Remaining
 
 - OpenCode live SSE recovery now passes the controlled drop probe; broader project rules and settings are still unverified.

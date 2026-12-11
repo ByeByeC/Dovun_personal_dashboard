@@ -568,6 +568,23 @@ async function expireQueued(sessionId: string) {
   for (const row of expired) publish(sessionId, { type: 'receipt', receipt: commandDto(row) });
 }
 
+/**
+ * A restarted executor reports the bindings it persisted. Only sessions that already belong
+ * to this node are marked for a fresh snapshot, which is the same gate a client reconnect uses.
+ * It never dispatches a command or bypasses the epoch fence.
+ */
+export async function markHarnessResume(nodeId: string, ids: string[]) {
+  const unique = [...new Set(ids)].slice(0, 32);
+  if (!unique.length) return;
+  const rows = await prisma.harnessSession.findMany({
+    where: { id: { in: unique }, nodeId, activeNodeId: nodeId, archivedAt: null },
+    select: { id: true },
+  });
+  if (!rows.length) return;
+  for (const row of rows) refresh.add(row.id);
+  notifyHarnessNode(nodeId);
+}
+
 export async function leaseHarness(nodeId: string, tokenHash: string): Promise<HarnessLease | undefined> {
   const session = await prisma.harnessSession.findFirst({ where: { activeNodeId: nodeId, library: false }, orderBy: { createdAt: 'asc' } });
   if (!session) return;

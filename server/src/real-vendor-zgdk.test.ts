@@ -1,4 +1,4 @@
-import { spawn, type ChildProcess } from 'node:child_process';
+import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import { mkdir, mkdtemp, open, readdir, readFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -10,7 +10,7 @@ import { afterAll, beforeAll, expect, it } from 'vitest';
 
 import { app } from './app.js';
 import { prisma } from './infrastructure/prisma.js';
-import ownerRequest, { ownerSession } from './test-auth.js';
+import ownerRequest from './test-auth.js';
 import { supportsHarness } from './application/harness-sessions.js';
 import { grokSessionsDirectory } from './node-agent/harness-grok-library.js';
 import { resolveGrokCli } from './node-agent/harness-grok.js';
@@ -118,6 +118,79 @@ async function bindingFile(root: string) {
   return null;
 }
 
+
+/** Sanitized process-tree and fd metadata; never environment values or payloads. */
+function sanitizeArg(arg: string) {
+  return arg
+    .replace(/\/Users\/[^/]+/g, '<home>')
+    .replace(/\/private\/var\/folders\/[^ ]*?\/T\/[^ ]*/g, '<tmp>')
+    .replace(/\/var\/folders\/[^ ]*?\/T\/[^ ]*/g, '<tmp>')
+    .replace(/\/Users\/byc\/orca\/workspaces\/[^ ]*?\/dovun-item23-integrated-acceptance/g, '<repo>')
+    .slice(0, 140);
+}
+
+function fdSummary(pid: number) {
+  try {
+    const raw = execFileSync('lsof', ['-nP', '-a', '-p', String(pid), '-d', '0,1,2', '-F', 'ftn'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+    const out: string[] = [];
+    let fd = '';
+    for (const line of raw.split('\n')) {
+      if (line.startsWith('f')) fd = line.slice(1);
+      else if (line.startsWith('t')) out.push(`fd${fd}=${line.slice(1)}`);
+      else if (line.startsWith('n')) {
+        const name = sanitizeArg(line.slice(1));
+        const idx = out.findIndex((item) => item.startsWith(`fd${fd}=`));
+        if (idx >= 0) out[idx] = `${out[idx]}:${name}`;
+      }
+    }
+    return out.join(',');
+  } catch { return 'fd?'; }
+}
+
+/** Counts of the executor's own fds by type; a spawned child leaves peer socket ends here. */
+function fdCounts(pid: number | null) {
+  if (!pid) return 'fd?';
+  try {
+    const raw = execFileSync('lsof', ['-nP', '-a', '-p', String(pid), '-F', 'ft'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+    const counts: Record<string, number> = {};
+    let type = '';
+    for (const line of raw.split('\n')) {
+      if (line.startsWith('t')) { type = line.slice(1).split(':')[0]; counts[type] = (counts[type] ?? 0) + 1; }
+    }
+    return Object.entries(counts).sort().map(([key, value]) => `${key}=${value}`).join(',') || 'none';
+  } catch { return 'fd?'; }
+}
+
+function processRows() {
+  try {
+    return execFileSync('ps', ['-axo', 'pid=,ppid=,stat=,etime=,args='], { encoding: 'utf8', maxBuffer: 8 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'] })
+      .split('\n').flatMap((line) => {
+        const match = /^\s*(\d+)\s+(\d+)\s+(\S+)\s+(\S+)\s+(.*)$/.exec(line);
+        return match ? [{ pid: Number(match[1]), ppid: Number(match[2]), stat: match[3], etime: match[4], args: match[5] }] : [];
+      });
+  } catch { return []; }
+}
+
+export function processTree(rootPid: number | null) {
+  if (!rootPid) return ['no-executor'];
+  const rows = processRows();
+  const byParent = new Map<number, typeof rows>();
+  for (const row of rows) byParent.set(row.ppid, [...(byParent.get(row.ppid) ?? []), row]);
+  const seen = new Set<number>([rootPid]);
+  const queue = [rootPid];
+  const out: string[] = [`executor pid=${rootPid} ${fdSummary(rootPid)}`];
+  while (queue.length) {
+    const parent = queue.shift()!;
+    for (const row of byParent.get(parent) ?? []) {
+      if (seen.has(row.pid)) continue;
+      seen.add(row.pid);
+      queue.push(row.pid);
+      out.push(`pid=${row.pid} ppid=${row.ppid} stat=${row.stat} etime=${row.etime} cmd=${sanitizeArg(row.args)} ${fdSummary(row.pid)}`);
+    }
+  }
+  return out.slice(0, 12);
+}
+
 function alive(pid: number | undefined) {
   if (!pid) return false;
   try { process.kill(pid, 0); return true; } catch (error) { return (error as NodeJS.ErrnoException).code !== 'ESRCH'; }
@@ -197,6 +270,7 @@ async function openSession(target: Target, label: string) {
     .split('\n').filter(Boolean).slice(-count).map(sanitize);
   return {
     target, owner, nodeId, token, root, cwd, sessionId, base, stderrTail,
+    executorPid: () => child.pid ?? null,
     detail, snapshot, command, receipt, waitReceipt, waitTurn, restart, kill,
     bindingFile: () => bindingFile(root),
   };
@@ -370,10 +444,35 @@ async function restartProbe(target: Target, label: string, mode: 'completed' | '
       }
     }
 
+    const baselineTree = processTree(ctx.executorPid());
+    const beforePids = new Set(processRows().map((row) => row.pid));
     const beforeBinding = await ctx.bindingFile();
     const restart = await ctx.restart();
     const recoveryStartedAt = Date.now();
+    const restartTree: string[] = [];
+    const newProcesses: string[] = [];
+    const seenNew = new Set<number>();
+    const capsSeen: string[] = [];
+    const treeTimer = setInterval(() => {
+      void prisma.agentNode.findUnique({ where: { id: ctx.nodeId }, select: { capabilitiesJson: true } }).then((node) => {
+        let kinds: string[] = [];
+        try { kinds = (JSON.parse(node?.capabilitiesJson ?? '{}') as { harnessKinds?: string[] }).harnessKinds ?? []; } catch { /* ignore */ }
+        const row = `t+${Math.round((Date.now() - recoveryStartedAt) / 1000)}s caps=${kinds.join('+') || 'none'}`;
+        if (capsSeen.at(-1)?.split(' caps=')[1] !== row.split(' caps=')[1]) capsSeen.push(row);
+      }, () => undefined);
+      if (restartTree.length < 24) {
+        for (const row of processTree(ctx.executorPid())) restartTree.push(`t+${Math.round((Date.now() - recoveryStartedAt) / 1000)}s fds[${fdCounts(ctx.executorPid())}] ${row}`);
+      }
+      for (const row of processRows()) {
+        if (beforePids.has(row.pid) || seenNew.has(row.pid) || newProcesses.length >= 16) continue;
+        if (!/(DeepSeek Harness|grok|kimi|dsh)/i.test(row.args) || /vitest|real-vendor-zgdk|grep/.test(row.args)) continue;
+        seenNew.add(row.pid);
+        newProcesses.push(`t+${Math.round((Date.now() - recoveryStartedAt) / 1000)}s pid=${row.pid} ppid=${row.ppid} stat=${row.stat} etime=${row.etime} cmd=${sanitizeArg(row.args)} ${fdSummary(row.pid)}`);
+      }
+    }, 500);
+    treeTimer.unref();
     const recovery = await waitEpochAbove(ctx, baselineEpoch);
+    clearInterval(treeTimer);
     const recoveryWaitedMs = Date.now() - recoveryStartedAt;
     const afterBinding = await ctx.bindingFile();
     // Only a snapshot with a new epoch proves the executor restored the session. Until that
@@ -409,6 +508,7 @@ async function restartProbe(target: Target, label: string, mode: 'completed' | '
       bindingAfter: { epoch: afterBinding?.epoch ?? null, pid: afterBinding?.pid ?? null, threadId: afterBinding?.threadId ?? null },
       nativePidAliveAfterExit: restart.nativePidAliveAfterExit,
       executorPid: restart.executorPid, executorLog: await ctx.stderrTail(14),
+      baselineTree, restartTree: restartTree.slice(0, 24), newProcesses, capsSeen,
       dbRow,
       recoveredEpoch: recovery.snapshot?.epoch ?? null, recoveredThreadId: recovery.snapshot?.threadId ?? null, recoveryWaitedMs,
       sessionStatus: final.status, sessionError: final.error ?? null, lastObserved: recovery.observed.slice(-6),

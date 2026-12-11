@@ -73,6 +73,8 @@ export class NodeAgent {
   private dsh: Promise<void> | null = null;
   private dshInstalled = false;
   private dshProbeAfter = 0;
+  private resumeIds: string[] | null = null;
+  private resumeLeases = 0;
   /** Feature ids from the latest lease response. Missing `accepts` means an old server: report the old result shape. */
   private serverAccepts = new Set<string>();
   private harnessWakeCursor: string | undefined;
@@ -117,7 +119,21 @@ export class NodeAgent {
     const text = this.summary(error);
     this.lastError = text || null;
   }
-  private async api(path: string, body: unknown, harnessWaitMs = 0, personalReadResult = false) {
+  /** Session ids persisted by controllers before this executor started; used once to ask for a fresh snapshot. */
+  private async persistedSessions() {
+    if (this.resumeIds) return this.resumeIds;
+    const base = resolve(this.config.dataDir, 'harness');
+    const ids: string[] = [];
+    for (const entry of await readdir(base).catch(() => [] as string[])) {
+      try {
+        const raw = JSON.parse(await readFile(resolve(base, entry, 'session.json'), 'utf8')) as { sessionId?: unknown };
+        if (typeof raw.sessionId === 'string' && raw.sessionId) ids.push(raw.sessionId);
+      } catch { /* unreadable bindings are ignored; the lease still restores on the next command */ }
+    }
+    return this.resumeIds = [...new Set(ids)].slice(0, 4);
+  }
+
+  private async api(path: string, body: unknown, harnessWaitMs = 0, personalReadResult = false, resume: string[] = []) {
     let response: Response;
     try {
       response = await this.http(`${this.config.server.replace(/\/$/, '')}/api/v1/node${path}`, {
@@ -139,6 +155,7 @@ export class NodeAgent {
             'X-Dovun-Harness-Adapters': HARNESS_ADAPTERS_FEATURE,
             'X-Dovun-Harness-Kimi': HARNESS_KIMI_FEATURE,
             'X-Dovun-Harness-Wake': this.harnessWakeCursor ?? 'initial',
+            ...(resume.length ? { 'X-Dovun-Harness-Resume': resume.join(',') } : {}),
             ...(harnessWaitMs > 0 ? { 'X-Dovun-Harness-Wait-Ms': String(harnessWaitMs) } : {}) } : {}),
         },
         body: JSON.stringify(body),
@@ -318,9 +335,12 @@ export class NodeAgent {
     const activeJobIds = [...new Set([...this.active.keys(), ...pending])];
     const max = Math.max(0, (this.config.maxConcurrent ?? 2) - activeJobIds.length);
     const capabilities = await this.capabilities();
-    const lease = await this.api('/lease', { capabilities, activeJobIds, max }, harnessWaitMs) as { jobs: LeasedJob[]; cancel: string[]; accepts?: unknown; nodeId?: unknown;
+    // Only the first few leases announce persisted bindings; later polls would keep requesting snapshots.
+    const resume = this.resumeLeases < 3 ? await this.persistedSessions() : [];
+    const lease = await this.api('/lease', { capabilities, activeJobIds, max }, harnessWaitMs, false, resume) as { jobs: LeasedJob[]; cancel: string[]; accepts?: unknown; nodeId?: unknown;
       harness?: unknown; harnesses?: unknown; harnessReads?: unknown; directoryRequests?: unknown; harnessWakeCursor?: unknown };
     this.harnessWakeCursor = typeof lease.harnessWakeCursor === 'string' ? lease.harnessWakeCursor : undefined;
+    this.resumeLeases += 1;
     this.serverAccepts = new Set(Array.isArray(lease.accepts) ? lease.accepts.filter((item): item is string => typeof item === 'string') : []);
     if (typeof lease.nodeId === 'string' && lease.nodeId) await this.writeState(lease.nodeId).catch((error) => console.error(`[wwa-node] 无法写入 state.json：${this.summary(error)}`));
     if (this.stopped) return 0;
