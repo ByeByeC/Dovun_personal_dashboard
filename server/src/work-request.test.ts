@@ -56,7 +56,7 @@ async function addCommand(sessionId: string, overrides: Record<string, unknown> 
 
 type SnapshotInput = {
   epoch?: number; seq?: number; threadId?: string;
-  messages?: Array<{ id: string; turnId: string; role: 'user' | 'assistant'; text: string; clientCommandId?: string }>;
+  messages?: Array<{ id: string; turnId: string; role: 'user' | 'assistant'; text: string; clientCommandId?: string; phase?: 'commentary' | 'partial_answer' | 'final_answer'; streaming?: boolean }>;
   turn?: { id: string; status: 'inProgress' | 'completed' | 'failed' | 'interrupted' | 'unknown' } | null;
   turns?: Array<{ id: string; status: 'inProgress' | 'completed' | 'failed' | 'interrupted' | 'unknown' }>;
 };
@@ -94,6 +94,7 @@ beforeEach(async () => {
 afterEach(async () => {
   await prisma.workArtifactReference.deleteMany({});
   await prisma.workActivityReview.deleteMany({});
+  await prisma.workAttemptFinalResult.deleteMany({});
   await prisma.workAttemptEvidence.deleteMany({});
   await prisma.workAttempt.deleteMany({});
   // A rework chain references an earlier request; remove the newest links before the roots.
@@ -390,6 +391,7 @@ describe('owner-only boundary and external MCP isolation', () => {
     const attached = await ownerRequest(app).post(api(`/work-requests/${created.body.data.id}/attempts`)).send({ sessionId: session, commandId });
     expect(attached.status).toBe(200);
     expect(attached.body.data.receipt.status).toBe('accepted');
+    expect(attached.body.data.attempts[0].finalResult).toBeNull();
     expect(attached.body.data.review).toBeNull();
 
     const task = await prisma.task.findUniqueOrThrow({ where: { id: taskId } });
@@ -445,6 +447,96 @@ describe('unified receipts projected from Harness facts', () => {
     expect(conflict.status).toBe(409);
     expect(conflict.body.code).toBe('ATTEMPT_CONFLICT');
     expect(await prisma.workAttempt.count()).toBe(1);
+  });
+
+  it('exposes an immutable final native result and ignores intermediate or late snapshots', async () => {
+    const created = await ownerRequest(app).post(api('/work-requests')).send(body());
+    expect(created.status).toBe(200);
+    const requestId = created.body.data.id as string;
+    const session = await createSession();
+    const commandId = await addCommand(session, { status: 'accepted' });
+    const attached = await ownerRequest(app).post(api(`/work-requests/${requestId}/attempts`)).send({ sessionId: session, commandId });
+    expect(attached.status).toBe(200);
+
+    await syncSnapshot(session, { threadId: 'thread-final', seq: 1,
+      messages: [
+        { id: 'user-final', turnId: 'turn-final', role: 'user', text: dispatchText, clientCommandId: commandId },
+        { id: 'assistant-stream', turnId: 'turn-final', role: 'assistant', text: '中间流', streaming: true, phase: 'commentary' },
+      ],
+      turn: { id: 'turn-final', status: 'inProgress' }, turns: [{ id: 'turn-final', status: 'inProgress' }] });
+    const intermediate = await ownerRequest(app).get(api(`/work-requests/${requestId}/receipt`));
+    expect(intermediate.body.data.attempts[0].finalResult).toBeNull();
+
+    await syncSnapshot(session, { threadId: 'thread-final', seq: 2,
+      messages: [
+        { id: 'user-final', turnId: 'turn-final', role: 'user', text: dispatchText, clientCommandId: commandId },
+        { id: 'assistant-final', turnId: 'turn-final', role: 'assistant', text: '最终交付内容', phase: 'final_answer' },
+      ],
+      turn: { id: 'turn-final', status: 'completed' }, turns: [{ id: 'turn-final', status: 'completed' }] });
+    const final = await ownerRequest(app).get(api(`/work-requests/${requestId}/receipt`));
+    const result = final.body.data.attempts[0].finalResult;
+    expect(result).toMatchObject({
+      commandId, nativeTurnId: 'turn-final', nativeMessageId: 'assistant-final', turnStatus: 'completed',
+      text: '最终交付内容', source: 'snapshot',
+    });
+    expect(result.resultId).toMatch(/^[a-f0-9]{64}$/);
+    expect(result.contentHash).toMatch(/^[a-f0-9]{64}$/);
+    expect(result.refs).toEqual([{ kind: 'native_message', id: 'assistant-final', contentHash: result.contentHash }]);
+    expect(result.availability).toMatchObject({ stored: true, ownerOnly: true, sessionStatus: 'ready' });
+
+    dropHarnessCacheForTest();
+    const restarted = await ownerRequest(app).get(api(`/work-requests/${requestId}/receipt`));
+    expect(restarted.body.data.attempts[0].finalResult).toMatchObject({ resultId: result.resultId, text: '最终交付内容' });
+
+    await syncSnapshot(session, { threadId: 'thread-final', seq: 3,
+      messages: [
+        { id: 'user-final', turnId: 'turn-final', role: 'user', text: dispatchText, clientCommandId: commandId },
+        { id: 'assistant-late', turnId: 'turn-final', role: 'assistant', text: '迟到的冲突内容', phase: 'final_answer' },
+      ],
+      turn: { id: 'turn-final', status: 'failed' }, turns: [{ id: 'turn-final', status: 'failed' }] });
+    const later = await ownerRequest(app).get(api(`/work-requests/${requestId}/receipt`));
+    expect(later.body.data.attempts[0].finalResult).toMatchObject({ resultId: result.resultId, text: '最终交付内容' });
+  });
+
+  it('does not create a final result from failed, interrupted or terminal-only turns', async () => {
+    const created = await ownerRequest(app).post(api('/work-requests')).send(body());
+    const session = await createSession();
+    const commandId = await addCommand(session, { status: 'accepted' });
+    await ownerRequest(app).post(api(`/work-requests/${created.body.data.id}/attempts`)).send({ sessionId: session, commandId });
+    await syncSnapshot(session, { threadId: 'thread-no-final', seq: 1,
+      messages: [{ id: 'user-no-final', turnId: 'turn-no-final', role: 'user', text: dispatchText, clientCommandId: commandId },
+        { id: 'assistant-failed', turnId: 'turn-no-final', role: 'assistant', text: '失败说明', phase: 'final_answer' }],
+      turn: { id: 'turn-no-final', status: 'failed' }, turns: [{ id: 'turn-no-final', status: 'failed' }] });
+    let read = await ownerRequest(app).get(api(`/work-requests/${created.body.data.id}/receipt`));
+    expect(read.body.data.attempts[0].finalResult).toBeNull();
+    await syncSnapshot(session, { threadId: 'thread-no-final', seq: 2,
+      messages: [{ id: 'user-no-final', turnId: 'turn-no-final', role: 'user', text: dispatchText, clientCommandId: commandId }],
+      turn: { id: 'turn-no-final', status: 'completed' }, turns: [{ id: 'turn-no-final', status: 'completed' }] });
+    read = await ownerRequest(app).get(api(`/work-requests/${created.body.data.id}/receipt`));
+    expect(read.body.data.attempts[0].finalResult).toBeNull();
+  });
+
+  it('keeps final results separate for two executions in one session', async () => {
+    const first = await ownerRequest(app).post(api('/work-requests')).send(body());
+    const second = await ownerRequest(app).post(api('/work-requests')).send(body());
+    const session = await createSession();
+    const commandA = await addCommand(session, { status: 'accepted' });
+    const commandB = await addCommand(session, { status: 'accepted' });
+    expect((await ownerRequest(app).post(api(`/work-requests/${first.body.data.id}/attempts`)).send({ sessionId: session, commandId: commandA })).status).toBe(200);
+    expect((await ownerRequest(app).post(api(`/work-requests/${second.body.data.id}/attempts`)).send({ sessionId: session, commandId: commandB })).status).toBe(200);
+    await syncSnapshot(session, { threadId: 'thread-two', seq: 1,
+      messages: [
+        { id: 'user-a', turnId: 'turn-a', role: 'user', text: dispatchText, clientCommandId: commandA },
+        { id: 'assistant-a', turnId: 'turn-a', role: 'assistant', text: 'A 的最终结果', phase: 'final_answer' },
+        { id: 'user-b', turnId: 'turn-b', role: 'user', text: dispatchText, clientCommandId: commandB },
+        { id: 'assistant-b', turnId: 'turn-b', role: 'assistant', text: 'B 的最终结果', phase: 'final_answer' },
+      ],
+      turn: { id: 'turn-b', status: 'completed' },
+      turns: [{ id: 'turn-a', status: 'completed' }, { id: 'turn-b', status: 'completed' }] });
+    const one = await ownerRequest(app).get(api(`/work-requests/${first.body.data.id}/receipt`));
+    const two = await ownerRequest(app).get(api(`/work-requests/${second.body.data.id}/receipt`));
+    expect(one.body.data.attempts[0].finalResult).toMatchObject({ nativeTurnId: 'turn-a', text: 'A 的最终结果' });
+    expect(two.body.data.attempts[0].finalResult).toMatchObject({ nativeTurnId: 'turn-b', text: 'B 的最终结果' });
   });
 
   it('rejects a session whose workspace is not the frozen target', async () => {

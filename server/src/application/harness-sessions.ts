@@ -18,6 +18,7 @@ import {
   type HarnessDelivery, type HarnessEvent, type HarnessKind, type HarnessLease, type HarnessLibraryLease, type HarnessOrganization, type HarnessReceipt, type HarnessSnapshot, type HarnessView,
 } from '../node-agent/harness-protocol.js';
 import { recordWorkAttemptEvidence, type AttemptEvidenceFact } from './work-attempt-evidence.js';
+import { recordWorkAttemptFinalResults } from './work-final-results.js';
 
 type Frame = { seq: number; event: HarnessEvent };
 type Cache = { snapshot: HarnessSnapshot; frames: Frame[]; stale: boolean };
@@ -775,6 +776,9 @@ export async function syncHarness(node: AgentNode, id: string, raw: unknown) {
     pruneInactiveSnapshots();
     const facts = commandEvidenceFacts(input.view, input.threadId);
     if (facts.length) await recordWorkAttemptEvidence(id, input.epoch, input.seq, 'snapshot', facts);
+    await recordWorkAttemptFinalResults(id, input.epoch, 'snapshot', {
+      threadId: input.threadId, messages: input.view.messages, turn: input.view.turn, turns: input.view.turns,
+    });
     return { seq: input.seq };
   }
   if (!current || current.stale || input.epoch !== current.snapshot.epoch || input.epoch !== row.epoch) {
@@ -802,6 +806,10 @@ export async function syncHarness(node: AgentNode, id: string, raw: unknown) {
   }
   const facts = commandEvidenceFacts(current.snapshot.view, current.snapshot.threadId);
   if (facts.length) await recordWorkAttemptEvidence(id, input.epoch, current.snapshot.seq, 'events', facts);
+  await recordWorkAttemptFinalResults(id, input.epoch, 'events', {
+    threadId: current.snapshot.threadId, messages: current.snapshot.view.messages,
+    turn: current.snapshot.view.turn, turns: current.snapshot.view.turns,
+  });
   return { seq: current.snapshot.seq };
 }
 
@@ -840,6 +848,16 @@ export function harnessCommandTurn(id: string, commandId: string, sessionEpoch?:
   const turn = entry.snapshot.view.turns?.find((item) => item.id === message.turnId)
     ?? (entry.snapshot.view.turn?.id === message.turnId ? entry.snapshot.view.turn : null);
   return { epoch: entry.snapshot.epoch, threadId: entry.snapshot.threadId, turnId: message.turnId, turnStatus: turn?.status ?? null, seq: entry.snapshot.seq };
+}
+
+/** Record final text for attempts that were attached after the snapshot arrived. */
+export async function recordCachedFinalResults(id: string) {
+  const entry = cache.get(id);
+  if (!entry || entry.stale) return;
+  await recordWorkAttemptFinalResults(id, entry.snapshot.epoch, 'snapshot', {
+    threadId: entry.snapshot.threadId, messages: entry.snapshot.view.messages,
+    turn: entry.snapshot.view.turn, turns: entry.snapshot.view.turns,
+  });
 }
 
 function commandEvidenceFacts(view: HarnessView, threadId: string): AttemptEvidenceFact[] {

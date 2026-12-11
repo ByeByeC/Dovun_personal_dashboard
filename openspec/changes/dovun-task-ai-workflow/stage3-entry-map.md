@@ -2,6 +2,21 @@
 
 Baseline handoff checkpoint: `450817b` (stage-2 checkpoint `334c493` + cherry-picked shadow test fix `063ed30`). Working tree clean before this note.
 
+## Stage 7 checkpoint — real NodeAgent final-result regression
+
+- Verify branch `ByeByeC/dovun-work-execution-verify`; base `93b1c07`; commits `a0662ee`, `e40a07f`, `3387c65`.
+- Real NodeAgent child + actual Codex/Claude/Kimi/ZCode/Grok/DSH/OpenCode adapters against synthetic native protocol processes; final result read through the real receipt route.
+- Claude fixed to preserve the stable command client id instead of its UUID turn id. Failed/interrupted/terminal-only/user-only turns produce no final; late/duplicate snapshots cannot replace one.
+- Evidence: adapter subprocess 7/7, focused request 35/35, Harness session/receipt-loss 10/10, client 4/4. Real vendor accounts/browser/production nor server process restart not run; Grok uses an ACP stand-in.
+
+## Stage 3 checkpoint 8 — immutable final native result
+
+- Base `036c940`; commit `f0f7595`; migration `20261211070000_work_final_results`.
+- One immutable final assistant message per attempt, tied to the same stable command/native thread/turn/epoch; only a completed turn with a non-streaming final/neutral assistant message. Duplicate/late/conflicting snapshots cannot replace it.
+- `attempts[].finalResult` exposes resultId, text/contentHash, native IDs/source, controlled native-message refs and current session/node availability; no Review/Task writes.
+- Evidence: combined dispatch/request/migration 62/62; Harness sessions 10/10; client 4/4; tsc/i18n/OpenSpec clean.
+- Still open: real vendor/native restart, artifact content/provenance, human review/Task, Hub authoritative relay (D), and the next plan usedAt + request/outbox atomic claim checkpoint.
+
 ## Stage 3 checkpoint 7 — execution lease + Node active-send fence
 
 - Base `b50027b`/`a95b792`; commits `0e12f3b`, `cbc7503`; migration `20261211060000_dispatch_authorization_hash`.
