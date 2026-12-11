@@ -2,6 +2,15 @@
 
 Baseline handoff checkpoint: `450817b` (stage-2 checkpoint `334c493` + cherry-picked shadow test fix `063ed30`). Working tree clean before this note.
 
+## Stage 7 checkpoint — activity send/continue/rework server contract
+
+- Candidate `ByeByeC/dovun-work-activity-contract` from `32e546f`, merged with `78e98f3`; commit `fc63955`; migration `20261211080000_activity_dispatch_outbox`.
+- Owner-only activity plan/read/authorize routes. Plans freeze existing activity brief/target and action; no request/outbox/session/command is created until explicit authorize.
+- First send rejects an already-started activity; continue pins the original authorized session and adds an attempt; rework creates a same-group child WorkRequest with independent outbox/attempt and preserves old receipts/reviews.
+- View/review/promotion are not send triggers; connection tokens are rejected. Multiple dispatches per activity request are supported.
+- Evidence: activity contract 4/4, real NodeAgent activity first-send + seven adapters 8/8, existing dispatch/request/migration 70/70, Harness sessions 10/10, client 4/4.
+- Still open: activity worker review/completion UI, Hub identity/relay, task-source UI, failed first-send repair, real supplier/native/browser, and direct-plan usedAt/preview checkpoint.
+
 ## Stage 7 checkpoint — real NodeAgent final-result regression
 
 - Verify branch `ByeByeC/dovun-work-execution-verify`; base `93b1c07`; commits `a0662ee`, `e40a07f`, `3387c65`.
