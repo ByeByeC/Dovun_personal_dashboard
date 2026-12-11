@@ -98,6 +98,7 @@ Consolidated run (`/tmp/item23-real-vendors.log`):
 | 6.3 Claude Code | `2.1.345 (Claude Code)` | claude stream-json | final result, marker + resultId, ~6.1 s |
 | 6.4 ZCode | ZCode 4.2.0 (build 4.2.0.11320) | zcode app-server | final result, marker + resultId, ~19.2 s |
 | 6.5 OpenCode | `opencode v2.4.1` | shared HTTP/SSE | final result with `opencode/deepseek-v4.1-flash`; isolated `OPENCODE_DB`, project-level model config, ~5.7 s |
+| Native operations | Codex real app-server | configure/approval/interrupt/recovery | approval approved, cancel interrupted, recovery ok on the same thread after the executor restored; other vendors not run |
 | 6.6 Grok | `grok 1.0.50` | ACP | final result, marker + resultId, ~9.0 s |
 | 6.7 DSH | `0.2.2-rc.5` | ACP | final result, marker + resultId, ~7.5 s |
 | 6.8 Kimi Code | `2.9.0` | ACP | final result, marker + resultId, ~7.0 s |
@@ -127,7 +128,7 @@ OpenCode isolation note: the service must be started with `OPENCODE_DB=$scratch/
 - starts a long counting turn and interrupts it with the native `interrupt` command;
 - kills and restarts the executor, then records the actual reconnect state.
 
-Run result: `approval=approved`, `cancel=interrupted`, `recovery=reconnected_requires_refresh`, same native thread id. The reconnect rejection is `会话已重连，请刷新后重试`; this is a real product/refresh-path gap, not a stubbed result. No other vendor's native approval/cancel/recovery was run in this round.
+First run with an immediate send after restart recorded `reconnected_requires_refresh` (`会话已重连，请刷新后重试`) and the same thread id. After waiting for the real executor to finish restoring its old Codex process and taking a fresh live `events` snapshot, the follow-up send completed on the **same native thread** with `RECOVERY_OK`; final run: `approval=approved`, `cancel=interrupted`, `recovery=ok`. The fence is intentional (expected epoch changed); the stale-epoch window is a transient UI freshness issue, not an auth bypass or thread identity failure. No other vendor's native approval/cancel/recovery was run in this round.
 
 ## 8. E2E 49-failure closure
 

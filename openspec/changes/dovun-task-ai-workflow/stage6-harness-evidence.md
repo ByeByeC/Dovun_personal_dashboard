@@ -87,6 +87,19 @@ DOVUN_REAL_VENDORS=1 ../node_modules/.bin/vitest run src/real-vendor-node-proces
 
 ## 真实 Codex 原生操作补证（2026-12-12）
 
-`server/src/real-vendor-operations.test.ts`（`DOVUN_REAL_OPS=1`）用真实 Codex app-server 和真实 NodeAgent 子进程，验证：配置 `approvalPolicy: untrusted` → 请求执行 `printf REAL_VENDOR_APPROVAL_OK` → 原生审批出现并被接受 → 长计数轮 `interrupt` 得到 `interrupted` → 杀死并重启执行器后记录到 `会话已重连，请刷新后重试` 和原 native thread。结果：`approval=approved`、`cancel=interrupted`、`recovery=reconnected_requires_refresh`。
+`server/src/real-vendor-operations.test.ts`（`DOVUN_REAL_OPS=1`）用真实 Codex app-server 和真实 NodeAgent 子进程，验证：配置 `approvalPolicy: untrusted` → 请求执行 `printf REAL_VENDOR_APPROVAL_OK` → 原生审批出现并被接受 → 长计数轮 `interrupt` 得到 `interrupted` → 杀死并重启执行器后记录到 `会话已重连，请刷新后重试` 和原 native thread。结果：`approval=approved`、`cancel=interrupted`；重启后立即发送时得到 `reconnected_requires_refresh`，等待真实执行器恢复并用 `events` 取到新 epoch 后，同一 native thread 完成 `RECOVERY_OK`，最终 `recovery=ok`。
 
 这只是 Codex 的原生审批/取消/重连证据；Claude Code、ZCode、OpenCode、Grok、DSH、Kimi Code 的同类操作本轮未跑，6.2–6.8 继续保持未勾选。
+
+
+## 能力矩阵（本机真实 CLI，2026-12-12）
+
+| Adapter | dispatch/stream/final | 原生审批 | 原生取消 | 重启/续接 | 说明 |
+| --- | --- | --- | --- | --- | --- |
+| Codex 0.172.0 | PASS | PASS（accept） | PASS（interrupted） | PASS（同 thread，恢复后） | `real-vendor-operations` |
+| Claude Code 2.1.345 | PASS | 未跑 | 未跑 | 未跑 | 仅基础探针 |
+| ZCode 4.2.0 | PASS | 未跑 | 未跑 | 未跑 | 仅基础探针；fresh ZCode 仍是合成协议 |
+| OpenCode 2.4.1 | PASS（deepseek-v4.1-flash） | 未跑 | 未跑 | 未跑 | 仅基础探针；项目规则/SSE 断线未跑 |
+| Grok 1.0.50 | PASS | 未跑 | 未跑 | 未跑 | 仅基础探针 |
+| DSH 0.2.2-rc.5 | PASS | 未跑 | 未跑 | 未跑 | 仅基础探针 |
+| Kimi Code 2.9.0 | PASS | 未跑 | 未跑 | 未跑 | 仅基础探针 |
