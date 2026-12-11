@@ -5,12 +5,13 @@ import { prisma } from '../infrastructure/prisma.js';
 import { DomainError } from '../domain/task.js';
 import { assertOwner, type Actor } from './security.js';
 import { isOnline } from './orchestration/nodes.js';
-import { harnessCommandTurn, harnessProjection, supportsHarness } from './harness-sessions.js';
+import { harnessCommandTurn, harnessProjection, recordCachedFinalResults, supportsHarness } from './harness-sessions.js';
 import { takeKnowledgeSnapshot } from './knowledge.js';
 import { canonical, runSerializedCommand } from './commands.js';
 import { HARNESS_TEXT_LIMIT, harnessKind, type HarnessKind } from '../node-agent/harness-protocol.js';
 import { dispatchCommandIds } from './work-dispatch-ids.js';
 import { isSettledTurnStatus, pickAttemptEvidence, readAttemptEvidence, recordWorkAttemptEvidence, evidenceResultId, type AttemptEvidence } from './work-attempt-evidence.js';
+import { finalResultId, readAttemptFinalResult } from './work-final-results.js';
 
 /**
  * Work requests are the immutable server-side record of a dispatch: the source it came
@@ -439,7 +440,7 @@ function requestLevelReceipt(row: WorkRequest): WorkReceipt {
 
 async function attemptDto(attempt: WorkAttempt): Promise<Record<string, unknown>> {
   const session = attempt.sessionId
-    ? await prisma.harnessSession.findUnique({ where: { id: attempt.sessionId }, select: { id: true, epoch: true, status: true, error: true, updatedAt: true, threadId: true } })
+    ? await prisma.harnessSession.findUnique({ where: { id: attempt.sessionId }, select: { id: true, nodeId: true, harness: true, epoch: true, status: true, error: true, updatedAt: true, threadId: true } })
     : null;
   const command = attempt.sessionId && attempt.commandId
     ? await prisma.harnessCommand.findUnique({
@@ -448,12 +449,26 @@ async function attemptDto(attempt: WorkAttempt): Promise<Record<string, unknown>
     })
     : null;
   const evidence = await readAttemptEvidence(attempt.id);
+  const final = await readAttemptFinalResult(attempt.id);
+  const node = session ? await prisma.agentNode.findUnique({ where: { id: session.nodeId }, select: { status: true, deletedAt: true, lastSeenAt: true } }) : null;
   const live = Boolean(session && harnessProjection(session.id, session.epoch));
   const receipt = receiptFromHarness(command, session, evidence, live);
   return {
     id: attempt.id, sequence: attempt.sequence, sessionId: attempt.sessionId, commandId: attempt.commandId,
     nativeThreadId: attempt.nativeThreadId, nativeTurnId: attempt.nativeTurnId, createdAt: attempt.createdAt,
     evidence: evidence ? { epoch: evidence.epoch, nativeTurnId: evidence.nativeTurnId, turnStatus: evidence.turnStatus, observedAt: evidence.observedAt, source: evidence.source, resultId: evidenceResultId(attempt.id, evidence) } : null,
+    finalResult: final && session ? {
+      resultId: finalResultId(final), commandId: final.commandId, sessionId: final.sessionId, epoch: final.epoch,
+      nativeThreadId: final.nativeThreadId, nativeTurnId: final.nativeTurnId, nativeMessageId: final.nativeMessageId,
+      phase: final.phase, turnStatus: final.turnStatus, text: final.text, contentHash: final.contentHash,
+      source: final.source, observedAt: final.observedAt,
+      refs: [{ kind: 'native_message', id: final.nativeMessageId, contentHash: final.contentHash }],
+      availability: {
+        stored: true, ownerOnly: true,
+        nodeOnline: Boolean(node && node.status === 'active' && !node.deletedAt && isOnline(node)),
+        sessionStatus: session.status, sessionEpoch: session.epoch, harness: session.harness,
+      },
+    } : null,
     receipt: { ...receipt, attemptId: attempt.id },
   };
 }
@@ -700,6 +715,7 @@ export async function attachWorkAttempt(actor: Actor, requestId: string, raw: un
   if (result.evidence) {
     await recordWorkAttemptEvidence(result.sessionId, result.epoch, (result as { seq?: number | null }).seq ?? null, 'snapshot', [result.evidence]);
   }
+  await recordCachedFinalResults(result.sessionId);
   return { ...(await readWorkRequest(actor, requestId)), attemptReplayed: result.replayed };
 }
 
