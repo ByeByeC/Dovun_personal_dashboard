@@ -11,6 +11,7 @@ import supertest from 'supertest';
 import { app } from './app.js';
 import { createWorkDispatchPlan, runHubDispatchLeaseOnce, runWorkDispatchOnce, processWorkDispatch } from './application/work-dispatch.js';
 import { ownerActor } from './application/security.js';
+import { desktopOwnerKeyPair } from './application/desktop-owner-proof.js';
 import { prisma } from './infrastructure/prisma.js';
 import { NodeAgent } from './node-agent/agent.js';
 
@@ -157,6 +158,20 @@ it.runIf(isolatedFixture)('Hub confirmation releases one real NodeAgent command 
       state: 'awaiting_hub_lease', lastError: null,
       authorizationHash: secondPreview.body.data.planHash,
       authorizationJson: JSON.stringify({ desktopOwner: { trustId: 'missing-trust', trustRevision: 1 } }),
+    } });
+    expect(await runHubDispatchLeaseOnce()).toMatchObject({ failed: 1 });
+    expect((await prisma.harnessDispatch.findUniqueOrThrow({ where: { id: secondIntent.id } })).lastError).toBe('DESKTOP_TRUST_REVOKED');
+
+    // A stale trust generation (even for an otherwise active key) is rejected at lease time.
+    const trust = await prisma.desktopDispatchTrust.create({ data: {
+      workspaceId: 'hub-scope', deviceId: 'synthetic-desktop', ownerId: 'local-owner',
+      publicKey: desktopOwnerKeyPair().publicKey, scopeJson: JSON.stringify(['work-dispatch.first-confirmation']),
+      state: 'active', revision: 1, requestedAt: now(), approvedAt: now(), updatedAt: now(),
+    } });
+    await prisma.harnessDispatch.update({ where: { id: secondIntent.id }, data: {
+      state: 'awaiting_hub_lease', lastError: null,
+      authorizationHash: secondPreview.body.data.planHash,
+      authorizationJson: JSON.stringify({ desktopOwner: { trustId: trust.id, trustRevision: 0 } }),
     } });
     expect(await runHubDispatchLeaseOnce()).toMatchObject({ failed: 1 });
     expect((await prisma.harnessDispatch.findUniqueOrThrow({ where: { id: secondIntent.id } })).lastError).toBe('DESKTOP_TRUST_REVOKED');
