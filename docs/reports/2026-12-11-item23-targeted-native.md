@@ -339,6 +339,22 @@ came from the rare polls where the session happened to be selected. The native p
 fine all along (Grok ~150 ms, DSH ~1.1 s). The reproduction record stays in the round-6 and round-7
 sections; this round's capacity test uses the same lease gate.
 
+## Round 9: OpenCode native model settings read-back
+
+`server/src/real-opencode-settings.test.ts` (`DOVUN_REAL_OPENCODE_SETTINGS=1`) runs an isolated
+`opencode serve` with `OPENCODE_DB` and a project `opencode.json`:
+
+- the project model `opencode/deepseek-v4.1-flash` is **not** on the session object; OpenCode 2.4.1
+  records it on the native assistant message (`sessionModelBeforeExplicitSet: null`,
+  `messageModel: opencode/deepseek-v4.1-flash`);
+- an explicit native `POST /api/session/:id/model` is then read back from the session, the adapter's
+  `readSelection` and the Dovun settings view (`confirmedModel`), and a second native change to
+  `opencode/gpt-6.3-astra` is read back before restoring — so the value comes from native state, not
+  a Dovun-local copy;
+- the model catalog has 107 entries and the configured model is present;
+- a permission write is rejected (`OpenCode 工具权限由 Mac 项目规则决定`), so Dovun does not pretend
+  project rules are a native setting.
+
 ## Remaining
 
 - OpenCode live SSE recovery now passes the controlled drop probe; broader project rules and settings are still unverified.

@@ -6,6 +6,8 @@ import { expect, test, type BrowserContext } from '@playwright/test';
 // Real Chromium context, real cookie/CSRF owner session and the paired-device relay. The Hub
 // itself is an isolated loopback process with a temporary SQLite file. No Dovun production
 // service or user credential is used.
+test.skip(process.env.DOVUN_HUB_TRUST_SPEC !== '1', 'Runs with playwright.hub-trust.config.ts');
+
 let hub: ChildProcess | undefined;
 let base = '';
 let session = '';

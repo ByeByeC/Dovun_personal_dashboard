@@ -1,5 +1,8 @@
 import { defineConfig, devices } from '@playwright/test';
 
+// The main e2e config also globs this file; the spec only runs under this dedicated fixture.
+process.env.DOVUN_HUB_TRUST_SPEC = '1';
+
 // A browser-only Hub trust acceptance: the spec launches its own isolated loopback Hub and
 // uses a real Chromium context for the owner cookie/CSRF calls. No shared webServer.
 export default defineConfig({

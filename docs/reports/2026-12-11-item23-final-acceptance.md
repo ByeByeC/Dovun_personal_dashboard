@@ -183,3 +183,74 @@ Server-side regressions for the patch: `harness-resume` 4/4, `harness-sessions` 
 `harness-session-list` 1/1, `orchestration` 7/7, `work-activity-live-artifacts` 5/5; server/client
 `tsc` and `git diff --check` clean. The full `npm run e2e`/`npm run test:all` monolithic run was not
 repeated this round.
+
+## 11. Full acceptance on the 3e25ef9 candidate (2026-12-12)
+
+Candidate `3e25ef9`; isolated `E2E_DATABASE_FILE=agent-studio-item23-r9.db`, `npm test`'s own
+temporary SQLite, 65 GiB free, `activeSyncBinding/readSyncBinding` null before and after.
+
+```sh
+E2E_DATABASE_FILE=agent-studio-item23-r9.db npm run test:all   # EXIT 1, real 4936.44s
+npm run build                                                  # EXIT 0, 31.17s
+openspec validate dovun-task-ai-workflow --type change --strict --no-interactive  # valid
+git diff --check                                               # clean
+```
+
+Phase results:
+
+| Phase | Result |
+| --- | --- |
+| `npm test` server | 1829 passed / 27 skipped (205 files passed, 6 skipped) |
+| `npm test` client | 946/946 (148 files) |
+| `npm run e2e` | 1386 passed / 254 skipped / **43 failed** |
+
+### 43 full-run failures, grouped
+
+| Group | Count | Disposition |
+| --- | --- | --- |
+| `assistant-html-blocks` (chromium 7, mobile 6, webkit-html 7) | 20 | Baseline red, same `连接中断` / scroll assertions as `8baaaeb`; unchanged |
+| `assistant-process` (chromium, mobile) | 2 | Baseline red, same failed-query history assertion |
+| Original 15 (11 mobile document/library/glass/app/learning/knowledge + 4 webkit composer) | 15 | Baseline red, same paths and reasons |
+| `item23-hub-trust-browser` in the main e2e config (chromium + mobile) | 4 | **Item23 wiring gap**: the spec needs its dedicated loopback Hub fixture. It now skips unless `DOVUN_HUB_TRUST_SPEC=1` (set by `playwright.hub-trust.config.ts`). Verified: dedicated config 2/2, main config 4 skipped |
+| `harness-recovery-ui` mobile | 1 | **Item23 wiring gap**: fixed ids collided across projects (`startCommandId`). The spec now uses unique ids; verified chromium + mobile 2/2 |
+| mobile `global-assistant` swipe | 1 | Known monolithic shared-server flake; the two tests at that entry pass isolated (2/2) |
+
+`ai-repair` and `conversation-visual-unification` passed in this full run. After the two item23 E2E
+wiring fixes the expected monolithic failure count is **37 stable reds**; the monolithic suite was
+not re-run, so this is a classified result, not a claim that the suite is green. No assertion was
+weakened.
+
+### OpenCode native model settings (real, isolated)
+
+`server/src/real-opencode-settings.test.ts` (`DOVUN_REAL_OPENCODE_SETTINGS=1`) runs against an
+isolated `opencode serve` with `OPENCODE_DB` and a project-level `opencode.json`:
+
+```json
+{"projectModel":"opencode/deepseek-v4.1-flash","sessionModelBeforeExplicitSet":null,
+ "messageModel":"opencode/deepseek-v4.1-flash","confirmedModel":"opencode/deepseek-v4.1-flash",
+ "effort":"default","catalog":107,
+ "nativeModelChange":"opencode/deepseek-v4.1-flash -> opencode/gpt-6.3-astra","permissionWrite":"rejected"}
+```
+
+OpenCode 2.4.1 does **not** put the project-level model on the session object; the effective model
+appears on the native assistant message. After an explicit native `POST /api/session/:id/model`,
+the session endpoint, the adapter's `readSelection` and the Dovun settings view all report the same
+model, and a second native change is read back before restoring. Tool permission cannot be written
+as a native setting (`OpenCode 工具权限由 Mac 项目规则决定`), so Dovun does not fake it.
+
+### 6.2–6.8 remaining real capabilities
+
+| Step | Verified | Still unverified / boundary |
+| --- | --- | --- |
+| 6.2 Codex 0.172.0 | app-server dispatch/stream/final; native approval; interrupt; restart same thread | steer, rerun, compact, approvePlan, fork, old/shared-session matrix, duplicate/late/unknown events |
+| 6.3 Claude 2.1.345 | stream-json dispatch/stream/final; native approval (file write); interrupt; isolated restart; real Chromium recovery to ready with one explicit new send | history-missing path, permission modes, unsupported-operation matrix, duplicate/late; immediate post-restart send still hits the intentional epoch fence |
+| 6.4 ZCode 4.2.0 | app-server dispatch/stream/final; cancel interrupted; restart same native session | empty draft, native occupancy, live attach, history pagination, model-catalog limits, unsupported ops; native approval trigger not found with guarded `printf` (trigger unknown, not claimed unsupported) |
+| 6.5 OpenCode 2.4.1 | shared HTTP/SSE dispatch/stream/final; project `bash=ask` approval; native interrupt; SSE reconnect; native model read-back (explicit set), project model visible on messages; permission not native | unknown classification, wider project-rule matrix, concurrent sessions/projects; implicit project model is not a session-level setting in 2.4.1 |
+| 6.6 Grok 1.0.50 | ACP dispatch/stream/final; cancel (notification form); restart after completed and interrupted turns | mode-switch restart, native approval trigger, image-unsupported feedback, duplicate/late events |
+| 6.7 DSH 0.2.2-rc.5 | ACP dispatch/stream/final; cancel; restart same thread | with/without bridge (bridge always started), occupancy lock, permission presets, failure classes, unknown; ACP exposes no plan mode |
+| 6.8 Kimi 2.9.0 | ACP capability gate; native approval; cancel; restart same thread | images, fork, occupancy, duplicate/late/unknown |
+
+Environment-blocked evidence: Grok image input is rejected by the adapter before send (native
+capability not probed); DSH plan mode is absent over ACP (`collaborationMode/list` empty); OpenCode
+tool permission is project-owned and rejected as a native setting. No vendor basic/recovery pass is
+treated as the whole matrix; 6.2–6.8 stay unchecked.

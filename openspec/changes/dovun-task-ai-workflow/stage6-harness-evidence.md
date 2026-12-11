@@ -146,3 +146,11 @@ DOVUN_REAL_VENDORS=1 ../node_modules/.bin/vitest run src/real-vendor-node-proces
 - 受影响 6.9：`harness-sessions` chromium 7/7、`harness-entry`+`harness-dispatch-authorization` chromium 20/20、`playwright.orchestration.config.ts` 15/15、`harness-recovery-ui` chromium 1/1。恢复 UI 改为真实服务端 + Harness sync：unavailable → 显式重新同步 → epoch 2 快照 → 已连接，且只在就绪后发出一次显式 `send`（`expectedEpoch: 2`），之前无命令 POST。
 - 37 条基线红灯中仅 22 条消息呈现红与本轮交叉，复跑 chromium 8/11、mobile 7/10、webkit-html 7/9，全部仍是既有 `连接中断` 断言失败，与 `8baaaeb` 同因；不宣称整套通过，原始 15 条保留既有依据。
 - 服务端回归 `harness-sessions` 10/10、`harness-session-list` 1/1、`orchestration` 7/7、`work-activity-live-artifacts` 5/5；server/client `tsc`、`git diff --check` 通过。未跑完整 `npm run e2e` 与 `test:all`。
+
+## 3e25ef9 全量验收（2026-12-12 第六轮）
+
+- 隔离 `E2E_DATABASE_FILE=agent-studio-item23-r9.db`，`npm run test:all` 真实退出码 1、4936.44 s：服务端 1829 通过 / 27 跳过（205 文件通过、6 跳过），客户端 946/946；E2E 1386 通过 / 254 跳过 / 43 失败。
+- 43 失败分类：22 条 `assistant-html-blocks`/`assistant-process` 与 15 条原始稳定红全部同基线同原因；4 条 `item23-hub-trust-browser` 在主 E2E 配置缺少专用 Hub fixture（已加 `DOVUN_HUB_TRUST_SPEC` 守卫，专用配置 2/2、主配置 4 skipped）；1 条恢复 UI mobile 因固定 id 跨项目冲突（改唯一 id，chromium+mobile 2/2）；1 条 mobile `global-assistant` 为已知共享服务抖动，隔离 2/2 通过；`ai-repair`、`conversation-visual-unification` 本轮全量已通过。修两组 item23 E2E 接线后预期剩余 37 条稳定红，未重跑整轮 monolithic，不宣称整套通过。
+- `npm run build` 退出 0（31.17 s）；`openspec validate ... --strict` 有效；`git diff --check`、`i18n:check` 通过。
+- OpenCode `2.4.1` 原生模型设置探针（隔离 `OPENCODE_DB` + 项目 `opencode.json`）：项目模型只出现在原生 assistant message（session 对象为 null）；显式 `POST /api/session/:id/model` 后 session、适配器 `readSelection` 与 Dovun settings 一致，原生改到 `opencode/gpt-6.3-astra` 可读回并已恢复；权限写入被拒（项目规则），未把本地配置当原生设置。
+- 6.2–6.8 剩余真实能力已按供应商列明（Codex steer/rerun/compact/approvePlan/fork；Claude 历史缺失与权限模式；ZCode 空草稿/占用/live attach/分页/审批触发；OpenCode unknown/更广规则；Grok 模式切换/审批/图片反馈；DSH 有无 bridge/占用/权限档/错误分类；Kimi 图片/fork/占用/晚到），未因基础与恢复通过而勾选。

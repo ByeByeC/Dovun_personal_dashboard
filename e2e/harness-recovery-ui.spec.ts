@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import type { APIRequestContext } from '@playwright/test';
 import { test, expect } from './fixtures.js';
 import { e2eDatabase as db, resetE2eDatabase } from './database.js';
@@ -12,8 +13,8 @@ async function fixture(request: APIRequestContext) {
   expect(paired.ok(), await paired.text()).toBe(true);
   const { node, token } = (await paired.json()).data as { node: { id: string }; token: string };
   const headers = { Authorization: 'Node ' + token, 'X-Dovun-Node-Features': HARNESS_FEATURE };
-  const sessionId = 'recovery-session';
-  const threadId = 'claude-native-thread';
+  const sessionId = 'recovery-session-' + randomUUID();
+  const threadId = 'claude-native-thread-' + randomUUID();
   const leased = await request.post(api + '/api/v1/node/lease', { headers, data: {
     capabilities: { protocol: NODE_PROTOCOL_VERSION, platform: 'darwin', version: 'fixture', providers: [], allowedRoots: [],
       harnessSessions: HARNESS_FEATURE, harnessLibrary: 'harness_library_v1', harnessWorkspace: 'harness_workspace_v1',
@@ -24,7 +25,7 @@ async function fixture(request: APIRequestContext) {
   await db.harnessSession.create({ data: {
     id: sessionId, nodeId: node.id, activeNodeId: node.id, harness: 'claude', locationId: 'recovery-location',
     projectName: 'Recovery project', cwd: '/tmp/recovery-project', threadId, epoch: 1, status: 'ready',
-    startCommandId: 'recovery-start', nativeTitle: 'Recovery session', title: 'Recovery session', createdAt: now(), updatedAt: now(),
+    startCommandId: 'recovery-start-' + randomUUID(), nativeTitle: 'Recovery session', title: 'Recovery session', createdAt: now(), updatedAt: now(),
   } });
   const sync = async (frame: HarnessSync) => {
     const response = await request.post(api + '/api/v1/node/harness-sessions/' + sessionId + '/sync', { headers, data: frame });
