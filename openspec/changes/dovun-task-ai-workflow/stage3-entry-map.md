@@ -2,6 +2,13 @@
 
 Baseline handoff checkpoint: `450817b` (stage-2 checkpoint `334c493` + cherry-picked shadow test fix `063ed30`). Working tree clean before this note.
 
+## Stage 7 checkpoint — real NodeAgent final-result regression
+
+- Verify branch `ByeByeC/dovun-work-execution-verify`; base `93b1c07`; commits `a0662ee`, `e40a07f`, `3387c65`.
+- Real NodeAgent child + actual Codex/Claude/Kimi/ZCode/Grok/DSH/OpenCode adapters against synthetic native protocol processes; final result read through the real receipt route.
+- Claude fixed to preserve the stable command client id instead of its UUID turn id. Failed/interrupted/terminal-only/user-only turns produce no final; late/duplicate snapshots cannot replace one.
+- Evidence: adapter subprocess 7/7, focused request 35/35, Harness session/receipt-loss 10/10, client 4/4. Real vendor accounts/browser/production nor server process restart not run; Grok uses an ACP stand-in.
+
 ## Stage 3 checkpoint 8 — immutable final native result
 
 - Base `036c940`; commit `f0f7595`; migration `20261211070000_work_final_results`.
