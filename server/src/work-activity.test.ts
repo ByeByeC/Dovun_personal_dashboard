@@ -5,7 +5,7 @@ import express, { type ErrorRequestHandler } from 'express';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { identityMiddleware, internalActor, ownerActor, type Actor } from './application/security.js';
 import { createWorkActivity, listWorkActivities, promoteWorkActivity, readWorkActivity, readWorkActivityLegacyHistory } from './application/work-activities.js';
-import { attachWorkAttempt, createWorkRequest, workBriefDigest } from './application/work-requests.js';
+import { attachWorkAttempt, createWorkRequest, workBriefDigest, workDispatchText } from './application/work-requests.js';
 import { HandoffService } from './application/handoff.js';
 import { RunService } from './application/runs.js';
 import { readHarnessSession } from './application/harness-sessions.js';
@@ -147,8 +147,11 @@ describe('work activities', () => {
       id: randomUUID(), nodeId, harness: 'codex', activeNodeId: nodeId, locationId, projectName: '活动测试项目',
       startCommandId: randomUUID(), cwd: '/tmp/work-activity-fixture', status: 'creating', createdAt: now(), updatedAt: now(),
     } });
+    const commandId = randomUUID();
     const command = await prisma.harnessCommand.create({ data: {
-      sessionId: session.id, commandId: randomUUID(), payload: '{}', status: 'accepted', createdAt: now(), expiresAt: now(),
+      sessionId: session.id, commandId,
+      payload: JSON.stringify({ commandId, operation: 'send', text: workDispatchText(payload.brief), expectedEpoch: session.epoch }),
+      status: 'accepted', createdAt: now(), expiresAt: now(),
     } });
     const attachment = { sessionId: session.id, commandId: command.commandId };
     await attachWorkAttempt(actor, first.id, attachment);
