@@ -66,6 +66,7 @@ beforeEach(async () => {
 
 afterEach(async () => {
   await prisma.harnessDispatchPlan.deleteMany({});
+  await prisma.workAttemptFinalResult.deleteMany({});
   await prisma.workAttemptEvidence.deleteMany({});
   await prisma.workAttempt.deleteMany({});
   await prisma.harnessDispatch.deleteMany({});
