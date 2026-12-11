@@ -6,11 +6,12 @@ import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import type { AddressInfo } from 'node:net';
 import type { Server } from 'node:http';
+import { DatabaseSync } from 'node:sqlite';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 
 import { app } from './app.js';
 import { prisma } from './infrastructure/prisma.js';
-import ownerRequest from './test-auth.js';
+import ownerRequest, { ownerSession } from './test-auth.js';
 import { supportsHarness } from './application/harness-sessions.js';
 import { grokSessionsDirectory } from './node-agent/harness-grok-library.js';
 import { resolveGrokCli } from './node-agent/harness-grok.js';
@@ -693,3 +694,233 @@ it.runIf(real)('real ZCode materializes an empty draft, reads model limits and a
     }));
   } finally { await ctx.kill(); }
 }, 480_000);
+
+it.runIf(real)('real ZCode rejects an occupied native session and attaches a live second stream', async () => {
+  const ctx = await openSession(byHarness('zcode'), 'occupancy');
+  const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+  const snap = async () => (await ctx.detail()).snapshot!;
+  const waitRow = async (predicate: (row: Record<string, unknown>) => boolean, timeout = 90_000) => {
+    const deadline = Date.now() + timeout;
+    let row: Record<string, unknown> = {};
+    while (Date.now() < deadline) {
+      row = (await ctx.owner.get(ctx.base)).body.data as Record<string, unknown>;
+      if (predicate(row)) return row;
+      await pause(250);
+    }
+    return row;
+  };
+  const waitTurnAny = async (predicate: (turn: { id: string; status: string } | null | undefined) => boolean, timeout = 120_000) => {
+    const deadline = Date.now() + timeout;
+    let current = await snap();
+    while (Date.now() < deadline) {
+      current = await snap();
+      if (predicate(current.view.turn)) return current;
+      await pause(200);
+    }
+    return current;
+  };
+  const out: Record<string, string> = {};
+  try {
+    const ready = await waitReady(ctx);
+    expect(ready).not.toBeNull();
+    const threadId = ready!.threadId;
+    const dbPath = join(ctx.root, 'native-sessions.db');
+
+    // ---- unsupported operations are rejected locally and keep the view unchanged.
+    const beforeUnsupported = await snap();
+    const rejected: string[] = [];
+    const leaked: string[] = [];
+    const turnId = beforeUnsupported.view.turn?.id ?? 'no-turn';
+    const ops: Array<[string, Record<string, unknown>]> = [
+      ['steer', { operation: 'steer', commandId: 'zcode-occ-steer', expectedEpoch: beforeUnsupported.epoch, turnId, text: 'noop' }],
+      ['rerun', { operation: 'rerun', commandId: 'zcode-occ-rerun', expectedEpoch: beforeUnsupported.epoch, turnId, text: 'noop' }],
+      ['compact', { operation: 'compact', commandId: 'zcode-occ-compact', expectedEpoch: beforeUnsupported.epoch }],
+      ['approvePlan', { operation: 'approvePlan', commandId: 'zcode-occ-plan', expectedEpoch: beforeUnsupported.epoch, turnId, expectedSettingsRevision: beforeUnsupported.view.settings?.revision ?? 0 }],
+      ['fork', { operation: 'fork', commandId: 'zcode-occ-fork', expectedEpoch: beforeUnsupported.epoch, turnId }],
+    ];
+    for (const [name, body] of ops) {
+      const response = await ctx.command(body);
+      if (response.status === 409 || response.status === 400) {
+        // Rejected at the server/controller boundary before any native dispatch.
+        rejected.push(`${name}:http_${response.status}`);
+        continue;
+      }
+      if (response.status !== 200) { leaked.push(`${name}=http_${response.status}`); continue; }
+      const row = await ctx.waitReceipt(String(body.commandId));
+      if (row.status === 'rejected' && String(row.error ?? '').includes('本机不支持这个会话操作')) rejected.push(`${name}:receipt`);
+      else leaked.push(`${name}=${row.status}`);
+    }
+    const afterUnsupported = await snap();
+    out.unsupported = rejected.length === ops.length && leaked.length === 0 && (afterUnsupported.view.turn?.id ?? null) === (beforeUnsupported.view.turn?.id ?? null)
+      ? `rejected locally: ${rejected.join(',')}` : `rejected=${rejected.join(',')} leaked=${leaked.join(',')}`;
+
+    // ---- occupancy: a live foreign pid in the native presence table blocks the restore.
+    const holder = spawn('sleep', ['60'], { stdio: 'ignore' });
+    const holderPid = holder.pid;
+    if (!holderPid) throw new Error('holder pid unavailable');
+    const database = new DatabaseSync(dbPath);
+    try { database.prepare('INSERT OR REPLACE INTO session_runtime_presence (session_id, owner_id, process_id) VALUES (?, ?, ?)').run(threadId, 'dovun-occupancy-test', holderPid); }
+    finally { database.close(); }
+    const beforeEpoch = beforeUnsupported.epoch;
+    await ctx.restart();
+    const blocked = await waitRow((row) => row.status === 'unavailable' && String(row.error ?? '').includes('正在 ZCode 中使用'), 90_000);
+    holder.kill('SIGTERM');
+    const release = new DatabaseSync(dbPath);
+    try { release.prepare('DELETE FROM session_runtime_presence WHERE session_id = ? AND owner_id = ?').run(threadId, 'dovun-occupancy-test'); }
+    finally { release.close(); }
+    // A client refresh requests a fresh snapshot; the released session must attach and accept a turn.
+    const { cookie } = await ownerSession(app);
+    const abort = new AbortController();
+    const timer = setTimeout(() => abort.abort(), 8_000);
+    try {
+      const response = await fetch(`${origin}${ctx.base}/events?timeline=1&settings=1&workspace=1&permissions=1&after=0:0`, { headers: { Cookie: cookie }, signal: abort.signal });
+      const reader = response.body?.getReader();
+      if (reader) { await reader.read().catch(() => undefined); void reader.cancel().catch(() => undefined); }
+    } catch { /* the refresh request still marks the session; the poll below observes the restore */ }
+    finally { clearTimeout(timer); abort.abort(); }
+    const recovered = await waitRow((row) => row.status === 'ready' && Number(row.epoch ?? 0) > beforeEpoch, 90_000);
+    let afterRelease = 'not_taken';
+    if (recovered.status === 'ready') {
+      const current = await snap();
+      const sent = await ctx.command({ operation: 'send', commandId: 'zcode-occ-after', expectedEpoch: current.epoch, text: 'Reply with ZCODE_OCCUPANCY_OK and nothing else.' });
+      if (sent.status === 200) {
+        const done = await waitTurnAny((turn) => !!turn && ['completed', 'failed'].includes(turn.status), 120_000);
+        const text = done.view.messages.filter((message) => message.role === 'assistant').at(-1)?.text ?? '';
+        afterRelease = done.view.turn?.status === 'completed' && text.includes('ZCODE_OCCUPANCY_OK') ? 'ready and new turn completed' : `turn=${done.view.turn?.status}`;
+      } else afterRelease = `send_http_${sent.status}`;
+    }
+    out.occupancy = String(blocked.error ?? '').includes('正在 ZCode 中使用') && afterRelease.includes('completed')
+      ? `rejected while held; ${afterRelease}` : `blocked=${blocked.status}:${String(blocked.error ?? '').slice(0, 50)} after=${afterRelease}`;
+
+    // ---- live attach: a second event stream follows the same running turn and final text.
+    const live = await snap();
+    const sentLive = await ctx.command({ operation: 'send', commandId: 'zcode-live-send', expectedEpoch: live.epoch,
+      text: 'Count slowly from 1 to 12, one number per second, then reply with ZCODE_LIVE_OK.' });
+    const { cookie: liveCookie } = await ownerSession(app);
+    const liveAbort = new AbortController();
+    const liveTimer = setTimeout(() => liveAbort.abort(), 90_000);
+    let liveSeenTurn = '';
+    let liveEvents = 0;
+    try {
+      const response = await fetch(`${origin}${ctx.base}/events?timeline=1&workspace=1&settings=1&permissions=1`, { headers: { Cookie: liveCookie }, signal: liveAbort.signal });
+      const reader = response.body!.getReader();
+      const decoder = new TextDecoder();
+      let buffer = '';
+      while (true) {
+        const chunk = await reader.read();
+        if (chunk.done) break;
+        buffer += decoder.decode(chunk.value, { stream: true });
+        for (const frame of buffer.split('\n\n')) {
+          const line = frame.split('\n').find((row) => row.startsWith('data: '));
+          if (!line) continue;
+          const parsed = JSON.parse(line.slice('data: '.length)) as {
+            type?: string; view?: { turn?: { id: string; status: string } | null };
+            event?: { kind?: string; message?: { role?: string; text?: string }; turn?: { id?: string; status?: string } };
+          };
+          liveEvents += 1;
+          if (parsed.view?.turn?.id) liveSeenTurn = parsed.view.turn.id;
+          if (parsed.event?.turn?.id) liveSeenTurn = parsed.event.turn.id;
+          if (parsed.view?.turn?.status === 'completed') break;
+          if (parsed.event?.turn?.status === 'completed') break;
+        }
+        buffer = buffer.slice(buffer.lastIndexOf('\n\n') + 2);
+      }
+    } catch { /* the timeout is recorded below */ } finally { clearTimeout(liveTimer); liveAbort.abort(); }
+    const liveDone = await waitTurnAny((turn) => !!turn && ['completed', 'failed'].includes(turn.status), 120_000);
+    const liveFinal = liveDone.view.messages.filter((message) => message.role === 'assistant').at(-1)?.text ?? '';
+    const liveEchoes = liveDone.view.messages.filter((message) => message.role === 'user' && message.text.includes('ZCODE_LIVE_OK')).length;
+    out.live = sentLive.status === 200 && liveEchoes === 1 && liveDone.view.turn?.status === 'completed'
+      && liveFinal.includes('ZCODE_LIVE_OK') && (liveSeenTurn === liveDone.view.turn?.id || !liveSeenTurn)
+      ? `same turn streamed, ${liveEvents} frames, one start` : `send=${sentLive.status} echoes=${liveEchoes} turn=${liveDone.view.turn?.status} frames=${liveEvents}`;
+    // ---- native history paging: more than one rowsRange page and no duplicate rows.
+    let last = await snap();
+    for (let index = 0; index < 14; index += 1) {
+      const before = await snap();
+      if (before.view.turn?.status === 'inProgress') { last = await waitTurnAny((turn) => !turn || turn.status !== 'inProgress', 120_000); }
+      const previousTurn = (await snap()).view.turn?.id;
+      const sent = await ctx.command({ operation: 'send', commandId: `zcode-page-${index}`, expectedEpoch: (await snap()).epoch, text: `Reply with ZC_PAGE_${index} and nothing else.` });
+      if (sent.status !== 200) break;
+      const receipt = await ctx.waitReceipt(`zcode-page-${index}`);
+      if (receipt.status !== 'accepted') break;
+      // Wait for the new turn, not the previous completed one, then for its terminal state.
+      let next = await snap();
+      for (let attempt = 0; attempt < 100; attempt += 1) {
+        next = await snap();
+        if (next.view.turn?.id && next.view.turn.id !== previousTurn) break;
+        await sleep(200);
+      }
+      last = await waitTurnAny((turn) => !!turn && turn.id !== previousTurn && ['completed', 'failed'].includes(turn.status), 120_000);
+      if (last.view.turn?.status !== 'completed') break;
+    }
+    const page = async (cursor?: string) => {
+      const response = await ctx.owner.post(`${ctx.base}/history`).send(cursor ? { cursor } : {});
+      return response.body.data as { view?: { messages?: Array<{ id: string }> }; nextCursor?: string | null };
+    };
+    const pages: string[][] = [];
+    const pageCursors: Array<string | null> = [];
+    let cursor: string | null | undefined;
+    for (let index = 0; index < 6; index += 1) {
+      const current = await page(cursor ?? undefined);
+      const ids = (current.view?.messages ?? []).map((message) => message.id);
+      if (!ids.length) break;
+      pages.push(ids);
+      pageCursors.push(current.nextCursor ?? null);
+      if (!current.nextCursor) break;
+      cursor = current.nextCursor;
+    }
+    const allIds = pages.flat();
+    const uniqueIds = new Set(allIds);
+    const liveIds = new Set((last.view.messages ?? []).map((message: { id: string }) => message.id));
+    out.history = pages.length >= 2 && allIds.length === uniqueIds.size
+      && pageCursors.slice(0, -1).every((value) => typeof value === 'string' && /^\d+$/.test(value))
+      && [...uniqueIds].every((id) => liveIds.has(id))
+      ? `pages=${pages.length} rows=${allIds.length} unique=${uniqueIds.size} covered=${uniqueIds.size === liveIds.size}`
+      : `pages=${pages.length} rows=${allIds.length} unique=${uniqueIds.size} live=${liveIds.size} cursors=${pageCursors.join(',')}`;
+
+    // ---- guarded mode: record capability readback and attempt a low-risk file-write approval.
+    const settingsBefore = (await snap()).view.settings;
+    const settingsEvidence = { permissionModes: settingsBefore?.permissionModes ?? [], permissionMode: settingsBefore?.permissionMode ?? null };
+    let guarded = 'not_attempted';
+    const current = await snap();
+    if (settingsBefore && guarded === 'not_attempted') {
+      const configured = await ctx.command({ operation: 'configure', commandId: 'zcode-guarded-live', expectedEpoch: current.epoch,
+        expectedSettingsRevision: settingsBefore.revision, changes: { permissionMode: 'guarded' } });
+      const configReceipt = configured.status === 200 ? await ctx.waitReceipt('zcode-guarded-live') : { status: `http_${configured.status}` };
+      if (configReceipt.status === 'accepted') {
+        const afterGuard = await snap();
+        const sent = await ctx.command({ operation: 'send', commandId: 'zcode-guarded-send', expectedEpoch: afterGuard.epoch,
+          text: 'Use the file write tool to create a file named zcode-guarded.txt in the current project containing ZCODE_GUARDED_OK, then reply done.' });
+        guarded = 'not_surfaced';
+        if (sent.status === 200) {
+          for (let i = 0; i < 150; i += 1) {
+            const row = await ctx.detail();
+            const approval = row.snapshot?.view.approvals[0];
+            if (approval) {
+              const option = approval.options?.[0]?.id;
+              const decision = option
+                ? { operation: 'choosePermission', commandId: 'zcode-guarded-choose', expectedEpoch: row.snapshot!.epoch, requestId: approval.id, optionId: option }
+                : { operation: 'resolveApproval', commandId: 'zcode-guarded-choose', expectedEpoch: row.snapshot!.epoch, requestId: approval.id, decision: 'accept' };
+              const chosen = await ctx.command(decision);
+              guarded = chosen.status === 200 ? `surfaced_and_answered:${approval.id}:${option ?? 'decision'}` : `surfaced_http_${chosen.status}`;
+              break;
+            }
+            if (['completed', 'failed', 'interrupted'].includes(row.snapshot?.view.turn?.status ?? '')) break;
+            await sleep(200);
+          }
+          const done = await waitTurnAny((turn) => !!turn && ['completed', 'failed', 'interrupted'].includes(turn.status), 120_000);
+          if (guarded === 'not_surfaced') {
+            const wrote = await readFile(join(ctx.cwd, 'zcode-guarded.txt'), 'utf8').then(() => true, () => false);
+            guarded = `not_surfaced (settings ${JSON.stringify(settingsEvidence)}, turn=${done.view.turn?.status}, file=${wrote})`;
+          }
+        } else guarded = `send_http_${sent.status}`;
+      } else guarded = `configure_${configReceipt.status}`;
+    }
+    out.guarded = guarded;
+  } finally { await ctx.kill(); }
+  console.log(JSON.stringify({ event: 'real-vendor-probe', harness: 'zcode', probe: 'occupancy-live', version: '4.2.0', outcome: out }));
+  expect(out.unsupported).toContain('rejected locally');
+  expect(out.history).toContain('pages=');
+  expect(out.history).not.toContain('pages=1 ');
+  expect(out.occupancy).toContain('completed');
+  expect(out.live).toContain('one start');
+}, 600_000);

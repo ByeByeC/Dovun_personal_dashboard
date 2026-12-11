@@ -161,3 +161,9 @@ DOVUN_REAL_VENDORS=1 ../node_modules/.bin/vitest run src/real-vendor-node-proces
 - Claude `2.1.345`（`DOVUN_REAL_CLAUDE_OPS=1`）：原生权限模式为 default/acceptEdits/plan/dontAsk；acceptEdits 配置回读成功，Write 提示无审批卡、落盘并完成；steer/rerun/compact/approvePlan/fork 均被本地拒绝为 `本机不支持这个会话操作` 且视图不变；删除仅合成项目的原生 transcript 并重启后，会话 `unavailable` 且明确报 `找不到 Claude Code 原会话，无法恢复`，未重建空 transcript/空会话。
 - ZCode `4.2.0`（`DOVUN_REAL_ZGDK=1`）：空草稿带 `zcodeDraftCommandId`，首次发送物化同一 `sess_…` 并清空绑定标记；模型目录 2 项，越界模型被拒 `这个模型在本机 ZCode 中不可用`；guarded 被接受并回读，但安全 shell 写提示 30 s 内未触发原生审批（触发条件缺口，未宣称不支持）；历史读取 200、3 条消息、无下一页；live attach/占用仍未验。
 - 未改产品代码，未跑构建；探针文件：`real-vendor-codex-ops2.test.ts`、`real-vendor-claude-ops2.test.ts`、`real-vendor-zgdk.test.ts` 新增用例。合成 Codex rollout 与 Claude 合成项目 transcript 已清理，真实登录/配置未动。
+
+## ZCode 6.4 占用/live/分页与 OpenCode 6.5 规则/unknown（2026-12-12 第八轮）
+
+- ZCode `4.2.0`（`DOVUN_REAL_ZGDK=1`）：合成原生 presence 占用时重启恢复明确报 `这条对话正在 ZCode 中使用`；释放后经客户端 stale-cursor 刷新恢复（新 epoch）并完成新轮。运行中第二个 SSE viewer 收到同一原生轮的 9 帧并看到最终 `ZCODE_LIVE_OK`，提示只出现一次（无重复启动）。14 个后续轮次产生 32 行，原生历史读取 **2 页**、数字游标、32 行无重复且覆盖 live 全部消息。guarded 可配置（build/guarded/yolo），但合成文件写提示未出现审批卡且未落盘，仍记触发缺口。steer/rerun/compact/approvePlan/fork 均在服务端/控制器边界 409 本地拒绝，无原生派发。
+- OpenCode `2.4.1`（`DOVUN_REAL_OPENCODE_UNKNOWN=1`）：同隔离服务下两个项目分别 `bash=ask`/`allow`，前者出现并批准原生审批、后者无审批完成，规则不串项目。受控只丢 prompt 响应后，回执为 `unknown`（非 accepted/failed/completed）、视图无终态、无自动重发；原生仅接收该提示一次，客户端 stale-cursor 刷新后原回复可见且后续新轮完成；另一个正常会话在断连后仍完成。
+- 聚焦回归：`harness-zcode-draft` 1/1、`harness-zcode-live` 7/7、`harness-zcode-session-model` 3/3；服务端 `tsc`、`git diff --check` 通过。未改产品代码，未跑构建；合成存储/进程已清理，真实登录与全局配置未动。

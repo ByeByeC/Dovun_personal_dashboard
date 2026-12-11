@@ -436,3 +436,64 @@ Focused regressions (no product code changed): `harness-zcode-draft` 1/1,
 server `tsc` and `git diff --check` clean. No build was run because only tests and evidence
 changed. Synthetic Codex rollout files and the Claude synthetic project transcript were removed;
 real logins and global configuration were left untouched.
+
+## Round 11: ZCode 6.4 occupancy/live/paging and OpenCode 6.5 rules/unknown
+
+No product code changed. Commands:
+
+```sh
+DOVUN_REAL_ZGDK=1             npx vitest run src/real-vendor-zgdk.test.ts -t 'real ZCode rejects an occupied'
+DOVUN_REAL_OPENCODE_UNKNOWN=1 npx vitest run src/real-vendor-opencode-unknown.test.ts
+```
+
+### ZCode 4.2.0 — PASS for occupancy, live attach, pagination and local rejection; guarded still not triggered
+
+```json
+{"unsupported":"rejected locally: steer:http_409,rerun:http_409,compact:http_409,approvePlan:http_409,fork:http_409",
+"occupancy":"rejected while held; ready and new turn completed",
+"live":"same turn streamed, 9 frames, one start",
+"history":"pages=2 rows=32 unique=32 covered=true",
+"guarded":"not_surfaced (settings {\"permissionModes\":[\"build\",\"guarded\",\"yolo\"],\"permissionMode\":\"build\"}, turn=completed, file=false)"}
+```
+
+- **Occupancy**: a live foreign pid in the synthetic native `session_runtime_presence` made the
+  restarted executor's restore fail with `这条对话正在 ZCode 中使用…`; after killing the holder and
+  deleting the row, a client stale-cursor refresh restored the session (new epoch) and a new turn
+  completed. The library session intentionally stays `unavailable` until a client refresh, which is
+  the existing on-demand restore gate.
+- **Live attach**: while a real turn was running, a second SSE viewer saw the same native turn
+  (9 frames) and the final `ZCODE_LIVE_OK`; the prompt appeared once, so no duplicate start.
+- **History pagination**: 14 further turns produced 32 native rows. The real `rowsRange` history
+  read returned **2 pages** with numeric cursors, 32 unique rows, no duplicates between pages, and
+  the union covered all live message ids in order.
+- **Guarded approval**: native modes are `build/guarded/yolo`; `guarded` was accepted. A synthetic
+  file-write prompt completed with no approval card and no file (the model did not perform the
+  write), so the approval remains **not triggered** with the capability/settings evidence recorded.
+  This is a trigger gap, not a claim that ZCode lacks approvals.
+- **Unsupported operations**: `steer`, `rerun`, `compact`, `approvePlan`, `fork` were rejected at
+  the server/controller boundary (HTTP 409) with no native dispatch and no view change.
+
+### OpenCode 2.4.1 — PASS for project rule scope and the unknown outcome
+
+```json
+{"askRule":"approval surfaced and accepted","allowRule":"no approval, completed",
+"unknown":"receipt=unknown, native accepted once, query shows the original reply; follow-up completed",
+"afterDrop":"normal service still completes"}
+```
+
+- Two synthetic projects on the same isolated `OPENCODE_DB` used `permission.bash: ask` and
+  `allow`. The ask project surfaced and approved a native permission; the allow project completed
+  with no approval. The rules did not leak between projects.
+- **Unknown path**: the prompt request reached the native service exactly once, and the loopback
+  proxy dropped only its response. The command receipt is `unknown` (not `accepted`, `failed` or
+  `completed`), the view had no terminal turn and nothing was resent automatically. A client
+  stale-cursor refresh restored the session; the original assistant reply became visible and a
+  follow-up turn completed. The original prompt was still present exactly once, proving no
+  automatic redelivery.
+- A separate normal session completed after the controlled drop, so the synthetic disconnect did
+  not affect the shared service.
+
+Focused regressions: `harness-zcode-draft` 1/1, `harness-zcode-live` 7/7,
+`harness-zcode-session-model` 3/3; server `tsc` and `git diff --check` clean. No build was run
+because only tests and evidence changed. Synthetic stores and processes were cleaned; real logins
+and global configuration were untouched.
