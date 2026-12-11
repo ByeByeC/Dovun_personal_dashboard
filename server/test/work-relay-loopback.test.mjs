@@ -21,6 +21,7 @@ const queries = [
 ];
 const history = '/api/v1/work-activities/same-activity/legacy-history';
 const plans = '/api/v1/work-dispatch-authority/plans';
+const ownerKeyPath = '/api/v1/sync/relay/api/v1/work-dispatch-authority/desktop-key';
 const scope = 'x-dovun-workspace-id';
 const approvedPorts = new Set();
 const ownOrigin = port => 'http://' + host + ':' + port;
@@ -154,8 +155,9 @@ async function launch(root, role, canaryPort, peers, hubPort, { authority = fals
 
 function read(peer, path, { method = 'GET', headers = {}, body: input } = {}) {
   const authority = /^\/api\/v1\/(?:sync\/relay\/api\/v1\/)?work-dispatch-authority\/plans\/[\w-]+(\/authorize)?(?:\?|$)/.exec(path);
-  assert.ok(approvedPorts.has(peer.port) && (authority || /^\/api\/v1\/(?:sync\/relay\/api\/v1\/)?work-(?:requests|activities)(?:[/?]|$)/.test(path)));
-  assert.ok(authority?.[1] ? method === 'POST' : ['GET', 'HEAD'].includes(method));
+  const ownerKey = path === ownerKeyPath;
+  assert.ok(approvedPorts.has(peer.port) && (authority || ownerKey || /^\/api\/v1\/(?:sync\/relay\/api\/v1\/)?work-(?:requests|activities)(?:[/?]|$)/.test(path)));
+  assert.ok(authority?.[1] || ownerKey ? method === 'POST' : ['GET', 'HEAD'].includes(method));
   const payload = input === undefined ? undefined : JSON.stringify(input);
   if (payload) headers = { ...headers, 'content-type': 'application/json', 'content-length': Buffer.byteLength(payload) };
   return new Promise((resolve, reject) => {
@@ -340,15 +342,31 @@ test('Hub frozen dispatch authority over isolated two-process loopback', { timeo
     const hubOwner = owner(), desktopOwner = owner();
     const token = await hub.control('seed', hubOwner.session);
     await desktop.control('seed', desktopOwner.session);
-    await desktop.control('bind', token);
+    const bound = await desktop.control('bind', token);
+    assert.ok(bound.deviceId && bound.publicKey);
     const device = { authorization: 'Bearer ' + token, [scope]: 'hub-scope' };
     const plan = await hub.control('seedPlan', 'frozen');
     const planPath = plans + '/' + plan.id;
     const query = planPath + '?conversationId=' + plan.conversationId;
-    const post = (peer, headers, body = { conversationId: plan.conversationId, planHash: plan.planHash }, prefix = '') =>
+    const bodyFor = (item) => ({ conversationId: item.conversationId, planHash: item.planHash });
+    const postPlan = (peer, headers, item, prefix = '') =>
+      read(peer, prefix + plans + '/' + item.id + '/authorize', { method: 'POST', headers, body: bodyFor(item) });
+    const post = (peer, headers, body = bodyFor(plan), prefix = '') =>
       read(peer, prefix + planPath + '/authorize', { method: 'POST', headers, body });
+    const proofHeaders = (proof) => ({
+      'x-dovun-owner-proof-key': proof.publicKey, 'x-dovun-owner-proof-at': proof.signedAt,
+      'x-dovun-owner-proof-signature': proof.signature,
+    });
+    const proofFacts = (item, signedAt = new Date().toISOString()) => ({
+      planId: item.id, planHash: item.planHash, conversationId: item.conversationId,
+      workspaceId: 'hub-scope', ownerId: 'local-owner', signedAt,
+    });
     const beforeDesktop = await desktop.control('snapshot');
     const beforeHub = await hub.control('dispatchState', plan.operationId);
+    const ownerState = await hub.control('ownerState');
+    assert.equal(ownerState.ownerDeviceId, bound.deviceId);
+    assert.equal(ownerState.ownerPublicKey, bound.publicKey);
+    assert.equal(beforeDesktop.plans, 0);
     const preview = await read(desktop, query, { headers: desktopOwner.headers });
     assert.equal(preview.status, 200);
     assert.equal(preview.headers['cache-control'], 'no-store');
@@ -373,7 +391,6 @@ test('Hub frozen dispatch authority over isolated two-process loopback', { timeo
     assert.equal((await post(hub, { [scope]: 'hub-scope', 'x-dovun-replica': '1' }, undefined, relay)).status, 401);
     assert.equal((await post(hub, { ...device, authorization: 'Bearer ' + randomBytes(32).toString('base64url') }, undefined, relay)).status, 401);
     assert.equal((await post(hub, device, undefined, relay)).json.code, 'HUB_OWNER_CONFIRMATION_REQUIRED');
-    assert.equal((await post(desktop, desktopOwner.headers)).json.code, 'HUB_OWNER_CONFIRMATION_REQUIRED');
     assert.equal((await post(hub, hubOwner.headers, { conversationId: plan.conversationId, planHash: 'f'.repeat(64) })).json.code, 'DISPATCH_PLAN_CHANGED');
     await hub.control('configuration', 'move');
     assert.equal((await post(hub, hubOwner.headers)).json.code, 'HARNESS_TARGET_MISMATCH');
@@ -389,8 +406,39 @@ test('Hub frozen dispatch authority over isolated two-process loopback', { timeo
     assert.deepEqual(await desktop.control('snapshot'), beforeDesktop);
     t.diagnostic('Identity, CSRF, workspace, hash, attachment, cwd and redirect rejections wrote no business state');
 
+    // A second paired device keeps sync access but cannot register a key or authorize a plan.
+    const old = await hub.control('pairDevice', 'old-device');
+    assert.notEqual(old.deviceId, bound.deviceId);
+    const oldHeaders = { authorization: 'Bearer ' + old.token, [scope]: 'hub-scope' };
+    const oldPlan = await hub.control('seedPlan', 'old-device');
+    assert.equal((await postPlan(hub, oldHeaders, oldPlan, relay)).json.code, 'HUB_OWNER_CONFIRMATION_REQUIRED');
+    const forged = await hub.control('forgeOwnerProof', proofFacts(oldPlan));
+    const keyAttempt = await read(hub, ownerKeyPath, {
+      method: 'POST', headers: oldHeaders, body: { publicKey: forged.publicKey },
+    });
+    assert.equal(keyAttempt.json.code, 'DESKTOP_OWNER_KEY_CONFLICT');
+    assert.equal((await postPlan(hub, { ...oldHeaders, ...proofHeaders(forged) }, oldPlan, relay)).json.code, 'HUB_OWNER_CONFIRMATION_REQUIRED');
+    assert.deepEqual((await hub.control('dispatchState', oldPlan.operationId)).requests, []);
+    t.diagnostic('An old paired device alone cannot register or use workspace owner confirmation');
+
+    // A corrupt or stale desktop proof is rejected before the plan is claimed.
+    const proofPlan = await hub.control('seedPlan', 'proof-check');
+    const tampered = await postPlan(hub, {
+      ...device, 'x-dovun-owner-proof-key': bound.publicKey,
+      'x-dovun-owner-proof-at': new Date().toISOString(), 'x-dovun-owner-proof-signature': 'A'.repeat(86),
+    }, proofPlan, relay);
+    assert.equal(tampered.json.code, 'DESKTOP_OWNER_PROOF_INVALID');
+    const stale = await desktop.control('signOwnerProof', proofFacts(proofPlan, '2000-01-01T00:00:00.000Z'));
+    assert.equal((await postPlan(hub, { ...device, ...proofHeaders(stale) }, proofPlan, relay)).json.code, 'DESKTOP_OWNER_PROOF_EXPIRED');
+    assert.deepEqual((await hub.control('dispatchState', proofPlan.operationId)).requests, []);
+    t.diagnostic('Tampered and stale desktop proofs were rejected without a work request');
+
+    // The independently bound desktop with the correct owner writes the plan once at the Hub.
+    const beforeCommit = await hub.control('dispatchState', plan.operationId);
     await hub.control('loseReply');
-    await assert.rejects(post(hub, hubOwner.headers), { code: 'ECONNRESET' });
+    const lost = await post(desktop, desktopOwner.headers);
+    assert.equal(lost.status, 502);
+    assert.equal(lost.json.code, 'SYNC_UNAVAILABLE');
     const committed = await hub.control('dispatchState', plan.operationId);
     assert.ok(committed.plan.usedAt);
     assert.equal(committed.requests.length, 1);
@@ -400,8 +448,18 @@ test('Hub frozen dispatch authority over isolated two-process loopback', { timeo
     assert.equal(committed.outbox[0].authorizationId, plan.id);
     assert.equal(committed.outbox[0].state, 'awaiting_hub_lease');
     assert.equal(committed.outbox[0].requestHash, plan.planHash);
-    assert.equal(committed.sessions, beforeHub.sessions);
+    const authorization = JSON.parse(committed.outbox[0].authorizationJson);
+    assert.equal(authorization.planHash, plan.planHash);
+    assert.equal(authorization.desktopOwner.deviceId, bound.deviceId);
+    assert.match(authorization.desktopOwner.publicKeyHash, /^[a-f0-9]{64}$/);
+    assert.ok(authorization.desktopOwner.signedAt);
+    assert.equal(committed.sessions, beforeCommit.sessions);
     assert.equal(committed.commands, 0);
+    const replay = await post(desktop, desktopOwner.headers);
+    assert.equal(replay.status, 200);
+    assert.equal(replay.json.data.workRequestId, committed.requests[0].id);
+    assert.equal(replay.json.data.execution, 'awaiting_hub_lease');
+    assert.deepEqual(await hub.control('dispatchState', plan.operationId), committed);
     await hub.control('tick');
     assert.deepEqual(await hub.control('dispatchState', plan.operationId), committed);
     // Exercise recovery with a preexisting reserved attempt without scheduling its send.
@@ -409,6 +467,9 @@ test('Hub frozen dispatch authority over isolated two-process loopback', { timeo
     const accepted = await hub.control('dispatchState', plan.operationId);
     assert.equal(accepted.requests[0].attempts[0].id, attempt.id);
     assert.equal(accepted.commands, 0);
+    assert.deepEqual(await desktop.control('snapshot'), beforeDesktop);
+    t.diagnostic('The bound desktop wrote one Hub request, one outbox item and no session or command');
+
     await hub.stop();
     approvedPorts.delete(hub.port);
     assert.equal((await post(desktop, desktopOwner.headers)).json.code, 'SYNC_UNAVAILABLE');
@@ -430,13 +491,29 @@ test('Hub frozen dispatch authority over isolated two-process loopback', { timeo
     assert.deepEqual(await desktop.control('snapshot'), beforeDesktop);
     t.diagnostic('Lost response, offline window and same-Hub restart recovered the same operation and frozen receipt');
 
+    // The Hub owner session keeps its own first-confirmation authority.
+    const hubPlan = await restarted.control('seedPlan', 'hub-owner-first');
+    const hubWritten = await postPlan(restarted, hubOwner.headers, hubPlan);
+    assert.equal(hubWritten.status, 200);
+    assert.equal(hubWritten.json.data.execution, 'awaiting_hub_lease');
+    const hubState = await restarted.control('dispatchState', hubPlan.operationId);
+    assert.ok(hubState.plan.usedAt);
+    assert.equal(hubState.requests.length, 1);
+    assert.equal(hubState.outbox[0].state, 'awaiting_hub_lease');
+    t.diagnostic('The Hub owner session still confirms a first dispatch without a desktop proof');
+
+    const foreign = await restarted.control('seedForeignPlan', 'foreign-owner');
+    assert.equal((await postPlan(desktop, desktopOwner.headers, foreign)).json.code, 'DISPATCH_PLAN_NOT_FOUND');
+    assert.deepEqual((await restarted.control('dispatchState', foreign.operationId)).requests, []);
+    t.diagnostic('A plan owned by another owner was rejected before any write');
+
     await restarted.control('configuration', 'same-port-new-workspace');
     assert.equal((await post(desktop, desktopOwner.headers)).json.code, 'WORKSPACE_CHANGED');
     await desktop.control('configuration', 'drop-binding');
     const sent = (await desktop.control('traffic')).sent.length;
     assert.equal((await post(desktop, desktopOwner.headers)).json.code, 'WORK_BINDING_INVALID');
     assert.equal((await desktop.control('traffic')).sent.length, sent);
-    assert.deepEqual((await desktop.control('dispatchState', plan.operationId)).requests, []);
+    assert.deepEqual(await desktop.control('dispatchState', plan.operationId).then(state => state.requests), []);
     assert.equal(canaryHits, 0);
   } catch (error) {
     for (const peer of peers) if (peer.output()) t.diagnostic(peer.role + ':\n' + peer.output());

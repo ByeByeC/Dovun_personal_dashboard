@@ -17,6 +17,7 @@ import { isServerMode } from './desktop-paths.js';
 import { dispatchRequestId } from './work-dispatch-ids.js';
 import { withWorkspaceBindingLock, workRecordBinding } from './sync-replica.js';
 import { assertWorkWorkspace, verifyWorkWorkspace } from './work-record-authority.js';
+import { desktopOwnerKeyHash, desktopOwnerProofFresh, verifyDesktopOwnerProof, type DesktopOwnerProofHeaders } from './desktop-owner-proof.js';
 
 /**
  * Direct work dispatch from the saved owner chat turn.
@@ -365,8 +366,13 @@ type PlanProposal = z.infer<typeof planProposal>;
 type PlanDb = Prisma.TransactionClient;
 
 // Only the dedicated authority entry constructs a Hub scope. A replica can read or replay
-// an accepted receipt, while an independent owner session and CSRF protect the first confirmation.
-export type WorkDispatchPlanScope = { workspaceId: string; source: 'hub-owner' | 'replica' };
+// an accepted receipt. A first confirmation needs the bound desktop's local owner session and
+// CSRF plus a proof signed by the one workspace key the Hub pinned for that device.
+export type WorkDispatchPlanScope = {
+  workspaceId: string;
+  source: 'hub-owner' | 'replica';
+  desktopOwner?: DesktopOwnerProofHeaders & { deviceId: string };
+};
 
 async function assertPlanScope(actor: Actor, scope?: WorkDispatchPlanScope) {
   ensureOperationAllowed(actor, 'work');
@@ -566,6 +572,25 @@ export async function readWorkDispatchPlan(actor: Actor, planId: string, convers
   return scope ? read() : withWorkspaceBindingLock(read);
 }
 
+async function assertDesktopOwnerConfirmation(tx: PlanDb, scope: WorkDispatchPlanScope, plan: HarnessDispatchPlan) {
+  const proof = scope.desktopOwner;
+  const workspace = await tx.syncWorkspace.findUnique({ where: { id: 'workspace' } });
+  if (!proof || !workspace?.ownerPublicKey || !workspace.ownerDeviceId
+    || workspace.ownerDeviceId !== proof.deviceId || workspace.ownerPublicKey !== proof.publicKey) {
+    throw new DomainError('HUB_OWNER_CONFIRMATION_REQUIRED', '请在 Hub 的原会话确认派发方案', 403);
+  }
+  const facts = {
+    planId: plan.id, planHash: plan.planHash, conversationId: plan.conversationId,
+    workspaceId: plan.workspaceId, ownerId: plan.ownerId, signedAt: proof.signedAt,
+  };
+  if (!desktopOwnerProofFresh(proof.signedAt)) {
+    throw new DomainError('DESKTOP_OWNER_PROOF_EXPIRED', '桌面确认已过期，请重新确认派发方案', 409);
+  }
+  if (!verifyDesktopOwnerProof(proof.publicKey, facts, proof.signature)) {
+    throw new DomainError('DESKTOP_OWNER_PROOF_INVALID', '桌面确认与派发方案不一致，请重新确认', 409);
+  }
+}
+
 export async function authorizeWorkDispatchPlan(actor: Actor, planId: string, raw: unknown, scope?: WorkDispatchPlanScope) {
   const confirmation = parseWorkDispatchPlanConfirmation(raw);
   const confirmed = await writeDispatchPlan(actor, scope, async tx => {
@@ -588,9 +613,7 @@ export async function authorizeWorkDispatchPlan(actor: Actor, planId: string, ra
       throw new DomainError(existing.requestHash === plan.planHash ? 'DISPATCH_PLAN_CONFLICT' : 'REQUEST_CONFLICT',
         '这个用户轮已关联另一份工作请求', 409);
     }
-    if (scope?.source === 'replica') {
-      throw new DomainError('HUB_OWNER_CONFIRMATION_REQUIRED', '请在 Hub 的原会话确认派发方案', 403);
-    }
+    if (scope?.source === 'replica') await assertDesktopOwnerConfirmation(tx, scope, plan);
     const authorizedAt = now();
     const claimed = await tx.harnessDispatchPlan.updateMany({
       where: { id: plan.id, usedAt: null, planHash: confirmation.planHash, expiresAt: { gt: authorizedAt } },
@@ -609,7 +632,13 @@ export async function authorizeWorkDispatchPlan(actor: Actor, planId: string, ra
       operationId: plan.operationId, workspaceId: plan.workspaceId,
       sessionId: preview.continuation?.sessionId, pinnedSession: Boolean(preview.continuation),
       authorizationId: plan.id, authorizedAt, deferExecution: Boolean(scope),
-      authorizationFacts: { planHash: plan.planHash, sourceBinding: preview.source.binding, continuation: preview.continuation },
+      authorizationFacts: {
+        planHash: plan.planHash, sourceBinding: preview.source.binding, continuation: preview.continuation,
+        ...(scope?.desktopOwner ? { desktopOwner: {
+          deviceId: scope.desktopOwner.deviceId, signedAt: scope.desktopOwner.signedAt,
+          publicKeyHash: desktopOwnerKeyHash(scope.desktopOwner.publicKey),
+        } } : {}),
+      },
     });
     return { workRequestId: requestId, operationId: plan.operationId };
   });

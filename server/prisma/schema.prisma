@@ -1587,6 +1587,10 @@ model SyncWorkspace {
   id          String @id
   workspaceId String @unique @map("workspace_id")
   createdAt   String @map("created_at")
+  /// Ed25519 public key of the one bound desktop allowed to confirm a dispatch as the owner.
+  ownerPublicKey String? @map("owner_public_key")
+  /// The paired device that registered the key. Other devices can read or replay, not authorize.
+  ownerDeviceId  String? @map("owner_device_id")
 
   @@map("sync_workspace")
 }

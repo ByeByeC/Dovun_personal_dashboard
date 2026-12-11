@@ -16,13 +16,25 @@ import { appendGroupSyncOps, diffGroupOps, readLive, writeLive } from './sync-lo
 import { taskSyncSchemaVersion } from './snapshots.js';
 import { listSyncConflicts, resolveSyncConflict } from './sync-log.js';
 import { requireWorkWorkspace } from './work-record-authority.js';
+import { desktopOwnerKeyPair, type DesktopOwnerKeyPair } from './desktop-owner-proof.js';
 
 const now = () => new Date().toISOString();
 type GroupSide = Parameters<typeof diffGroupOps>[0];
 type ReplicaDb = PrismaClient;
 type SyncSnapshot = { schemaVersion: string; tip: number; entities: Record<SyncEntityType, Array<{ id: string; row: SyncRow }>> };
 
-export type SyncBinding = { url: string; token: string; workspaceId?: string; legacyDraftsImported?: boolean };
+export type SyncBinding = {
+  url: string;
+  token: string;
+  workspaceId?: string;
+  legacyDraftsImported?: boolean;
+  /** Private material stays in the desktop binding file; the Hub only stores the public key. */
+  ownerKey?: DesktopOwnerKeyPair & { deviceId?: string };
+  /** The key was accepted by the Hub; a crash between registration and this flag retries safely. */
+  ownerKeyRegistered?: boolean;
+  /** Set when the Hub already chose another device for owner confirmation. */
+  ownerKeyUnavailable?: boolean;
+};
 
 export type ReplicaTransport = {
   snapshot?(): Promise<SyncSnapshot>;
@@ -52,9 +64,23 @@ export function readSyncBinding(): SyncBinding | null {
   const path = syncBindingPath();
   if (!existsSync(path)) return null;
   try {
-    const parsed = JSON.parse(readFileSync(path, 'utf8')) as { url?: string; token?: string; workspaceId?: string; legacyDraftsImported?: boolean };
+    const parsed = JSON.parse(readFileSync(path, 'utf8')) as {
+      url?: string; token?: string; workspaceId?: string; legacyDraftsImported?: boolean;
+      ownerKey?: { publicKey?: unknown; privateKey?: unknown; deviceId?: unknown };
+      ownerKeyRegistered?: unknown; ownerKeyUnavailable?: unknown;
+    };
     if (!parsed.url || !parsed.token) return null;
-    return { url: assertSyncUrl(parsed.url), token: parsed.token, ...(typeof parsed.workspaceId === 'string' ? { workspaceId: parsed.workspaceId } : {}), ...(parsed.legacyDraftsImported === true ? {legacyDraftsImported:true} : {}) };
+    const ownerKey = parsed.ownerKey && typeof parsed.ownerKey.publicKey === 'string' && typeof parsed.ownerKey.privateKey === 'string'
+      ? { publicKey: parsed.ownerKey.publicKey, privateKey: parsed.ownerKey.privateKey, ...(typeof parsed.ownerKey.deviceId === 'string' ? { deviceId: parsed.ownerKey.deviceId } : {}) }
+      : undefined;
+    return {
+      url: assertSyncUrl(parsed.url), token: parsed.token,
+      ...(typeof parsed.workspaceId === 'string' ? { workspaceId: parsed.workspaceId } : {}),
+      ...(parsed.legacyDraftsImported === true ? { legacyDraftsImported: true } : {}),
+      ...(ownerKey ? { ownerKey } : {}),
+      ...(parsed.ownerKeyRegistered === true ? { ownerKeyRegistered: true } : {}),
+      ...(parsed.ownerKeyUnavailable === true ? { ownerKeyUnavailable: true } : {}),
+    };
   } catch (error) {
     if (error instanceof DomainError) throw error;
     return null;
@@ -70,7 +96,16 @@ export function writeSyncBinding(binding: SyncBinding) {
   if (previous && (previous.url !== url || previous.token !== token)) throw new DomainError('SYNC_ALREADY_BOUND', '这台设备已绑定同步工作区，请先完成原工作区迁移再更换凭据', 409);
   const path = syncBindingPath();
   mkdirSync(dirname(path), { recursive: true });
-  writeFileSync(path, JSON.stringify({ url, token, ...(binding.workspaceId ? { workspaceId: binding.workspaceId } : {}) }), { mode: 0o600 });
+  const ownerKey = binding.ownerKey?.publicKey && binding.ownerKey.privateKey
+    ? { publicKey: binding.ownerKey.publicKey, privateKey: binding.ownerKey.privateKey, ...(binding.ownerKey.deviceId ? { deviceId: binding.ownerKey.deviceId } : {}) }
+    : undefined;
+  writeFileSync(path, JSON.stringify({
+    url, token,
+    ...(binding.workspaceId ? { workspaceId: binding.workspaceId } : {}),
+    ...(ownerKey ? { ownerKey } : {}),
+    ...(binding.ownerKeyRegistered ? { ownerKeyRegistered: true } : {}),
+    ...(binding.ownerKeyUnavailable ? { ownerKeyUnavailable: true } : {}),
+  }), { mode: 0o600 });
   chmodSync(path, 0o600);
   workspaceEvents.emit('sync-bound');
   return { url };
@@ -98,13 +133,69 @@ export async function workRecordBinding(): Promise<(SyncBinding & { workspaceId:
       return null;
     }
     if (!entry.isFile()) throw new Error();
-    const { url, token, workspaceId } = JSON.parse(readFileSync(path, 'utf8'));
+    const { url, token, workspaceId, ownerKey, ownerKeyRegistered, ownerKeyUnavailable } = JSON.parse(readFileSync(path, 'utf8')) as {
+      url?: unknown; token?: unknown; workspaceId?: unknown;
+      ownerKey?: { publicKey?: unknown; privateKey?: unknown; deviceId?: unknown };
+      ownerKeyRegistered?: unknown; ownerKeyUnavailable?: unknown;
+    };
     if (typeof url !== 'string' || typeof token !== 'string' || !/^[\w-]{20,200}$/.test(token)) throw new Error();
-    return { url: assertSyncUrl(url), token, workspaceId: requireWorkWorkspace(workspaceId) };
+    const key = ownerKey && typeof ownerKey.publicKey === 'string' && typeof ownerKey.privateKey === 'string'
+      ? { publicKey: ownerKey.publicKey, privateKey: ownerKey.privateKey, ...(typeof ownerKey.deviceId === 'string' ? { deviceId: ownerKey.deviceId } : {}) }
+      : undefined;
+    return {
+      url: assertSyncUrl(url), token, workspaceId: requireWorkWorkspace(workspaceId),
+      ...(key ? { ownerKey: key } : {}),
+      ...(ownerKeyRegistered === true ? { ownerKeyRegistered: true } : {}),
+      ...(ownerKeyUnavailable === true ? { ownerKeyUnavailable: true } : {}),
+    };
   } catch (error) {
     if (error instanceof DomainError && error.code === 'WORKSPACE_CHANGED') throw error;
     throw new DomainError('WORK_BINDING_INVALID', '同步绑定配置无效，请核对后重试', 409);
   }
+}
+
+const ownerKeyRoute = '/api/v1/sync/relay/api/v1/work-dispatch-authority/desktop-key';
+
+/**
+ * Register this desktop as the workspace's owner-confirmation device. The Hub pins the first
+ * device/key and rejects later ones; a sync credential by itself never registers a second key.
+ * A conflict is not a bind failure: the desktop can still synchronize and only the Hub owner
+ * session can perform the first confirmation.
+ */
+export async function registerDesktopOwnerKey(binding: SyncBinding, keys = desktopOwnerKeyPair()) {
+  if (isServerMode()) return null;
+  let response: Response;
+  const headers = new Headers({ accept: 'application/json', 'content-type': 'application/json', authorization: `Bearer ${binding.token}` });
+  if (binding.workspaceId) headers.set('x-dovun-workspace-id', binding.workspaceId);
+  try {
+    response = await fetch(new URL(ownerKeyRoute, binding.url), {
+      method: 'POST', headers, body: JSON.stringify({ publicKey: keys.publicKey }),
+      redirect: 'error', signal: AbortSignal.timeout(10_000),
+    });
+  } catch {
+    throw new DomainError('SYNC_UNAVAILABLE', '共享工作区暂不可用，请稍后重试', 502);
+  }
+  if (response.status === 409) return null;
+  if (!response.ok) throw new DomainError('SYNC_UNAVAILABLE', '共享工作区暂不可用，请稍后重试', 502);
+  const body = await response.json().catch(() => null) as { data?: { deviceId?: unknown } } | null;
+  const deviceId = body?.data?.deviceId;
+  if (typeof deviceId !== 'string' || !deviceId) throw new DomainError('SYNC_UNAVAILABLE', '共享工作区暂不可用，请稍后重试', 502);
+  return { ...keys, deviceId };
+}
+
+/** Lazily establish the key for a desktop bound before this authority existed. */
+export async function ensureDesktopOwnerKey(binding: SyncBinding): Promise<DesktopOwnerKeyPair | null> {
+  const existing = binding.ownerKey?.publicKey && binding.ownerKey.privateKey ? binding.ownerKey : null;
+  if (existing && binding.ownerKeyRegistered) return existing;
+  if (binding.ownerKeyUnavailable) return null;
+  const keys = existing ?? desktopOwnerKeyPair();
+  const registered = await registerDesktopOwnerKey(binding, keys);
+  if (!registered) {
+    writeSyncBinding({ ...binding, ownerKey: keys, ownerKeyRegistered: false, ownerKeyUnavailable: true });
+    return null;
+  }
+  writeSyncBinding({ ...binding, ownerKey: registered, ownerKeyRegistered: true, ownerKeyUnavailable: false });
+  return registered;
 }
 
 export async function syncStatus() {
@@ -506,8 +597,23 @@ export async function bindReplica(binding: SyncBinding) {
     if (localWorkspace) await assertRebindable(prisma, localWorkspace.workspaceId);
     const active = await prisma.agentRun.count({ where: { state: { in: ['queued', 'running'] } } }) + await prisma.run.count({ where: { status: { in: ['created', 'accepted', 'running', 'unknown'] } } }) + await prisma.nodeJob.count({ where:{status:{in:['queued','leased']}} }) + await prisma.orchestration.count({ where:{status:'running'} });
     if (active) throw new DomainError('EXECUTION_ACTIVE', '仍有执行任务未结束，请先处理后再连接共享工作区', 409);
-    const result = writeSyncBinding({ ...normalized, workspaceId: identity.workspaceId });
-    bound = true; return result;
+    // A desktop bound before owner confirmation existed registers its key on the next bind.
+    // A conflicting key is ignored so synchronization can continue without owner authority.
+    const nextBinding = { ...normalized, workspaceId: identity.workspaceId };
+    const previous = readSyncBinding();
+    const existingKey = previous?.url === normalized.url && previous.token === normalized.token ? previous.ownerKey : undefined;
+    const keys = existingKey ?? desktopOwnerKeyPair();
+    // Persist the private key before the Hub sees the public key, so a crash cannot leave a
+    // pinned workspace key whose private half was lost.
+    const result = writeSyncBinding({ ...nextBinding, ownerKey: keys });
+    bound = true;
+    try {
+      const registered = await registerDesktopOwnerKey(nextBinding, keys);
+      writeSyncBinding({ ...nextBinding, ownerKey: registered ?? keys, ownerKeyRegistered: Boolean(registered), ownerKeyUnavailable: !registered });
+    } catch {
+      // The binding is usable; a later confirmation retries registration with the same key.
+    }
+    return result;
     } finally { if (!bound) resume(); }
   });
 }

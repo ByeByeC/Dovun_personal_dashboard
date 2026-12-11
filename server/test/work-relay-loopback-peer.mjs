@@ -23,6 +23,7 @@ const queries = ['/api/v1/work-requests', '/api/v1/work-requests/same-request',
 const history = queries[4] + '/legacy-history';
 const plan = '/api/v1/work-dispatch-authority/plans';
 const planRoute = /^\/api\/v1\/work-dispatch-authority\/plans\/[\w-]+(\/authorize)?$/;
+const ownerKeyRoute = '/api/v1/work-dispatch-authority/desktop-key';
 const readRoutes = new Set([...queries, history, ...queries.map(path => relay + path), relay + history]);
 const hash = value => createHash('sha256').update(value).digest('hex');
 const when = '2026-01-01T00:00:00.000Z';
@@ -68,7 +69,9 @@ if (role === 'desktop') await probe(Number(new URL(hubOrigin).port));
 
 const fetchNative = globalThis.fetch;
 function authorityRoute(method, path) {
-  const match = authorityMode === '1' && planRoute.exec(path);
+  if (authorityMode !== '1') return false;
+  if (method === 'POST' && path === ownerKeyRoute) return true;
+  const match = planRoute.exec(path);
   return Boolean(match && (match[1] ? method === 'POST' : ['GET', 'HEAD'].includes(method)));
 }
 const traffic = { sent: [], received: [] };
@@ -77,7 +80,8 @@ globalThis.fetch = (url, init) => {
   traffic.sent.push({ method: init?.method, path: target.pathname });
   assert.ok(role === 'desktop' && target.origin === hubOrigin && !target.username && !target.password && !target.hash
     && init.redirect === 'error' && !init.headers.has('cookie') && !init.headers.has('x-csrf-token')
-    && (authorityRoute(init.method, target.pathname.slice(relay.length)) && target.pathname.startsWith(relay + plan + '/')
+    && (authorityRoute(init.method, target.pathname.slice(relay.length))
+      && (target.pathname.startsWith(relay + plan + '/') || target.pathname === relay + ownerKeyRoute)
       || ['GET', 'HEAD'].includes(init?.method) && queries.some(path => target.pathname === relay + path)), 'Unexpected peer egress');
   return fetchNative(target, init);
 };
@@ -98,7 +102,7 @@ const server = createServer((req, res) => {
     res.writeHead(302, { location: relay + queries[1] }).end();
     return;
   }
-  if (loseReply && req.method === 'POST' && path.startsWith(plan + '/')) {
+  if (loseReply && req.method === 'POST' && (path.startsWith(plan + '/') || path.startsWith(relay + plan + '/'))) {
     loseReply = false;
     // Reset the wire after the real route has committed and serialized its response.
     res.end = () => { res.destroy(); return res; };
@@ -129,6 +133,7 @@ const snapshot = async () => ({
   files: readdirSync(dataDir, { recursive: true }).sort(),
   records: await prisma.workRequest.findMany({ orderBy: { id: 'asc' }, include: { attempts: true } }),
   dispatches: await prisma.harnessDispatch.count(),
+  plans: await prisma.harnessDispatchPlan.count(),
   commands: await prisma.harnessCommand.count(),
   runs: await prisma.run.count(),
 });
@@ -245,13 +250,50 @@ const actions = {
     const { ownerActor } = await import('../src/application/security.ts');
     return reserveWorkAttempt(ownerActor, intent.workRequestId, { sessionId: intent.sessionId, commandId: intent.sendCommandId });
   },
-  bind: token => {
+  async bind(token) {
     assert.ok(role === 'desktop' && app && !readSyncBinding() && /^[\w-]{32,}$/.test(token));
     writeSyncBinding({ url: hubOrigin, token, workspaceId: 'hub-scope' });
+    let ownerKey = null;
+    if (authorityMode === '1') {
+      const { ensureDesktopOwnerKey } = await import('../src/application/sync-replica.ts');
+      ownerKey = await ensureDesktopOwnerKey({ url: hubOrigin, token, workspaceId: 'hub-scope' });
+      assert.ok(ownerKey?.publicKey && ownerKey.privateKey && ownerKey.deviceId, 'Desktop did not register its owner key');
+    }
     const stat = lstatSync(bindingFile);
     const saved = JSON.parse(readFileSync(bindingFile, 'utf8'));
     assert.ok(stat.isFile() && stat.uid === process.getuid() && (stat.mode & 0o777) === 0o600 && realpathSync(bindingFile) === bindingFile
-      && saved.url === hubOrigin && saved.token === token && saved.workspaceId === 'hub-scope');
+      && saved.url === hubOrigin && saved.token === token && saved.workspaceId === 'hub-scope'
+      && (!ownerKey || saved.ownerKey?.publicKey === ownerKey.publicKey && saved.ownerKey.deviceId === ownerKey.deviceId));
+    return ownerKey ? { deviceId: ownerKey.deviceId, publicKey: ownerKey.publicKey } : null;
+  },
+  async pairDevice(name) {
+    assert.equal(role, 'hub');
+    assert.ok(/^[a-z-]{1,30}$/.test(name));
+    const { pairSyncDevice } = await import('../src/application/sync-log.ts');
+    return pairSyncDevice(name);
+  },
+  async ownerState() {
+    assert.equal(role, 'hub');
+    const workspace = await prisma.syncWorkspace.findUniqueOrThrow({ where: { id: 'workspace' } });
+    return { ownerPublicKey: workspace.ownerPublicKey, ownerDeviceId: workspace.ownerDeviceId };
+  },
+  async forgeOwnerProof(facts) {
+    assert.ok(role === 'hub' || role === 'desktop');
+    const { desktopOwnerKeyPair, signDesktopOwnerProof } = await import('../src/application/desktop-owner-proof.ts');
+    const keys = desktopOwnerKeyPair();
+    return { publicKey: keys.publicKey, signedAt: facts.signedAt, signature: signDesktopOwnerProof(keys.privateKey, facts) };
+  },
+  async signOwnerProof(facts) {
+    assert.equal(role, 'desktop');
+    const binding = readSyncBinding();
+    assert.ok(binding?.ownerKey?.publicKey && binding.ownerKey.privateKey);
+    const { signDesktopOwnerProof } = await import('../src/application/desktop-owner-proof.ts');
+    return { publicKey: binding.ownerKey.publicKey, signedAt: facts.signedAt, signature: signDesktopOwnerProof(binding.ownerKey.privateKey, facts) };
+  },
+  async seedForeignPlan(tag) {
+    const plan = await actions.seedPlan(tag);
+    await prisma.harnessDispatchPlan.update({ where: { id: plan.id }, data: { ownerId: 'other-owner' } });
+    return plan;
   },
 };
 process.on('message', async ({ action, data }) => {
