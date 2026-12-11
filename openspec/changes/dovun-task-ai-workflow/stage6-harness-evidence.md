@@ -154,3 +154,10 @@ DOVUN_REAL_VENDORS=1 ../node_modules/.bin/vitest run src/real-vendor-node-proces
 - `npm run build` 退出 0（31.17 s）；`openspec validate ... --strict` 有效；`git diff --check`、`i18n:check` 通过。
 - OpenCode `2.4.1` 原生模型设置探针（隔离 `OPENCODE_DB` + 项目 `opencode.json`）：项目模型只出现在原生 assistant message（session 对象为 null）；显式 `POST /api/session/:id/model` 后 session、适配器 `readSelection` 与 Dovun settings 一致，原生改到 `opencode/gpt-6.3-astra` 可读回并已恢复；权限写入被拒（项目规则），未把本地配置当原生设置。
 - 6.2–6.8 剩余真实能力已按供应商列明（Codex steer/rerun/compact/approvePlan/fork；Claude 历史缺失与权限模式；ZCode 空草稿/占用/live attach/分页/审批触发；OpenCode unknown/更广规则；Grok 模式切换/审批/图片反馈；DSH 有无 bridge/占用/权限档/错误分类；Kimi 图片/fork/占用/晚到），未因基础与恢复通过而勾选。
+
+## Codex 6.2、Claude 6.3、ZCode 6.4 剩余真实能力（2026-12-12 第七轮）
+
+- Codex `0.172.0`（`DOVUN_REAL_OPS=1`）：steer 被真实 app-server 接受且同一轮完成；rerun 在原 thread 上经 fork/revert 产生新轮并完成 `RERUN_OK`；compact 接受后等待异步压缩，下一次发送可完成 `COMPACT_OK`；plan 模式产生 ready 计划，带 `expectedSettingsRevision` 的 approvePlan 接受并完成执行轮；fork 产生新的子会话（`resultSessionId`）且父会话消息不变。五项目前均为 PASS（早期两次失败是探针漏字段/旧 epoch，不是产品缺口）。
+- Claude `2.1.345`（`DOVUN_REAL_CLAUDE_OPS=1`）：原生权限模式为 default/acceptEdits/plan/dontAsk；acceptEdits 配置回读成功，Write 提示无审批卡、落盘并完成；steer/rerun/compact/approvePlan/fork 均被本地拒绝为 `本机不支持这个会话操作` 且视图不变；删除仅合成项目的原生 transcript 并重启后，会话 `unavailable` 且明确报 `找不到 Claude Code 原会话，无法恢复`，未重建空 transcript/空会话。
+- ZCode `4.2.0`（`DOVUN_REAL_ZGDK=1`）：空草稿带 `zcodeDraftCommandId`，首次发送物化同一 `sess_…` 并清空绑定标记；模型目录 2 项，越界模型被拒 `这个模型在本机 ZCode 中不可用`；guarded 被接受并回读，但安全 shell 写提示 30 s 内未触发原生审批（触发条件缺口，未宣称不支持）；历史读取 200、3 条消息、无下一页；live attach/占用仍未验。
+- 未改产品代码，未跑构建；探针文件：`real-vendor-codex-ops2.test.ts`、`real-vendor-claude-ops2.test.ts`、`real-vendor-zgdk.test.ts` 新增用例。合成 Codex rollout 与 Claude 合成项目 transcript 已清理，真实登录/配置未动。

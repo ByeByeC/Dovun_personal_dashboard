@@ -361,3 +361,78 @@ sections; this round's capacity test uses the same lease gate.
 - Claude reconnect can need a longer restore window than the safe fence allows. A real Chromium test now verifies the recovery banner and explicit 「重新同步」 action, the original session content staying visible, and zero command POSTs; the synthetic test stream did not assert the final ready transition.
 - Grok native cancel is fixed and verified; Grok/DSH/Kimi restart recovery stays blocked at the native launch/stdio handshake in the restarted executor (native resume itself passes). ZCode cancel/recovery and Kimi approval were not rerun. The combined running/cancelled restart path was not re-run because the completed-turn path is still blocked upstream; the prior combined-run fence remains the recorded result.
 - ZCode/Grok/DSH/Kimi native approval triggers beyond Kimi's file write, and the wider capability matrix, remain open.
+
+## Round 10: Codex 6.2, Claude 6.3 and ZCode 6.4 remaining real operations
+
+All probes use a synthetic project, a temporary executor data dir and the installed CLI login;
+company/personal conversations and native session stores are not read. No product code changed.
+Commands:
+
+```sh
+DOVUN_REAL_OPS=1            npx vitest run src/real-vendor-codex-ops2.test.ts
+DOVUN_REAL_CLAUDE_OPS=1     npx vitest run src/real-vendor-claude-ops2.test.ts
+DOVUN_REAL_ZGDK=1           npx vitest run src/real-vendor-zgdk.test.ts -t 'real ZCode materializes'
+```
+
+### 6.2 Codex 0.172.0 — PASS for all five
+
+```json
+{"outcome":{"steer":"accepted, same turn completed","rerun":"accepted, new turn on same thread",
+"compact":"accepted, post-compact turn completed","plan":"ready plan approved, execution turn completed",
+"fork":"forked child cmxjm11q, parent unchanged"}}
+```
+
+- **steer**: a running count turn accepted `turn/steer` (receipt `accepted`); the same turn id
+  completed and the added instruction was observable in the turn.
+- **rerun**: after a completed turn, the controller forked, reverted before the turn and started a
+  new turn on the same native thread; `RERUN_OK` completed.
+- **compact**: `thread/compact/start` was accepted; compaction is asynchronous, so the probe waits
+  for the next send to be accepted, then a normal turn completed (`COMPACT_OK`).
+- **approvePlan**: plan collaboration mode produced a ready plan for the completed turn; the
+  command needed `expectedSettingsRevision` (an earlier probe omission was a probe bug, not a
+  product bug); approval started the execution turn and it completed on the same thread.
+- **fork**: `thread/fork` with `lastTurnId` succeeded; the server created the child session
+  (`resultSessionId`) with a different native thread, and the parent message ids were unchanged.
+
+### 6.3 Claude 2.1.345 — PASS
+
+- Native permission modes offered: `default`, `acceptEdits`, `plan`, `dontAsk`. Configuring
+  `acceptEdits` was accepted and the settings read back the mode; a `Write` prompt produced **no
+  approval card**, wrote the file and completed. (In `default`, the same prompt surfaces an
+  approval; the earlier native-approval probe covers that path.)
+- Local unsupported operations: `steer`, `rerun`, `compact`, `approvePlan`, `fork` all returned a
+  `rejected` receipt with `本机不支持这个会话操作`, and the view/turn was unchanged — no native
+  request was made.
+- Missing native history: after deleting only the synthetic transcript and restarting the executor,
+  the session became `unavailable` with `找不到 Claude Code 原会话，无法恢复`; the adapter did not
+  recreate an empty transcript or an empty session.
+
+### 6.4 ZCode 4.2.0 — draft, model catalog and history PASS; guarded approval not surfaced
+
+```json
+{"draftCommandIdPresent":true,"draftClearedAfterMaterialize":true,"draftMaterialized":true,
+"modelCatalog":2,"currentModel":"new-provider/deepseek-v4.1-flash-kingsoft",
+"invalidModel":"rejected: 这个模型在本机 ZCode 中不可用",
+"permissionModes":["build","guarded","yolo"],"approval":"not_surfaced",
+"historyStatus":200,"historyTurns":3,"historyNextCursor":null}
+```
+
+- **Empty draft**: creating the session stored a `zcodeDraftCommandId`; the first send materialized
+  the same native `sess_…` (no second session), the binding's draft marker was cleared, and
+  `ZCODE_DRAFT_OK` completed.
+- **Model catalog**: two models were offered; an id outside the catalog was rejected with
+  `这个模型在本机 ZCode 中不可用`, so the session selection cannot be saved to an unsupported model.
+- **History**: the real history read returned HTTP 200 with the three turns; this session had no
+  next page. Native pagination beyond one page is not exercised here; the ZCode 44-message phone
+  history e2e covers the UI page/cursor path with a synthetic store.
+- **Guarded approval**: `guarded` was accepted and read back, but a safe shell write
+  (`printf ... > zcode-approval.txt`) did **not** surface a native approval within 30 s. This is a
+  trigger gap, not a claim that ZCode lacks approvals. Live attach/occupancy remain unverified this
+  round (the phone/desktop live-session e2e covers multi-client attach at the Dovun layer; native
+  occupancy is not exercised).
+
+Focused regressions (no product code changed): `harness-zcode-draft` 1/1,
+`harness-zcode-live` 7/7, `harness-zcode-session-model` 3/3, `harness-claude-library` 5/5;
+server `tsc` and `git diff --check` clean. No build was run because only tests and evidence
+changed. Synthetic Codex rollout files and the Claude synthetic project transcript were removed;
+real logins and global configuration were left untouched.

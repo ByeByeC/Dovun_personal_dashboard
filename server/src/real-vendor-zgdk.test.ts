@@ -614,3 +614,82 @@ it.runIf(real)('real Grok restart after interrupted turn', async () => {
 it.runIf(real)('real Grok native ACP cancel terminal state', async () => {
   await grokNativeCancelProbe();
 }, 180_000);
+
+it.runIf(real)('real ZCode materializes an empty draft, reads model limits and attempts a guarded approval', async () => {
+  const ctx = await openSession(byHarness('zcode'), 'draft');
+  try {
+    const ready = await waitReady(ctx);
+    expect(ready).not.toBeNull();
+    const threadId = ready!.threadId;
+    const before = await ctx.bindingFile();
+    const draftCommandId = (before as { zcodeDraftCommandId?: string } | null)?.zcodeDraftCommandId ?? null;
+    const settings = (await ctx.detail()).snapshot?.view.settings;
+    const models = settings?.models?.map((model) => model.id) ?? [];
+
+    const sent = await ctx.command({ operation: 'send', commandId: 'zcode-draft-send', expectedEpoch: ready!.epoch,
+      text: 'Reply with the exact token ZCODE_DRAFT_OK and nothing else.' });
+    const sendReceipt = sent.status === 200 ? await ctx.waitReceipt('zcode-draft-send') : { status: `http_${sent.status}` };
+    const done = await ctx.waitTurn((turn) => !!turn && ['completed', 'failed', 'interrupted'].includes(turn.status), 180_000);
+    const after = await ctx.bindingFile();
+    const text = done.snapshot?.view.messages.filter((message) => message.role === 'assistant').at(-1)?.text ?? '';
+    const draftMaterialized = sendReceipt.status === 'accepted' && done.snapshot?.threadId === threadId
+      && done.snapshot?.view.turn?.status === 'completed' && text.includes('ZCODE_DRAFT_OK');
+
+    // A model outside the native catalog must not be saved.
+    let invalidModel = 'not_checked';
+    if (done.snapshot && models.length) {
+      const revision = done.snapshot.view.settings?.revision ?? 0;
+      const configured = await ctx.command({ operation: 'configure', commandId: 'zcode-invalid-model', expectedEpoch: done.snapshot.epoch,
+        expectedSettingsRevision: revision, changes: { model: 'invalid/not-a-native-model' } });
+      if (configured.status === 200) {
+        const row = await ctx.waitReceipt('zcode-invalid-model');
+        invalidModel = row.status === 'rejected' ? `rejected: ${String(row.error ?? '').slice(0, 50)}` : `accepted: ${row.status}`;
+      } else invalidModel = `http_${configured.status}`;
+    }
+
+    // Guarded mode plus a synthetic shell write: record whether a native approval surfaces.
+    let approvalOutcome = 'not_attempted';
+    const current = await ctx.detail();
+    if (current.snapshot) {
+      const revision = current.snapshot.view.settings?.revision ?? 0;
+      const guarded = await ctx.command({ operation: 'configure', commandId: 'zcode-guarded', expectedEpoch: current.snapshot.epoch,
+        expectedSettingsRevision: revision, changes: { permissionMode: 'guarded' } });
+      const guardedReceipt = guarded.status === 200 ? await ctx.waitReceipt('zcode-guarded') : { status: `http_${guarded.status}` };
+      if (guardedReceipt.status === 'accepted') {
+        const prompt = await ctx.command({ operation: 'send', commandId: 'zcode-approval', expectedEpoch: (await ctx.detail()).snapshot!.epoch,
+          text: 'Use the shell to run: printf ZCODE_APPROVAL_OK > zcode-approval.txt — then reply done.' });
+        approvalOutcome = 'not_surfaced';
+        if (prompt.status === 200) {
+          for (let i = 0; i < 150; i += 1) {
+            const row = await ctx.detail();
+            const approval = row.snapshot?.view.approvals[0];
+            if (approval) {
+              const option = approval.options?.[0]?.id;
+              const decision = option
+                ? { operation: 'choosePermission', commandId: 'zcode-approval-choose', expectedEpoch: row.snapshot!.epoch, requestId: approval.id, optionId: option }
+                : { operation: 'resolveApproval', commandId: 'zcode-approval-choose', expectedEpoch: row.snapshot!.epoch, requestId: approval.id, decision: 'accept' };
+              const chosen = await ctx.command(decision);
+              approvalOutcome = chosen.status === 200 ? 'surfaced_and_answered' : `surfaced_http_${chosen.status}`;
+              break;
+            }
+            if (['completed', 'failed', 'interrupted'].includes(row.snapshot?.view.turn?.status ?? '')) break;
+            await sleep(200);
+          }
+        } else approvalOutcome = `prompt_http_${prompt.status}`;
+        await ctx.waitTurn((turn) => !!turn && ['completed', 'failed', 'interrupted'].includes(turn.status), 120_000).catch(() => null);
+      } else approvalOutcome = `guarded_${guardedReceipt.status}`;
+    }
+
+    const history = await ctx.owner.post(`${ctx.base}/history`).send({});
+    const historyPage = history.body?.data;
+    console.log(JSON.stringify({
+      event: 'real-vendor-probe', harness: 'zcode', probe: 'draft-settings',
+      version: '4.2.0', threadId, draftCommandIdPresent: Boolean(draftCommandId),
+      draftClearedAfterMaterialize: Boolean(draftCommandId) && !(after as { zcodeDraftCommandId?: string } | null)?.zcodeDraftCommandId,
+      draftMaterialized, modelCatalog: models.length, currentModel: settings?.model ?? null, invalidModel,
+      permissionModes: settings?.permissionModes ?? [], approval: approvalOutcome,
+      historyStatus: history.status, historyTurns: Array.isArray(historyPage?.view?.messages) ? historyPage.view.messages.length : null,
+      historyNextCursor: historyPage?.nextCursor ?? null,
+    }));
+  } finally { await ctx.kill(); }
+}, 480_000);
