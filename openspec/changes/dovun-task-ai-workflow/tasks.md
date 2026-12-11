@@ -22,6 +22,7 @@
 - [ ] 3.2 实现从聊天经现有 HarnessSession／Command 创建或恢复原会话并发送冻结 brief，禁止另一条子进程通道；集成测试覆盖新建、续接、设置 revision、目标路径越界、命令过期和同 commandId 重放，运行 `npm test`。
 - [ ] 3.3 实现原聊直接结果卡和服务端助手派发工具，直接路径不创建 Task 或可见 Activity；Playwright 覆盖一句话派发、聊清后派发、离开返回、打开原 Harness 详情及 Task／活动数量不变，运行 `npx playwright test e2e/global-assistant.spec.ts e2e/harness-sessions.spec.ts --project=chromium`。
 - [ ] 3.4 打通流式进度、原生审批、取消、断线恢复、重复／晚到和 unknown 核实；故障集成测试证明 Bot 不代批、不扩权、不自动重发，结束状态是原卡与同次 Harness 历史一致，运行 `npm test` 和 Harness 核心 E2E。
+  - C 检查点：unknown 结果按原 commandId 只读核对、不自动重发；终端证据重启后仍可读；直接 `wd-*` 命令在 lease 前复核已用 plan 哈希/工作区、来源用户轮、配对和目标路径，NodeAgent 在非 interrupt 原生动作前复核 realpath 与授权根。同一稳定 command 的完成轮已能持久化不可变最终助手内容（streaming/commentary/user-only/terminal-only 不算），以 resultId、contentHash、原生引用和可用性暴露给阶段 4，不写人工验收或 Task。原生审批、取消和断线恢复的真实 Harness 矩阵未运行。
 - [ ] 3.5 为 `AcpConnection` 及 Codex／Claude 内部异常补独立合约测试，覆盖坏帧、错误响应、spawn 失败、超时、断线和 close 幂等，并明确不支持的操作；运行 `npm test`，Mock 通过只记为桩合约完成。
 - [ ] 3.6 更新应用内手册和直接派发任务流 E2E，手册说明实际目标选择、权限、unknown 和不支持项；运行 `npm test`、`npm run build` 及受影响助手／Harness E2E。
 
