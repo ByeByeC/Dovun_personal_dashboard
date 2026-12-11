@@ -192,6 +192,13 @@ test('real plan rejects other conversation, drift and stale readback while retai
   const stale = await request.post(api + route + '/authorize', { data: { conversationId: pending.conversationId, planHash: pending.planHash } });
   expect(stale.status()).toBe(409);
   expect((await stale.json()).code).toBe('DISPATCH_PLAN_CHANGED');
+  const localized = await request.get(api + route + '?conversationId=' + pending.conversationId, {
+    headers: { 'X-Dovun-Language': 'en' },
+  });
+  expect(localized.status()).toBe(409);
+  expect(await localized.json()).toMatchObject({
+    code: 'DISPATCH_PLAN_CHANGED', error: 'The source, attachments, target, or original session changed. Request a new plan',
+  });
   await expect(card(page).getByRole('alert')).toHaveText('暂时读不到派发方案。');
   await expect(confirm(page)).toHaveCount(0);
   await expect(card(page).getByText('查看完整派发详情')).toHaveCount(0);
