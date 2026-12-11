@@ -211,6 +211,7 @@ export function promoteWorkActivity(actor: Actor, requestId: string) {
     });
     return { ...await readActivity(db, actor, requestId), replayed: promoted.count === 0 };
   });
+}
 
 /**
  * Server contract for an existing tracked activity. A plan freezes the activity's original

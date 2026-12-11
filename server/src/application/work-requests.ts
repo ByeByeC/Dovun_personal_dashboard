@@ -68,7 +68,7 @@ const createInput = z.object({
   source: sourceInput,
   brief: briefInput,
   target: targetInput,
-  tracking: z.literal('direct').optional(),
+  tracking: z.enum(['direct', 'activity']).default('direct'),
   previousRequestId: id.optional(),
   briefHash: z.string().length(64).optional(),
 }).strict();
@@ -590,7 +590,9 @@ export async function persistFrozenWorkRequest(
 }
 
 export async function createWorkRequest(actor: Actor, raw: unknown, options: { dispatch?: WorkDispatchIntentOptions } = {}) {
-  const result = await persistWorkRequest(actor, raw, 'direct', options);
+  assertWorkRequestSafe(raw);
+  const { tracking } = createInput.parse(raw);
+  const result = await persistWorkRequest(actor, raw, tracking, options);
   const dto = await readWorkRequest(actor, result.id);
   return { ...dto, replayed: result.replayed, dispatch: result.dispatch, orphan: result.orphan };
 }
@@ -623,8 +625,9 @@ export async function readWorkRequest(actor: Actor, requestId: string) {
   const row = await ownedRequest(prisma, actor, requestId);
   const attempts = await prisma.workAttempt.findMany({ where: { requestId: row.id }, orderBy: [{ sequence: 'asc' }, { id: 'asc' }] });
   const attemptRows = await Promise.all(attempts.map(attemptDto));
-  const dispatch = attemptRows.length ? null : await prisma.harnessDispatch.findUnique({
-    where: { workRequestId: row.id }, select: { state: true, lastError: true, updatedAt: true },
+  const dispatch = attemptRows.length ? null : await prisma.harnessDispatch.findFirst({
+    where: { workRequestId: row.id }, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+    select: { state: true, lastError: true, updatedAt: true },
   });
   const receipt = attemptRows.length
     ? attemptRows.at(-1)!.receipt as WorkReceipt
