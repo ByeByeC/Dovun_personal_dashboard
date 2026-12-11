@@ -164,6 +164,18 @@ async function readActivity(db: Db, actor: Actor, requestId: string) {
   if (!head) throw notFound();
   const [source] = await withSourceAvailability(db, [head]);
   const requestIds = new Set(rows.map((row) => row.id));
+  const attemptIds = rows.flatMap((row) => row.attempts.map((attempt) => attempt.id));
+  // Opinions stay append-only evidence. A newer review does not rewrite an older one, and a
+  // stored review is never treated as acceptance of a later attempt.
+  const reviews = attemptIds.length ? await db.workActivityReview.findMany({
+    where: { attemptId: { in: attemptIds }, workspaceId: { not: null } },
+    orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+    select: { attemptId: true, decision: true, comment: true, operationId: true, resultId: true, createdAt: true },
+  }) : [];
+  const reviewByAttempt = new Map<string, typeof reviews>();
+  for (const review of reviews) {
+    reviewByAttempt.set(review.attemptId, [...(reviewByAttempt.get(review.attemptId) ?? []), review]);
+  }
   return {
     id: head.id,
     groupId: head.groupId,
@@ -182,6 +194,7 @@ async function readActivity(db: Db, actor: Actor, requestId: string) {
       attempts: await Promise.all(row.attempts.map(async (attempt) => ({
         id: attempt.id, sequence: attempt.sequence, sessionId: attempt.sessionId, commandId: attempt.commandId,
         createdAt: attempt.createdAt, finalResult: await attemptFinalResult(db, attempt),
+        reviews: reviewByAttempt.get(attempt.id) ?? [],
       }))),
     }))),
   };

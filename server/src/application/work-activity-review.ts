@@ -143,9 +143,24 @@ function completionCommands(workspaceId: string, readResultEvidence: ReadResultE
         const { review, approval } = completionCommandInput.parse(command.input);
         const { taskCommand, prepared } = await prepare(tx, actor, review);
         const task = await inspectCommandInTransaction(tx, actor, taskCommand);
+        // Freeze the exact task revisions the owner is confirming, so the explicit preview
+        // shows what will change and the confirmation can submit those same versions.
+        const current = await tx.task.findUnique({
+          where: { id: review.completeTask.taskId },
+          select: { revision: true, children: { where: { deletedAt: null }, select: { id: true, revision: true }, orderBy: { id: 'asc' } } },
+        });
         return {
           preconditions: { task: task.preconditions, review, output: prepared.output, approval },
-          preview: { ...(task.preview as object), review: { activityId: review.activityId, attemptId: review.attemptId, resultId: review.resultId }, approval },
+          preview: {
+            ...(task.preview as object),
+            review: { activityId: review.activityId, attemptId: review.attemptId, resultId: review.resultId },
+            approval,
+            target: {
+              taskId: review.completeTask.taskId, revision: current?.revision ?? null,
+              completeChildren: review.completeTask.completeChildren,
+              children: current?.children ?? [],
+            },
+          },
         };
       },
       async execute(tx, actor, command, context) {
