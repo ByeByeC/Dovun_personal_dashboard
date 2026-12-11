@@ -711,7 +711,7 @@ export async function startWorkDispatch(actor: Actor, raw: unknown, authority: W
     };
   }
   const request = await prisma.workRequest.findUniqueOrThrow({ where: { id: created.id } });
-  const intent = await prisma.harnessDispatch.findUniqueOrThrow({ where: { workRequestId: request.id } });
+  const intent = await prisma.harnessDispatch.findFirstOrThrow({ where: { workRequestId: request.id }, orderBy: { createdAt: 'desc' } });
   if (input.sessionId && intent.sessionId && input.sessionId !== intent.sessionId) {
     throw new DomainError('DISPATCH_SESSION_CONFLICT', '同一次派发不能改到另一条 Harness 会话', 409);
   }

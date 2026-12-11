@@ -68,7 +68,7 @@ const createInput = z.object({
   source: sourceInput,
   brief: briefInput,
   target: targetInput,
-  tracking: z.literal('direct').default('direct'),
+  tracking: z.enum(['direct', 'activity']).default('direct'),
   previousRequestId: id.optional(),
   briefHash: z.string().length(64).optional(),
 }).strict();
@@ -491,7 +491,7 @@ export async function createWorkRequest(actor: Actor, raw: unknown, options: { d
     const prior = await tx.workRequest.findUnique({ where: { ownerId_requestId: { ownerId: actor.id, requestId: input.requestId } } });
     if (prior) {
       if (prior.requestHash !== requestHash) throw new DomainError('REQUEST_CONFLICT', '相同请求 ID 不能对应不同内容', 409);
-      const priorDispatch = await tx.harnessDispatch.findUnique({ where: { workRequestId: prior.id } });
+      const priorDispatch = await tx.harnessDispatch.findFirst({ where: { workRequestId: prior.id } });
       // A historical request without a dispatch row stays unverified. Never invent an outbox
       // (and therefore never send) just because the same operation is replayed.
       return { id: prior.id, replayed: true, dispatch: priorDispatch, orphan: Boolean(options.dispatch && !priorDispatch) };
@@ -579,8 +579,8 @@ export async function readWorkRequest(actor: Actor, requestId: string) {
   const target = JSON.parse(row.targetJson) as Record<string, unknown>;
   const attempts = await prisma.workAttempt.findMany({ where: { requestId: row.id }, orderBy: [{ sequence: 'asc' }, { id: 'asc' }] });
   const attemptRows = await Promise.all(attempts.map(attemptDto));
-  const dispatch = attemptRows.length ? null : await prisma.harnessDispatch.findUnique({
-    where: { workRequestId: row.id }, select: { state: true, lastError: true, updatedAt: true },
+  const dispatch = attemptRows.length ? null : await prisma.harnessDispatch.findFirst({
+    where: { workRequestId: row.id }, orderBy: { createdAt: 'desc' }, select: { state: true, lastError: true, updatedAt: true },
   });
   const receipt = attemptRows.length
     ? attemptRows.at(-1)!.receipt as WorkReceipt

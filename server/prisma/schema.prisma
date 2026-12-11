@@ -648,7 +648,7 @@ model WorkRequest {
   previousRequest    WorkRequest? @relation("WorkRequestRework", fields: [previousRequestId], references: [id], onDelete: Restrict)
   nextRequests       WorkRequest[] @relation("WorkRequestRework")
   attempts           WorkAttempt[]
-  dispatch           HarnessDispatch?
+  dispatches         HarnessDispatch[]
   reviews            WorkActivityReview[]
   artifacts          WorkArtifactReference[]
 
@@ -712,7 +712,7 @@ model HarnessDispatchPlan {
 /// retry read the first command instead of sending a second one.
 model HarnessDispatch {
   id             String   @id @default(cuid())
-  workRequestId  String   @unique @map("work_request_id")
+  workRequestId  String   @map("work_request_id")
   ownerId        String   @map("owner_id")
   operationId    String?  @map("operation_id")
   conversationId String   @map("conversation_id")
@@ -740,6 +740,7 @@ model HarnessDispatch {
   request        WorkRequest @relation(fields: [workRequestId], references: [id], onDelete: Restrict)
 
   @@unique([ownerId, operationId])
+  @@index([workRequestId, createdAt])
   @@index([state, nextTryAt])
   @@index([sessionId, state])
   @@map("harness_dispatches")

@@ -130,7 +130,7 @@ it.runIf(isolatedFixture)('confirms and recovers one dispatch over HTTP, withhol
     expect(confirmations.map(item => item.status)).toEqual([200, 200]);
     const workRequestId = confirmations[0]!.body.data.workRequestId;
     expect(confirmations[1]!.body.data.workRequestId).toBe(workRequestId);
-    const intent = await prisma.harnessDispatch.findUniqueOrThrow({ where: { workRequestId } });
+    const intent = await prisma.harnessDispatch.findFirstOrThrow({ where: { workRequestId } });
     expect(intent).toMatchObject({ authorizationId: planId, authorizationHash: confirm.planHash, requestHash: confirm.planHash });
 
     await crashAfterQueueingStart(intent.id);
@@ -181,7 +181,7 @@ it.runIf(isolatedFixture)('confirms and recovers one dispatch over HTTP, withhol
     const continuation = (await owner.get(plans + '/' + next).query({ conversationId })).body.data;
     const second = await owner.post(plans + '/' + next + '/authorize').send({ conversationId, planHash: continuation.planHash });
     expect(second.status).toBe(200);
-    const nextIntent = await prisma.harnessDispatch.findUniqueOrThrow({ where: { workRequestId: second.body.data.workRequestId } });
+    const nextIntent = await prisma.harnessDispatch.findFirstOrThrow({ where: { workRequestId: second.body.data.workRequestId } });
     expect(await processWorkDispatch(nextIntent.id)).toBe('sent');
     await prisma.harnessDispatch.update({ where: { id: nextIntent.id }, data: { authorizationHash: '' } });
     await agent.pollOnce();
@@ -197,7 +197,7 @@ it.runIf(isolatedFixture)('confirms and recovers one dispatch over HTTP, withhol
     const freshPreview = (await owner.get(plans + '/' + fresh).query({ conversationId })).body.data;
     const freshConfirmation = await owner.post(plans + '/' + fresh + '/authorize').send({ conversationId, planHash: freshPreview.planHash });
     expect(freshConfirmation.status).toBe(200);
-    const freshIntent = await prisma.harnessDispatch.findUniqueOrThrow({ where: { workRequestId: freshConfirmation.body.data.workRequestId } });
+    const freshIntent = await prisma.harnessDispatch.findFirstOrThrow({ where: { workRequestId: freshConfirmation.body.data.workRequestId } });
     expect(await processWorkDispatch(freshIntent.id)).toBe('waiting');
     await pollUntil(agent, async () => (await prisma.harnessCommand.findFirst({ where: { commandId: freshIntent.startCommandId } }))?.status === 'rejected');
     expect((await prisma.harnessCommand.findFirst({ where: { commandId: freshIntent.startCommandId } }))?.error).toContain('执行目录已变化');
