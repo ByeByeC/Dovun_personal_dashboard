@@ -118,7 +118,34 @@ OpenCode isolation note: the service must be started with `OPENCODE_DB=$scratch/
 - Runtime boundaries: all acceptance commands set `DOVUN_SYNC_URL=''`, `DOVUN_SYNC_TOKEN=''`, `DOVUN_SERVER_MODE=0` unless the Hub case sets server mode, a temporary `DATABASE_URL`/`DOVUN_DATA_DIR` and loopback ports. Browser runs report `{"mode":"local","bound":false}`. Process isolation: `harness-isolation.test.mjs` 7/7, `harness-process-isolation.test.mjs` 1/1 and `harness-node-process.test.mjs` 1/1.
 - Full `npm run e2e`: **1374 passed / 254 skipped / 49 failed** in 1.3 h on one shared server. Of the 49: 15 are the original stable reds above, 6 were the `work-assistant-v7` regressions fixed in this round, 22 are the same `assistant-html-blocks`/`assistant-process` failures reproduced on `8baaaeb`, and 6 failed only under the monolithic run and pass individually on a fresh database (`ai-repair` 3, `conversation-visual-unification` 2, mobile `global-assistant` swipe 1). The item 23 real-browser matrix was rerun after the fixes: 54/54 passed.
 
-## 7. Still unverified
+## 7. Codex native operations (real app-server)
+
+`server/src/real-vendor-operations.test.ts` is opt-in (`DOVUN_REAL_OPS=1`) and uses a real Codex NodeAgent child. It:
+
+- configures `approvalPolicy: untrusted`;
+- asks Codex to run `printf REAL_VENDOR_APPROVAL_OK`, surfaces the native approval and accepts it;
+- starts a long counting turn and interrupts it with the native `interrupt` command;
+- kills and restarts the executor, then records the actual reconnect state.
+
+Run result: `approval=approved`, `cancel=interrupted`, `recovery=reconnected_requires_refresh`, same native thread id. The reconnect rejection is `会话已重连，请刷新后重试`; this is a real product/refresh-path gap, not a stubbed result. No other vendor's native approval/cancel/recovery was run in this round.
+
+## 8. E2E 49-failure closure
+
+The 49 failures from the monolithic 1.3-hour run were closed as follows. Each group was re-run with a separate `E2E_DATABASE_FILE` and a fresh worker.
+
+| Group | Count | Isolated-DB result | Disposition |
+| --- | --- | --- | --- |
+| work-assistant-v7 draft/unknown-ownership | 6 | 6/6 passed after the chat-draft fix | fixed in `c5006db`; item23 matrix 54/54 after the fix |
+| assistant-html-blocks lazy/scroll | 20 | still fail individually | pre-existing on `8baaaeb`: reproduced the same mobile `连接中断`/expanded-history behavior in a clean `8baaaeb` worktree; outside the item23 changed surface |
+| assistant-process failed-query history | 2 | still fail individually | same pre-existing `8baaaeb` result |
+| ai-repair | 3 | 13/13 passed individually | monolithic shared-server flake |
+| conversation-visual-unification | 2 | 1/1 passed individually | monolithic flake |
+| mobile global-assistant swipe | 1 | passed individually | monolithic flake |
+| original stage-1 reds | 15 | unchanged (11 mobile + 4 WebKit) | unrelated test/product drift; paths and reasons recorded above |
+
+No assertion was weakened. The 22 `assistant-html-blocks`/`assistant-process` failures are genuine base-branch reds, not shared-database pollution; the six flake samples are pollution/ordering.
+
+## 9. Still unverified
 
 - Per-vendor native approvals, cancellation, restart/resume, native settings and the rest of the 6.2–6.8 matrix. The basic dispatch/stream/final-result matrix is now 7/7.
 - Desktop trust UI is now implemented and browser-verified; rotation/replacement is verified through the same owner UI.

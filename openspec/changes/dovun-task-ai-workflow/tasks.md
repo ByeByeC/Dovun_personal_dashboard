@@ -64,7 +64,7 @@
 - 1.2/1.4：`npm test` 在本候选上服务端 1860 通过 / 10 跳过 / 0 失败（206 文件），客户端 946/946（148 文件）；共享 SQLite 已改为每个测试文件清理业务行并保留迁移账本，编译后的 `dist` 副本不再被 Vitest 收集。
 - 4.2/4.3/4.4：取消、受控 SVG 产物、最终结果、人工验收和显式完成的聚焦服务端用例通过；item23 三浏览器项目 54/54。取消/产物仍无产品 UI 入口。
 - 6.1：旧深链、返回恢复、旧活动历史和相关 E2E 通过；没有新增旧记录写路径。
-- 6.2 Codex：真实 `codex-cli 0.172.0` 完成一次 app-server 派发、流式和终稿；steer/rerun/compact/approvePlan/fork、真实审批与取消仍未跑，不勾选。
+- 6.2 Codex：真实 `codex-cli 0.172.0` 完成一次 app-server 派发、流式和终稿；`real-vendor-operations` 进一步验证原生审批接受和 `interrupt`（interrupted），执行器重启后实际返回「会话已重连，请刷新后重试」。steer/rerun/compact/approvePlan/fork 仍未跑，不勾选。
 - 6.3 Claude Code：真实 `2.1.345` 完成一次 stream-json 派发、流式和终稿；重启续接、缺历史、权限模式和取消仍未跑，不勾选。
 - 6.4 ZCode：真实 ZCode 4.2.0 app-server 完成一次派发、流式和终稿；空草稿、占用、live attach、历史分页和模型目录限制仍未跑，不勾选。
 - 6.5 OpenCode：真实 `v2.4.1` 通过 `OPENCODE_DB` 隔离服务、项目级 `opencode.json` 选择 `opencode/deepseek-v4.1-flash`，完成 shared HTTP/SSE、流式和终稿（隔离库记录 provider/model 及 firstToken/streamed/completed）。项目权限规则、运行中接回、SSE 断线恢复、取消和原生设置仍未跑，不勾选。

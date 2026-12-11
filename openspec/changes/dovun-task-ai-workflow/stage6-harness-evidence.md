@@ -84,3 +84,9 @@ DOVUN_REAL_VENDORS=1 ../node_modules/.bin/vitest run src/real-vendor-node-proces
 结果：7 passed / 0 skipped。Codex `codex-cli 0.172.0`（codex app-server）、Claude Code `2.1.345`（stream-json）、ZCode `4.2.0 (4.2.0.11320)`（app-server）、OpenCode `v2.4.1`（shared HTTP/SSE，`opencode/deepseek-v4.1-flash`）、Grok `1.0.50`（ACP）、DSH `0.2.2-rc.5`（ACP）、Kimi `2.9.0`（ACP）均返回预期 `REAL_VENDOR_OK_<HARNESS>` 终稿、原生 turn 和 64 位 resultId。OpenCode 必须用 `OPENCODE_DB` 的隔离服务，项目级 `opencode.json` 显式选择模型；隔离库消息记录确认 provider/model 和非零 firstToken/streamed/completed。
 
 以上只是派发、流式和终稿的最小真实证据，不是 6.2–6.8 的完整矩阵。各家的原生审批、取消、设置、重启续接、会话占用、历史分页和完整能力仍未逐项实跑，相关任务保持未勾选。
+
+## 真实 Codex 原生操作补证（2026-12-12）
+
+`server/src/real-vendor-operations.test.ts`（`DOVUN_REAL_OPS=1`）用真实 Codex app-server 和真实 NodeAgent 子进程，验证：配置 `approvalPolicy: untrusted` → 请求执行 `printf REAL_VENDOR_APPROVAL_OK` → 原生审批出现并被接受 → 长计数轮 `interrupt` 得到 `interrupted` → 杀死并重启执行器后记录到 `会话已重连，请刷新后重试` 和原 native thread。结果：`approval=approved`、`cancel=interrupted`、`recovery=reconnected_requires_refresh`。
+
+这只是 Codex 的原生审批/取消/重连证据；Claude Code、ZCode、OpenCode、Grok、DSH、Kimi Code 的同类操作本轮未跑，6.2–6.8 继续保持未勾选。
