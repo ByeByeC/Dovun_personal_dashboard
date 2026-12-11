@@ -213,6 +213,32 @@ it('delivers a ZCode V4 final result through the subprocess', async () => {
   expect(result?.text).toContain('ZCode remembers');
 }, 45_000);
 
+it('delivers a Grok ACP final result through the subprocess', async () => {
+  const result = await runAdapter({
+    harness: 'grok', prompt: 'Grok 最终结果', expected: 'Kimi stub 记得 Grok 最终结果',
+    env: async (base) => ({
+      DOVUN_GROK_BIN: fileURLToPath(new URL('../test/stub-kimi-acp.mjs', import.meta.url)),
+      HARNESS_TEST_KIMI_STORE: join(base, 'grok-store.json'),
+    }),
+  });
+  expect(result?.text).toContain('Kimi stub 记得');
+}, 45_000);
+
+it('delivers a DSH ACP final result through the subprocess', async () => {
+  const result = await runAdapter({
+    harness: 'dsh', prompt: 'DSH 最终结果', expected: 'DSH stub 记得 DSH 最终结果',
+    env: async (base) => {
+      const home = join(base, 'dsh-home');
+      await mkdir(home, { recursive: true });
+      return {
+        DOVUN_DSH_BIN: fileURLToPath(new URL('../test/stub-dsh-acp.mjs', import.meta.url)),
+        DSH_HOME: home, HARNESS_TEST_DSH_STORE: join(base, 'dsh-store.json'),
+      };
+    },
+  });
+  expect(result?.text).toContain('DSH stub 记得');
+}, 45_000);
+
 it('delivers an OpenCode HTTP/SSE final result through the subprocess', async () => {
   const result = await runAdapter({
     harness: 'opencode', prompt: 'OpenCode 最终结果', expected: 'OpenCode stub 记得 OpenCode 最终结果',
