@@ -154,6 +154,8 @@ No assertion was weakened. The 22 `assistant-html-blocks`/`assistant-process` fa
 
 ## 10. Addendum (2026-12-12): item 23 recovery patch re-check
 
+Candidate for the runs below: `85955ac`.
+
 The Harness restart recovery patch (executor announces persisted bindings; server requests a fresh
 snapshot) changed the lease path, so the 6.9 flows that cross it were re-run on this candidate.
 Every run used an isolated `E2E_DATABASE_FILE`/temp SQLite; `DOVUN_SYNC_URL=''` and

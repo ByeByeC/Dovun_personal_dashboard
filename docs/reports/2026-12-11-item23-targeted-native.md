@@ -245,6 +245,8 @@ spawned executors/native processes and temporary files were cleaned up.
 
 ## Round 8: multi-session resume coverage and the affected 6.9 flows
 
+Candidate: `85955ac` (this round's code, tests and evidence).
+
 ### Why the round-7 patch needed this
 
 Round 7 found that a restarted executor was never leased its library session and added
