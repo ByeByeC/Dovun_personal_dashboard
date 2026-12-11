@@ -159,3 +159,7 @@ openspec validate dovun-task-ai-workflow --type change --strict --no-interactive
 - 绑定桌面只读工作记录，写入仍限本机；工作记录作用域读取不创建 workspace。
 
 聚焦服务端、两个真实 Express 进程回环、真实 NodeAgent 子进程和 item23 三浏览器项目的结果、红灯及未验原因见 [`docs/reports/2026-12-11-item23-integrated-candidate.md`](../../../docs/reports/2026-12-11-item23-integrated-candidate.md)。6.2–6.8 真实供应商矩阵仍未运行；Kimi 保持 `session/new` 鉴权阻塞，未读取或变更用户认证。
+
+## Item 23 最终本机验收续记
+
+从 `8baaaeb` 继续完成本轮可做的验收：修复共享 SQLite 的跨文件污染后，`npm test` 服务端 1860 通过 / 10 跳过 / 0 失败、客户端 946/946；原版 15 条稳定浏览器红灯逐项复现且未新增，相关断言未改弱。两进程 Express + 真实 NodeAgent 的 Hub 确认、实际租约、重启/失联和同次终稿通过；真实 Chromium owner 会话完成设备信任批准、换机和撤销；Codex、Claude Code、ZCode、Grok、DSH、Kimi 六家真实 CLI 通过最小派发/流式/终稿，OpenCode 因供应商模型地域/账号错误未通过。完整命令、版本、红灯分类、迁移回滚和未验项见 [`docs/reports/2026-12-11-item23-final-acceptance.md`](../../../docs/reports/2026-12-11-item23-final-acceptance.md) 与 [`stage6-harness-evidence.md`](stage6-harness-evidence.md)。6.2–6.8 的完整矩阵、OpenCode 真实端和信任审批 UI 仍未完成，任务复选框不提前勾选。

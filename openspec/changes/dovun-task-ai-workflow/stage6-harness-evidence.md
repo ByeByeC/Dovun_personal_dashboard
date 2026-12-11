@@ -70,3 +70,17 @@ node --import tsx --experimental-test-isolation=none --test server/src/node-agen
 2. **宿主验证负责人**验明进程、文件、网络边界及容量，先签收浏览器和供应商两条出站策略，再交对应夹具。
 3. **浏览器与适配器验收人**按上表分别执行，用原始回执、原生会话和退出证据回填本页。遇到结果未知，按原命令查原生历史。
 4. **独立复核人**逐条核对版本、运行日志和矩阵证据，把已签收结果交主控汇总。6.9 完整任务流及 6.10 整体验收使用同一证据链再更新状态。
+
+## 本机真实 CLI 最小实跑（2026-12-11，item 23 最终验收）
+
+入口为 `server/src/real-vendor-node-process.test.ts`（仅在 `DOVUN_REAL_VENDORS=1` 时运行）。它用真实 NodeAgent 子进程、临时 SQLite、回环 Express 和合成 Git 项目，向本机已安装且已有官方登录的正常 CLI 派发一次最小任务，记录终稿映射；Dovun 不读取、打印、复制或修改供应商凭据，也不使用正式 Dovun 数据目录或真实项目。命令：
+
+```sh
+cd server
+DOVUN_REAL_VENDORS=1 ../node_modules/.bin/vitest run src/real-vendor-node-process.test.ts \
+  -t 'Codex real|Claude Code real|ZCode real|Grok real|DSH real|Kimi Code real'
+```
+
+结果：6 passed / 1 skipped。Codex `codex-cli 0.172.0`（codex app-server）、Claude Code `2.1.345`（stream-json）、ZCode `4.2.0 (4.2.0.11320)`（app-server）、Grok `1.0.50`（ACP）、DSH `0.2.2-rc.5`（ACP）、Kimi `2.9.0`（ACP）均返回预期 `REAL_VENDOR_OK_<HARNESS>` 终稿、原生 turn 和 64 位 resultId。OpenCode `v2.4.1` 在隔离服务上返回 `AI.Error.Authentication: This model is not available in your country`，未产生终稿；最小复现和所需条件见 `docs/reports/2026-12-11-item23-final-acceptance.md`。
+
+以上只是派发、流式和终稿的最小真实证据，不是 6.2–6.8 的完整矩阵。各家的原生审批、取消、设置、重启续接、会话占用、历史分页和完整能力仍未逐项实跑，相关任务保持未勾选。

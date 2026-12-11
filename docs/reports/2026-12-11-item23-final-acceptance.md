@@ -1,0 +1,113 @@
+# Item 23 final local acceptance
+
+- Branch/worktree: `verify/dovun-item23-integrated-acceptance` at `/Users/byc/orca/workspaces/work-with-agent/dovun-item23-integrated-acceptance`.
+- Continuation base: `8baaaeb598d2757dc9e9848cf2e5677157cbcf40` (clean).
+- Local commits added for this acceptance round:
+  - `e749838` — per-file SQLite isolation, compiled-dist exclusion, item 23 tool inventory and memory golden.
+  - `3ce4e7f` — two-Express + real NodeAgent Hub lease test; opt-in real-vendor smoke.
+  - This report and the OpenSpec/stage-6 updates.
+- Scope: local acceptance only. No push, merge, release, production service, real Dovun data directory or real project.
+
+## 1. Shared SQLite pollution and full server suite
+
+The full server suite previously shared one migrated SQLite file, so activity/dispatch files left rows that later files assumed absent. Fixed in test infrastructure only:
+
+- `server/test/reset-suite-database.ts` runs as a Vitest setup file, deletes business rows before each test file and keeps `_prisma_migrations`.
+- `server/vitest.config.ts` excludes compiled `dist/**` copies and the two-process `node:test` loopback entry.
+- `server/src/agent-capabilities.test.ts`, `agent-command-contract.test.ts` and `agent-skill-loading.test.ts` include the intentional `dispatch_harness` tool at its real first position.
+- `server/test/memory-access-golden.json` was re-captured only for the intentional `dispatch` tool group; no other prompt byte changed (14 lines, all dispatch catalog text).
+
+Result:
+
+```sh
+npm test
+# server: 206 files passed, 3 skipped; 1860 passed, 10 skipped, 0 failed
+# client: 148 files; 946/946 passed
+# exit 0
+```
+
+The four failures reproduced on `3a536bb` are fixed (tool/command/skill inventory and memory golden). The former cross-file failures (`app`, `commands`, `orchestration-history`, `work-activity*`) no longer appear.
+
+## 2. Original 15 stable browser red lights
+
+Ran the exact original red files/tests on this candidate with a separate `E2E_DATABASE_FILE=agent-studio-item23-reds.db`:
+
+- mobile: `document-editing`, `document-workspace`, `document-large-upload`, `library-composer`, `glass-chrome`, `app`, `learning-assistant`, `knowledge-memory` → **11 failed, 29 passed**. The 11 are the same mobile reds as the stage 1 baseline.
+- `webkit-chat` `composer-mobile-layout` → **4 failed, 3 passed**. Same four WebKit input-bar reds.
+
+No new browser red light was introduced. The failures remain test/product drift outside this item's changed surface:
+
+| Group | Count | Evidence / disposition |
+| --- | --- | --- |
+| Library narrow-screen “新建文档/添加” moved into “新建或导入” menu | 7 | unchanged from `e3a904b`; test still targets the desktop button |
+| Glass token (`blur(15px)` vs actual 26px) | 1 | unchanged design-token drift |
+| Mobile assistant return label (`返回当前页面` vs product `返回页面`) and study return | 2 | unchanged label drift; other exact-label tests still require `返回页面`, so not a safe one-sided edit |
+| Mobile work-context toolbar entry | 1 | unchanged narrow-screen entry drift |
+| WebKit focus/expanded composer | 4 | `data-expanded` stays false after tap; unchanged from stage 1 |
+
+No assertion was weakened.
+
+## 3. Two Express processes + real NodeAgent
+
+`server/test/work-relay-loopback.test.mjs` now has a third case:
+
+1. Hub and desktop run as two sandboxed Express processes over two fresh SQLite files.
+2. Desktop registers its owner key; Hub owner approves the explicit `DesktopDispatchTrust` in the real browser-session acceptance below and in the loopback test.
+3. Desktop first confirmation writes one frozen `WorkRequest` and one `awaiting_hub_lease` outbox; no command and no session exist.
+4. Hub activation records `hubLeaseId/hubLeaseAt`; the real NodeAgent child runs under its own Seatbelt profile, reaches only the Hub port, leases one start and one send from the reviewed synthetic Codex entry.
+5. Receipt reaches `completed`, one attempt owns the stable final result; desktop read is `SYNC_UNAVAILABLE` while the Hub is stopped; after same-port Hub restart the same `resultId` and text are returned.
+
+```sh
+env -i PATH="$PATH" HOME="$HOME" USER="$USER" TMPDIR="$TMPDIR" SHELL=/bin/zsh \
+  node --test server/test/work-relay-loopback.test.mjs
+# 3 tests / 8 subtests passed
+```
+
+## 4. Real browser device authorization and trust rotation
+
+`playwright.hub-trust.config.ts` + `e2e/item23-hub-trust-browser.spec.ts` launch an isolated loopback Hub (temporary SQLite, server mode) and use a real Chromium context for the owner cookie/CSRF calls and the paired-device relay:
+
+- pending device trust → owner list → CSRF rejected → wrong workspace rejected → approved;
+- replacement key request → approved, old key automatically revoked;
+- replacement revoked; no active trust remains;
+- 1/1 passed in 3.2 s.
+
+The product UI affordance for approving/rotating a desktop trust is still absent; the browser acceptance therefore exercises the real browser session against the shipped owner HTTP contract.
+
+## 5. Real vendor CLIs 6.2–6.8
+
+`server/src/real-vendor-node-process.test.ts` is opt-in (`DOVUN_REAL_VENDORS=1`) and runs a real Dovun dispatch through a real NodeAgent child to the installed CLI. Dovun uses a temporary SQLite, loopback Express and synthetic Git project; vendor login/config stays with the normal installed CLI and is never read, printed, copied or modified by the test.
+
+Consolidated run (`/tmp/item23-real-vendors.log`):
+
+| OpenSpec | CLI version | Protocol | Result |
+| --- | --- | --- | --- |
+| 6.2 Codex | `codex-cli 0.172.0` | codex app-server | final result, marker + resultId, ~10.5 s |
+| 6.3 Claude Code | `2.1.345 (Claude Code)` | claude stream-json | final result, marker + resultId, ~6.1 s |
+| 6.4 ZCode | ZCode 4.2.0 (build 4.2.0.11320) | zcode app-server | final result, marker + resultId, ~19.2 s |
+| 6.5 OpenCode | `opencode v2.4.1` | shared HTTP/SSE | **blocked**: the isolated service's default model returns `AI.Error.Authentication: This model is not available in your country`; no final result |
+| 6.6 Grok | `grok 1.0.50` | ACP | final result, marker + resultId, ~9.0 s |
+| 6.7 DSH | `0.2.2-rc.5` | ACP | final result, marker + resultId, ~7.5 s |
+| 6.8 Kimi Code | `2.9.0` | ACP | final result, marker + resultId, ~7.0 s |
+
+`6 passed, 1 skipped` in the consolidated run (OpenCode excluded); each passed vendor produced a distinct 64-hex `resultId`, a native turn id, and the exact `REAL_VENDOR_OK_<HARNESS>` marker. This is a minimal dispatch/stream/final-result matrix only; per-vendor approvals, cancellation, native settings, restart/resume and full capability matrix remain unverified.
+
+OpenCode minimum repro and required manual action: start an isolated OpenCode 2.4.1 service with an available provider/model, then rerun `real-vendor-node-process.test.ts -t 'OpenCode real shared'` with `OPENCODE_SERVICE_URL`/`OPENCODE_PASSWORD`; the current failure is the vendor's model geo/account error, not the Dovun adapter.
+
+## 6. 6.9/6.10 and boundaries
+
+- `openspec validate dovun-task-ai-workflow --type change --strict --no-interactive`: valid.
+- `npm run build`: passed (`release:preflight` + server + client).
+- `npm run i18n:check`: passed.
+- `npm run controls:check`: passed.
+- `git diff --check`: clean.
+- Migration rollback: on a fresh migrated SQLite, dropped `hub_lease_id`/`hub_lease_at` and `desktop_dispatch_trusts`, re-applied `20261211090000_dispatch_hub_lease_and_trust/migration.sql`, and confirmed both columns and the table return. No production data touched.
+- Runtime boundaries: all acceptance commands set `DOVUN_SYNC_URL=''`, `DOVUN_SYNC_TOKEN=''`, `DOVUN_SERVER_MODE=0` unless the Hub case sets server mode, a temporary `DATABASE_URL`/`DOVUN_DATA_DIR` and loopback ports. Browser runs report `{"mode":"local","bound":false}`. Process isolation: `harness-isolation.test.mjs` 7/7, `harness-process-isolation.test.mjs` 1/1 and `harness-node-process.test.mjs` 1/1.
+- Full `npm run e2e` result is appended after the run completed; the original 15 stable reds are expected and separately classified above.
+
+## 7. Still unverified
+
+- OpenCode real dispatch (vendor model availability).
+- Per-vendor approvals, cancellation, restart/resume, native settings and the rest of the 6.2–6.8 matrix.
+- Desktop trust approval/rotation UI (only the browser-session HTTP contract is verified).
+- Real user projects, production sync, push, merge, release and install.
