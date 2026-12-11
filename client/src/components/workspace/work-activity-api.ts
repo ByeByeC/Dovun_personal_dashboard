@@ -16,8 +16,43 @@ export type WorkActivitySummary = {
   instructionPreview: string;
 };
 
-type WorkActivityAttempt = { id: string; sequence: number; commandId: string | null; createdAt: string };
-type WorkActivityRequest = {
+export type WorkActivityFinalResult = {
+  resultId: string;
+  commandId: string;
+  sessionId: string;
+  epoch: number;
+  nativeThreadId: string | null;
+  nativeTurnId: string;
+  nativeMessageId: string;
+  phase: string | null;
+  turnStatus: string;
+  text: string;
+  contentHash: string;
+  source: string;
+  observedAt: string;
+  refs: Array<{ kind: string; id: string; contentHash: string }>;
+  availability: {
+    stored: boolean; ownerOnly: boolean; nodeOnline: boolean;
+    sessionStatus: string; sessionEpoch: number; harness: string;
+  };
+};
+export type WorkActivityReviewRecord = {
+  decision: 'accept' | 'reject';
+  comment: string;
+  operationId: string | null;
+  resultId: string | null;
+  createdAt: string;
+};
+export type WorkActivityAttempt = {
+  id: string; sequence: number; commandId: string | null; sessionId?: string | null; createdAt: string;
+  finalResult?: WorkActivityFinalResult | null;
+  reviews?: WorkActivityReviewRecord[];
+};
+export type WorkActivityTarget = {
+  nodeName?: string; projectName?: string; path?: string; harness?: string; projectId?: string; pairingRevision?: number;
+  [key: string]: unknown;
+};
+export type WorkActivityRequest = {
   id: string;
   createdAt: string;
   briefHash: string;
@@ -29,10 +64,49 @@ type WorkActivityRequest = {
     attachments: Array<{ type: string; id: string; revision: number; title: string }>;
     truncated: boolean;
   };
+  target?: WorkActivityTarget;
+  previousRequestId?: string | null;
   attempts: WorkActivityAttempt[];
 };
 export type WorkActivityDetail = Omit<WorkActivitySummary, 'instructionPreview'> & { requests: WorkActivityRequest[] };
 type WorkActivityPage = { items: WorkActivitySummary[]; nextCursor: string | null };
+export type ActivityAction = 'first_send' | 'continue' | 'rework';
+export type WorkActivityPlan = {
+  planId: string;
+  activityRequestId: string;
+  action: ActivityAction;
+  operationId: string;
+  status: 'pending' | 'used' | 'expired';
+  planHash: string;
+  expiresAt: string;
+  target: WorkActivityTarget & { label?: string };
+  instruction: string;
+  sessionId: string | null;
+  previousRequestId: string | null;
+  attemptSequence: number;
+  workRequestId?: string | null;
+};
+export type WorkActivitySendResult = {
+  planId: string;
+  workRequestId: string;
+  receipt?: { status: string; label?: string; detail?: string };
+};
+export type WorkActivityCompletionPreview = {
+  previewToken: string;
+  requiresConfirmation: boolean;
+  preview: Array<{
+    detail?: {
+      review?: { activityId: string; attemptId: string; resultId: string };
+      approval?: 'owner_confirmation' | 'proposal';
+      target?: {
+        taskId: string; revision: number | null; completeChildren: boolean;
+        children: Array<{ id: string; revision: number }>;
+      };
+      [key: string]: unknown;
+    };
+    after?: unknown;
+  }>;
+};
 export type ActivityProblem = 'unavailable' | 'permission' | 'missing' | 'sourceUnavailable' | 'chatSourceUnavailable' | 'failed';
 
 export function activityProblem(error: unknown, collection = false): ActivityProblem {
@@ -220,4 +294,78 @@ export function useWorkActivityDetail(read: WorkActivityReadScope, id: string, a
       return activity;
     },
   });
+}
+
+/** Owner actions stay inside the same workspace generation they were started in. */
+async function mutateInWorkspace<T>(
+  read: WorkActivityReadScope, path: string, method: 'POST', body: unknown, signal: AbortSignal,
+) {
+  const assertScope = () => {
+    signal.throwIfAborted();
+    if (!workActivityScopeIsCurrent(read)) throw new ApiError('Workspace changed', 'WORKSPACE_CHANGED', 409); // i18n-ignore
+  };
+  assertScope();
+  try {
+    const { data } = await networkApiMutation<T>(path, {
+      method, body: JSON.stringify(body), cache: 'no-store',
+      signal: AbortSignal.any([signal, AbortSignal.timeout(30_000)]),
+    });
+    assertScope();
+    return data;
+  } catch (error) {
+    if (!signal.aborted && workActivityScopeIsCurrent(read)) {
+      const problem = activityProblem(error);
+      if (problem === 'permission' || problem === 'unavailable') workspaceReadBoundary.deny(read.generation, problem);
+    }
+    throw error;
+  }
+}
+
+export function createWorkActivityPlan(
+  read: WorkActivityReadScope, activityId: string, action: ActivityAction, signal: AbortSignal,
+) {
+  return mutateInWorkspace<WorkActivityPlan>(read, `${activityDetailPath(activityId)}/plans`, 'POST', { action }, signal);
+}
+
+export function planPath(planId: string) {
+  return `${endpoint}/plans/${encodeURIComponent(planId)}`;
+}
+
+export function authorizeWorkActivityPlan(
+  read: WorkActivityReadScope, planId: string, planHash: string, signal: AbortSignal,
+) {
+  return mutateInWorkspace<WorkActivitySendResult>(read, `${planPath(planId)}/authorize`, 'POST', { planHash }, signal);
+}
+
+export function recordWorkActivityReview(
+  read: WorkActivityReadScope, activityId: string, body: unknown, signal: AbortSignal,
+) {
+  return mutateInWorkspace<{ review: WorkActivityReviewRecord; replayed: boolean }>(
+    read, `${activityDetailPath(activityId)}/reviews`, 'POST', body, signal,
+  );
+}
+
+export function previewWorkActivityCompletion(
+  read: WorkActivityReadScope, activityId: string, body: unknown, signal: AbortSignal,
+) {
+  return mutateInWorkspace<WorkActivityCompletionPreview>(
+    read, `${activityDetailPath(activityId)}/completion/impact`, 'POST', body, signal,
+  );
+}
+
+export function confirmWorkActivityCompletion(
+  read: WorkActivityReadScope, activityId: string, body: unknown, previewToken: string, signal: AbortSignal,
+) {
+  return mutateInWorkspace<Record<string, unknown>>(
+    read, `${activityDetailPath(activityId)}/completion/confirm`, 'POST', { ...(body as object), previewToken }, signal,
+  );
+}
+
+export function decideWorkActivityProposal(
+  read: WorkActivityReadScope, activityId: string, proposalId: string, decision: 'approve' | 'reject',
+  body: unknown, signal: AbortSignal,
+) {
+  return mutateInWorkspace<Record<string, unknown>>(
+    read, `${activityDetailPath(activityId)}/completion/proposals/${encodeURIComponent(proposalId)}/${decision}`, 'POST', body, signal,
+  );
 }

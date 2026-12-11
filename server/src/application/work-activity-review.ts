@@ -7,6 +7,7 @@ import {
   assertCurrentWorkActivityAttempt, assertLocalAuthority, assertLocalWorkspace, resolveWorkActivityAttempt,
   verifyWorkActivityResult, type ReadResultEvidence,
 } from './work-activity-results.js';
+import { prisma } from '../infrastructure/prisma.js';
 import { editableTask, now } from './workspace-store.js';
 
 export type { WorkActivityResultEvidence } from './work-activity-results.js';
@@ -32,6 +33,12 @@ const completionInput = reviewInput.extend({
 const completionCommandInput = z.object({
   review: completionInput,
   approval: z.enum(['owner_confirmation', 'proposal']),
+}).strict();
+// The impact preview resolves the current task revisions itself; the confirmation then submits
+// exactly the versions that preview showed.
+const impactInput = z.object({
+  activityId: id, attemptId: id, resultId: id, operationId: id, taskId: id,
+  completeChildren: z.boolean().default(false),
 }).strict();
 type ReviewInput = z.infer<typeof reviewInput>;
 type CompletionInput = z.infer<typeof completionInput>;
@@ -189,6 +196,28 @@ export function workActivityCompletionService(
   };
   return {
     preview: async (actor: Actor, raw: unknown) => commands.preview(actor, completion(raw)),
+    // Read the current task impact without recording a review or mutating the task. The
+    // current revision/child set is frozen into the returned preview, and the explicit
+    // confirmation submits exactly those versions.
+    impact: async (actor: Actor, raw: unknown) => {
+      assertOwner(actor);
+      const input = impactInput.parse(raw);
+      const task = await prisma.task.findUnique({
+        where: { id: input.taskId },
+        select: { revision: true, children: { where: { deletedAt: null }, select: { id: true, revision: true }, orderBy: { id: 'asc' } } },
+      });
+      if (!task) throw new DomainError('NOT_FOUND', '任务不存在', 404);
+      const review = completionInput.parse({
+        activityId: input.activityId, attemptId: input.attemptId, resultId: input.resultId,
+        operationId: input.operationId, decision: 'accept', comment: '',
+        completeTask: {
+          taskId: input.taskId, expectedTaskRevision: task.revision,
+          completeChildren: input.completeChildren,
+          expectedChildRevisions: Object.fromEntries(task.children.map((child) => [child.id, child.revision])),
+        },
+      });
+      return commands.preview(actor, { requestId: review.operationId, commands: [{ kind: completionKind, input: { review, approval } }] });
+    },
     confirm: async (actor: Actor, raw: unknown, previewToken?: string) =>
       commands.submit(actor, { ...completion(raw), previewToken }, { forceProposal: approval === 'proposal' }),
     approve: (actor: Actor, proposalId: string, raw: unknown) => commands.approve(actor, proposalId, raw),

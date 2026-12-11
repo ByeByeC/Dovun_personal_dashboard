@@ -50,7 +50,7 @@ const browserArgs = [
 
 export default defineConfig({
   testDir: './e2e',
-  testMatch: /(?:item23-real-navigation|work-source-continuity|chat-conversation-navigation|harness-dispatch-authorization)\.spec\.ts$/,
+  testMatch: /(?:item23-real-navigation|item23-owner-actions|work-source-continuity|chat-conversation-navigation|harness-dispatch-authorization)\.spec\.ts$/,
   globalSetup: './e2e/stage6-browser-setup.ts',
   fullyParallel: false,
   workers: 1,

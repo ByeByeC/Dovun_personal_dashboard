@@ -63,6 +63,12 @@ workActivitiesRouter.post('/:id/reviews', route(async (req) => {
   const { workspaceId, readResult } = await evidenceFor(actor, String(req.params.id));
   return recordWorkActivityReview(actor, workspaceId, req.body, readResult);
 }));
+workActivitiesRouter.post('/:id/completion/impact', route(async (req) => {
+  const actor = getActor(req);
+  const { workspaceId, readResult } = await evidenceFor(actor, String(req.params.id));
+  const { approval, completion } = completionParts(req);
+  return workActivityCompletionService(workspaceId, readResult, approval).impact(actor, completion);
+}));
 workActivitiesRouter.post('/:id/completion/preview', route(async (req) => {
   const actor = getActor(req);
   const { workspaceId, readResult } = await evidenceFor(actor, String(req.params.id));

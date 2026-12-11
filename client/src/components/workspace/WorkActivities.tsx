@@ -12,6 +12,7 @@ import {
   type ActivityProblem, type WorkActivityDetail, type WorkActivityReadScope,
   type WorkActivitySource, type WorkActivitySummary, type useWorkActivityList,
 } from './work-activity-api.js';
+import { ActivitySendActions, AttemptResult } from './ActivityOwnerActions.js';
 
 type SourceActions = {
   onOpenSource: (source: WorkActivitySource) => void;
@@ -50,9 +51,10 @@ function SourceAction({ activity, onOpenSource, openingSource }: SourceActions &
   return null;
 }
 
-export function ActivityHistory({ activity, activityScope, ...sourceActions }: {
+export function ActivityHistory({ activity, activityScope, onChanged, ...sourceActions }: {
   activity: WorkActivityDetail;
   activityScope?: WorkActivityReadScope;
+  onChanged?: () => void;
 } & SourceActions) {
   const { t } = useTranslation('workspace');
   const [historyOpen, setHistoryOpen] = useState(false);
@@ -66,6 +68,7 @@ export function ActivityHistory({ activity, activityScope, ...sourceActions }: {
         <AiHistoryDialog taskId={taskId} activity={{ ...activityScope, id: activity.id }} open={historyOpen} onOpenChange={setHistoryOpen} />
       </>}
     </div>
+    {activityScope && onChanged && <ActivitySendActions read={activityScope} activity={activity} onChanged={onChanged} />}
     {activity.requests.map((request) => <Surface key={request.id} as="article" tone="sheet" className="min-w-0 space-y-4 p-4">
       <div className="flex flex-wrap items-center gap-2">
         <h3 className="font-medium">{t('workActivities.frozenBrief')}</h3>
@@ -81,9 +84,17 @@ export function ActivityHistory({ activity, activityScope, ...sourceActions }: {
         {request.brief.scope && <div><dt className="font-medium">{t('workActivities.scope')}</dt><dd className="whitespace-pre-wrap break-words">{request.brief.scope}</dd></div>}
         {request.brief.acceptance && <div><dt className="font-medium">{t('workActivities.acceptance')}</dt><dd className="whitespace-pre-wrap break-words">{request.brief.acceptance}</dd></div>}
       </dl>}
+      {request.target && (typeof request.target.path === 'string' || request.target.projectName) && <dl className="space-y-1 text-sm">
+        <dt className="font-medium">{t('workActivities.directory')}</dt>
+        <dd className="break-all">{request.target.projectName || request.target.nodeName || '—'}
+          {typeof request.target.path === 'string' && <span className="block break-all text-xs text-muted-foreground">{request.target.path}</span>}
+        </dd>
+      </dl>}
       {request.brief.attachments.length > 0 && <div className="space-y-1 text-sm">
         <h4 className="font-medium">{t('workActivities.attachments')}</h4>
-        <ul className="list-inside list-disc break-words">{request.brief.attachments.map((item) => <li key={`${item.type}:${item.id}`}>{item.title}</li>)}</ul>
+        <ul className="list-inside list-disc break-words">{request.brief.attachments.map((item) => <li key={`${item.type}:${item.id}`}>
+          {t('workActivities.attachmentVersion', { title: item.title, revision: item.revision })}
+        </li>)}</ul>
         {request.brief.truncated && <p className="text-muted-foreground">{t('workActivities.attachmentsTruncated')}</p>}
       </div>}
       <div className="space-y-2 border-t pt-3">
@@ -101,6 +112,12 @@ export function ActivityHistory({ activity, activityScope, ...sourceActions }: {
             </div>
             <p className="break-all text-xs text-muted-foreground">{t('workActivities.attemptId', { id: attempt.id })}</p>
             {attempt.commandId && <p className="break-all text-xs text-muted-foreground">{t('workActivities.commandId', { id: attempt.commandId })}</p>}
+            {attempt.sessionId && <p className="break-all text-xs text-muted-foreground">{t('workActivities.sessionId', { id: attempt.sessionId })}</p>}
+            {activityScope && onChanged
+              ? <AttemptResult read={activityScope} activity={activity} attempt={attempt} onChanged={onChanged} />
+              : attempt.finalResult
+                ? <p className="whitespace-pre-wrap break-words text-sm">{attempt.finalResult.text}</p>
+                : null}
           </li>)}</ul>}
       </div>
     </Surface>)}
@@ -186,7 +203,8 @@ export function WorkActivities({ feed, activityId, onSelect, onOpenTask }: Activ
     } else if (detail.isFetchedAfterMount && detail.data) {
       content = <>
         <ActivityHistory key={detail.data.id}
-          activity={detail.data} activityScope={read} openingSource={openingSource} onOpenSource={(source) => void openSource(source)} />
+          activity={detail.data} activityScope={read} openingSource={openingSource} onOpenSource={(source) => void openSource(source)}
+          onChanged={() => void detail.refetch()} />
         {sourceProblem && <ActivityError problem={sourceProblem} />}
       </>;
     }

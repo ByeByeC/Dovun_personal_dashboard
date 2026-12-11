@@ -370,7 +370,13 @@
       "title_other": "Changed files ({{count}})"
     },
     "listView": "Conversation view",
-    "view": { "project": "By project", "group": "Groups", "tag": "Tags", "recent": "Recently updated", "archive": "Archived" },
+    "view": {
+      "project": "By project",
+      "group": "Groups",
+      "tag": "Tags",
+      "recent": "Recently updated",
+      "archive": "Archived"
+    },
     "ungrouped": "Ungrouped",
     "pinnedProject": "Pinned project",
     "sessionActions": "Conversation actions",
@@ -394,9 +400,16 @@
     "rerun": "Rerun this turn",
     "rerunHint": "Rerun with the current workspace and save a copy of the conversation history first.",
     "files": {
-      "tools": "Conversation tools", "upload": "Add an attachment", "title": "Project files", "commands": "Conversation commands", "search": "Search this folder",
-      "attach": "Reference this file", "remove": "Remove {{name}}", "limited": "Showing the first 200 entries",
-      "diff": "File diff", "diffTruncated": "Showing the beginning of this diff",
+      "tools": "Conversation tools",
+      "upload": "Add an attachment",
+      "title": "Project files",
+      "commands": "Conversation commands",
+      "search": "Search this folder",
+      "attach": "Reference this file",
+      "remove": "Remove {{name}}",
+      "limited": "Showing the first 200 entries",
+      "diff": "File diff",
+      "diffTruncated": "Showing the beginning of this diff",
       "compressing": "Compressing image…",
       "largeImageUpdate": "Update this computer’s executor to send larger images",
       "imageStillTooLarge": "This image cannot fit within {{max}} MiB while keeping the text readable. Try sending the screenshot in sections.",
@@ -412,11 +425,32 @@
     "allowInSession": "Allow for this conversation",
     "allowInProject": "Allow matching actions in this project",
     "allowComputerUseInProject": "Allow Computer Use in this project",
-    "plan": { "title": "Plan", "pending": "Pending", "inProgress": "In progress", "completed": "Done", "approve": "Confirm and execute" },
-    "context": { "title": "Context", "usedWithLimit": "{{used}} / {{limit}} tokens", "used": "{{used}} tokens used", "usageUnavailable": "Waiting for the harness to report usage", "compact": "Compact context" },
+    "plan": {
+      "title": "Plan",
+      "pending": "Pending",
+      "inProgress": "In progress",
+      "completed": "Done",
+      "approve": "Confirm and execute"
+    },
+    "context": {
+      "title": "Context",
+      "usedWithLimit": "{{used}} / {{limit}} tokens",
+      "used": "{{used}} tokens used",
+      "usageUnavailable": "Waiting for the harness to report usage",
+      "compact": "Compact context"
+    },
     "queue": {
-      "title": "Queue ({{count}})", "starting": "Sending", "actions": "Actions", "enqueue": "Queue for next turn", "sendNow": "Send now",
-      "sendNowInterrupt": "Stop this turn and send", "edit": "Edit queued message", "up": "Move up", "down": "Move down", "remove": "Remove", "changed": "The queue changed. Reopen the message to edit."
+      "title": "Queue ({{count}})",
+      "starting": "Sending",
+      "actions": "Actions",
+      "enqueue": "Queue for next turn",
+      "sendNow": "Send now",
+      "sendNowInterrupt": "Stop this turn and send",
+      "edit": "Edit queued message",
+      "up": "Move up",
+      "down": "Move down",
+      "remove": "Remove",
+      "changed": "The queue changed. Reopen the message to edit."
     },
     "tab": "Sessions",
     "entryDescription": "Choose or continue an existing session across Harnesses",
@@ -521,7 +555,16 @@
       "currentModelUnavailable": "The current model, {{model}}, is unavailable on the Mac.",
       "refreshModels": "Refresh model list",
       "effort": "Reasoning effort",
-      "efforts": { "off": "Off", "none": "Off", "minimal": "Minimal", "low": "Low", "medium": "Medium", "high": "High", "xhigh": "Extra high", "max": "Maximum" },
+      "efforts": {
+        "off": "Off",
+        "none": "Off",
+        "minimal": "Minimal",
+        "low": "Low",
+        "medium": "Medium",
+        "high": "High",
+        "xhigh": "Extra high",
+        "max": "Maximum"
+      },
       "mode": "Mode",
       "defaultMode": "Execute",
       "planMode": "Plan mode",
@@ -542,31 +585,82 @@
       "approvalPolicy": "Approval policy",
       "readOnlyApprovals": "Read-only and plan modes prevent requests to expand sandbox access.",
       "approvalPolicies": {
-        "on-request": { "label": "On request", "description": "Codex can ask for approval when a command needs access outside the sandbox." },
-        "untrusted": { "label": "Ask for untrusted commands", "description": "Only commands trusted by Codex can run without approval." },
-        "never": { "label": "Never ask", "description": "Prevent requests to expand sandbox access." }
+        "on-request": {
+          "label": "On request",
+          "description": "Codex can ask for approval when a command needs access outside the sandbox."
+        },
+        "untrusted": {
+          "label": "Ask for untrusted commands",
+          "description": "Only commands trusted by Codex can run without approval."
+        },
+        "never": {
+          "label": "Never ask",
+          "description": "Prevent requests to expand sandbox access."
+        }
       },
       "nativeModes": {
-        "default": { "label": "Manual", "description": "Follow Claude Code rules and ask for tool approval when required." },
-        "acceptEdits": { "label": "Accept edits", "description": "Auto-approve edits and common file operations in allowed directories. Bash and other tools follow Claude Code permission rules." },
-        "plan": { "label": "Plan mode", "description": "Inspect the project and prepare a plan. Wait for approval before executing it." },
-        "dontAsk": { "label": "Don't ask", "description": "Automatically deny tool calls that require approval." },
-        "auto": { "label": "Auto approval", "description": "Claude Code uses a classifier to review tool calls. Actions that explicitly require approval still prompt." },
-        "bypassPermissions": { "label": "Full access", "description": "Skip routine tool approvals. Claude Code sandboxing and mandatory safeguards still apply." },
-        "build": { "label": "Confirm changes", "description": "Ask before changing files." },
-        "edit": { "label": "Auto-edit", "description": "Keep the editing permissions of this existing conversation." },
-        "guarded": { "label": "Guarded", "description": "Ask before risky actions." },
-        "yolo": { "label": "Full access", "description": "Let ZCode take actions without prompting for each one." }
+        "default": {
+          "label": "Manual",
+          "description": "Follow Claude Code rules and ask for tool approval when required."
+        },
+        "acceptEdits": {
+          "label": "Accept edits",
+          "description": "Auto-approve edits and common file operations in allowed directories. Bash and other tools follow Claude Code permission rules."
+        },
+        "plan": {
+          "label": "Plan mode",
+          "description": "Inspect the project and prepare a plan. Wait for approval before executing it."
+        },
+        "dontAsk": {
+          "label": "Don't ask",
+          "description": "Automatically deny tool calls that require approval."
+        },
+        "auto": {
+          "label": "Auto approval",
+          "description": "Claude Code uses a classifier to review tool calls. Actions that explicitly require approval still prompt."
+        },
+        "bypassPermissions": {
+          "label": "Full access",
+          "description": "Skip routine tool approvals. Claude Code sandboxing and mandatory safeguards still apply."
+        },
+        "build": {
+          "label": "Confirm changes",
+          "description": "Ask before changing files."
+        },
+        "edit": {
+          "label": "Auto-edit",
+          "description": "Keep the editing permissions of this existing conversation."
+        },
+        "guarded": {
+          "label": "Guarded",
+          "description": "Ask before risky actions."
+        },
+        "yolo": {
+          "label": "Full access",
+          "description": "Let ZCode take actions without prompting for each one."
+        }
       },
       "grokModes": {
-        "default": { "description": "Confirm tool calls as Grok requires them." },
-        "auto": { "description": "Grok auto-reviews routine tool calls; calls it cannot clear still ask." },
-        "bypassPermissions": { "description": "Skips routine tool approvals. Grok sandbox and enforced protections still apply." }
+        "default": {
+          "description": "Confirm tool calls as Grok requires them."
+        },
+        "auto": {
+          "description": "Grok auto-reviews routine tool calls; calls it cannot clear still ask."
+        },
+        "bypassPermissions": {
+          "description": "Skips routine tool approvals. Grok sandbox and enforced protections still apply."
+        }
       },
       "kimiModes": {
-        "default": { "description": "Confirm tool calls manually as Kimi Code requires them." },
-        "auto": { "description": "Kimi Code auto-approves safe operations; other actions still ask." },
-        "bypassPermissions": { "description": "Kimi Code auto-approves every tool operation without asking each time." }
+        "default": {
+          "description": "Confirm tool calls manually as Kimi Code requires them."
+        },
+        "auto": {
+          "description": "Kimi Code auto-approves safe operations; other actions still ask."
+        },
+        "bypassPermissions": {
+          "description": "Kimi Code auto-approves every tool operation without asking each time."
+        }
       },
       "fullAccessTitle": "Enable full access for this {{harness}} conversation?",
       "fullAccessDescriptions": {
@@ -747,7 +841,10 @@
       "permission": "Use a local owner session to read work activities.",
       "missing": "This work activity could not be found.",
       "failed": "Could not load work activities. Try again."
-    }
+    },
+    "directory": "Working directory",
+    "attachmentVersion": "{{title}} · revision {{revision}}",
+    "sessionId": "Continued session {{id}}"
   },
   "handoff": {
     "backToRuns": "Back to handoffs",
@@ -1007,5 +1104,108 @@
       "cancelled": "Cancelled",
       "cancel_requested": "Cancellation requested"
     }
+  },
+  "actions": {
+    "title": "Run and review",
+    "hint": "Review the plan before confirming. Nothing is sent and no task changes before the confirmation.",
+    "firstSend": "Send first run",
+    "continue": "Continue original session",
+    "rework": "Rework",
+    "action": {
+      "first_send": "First send",
+      "continue": "Continue session",
+      "rework": "Rework"
+    },
+    "planAria": "Send plan preview",
+    "planExpires": "Valid until {{time}}",
+    "planHash": "Plan {{hash}}",
+    "planTarget": "Target",
+    "planSession": "Continued session",
+    "planPrevious": "Rework source",
+    "planAttempt": "Attempt number",
+    "attemptNumber": "Attempt {{number}}",
+    "planNoLongerValid": "This plan has been used or expired. Generate it again.",
+    "confirmSend": "Confirm send",
+    "cancel": "Cancel",
+    "sent": "Sent. Receipt: {{status}}",
+    "receiptStatus": {
+      "received": "received",
+      "waiting_device": "waiting for device",
+      "accepted": "accepted",
+      "running": "running",
+      "completed": "completed",
+      "failed": "failed",
+      "interrupted": "interrupted",
+      "expired": "expired",
+      "unknown": "unknown"
+    },
+    "finalResult": "Frozen final result",
+    "finalHash": "Result {{id}} · content {{hash}}",
+    "finalStoredOnly": "The result is stored locally; the executor is currently offline.",
+    "unverified": "Result pending verification",
+    "accepted": "Accepted",
+    "rejected": "Sent back",
+    "reviewedAt": "{{time}}",
+    "rejectReason": "Reason for sending back",
+    "rejectPlaceholder": "Describe what needs rework",
+    "confirmReject": "Confirm send back",
+    "accept": "Accept",
+    "reject": "Send back",
+    "acceptKeepsTask": "Accepting only records the human decision; the task status is unchanged.",
+    "completeChildren": "Also complete {{count}} subtasks",
+    "previewComplete": "Preview completion",
+    "previewProposal": "Preview as proposal",
+    "impactTitle": "Completion impact",
+    "impactTask": "The task will be marked done (current revision {{revision}}).",
+    "impactChildren": "{{count}} subtasks will also be completed.",
+    "impactKeepChildren": "{{count}} subtasks stay unchanged.",
+    "confirmComplete": "Confirm completion",
+    "submitProposal": "Submit proposal",
+    "proposalPending": "Submitted proposal {{id}} for approval.",
+    "completed": "The task is done and the review is recorded.",
+    "approveProposal": "Approve proposal",
+    "errors": {
+      "expiredPlan": "This plan expired. Generate it again.",
+      "changedPlan": "The confirmation does not match the displayed plan. Generate it again.",
+      "invalidPlan": "The plan cannot be verified. Generate it again.",
+      "unverifiedPlan": "The earlier confirmation cannot be matched to a send record.",
+      "missingPlan": "This plan could not be found.",
+      "alreadyStarted": "This activity has already run. Use continue or rework.",
+      "notStarted": "This activity has no execution to continue.",
+      "notActivity": "This work request is not a tracked activity.",
+      "missingActivity": "This work activity could not be found.",
+      "workspaceChanged": "The workspace changed. Read it again before acting.",
+      "localOnly": "Sending an activity is not available in a bound workspace.",
+      "expiredPreview": "The preview expired or changed. Preview again.",
+      "versionConflict": "The object has later changes. Read it again and confirm.",
+      "unverifiedResult": "This attempt's complete result is not verified yet.",
+      "alreadyReviewed": "This attempt already has a recorded review.",
+      "staleAttempt": "This attempt was superseded by a later attempt or must be re-verified.",
+      "taskMismatch": "Only this activity's original task can be completed with it.",
+      "reasonRequired": "Sending back requires a reason.",
+      "requestConflict": "The same request ID cannot carry different content.",
+      "refreshPreview": "Refresh the page and confirm this preview again.",
+      "taskNotEditable": "The original task is already done.",
+      "permission": "You cannot perform this action.",
+      "failed": "The action did not complete. Try again.",
+      "subtasksIncomplete": "Completing the task also requires completing its subtasks."
+    },
+    "reviewable": "Ready to review",
+    "status": {
+      "pending": "Pending",
+      "used": "Confirmed",
+      "expired": "Expired"
+    },
+    "completeTask": "Complete task",
+    "completeTitle": "Completion impact",
+    "completeRevision": "Current task revision {{revision}}",
+    "noChildren": "This task has no open subtasks.",
+    "completeHint": "Confirming marks the task done and records this review. Preview again if it expires or the task changes.",
+    "completeConfirm": "Confirm completion",
+    "completeProposal": "Complete via proposal",
+    "completeDone": "The task is done and this review was recorded in the same transaction.",
+    "proposedNote": "A completion proposal was submitted; the task changes only after approval.",
+    "proposalWithdrawn": "Withdrew the activity completion proposal",
+    "rejectProposal": "Withdraw proposal"
   }
 }

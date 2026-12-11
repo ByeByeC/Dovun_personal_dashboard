@@ -72,7 +72,8 @@ test('owner opens activity sources and old records through the existing Runs pag
     const taskRow = panel.getByRole('button', { name: /任务的活动交代/ });
     await taskRow.click();
     await expect(page).toHaveURL(new RegExp(`activityId=${fixture[0].id}`));
-    await expect(panel.getByText('结果待核实', { exact: true })).toBeVisible();
+    // 活动详情在尝试下新增了最终结果区，说明文字与徽标同时出现，二者都必须可见。
+    await expect(panel.getByText('结果待核实', { exact: true }).first()).toBeVisible();
     await expect(panel.getByText('已关联命令 fixture-command', { exact: true })).toBeVisible();
     await expect(panel.getByText('unverified-legacy-turn')).toHaveCount(0);
     await panel.getByRole('button', { name: '打开原任务', exact: true }).click();
