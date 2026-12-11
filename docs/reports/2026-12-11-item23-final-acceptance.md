@@ -84,7 +84,7 @@ env -i PATH="$PATH" HOME="$HOME" USER="$USER" TMPDIR="$TMPDIR" SHELL=/bin/zsh \
 - replacement revoked; no active trust remains;
 - 1/1 passed in 3.2 s.
 
-The product UI affordance for approving/rotating a desktop trust is still absent; the browser acceptance therefore exercises the real browser session against the shipped owner HTTP contract.
+The owner UI is now in Settings → 关于 → 「桌面派发确认」 (`DesktopTrustSettings`): pending rows show 批准, active rows show 撤销, revoked rows stay visible. The same Chromium test opens the real Vite UI at `#/settings/about`, clicks 批准, replaces the key, sees the old key as 已撤销, and clicks 撤销; **2/2** tests (API contract + real UI) pass in 6.1 s. The Hub fixture now exposes only a test-only `POST /__fixture/reset-trusts` for per-case isolation.
 
 ## 5. Real vendor CLIs 6.2–6.8
 
@@ -97,14 +97,14 @@ Consolidated run (`/tmp/item23-real-vendors.log`):
 | 6.2 Codex | `codex-cli 0.172.0` | codex app-server | final result, marker + resultId, ~10.5 s |
 | 6.3 Claude Code | `2.1.345 (Claude Code)` | claude stream-json | final result, marker + resultId, ~6.1 s |
 | 6.4 ZCode | ZCode 4.2.0 (build 4.2.0.11320) | zcode app-server | final result, marker + resultId, ~19.2 s |
-| 6.5 OpenCode | `opencode v2.4.1` | shared HTTP/SSE | **blocked**: the isolated service's default model returns `AI.Error.Authentication: This model is not available in your country`; no final result |
+| 6.5 OpenCode | `opencode v2.4.1` | shared HTTP/SSE | final result with `opencode/deepseek-v4.1-flash`; isolated `OPENCODE_DB`, project-level model config, ~5.7 s |
 | 6.6 Grok | `grok 1.0.50` | ACP | final result, marker + resultId, ~9.0 s |
 | 6.7 DSH | `0.2.2-rc.5` | ACP | final result, marker + resultId, ~7.5 s |
 | 6.8 Kimi Code | `2.9.0` | ACP | final result, marker + resultId, ~7.0 s |
 
-`6 passed, 1 skipped` in the consolidated run (OpenCode excluded); each passed vendor produced a distinct 64-hex `resultId`, a native turn id, and the exact `REAL_VENDOR_OK_<HARNESS>` marker. This is a minimal dispatch/stream/final-result matrix only; per-vendor approvals, cancellation, native settings, restart/resume and full capability matrix remain unverified.
+`7 passed, 0 skipped` after OpenCode was added to the same run. Each vendor produced a distinct 64-hex `resultId`, a native turn id and the exact `REAL_VENDOR_OK_<HARNESS>` marker. OpenCode’s isolated DB message row records `model.id=deepseek-v4.1-flash`, `providerID=opencode`, with non-zero `firstToken`/`streamed`/`completed` timestamps, proving the real shared HTTP/SSE path rather than an HTTP-only stub.
 
-OpenCode minimum repro and required manual action: start an isolated OpenCode 2.4.1 service with an available provider/model, then rerun `real-vendor-node-process.test.ts -t 'OpenCode real shared'` with `OPENCODE_SERVICE_URL`/`OPENCODE_PASSWORD`; the current failure is the vendor's model geo/account error, not the Dovun adapter.
+OpenCode isolation note: the service must be started with `OPENCODE_DB=$scratch/data/opencode.db`; the default service uses the real `~/.local/share/opencode` database. An initial probe without `OPENCODE_DB` was discarded before accepted evidence; the accepted run kept the real DB mtime unchanged. The model is selected by a synthetic project-level `opencode.json` (`model: opencode/deepseek-v4.1-flash`); no global config, account or credential was modified.
 
 ## 6. 6.9/6.10 and boundaries
 
@@ -120,7 +120,6 @@ OpenCode minimum repro and required manual action: start an isolated OpenCode 2.
 
 ## 7. Still unverified
 
-- OpenCode real dispatch (vendor model availability).
-- Per-vendor approvals, cancellation, restart/resume, native settings and the rest of the 6.2–6.8 matrix.
-- Desktop trust approval/rotation UI (only the browser-session HTTP contract is verified).
+- Per-vendor native approvals, cancellation, restart/resume, native settings and the rest of the 6.2–6.8 matrix. The basic dispatch/stream/final-result matrix is now 7/7.
+- Desktop trust UI is now implemented and browser-verified; rotation/replacement is verified through the same owner UI.
 - Real user projects, production sync, push, merge, release and install.

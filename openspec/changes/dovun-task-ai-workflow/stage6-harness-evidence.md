@@ -81,6 +81,6 @@ DOVUN_REAL_VENDORS=1 ../node_modules/.bin/vitest run src/real-vendor-node-proces
   -t 'Codex real|Claude Code real|ZCode real|Grok real|DSH real|Kimi Code real'
 ```
 
-结果：6 passed / 1 skipped。Codex `codex-cli 0.172.0`（codex app-server）、Claude Code `2.1.345`（stream-json）、ZCode `4.2.0 (4.2.0.11320)`（app-server）、Grok `1.0.50`（ACP）、DSH `0.2.2-rc.5`（ACP）、Kimi `2.9.0`（ACP）均返回预期 `REAL_VENDOR_OK_<HARNESS>` 终稿、原生 turn 和 64 位 resultId。OpenCode `v2.4.1` 在隔离服务上返回 `AI.Error.Authentication: This model is not available in your country`，未产生终稿；最小复现和所需条件见 `docs/reports/2026-12-11-item23-final-acceptance.md`。
+结果：7 passed / 0 skipped。Codex `codex-cli 0.172.0`（codex app-server）、Claude Code `2.1.345`（stream-json）、ZCode `4.2.0 (4.2.0.11320)`（app-server）、OpenCode `v2.4.1`（shared HTTP/SSE，`opencode/deepseek-v4.1-flash`）、Grok `1.0.50`（ACP）、DSH `0.2.2-rc.5`（ACP）、Kimi `2.9.0`（ACP）均返回预期 `REAL_VENDOR_OK_<HARNESS>` 终稿、原生 turn 和 64 位 resultId。OpenCode 必须用 `OPENCODE_DB` 的隔离服务，项目级 `opencode.json` 显式选择模型；隔离库消息记录确认 provider/model 和非零 firstToken/streamed/completed。
 
 以上只是派发、流式和终稿的最小真实证据，不是 6.2–6.8 的完整矩阵。各家的原生审批、取消、设置、重启续接、会话占用、历史分页和完整能力仍未逐项实跑，相关任务保持未勾选。
