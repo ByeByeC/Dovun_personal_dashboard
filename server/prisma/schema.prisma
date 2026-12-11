@@ -724,6 +724,7 @@ model HarnessDispatch {
   workspaceId    String?  @map("workspace_id")
   authorizedAt   String?  @map("authorized_at")
   authorizationId String? @map("authorization_id")
+  authorizationHash String @default("") @map("authorization_hash")
   sessionId      String?  @map("session_id")
   pinnedSession  Boolean  @default(false) @map("pinned_session")
   startCommandId String   @map("start_command_id")

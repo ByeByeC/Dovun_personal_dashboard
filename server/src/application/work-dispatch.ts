@@ -489,9 +489,11 @@ export async function readWorkDispatchPlan(actor: Actor, planId: string) {
   assertOwner(actor);
   const plan = await prisma.harnessDispatchPlan.findFirst({ where: { id: planId, ownerId: actor.id } });
   if (!plan) throw new DomainError('DISPATCH_PLAN_NOT_FOUND', '派发方案不存在', 404);
-  const request = await prisma.workRequest.findFirst({ where: { ownerId: actor.id, requestId: plan.operationId }, select: { id: true } });
+  const dispatch = await prisma.harnessDispatch.findFirst({
+    where: { ownerId: actor.id, authorizationId: plan.id }, select: { workRequestId: true },
+  });
   const status = plan.usedAt ? 'used' : plan.expiresAt <= now() ? 'expired' : 'pending';
-  return { planId: plan.id, operationId: plan.operationId, status, expiresAt: plan.expiresAt, workRequestId: request?.id ?? null };
+  return { planId: plan.id, operationId: plan.operationId, status, expiresAt: plan.expiresAt, workRequestId: dispatch?.workRequestId ?? null };
 }
 
 export async function authorizeWorkDispatchPlan(actor: Actor, planId: string) {
@@ -546,9 +548,7 @@ export async function startWorkDispatch(actor: Actor, raw: unknown, authority: W
   // Only the user-authored text authorizes and becomes the brief. Quoted attachment/draft text
   // is reference data; it must not manufacture an intent or become executable instructions.
   const instruction = message.content.trim();
-  if (!authority.authorization && !hasExplicitDispatchIntent(instruction)) {
-    throw new DomainError('DISPATCH_NOT_AUTHORIZED', '当前用户消息没有明确要求交给 Harness 执行，未派发', 409);
-  }
+  if (!authority.authorization) throw new DomainError('DISPATCH_AUTHORIZATION_REQUIRED', '需要用户明确确认派发方案后才能执行', 409);
   const targetResult = await resolveWorkDispatchTarget(input, instruction, await boundProjectForSource(input.conversationId, input.messageId), Boolean(authority.authorization));
   if ('needsTarget' in targetResult) {
     return {
@@ -589,6 +589,7 @@ export async function startWorkDispatch(actor: Actor, raw: unknown, authority: W
   }, { dispatch: {
     operationId: requestId, workspaceId, sessionId: input.sessionId, pinnedSession: Boolean(input.sessionId),
     authorizedAt: authority.authorization ? now() : undefined, authorizationId: authority.authorization?.planId,
+    authorizationHash: authority.authorization?.planHash,
   } });
   if (created.orphan) {
     return {

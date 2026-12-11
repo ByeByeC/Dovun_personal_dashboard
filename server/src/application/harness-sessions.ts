@@ -562,7 +562,10 @@ async function blockedDirectCommands(tx: Prisma.TransactionClient, node: AgentNo
   if (isServerMode() || (await import('./sync-replica.js')).activeSyncBinding()) return new Set(direct);
   const rows = await tx.harnessDispatch.findMany({
     where: { OR: [{ startCommandId: { in: direct } }, { sendCommandId: { in: direct } }] },
-    select: { startCommandId: true, sendCommandId: true, authorizedAt: true, authorizationId: true, state: true, workspaceId: true, targetJson: true },
+    select: {
+      startCommandId: true, sendCommandId: true, authorizedAt: true, authorizationId: true, authorizationHash: true,
+      state: true, workspaceId: true, targetJson: true, conversationId: true, sourceMessageId: true,
+    },
   });
   const byCommand = new Map<string, typeof rows[number]>();
   for (const row of rows) {
@@ -570,11 +573,23 @@ async function blockedDirectCommands(tx: Prisma.TransactionClient, node: AgentNo
     byCommand.set(row.sendCommandId, row);
   }
   const workspace = await tx.syncWorkspace.findUnique({ where: { id: 'workspace' }, select: { workspaceId: true } });
+  const planIds = [...new Set(rows.map((row) => row.authorizationId).filter((value): value is string => Boolean(value)))];
+  const plans = planIds.length ? await tx.harnessDispatchPlan.findMany({ where: { id: { in: planIds } }, select: { id: true, planHash: true, usedAt: true, workspaceId: true } }) : [];
+  const planById = new Map(plans.map((plan) => [plan.id, plan]));
   const blocked = new Set<string>();
   for (const commandId of direct) {
     const intent = byCommand.get(commandId);
     if (!intent || !intent.authorizedAt || !intent.authorizationId || intent.state === 'failed') { blocked.add(commandId); continue; }
+    const plan = planById.get(intent.authorizationId);
+    if (!plan || !plan.usedAt || plan.planHash !== intent.authorizationHash || plan.workspaceId !== intent.workspaceId) { blocked.add(commandId); continue; }
     if (intent.workspaceId && workspace?.workspaceId !== intent.workspaceId) { blocked.add(commandId); continue; }
+    if (intent.conversationId && intent.sourceMessageId) {
+      const [conversation, message] = await Promise.all([
+        tx.conversation.findUnique({ where: { id: intent.conversationId }, select: { identityId: true } }),
+        tx.message.findFirst({ where: { id: intent.sourceMessageId, conversationId: intent.conversationId, role: 'user' }, select: { id: true } }),
+      ]);
+      if (!conversation || conversation.identityId !== 'work' || !message) { blocked.add(commandId); continue; }
+    }
     let target: { nodeId?: unknown; pairingRevision?: unknown; kind?: unknown; locationId?: unknown; path?: unknown };
     try { target = JSON.parse(intent.targetJson) as typeof target; } catch { blocked.add(commandId); continue; }
     if (target.nodeId !== node.id || target.pairingRevision !== node.pairingRevision || typeof target.locationId !== 'string' || typeof target.path !== 'string') {

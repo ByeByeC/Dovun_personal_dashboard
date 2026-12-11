@@ -185,9 +185,26 @@ describe('direct work dispatch outbox', () => {
     const blocked = await leaseHarness(node.id, node.tokenHash);
     expect(blocked?.commands.some(({ command }) => command.commandId === intent.sendCommandId)).toBe(false);
 
-    await prisma.harnessDispatch.update({ where: { id: intent.id }, data: { authorizedAt: now(), authorizationId: 'plan-test' } });
+    const currentWorkspace = await prisma.syncWorkspace.findUniqueOrThrow({ where: { id: 'workspace' } });
+    await prisma.harnessDispatchPlan.create({ data: {
+      id: 'plan-test', ownerId: ownerActor.id, operationId: 'lease-plan', conversationId: src.conversationId,
+      sourceMessageId: src.messageId, workspaceId: currentWorkspace.workspaceId, inputJson: '{}', targetJson: '{}',
+      planHash: 'test-hash', createdAt: now(), expiresAt: new Date(Date.now() + 60_000).toISOString(), usedAt: now(),
+    } });
+    await prisma.harnessDispatch.update({ where: { id: intent.id }, data: { authorizedAt: now(), authorizationId: 'plan-test', authorizationHash: 'test-hash' } });
     const allowed = await leaseHarness(node.id, node.tokenHash);
     expect(allowed?.commands.some(({ command }) => command.commandId === intent.sendCommandId)).toBe(true);
+
+    await prisma.harnessCommand.update({ where: { sessionId_commandId: { sessionId: intent.sessionId!, commandId: intent.sendCommandId } }, data: { status: 'queued' } });
+    await prisma.harnessDispatchPlan.update({ where: { id: 'plan-test' }, data: { usedAt: null } });
+    const noPlan = await leaseHarness(node.id, node.tokenHash);
+    expect(noPlan?.commands.some(({ command }) => command.commandId === intent.sendCommandId)).toBe(false);
+    await prisma.harnessDispatchPlan.update({ where: { id: 'plan-test' }, data: { usedAt: now() } });
+
+    await prisma.conversation.update({ where: { id: src.conversationId }, data: { identityId: 'study' } });
+    const wrongSource = await leaseHarness(node.id, node.tokenHash);
+    expect(wrongSource?.commands.some(({ command }) => command.commandId === intent.sendCommandId)).toBe(false);
+    await prisma.conversation.update({ where: { id: src.conversationId }, data: { identityId: 'work' } });
   });
 
   it('does not lease a direct command after pairing or workspace changes', async () => {
