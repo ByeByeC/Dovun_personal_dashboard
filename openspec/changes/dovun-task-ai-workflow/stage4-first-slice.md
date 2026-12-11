@@ -132,3 +132,17 @@ node_modules/.bin/tsc --noEmit -p server/tsconfig.json
 npm run i18n:check
 openspec validate dovun-task-ai-workflow --type change --strict --no-interactive
 ```
+
+## Item 23 owner surface integration (verify branch)
+
+本条验证把 `ByeByeC/dovun-work-activity-contract` 的活动计划合同（`fc63955`→`8df0dc2`，含 `32e546f`、`78e98f3` 基线）与 `447b541` 的冻结最终结果、人工验收和显式完成路由接入 9e2dc75 的 item 23 客户端，构造函数为新的本机 verify 分支，不改原分支引用。
+
+活动详情现在是 owner 的唯一入口：
+
+- 「执行与验收」里先读方案再确认。首次派发、继续原会话和返工分别生成一份带目标、实际冻结正文、目录、会话/返工来源、尝试序号、有效期和方案摘要的预览；确认才创建该动作的一条 outbox。沿用活动路由原有的 planHash 与 CSRF，同一方案重复确认返回原 outbox，改过的摘要被拒，过期或已使用不再提供确认。
+- 继续固定原会话；返工在同一 group 内新建子请求，旧冻结交代、旧尝试和旧验收意见都保留。
+- 只有存在与尝试、命令、线程、轮次和 epoch 对得上的冻结最终结果时才显示验收/打回；验收只写 Review，来源任务状态和 revision 不变。打回必须填写理由。
+- 「完成任务」先调用影响预览（当前任务 revision、子任务集合、是否一并完成），确认时提交同一 operation id、同一 revision/子任务集合和原 previewToken，可走 owner 确认或 Proposal；预览后任务变化返回 VERSION_CONFLICT，要求重新预览。没有最终结果的尝试只显示「结果待核实」，不提供验收或完成。
+- 取消和产物原生实现仍由 C 支（ctx_9275bc1694d7）持有；本分支的 core-evidence 适配器保留空的原生读取端口，未接取消/产物路由。
+
+隔离验收在 e2e/item23-owner-actions.spec.ts：全新 HOME/profile 与合成 SQLite，`item23-` 文件名与 127.0.0.1 端口，合成 NodeAgent 协议桩。Chromium 桌面、Pixel 7 Chromium、WebKit 三个项目各 3/3 通过；同时跑通 item23 原有四个 spec（18/18）和主配置工作活动页 3/3。
