@@ -29,7 +29,7 @@ const stream = (res, chunks) => {
       calls.set(part.index, { name: part.function?.name || old.name, arguments: old.arguments + (part.function?.arguments ?? '') });
     }
     const required = new Set();
-    const groupFor = { present_reply: 'media', image_search: 'media', web_search: 'web', read_webpage: 'web', library_read: 'library', memory_read: 'memory', get_work_context: 'memory', orchestration_read: 'orchestration', orchestration_stats: 'orchestration', propose_worktree_cleanup: 'orchestration', prepare_external_prompt: 'external', query_tasks: 'tasks', query_topics: 'tasks', get_task_activity: 'tasks', list_plan_time_bands: 'tasks' };
+    const groupFor = { dispatch_harness: 'dispatch', present_reply: 'media', image_search: 'media', web_search: 'web', read_webpage: 'web', library_read: 'library', memory_read: 'memory', get_work_context: 'memory', orchestration_read: 'orchestration', orchestration_stats: 'orchestration', propose_worktree_cleanup: 'orchestration', prepare_external_prompt: 'external', query_tasks: 'tasks', query_topics: 'tasks', get_task_activity: 'tasks', list_plan_time_bands: 'tasks' };
     for (const call of calls.values()) {
       if (call.name === 'propose_changes') {
         let args = {}; try { args = JSON.parse(call.arguments); } catch {}
@@ -88,6 +88,17 @@ export const mockOpenAIHandler = async (req, res) => {
     return calls.length ? [{ ...m, tool_calls: calls }] : m.content ? [{ ...m, tool_calls: undefined }] : [];
   });
   const latestUser = String([...messages].reverse().find((item) => item.role === 'user')?.content ?? '');
+  if (latestUser.includes('[item23-dispatch]')) {
+    if (messages.some(message => message.tool_call_id === 'item23-plan')) {
+      return stream(res, [{ choices: [{ delta: { content: '已提出待确认的方案。' }, finish_reason: 'stop' }] }]);
+    }
+    const sessionId = latestUser.match(/item23-session-[a-z0-9-]+/)?.[0];
+    const args = { harness: 'codex', ...(sessionId ? { sessionId } : {}),
+      ...(latestUser.includes('[item23-selection]') ? { attachmentIds: ['item23-picked'] } : {}),
+      scope: '核对冻结方案', acceptance: '保留原始数据' };
+    return stream(res, [{ choices: [{ delta: { tool_calls: [{ index: 0, id: 'item23-plan',
+      function: { name: 'dispatch_harness', arguments: JSON.stringify(args) } }] }, finish_reason: 'tool_calls' }] }]);
+  }
   if (latestUser === 'Synthetic same-id generic follow-up.') {
     return stream(res, [{ choices: [{ delta: { content: 'Synthetic generic same-id channel reply.' }, finish_reason: 'stop' }] }]);
   }
