@@ -121,3 +121,11 @@ DOVUN_REAL_VENDORS=1 ../node_modules/.bin/vitest run src/real-vendor-node-proces
 ## 原生能力补测：ZCode/Grok/DSH/Kimi（2026-12-12）
 
 `server/src/real-vendor-zgdk.test.ts`（`DOVUN_REAL_ZGDK=1`）用真实 CLI、合成项目和临时 NodeAgent 数据目录逐家运行 approval → cancel → 重启续接。结果：ZCode 取消 interrupted、重启后同一 `sess_…` 完成；Grok 取消请求被接受但 30 s 内仍 inProgress，重启未恢复；DSH 取消 interrupted、重启未恢复；Kimi 原生 approval approved、取消 interrupted、重启未恢复。未出现 approval 的三家只记录为 `not_surfaced`，不宣称为不支持；重启未恢复的均为安全旧 epoch 栅栏，需后续真实 UI/重开路径核查。详细命令、版本和证据见 `docs/reports/2026-12-11-item23-targeted-native.md`。
+
+## Grok 取消修复与 Grok/DSH/Kimi 重启边界（2026-12-12 第三轮）
+
+- 探针已拆成 approval / cancel / restart 三个独立 `-t` 用例，receipt 轮询会跳过 `queued`/`dispatched` 过渡态；重启用例先在同一原生会话完成并持久化一轮，只有服务端快照出现新 epoch 才继续，未就绪时只留证、不发探测 send。
+- Grok `1.0.50`：原生 ACP 里 `session/cancel` 作为通知可在 23 ms 得到 `stopReason=cancelled`（`MidTurnAbort`），带 id 的请求形式 30 s 不终止。适配器已改为通知形式；真实 Dovun 探针得到 send/interrupt receipt 均 `accepted`、`turn=interrupted`、同一 thread。
+- 重启恢复（纯完成轮）：Grok、DSH、Kimi 在 60 s 内都没有新 epoch。执行器持续轮询（`lastSeenAt` 每 ~4 s 前进），所以不是执行器停止；DSH 停在 `dsh acp spawned` 后无 `initialize` 响应，Grok 生成 CLI 后收不到 initialize 响应，Kimi 停在同一 native resume 调用。Grok 原生日志显示进程已 `agent initialized`，而原生独立重启（Grok ~150 ms、DSH ~1.1 s）均正常，说明原生会话与 resume 能力可用，阻塞在重启后执行器的原生启动/stdio 握手。
+- 适配器附带加固：Grok 子进程 `exit` 现在会拒绝 pending 调用，`close()` 等待 `close` 事件有上限，避免死 CLI 永久挂住 restore；未伪造任何轮次状态，也未解决上述重启边界。
+- 聚焦回归：`harness-grok` 6/6、`harness-grok-library` 4/4、`harness-sessions` 10/10；服务端 `tsc`、`git diff --check` 通过。未重跑七家基础矩阵、ZCode/Kimi 已绿项和 37 条旧红。

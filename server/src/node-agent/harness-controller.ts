@@ -153,17 +153,14 @@ export class HarnessController {
     }
     let parkedEpoch: number | undefined;
     if (!this.app && (this.binding || lease.threadId) && Date.now() >= this.retryAt) {
-      console.error('[dbg] restore attempt', this.binding?.sessionId, lease.sessionId, lease.epoch);
       try {
         if (!this.binding && (!lease.nativeCwd || !lease.threadId || lease.epoch !== 0)) throw new Error('找不到本机保存的会话绑定');
         const prior = this.binding ?? { sessionId: lease.sessionId, threadId: lease.threadId!,
           cwd: await assertAllowed(lease.nativeCwd!, this.roots), epoch: 0, native: true as const };
         if (await this.restore(lease, prior)) parkedEpoch = prior.epoch;
-        console.error('[dbg] restore ok');
         this.retryAt = 0;
       }
       catch (error) {
-        console.error('[dbg] restore failed', error instanceof Error ? error.message : String(error));
         this.retryAt = Date.now() + 15_000;
         await this.sync(lease.sessionId, { type: 'unavailable', epoch: lease.epoch, error: failure(error) });
       }

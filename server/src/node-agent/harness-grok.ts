@@ -107,14 +107,20 @@ export class GrokAgentRuntime implements HarnessRuntime {
     this.child.stderr.resume();
     const lines = createInterface({ input: this.child.stdout, crlfDelay: Infinity });
     // The child staying alive is the steady state; closing the process notifies the controller.
-    this.child.once('close', () => {
-      lines.close();
+    // A launcher can exit before its stdio pipes close. Rejecting on `exit` as well keeps a
+    // dead CLI from leaving a restore pending until the 90 s response timeout.
+    const lost = () => {
       this.active = false;
       for (const entry of this.pending.values()) {
         clearTimeout(entry.timer);
         entry.reject(new Error(`${GROK} 连接已断开，操作结果待核实`));
       }
       this.pending.clear();
+    };
+    this.child.once('exit', () => lost());
+    this.child.once('close', () => {
+      lines.close();
+      lost();
       if (!this.closing) this.disconnected();
     });
     lines.on('line', (line) => this.receive(line));
@@ -147,6 +153,17 @@ export class GrokAgentRuntime implements HarnessRuntime {
     if (!this.active) return Promise.reject(new Error(`${GROK} 连接已断开，操作结果待核实`));
     return new Promise<void>((resolveWrite, rejectWrite) => {
       this.child!.stdin.write(JSON.stringify({ id: ++this.cursor, method, params }) + '\n', (error) => error ? rejectWrite(error) : resolveWrite());
+    });
+  }
+
+  /**
+   * ACP defines `session/cancel` as a notification. Grok's app-server ignores an id-bearing
+   * cancel request and leaves the turn running, so cancellation must be written without an id.
+   */
+  private notifyNative(method: string, params: Record<string, unknown>) {
+    if (!this.active) return Promise.reject(new Error(`${GROK} 连接已断开，操作结果待核实`));
+    return new Promise<void>((resolveWrite, rejectWrite) => {
+      this.child!.stdin.write(JSON.stringify({ jsonrpc: '2.0', method, params }) + '\n', (error) => error ? rejectWrite(error) : resolveWrite());
     });
   }
 
@@ -453,7 +470,7 @@ export class GrokAgentRuntime implements HarnessRuntime {
       case 'turn/start': return this.startTurn(params);
       case 'turn/interrupt':
         if (!this.active || !this.sessionId) throw new CodexRejected(`${GROK} 连接已断开，操作结果待核实`);
-        return this.write('session/cancel', { sessionId: this.sessionId }).then(() => ({}));
+        return this.notifyNative('session/cancel', { sessionId: this.sessionId }).then(() => ({}));
       case 'model/list':
         return this.listModels(params.refresh === true);
       case 'collaborationMode/list':
@@ -505,7 +522,12 @@ export class GrokAgentRuntime implements HarnessRuntime {
     if (child && child.exitCode === null && child.signalCode === null) {
       const terminate = setTimeout(() => child.kill('SIGTERM'), 500);
       const kill = setTimeout(() => child.kill('SIGKILL'), 2_000);
-      await new Promise<void>((resolve) => child.once('close', () => resolve()));
+      // A launcher that handed stdio to a surviving child may never emit `close`; bound the
+      // wait so a failed restore can surface and retry instead of wedging the executor.
+      await Promise.race([
+        new Promise<void>((resolve) => child.once('close', () => resolve())),
+        new Promise<void>((resolve) => { const timer = setTimeout(resolve, 3_000); timer.unref(); }),
+      ]);
       clearTimeout(terminate);
       clearTimeout(kill);
     }

@@ -1,4 +1,4 @@
-# Item 23 targeted native steps: OpenCode 6.5 and Claude Code 6.3
+# Item 23 targeted native steps: OpenCode 6.5, Claude Code 6.3, Grok cancel and ZGDK restarts
 
 - Base: `8c94f52` in `/Users/byc/orca/workspaces/work-with-agent/dovun-item23-integrated-acceptance`.
 - Scope: only the remaining OpenCode and Claude Code native steps. The seven basic real dispatches, item23 54-test matrix, trust UI 2/2 and the 37 E2E reds were not rerun.
@@ -82,8 +82,102 @@ Each probe creates one synthetic project and one real NodeAgent, asks for a file
 - No full `npm test` or E2E rerun in this scoped round; the 37 stable reds remain as recorded, not reclassified.
 - No push, merge, release, production service, real project or global account/config change.
 
+## Round 6: Grok cancel and the Grok/DSH/Kimi restart boundary (`3545019` → this commit)
+
+### What changed
+
+`server/src/real-vendor-zgdk.test.ts` now exposes approval, cancel and restart as independent
+opt-in tests (`real <Vendor> native approval|cancel|restart after completed turn`). Each restart
+test completes and persists a plain turn in the same native session first, then kills and
+restarts the executor. A restart is only treated as recovered when the server snapshot reports a
+**new epoch**; until then the probe records evidence and sends nothing, so the epoch fence is
+never bypassed. Per-command receipts are polled past the transient `queued`/`dispatched` states.
+
+Installed CLIs: `grok 1.0.50` (volta shim; the native store is `~/.grok/bin/grok-1.0.106`),
+`dsh 0.2.2-rc.5`, `kimi 2.9.0`. ZCode was not rerun this round.
+
+### Grok native cancel: PASS after a minimal adapter fix
+
+Raw ACP probe (`real Grok native ACP cancel terminal state`, no Dovun): after a confirmed
+running prompt, `session/cancel` **as a notification** yields `stopReason=cancelled`
+(`cancellationCategory=MidTurnAbort`) in 23 ms. Sending the same cancel with a JSON-RPC `id`
+does not terminate the prompt (30 s timeout), because ACP defines `session/cancel` as a
+notification and Grok's app-server ignores the id-bearing request form.
+
+`server/src/node-agent/harness-grok.ts` now writes `session/cancel` through a notification helper
+instead of the request helper. Real probe:
+
+```sh
+DOVUN_REAL_ZGDK=1 DATABASE_URL=file:<tmp>/test.db DOVUN_DATA_DIR=<tmp> \
+  npx vitest run src/real-vendor-zgdk.test.ts -t 'real Grok native cancel'
+```
+
+```json
+{"sendReceipt":"accepted","sawInProgress":true,"interruptReceipt":"accepted","cancel":"interrupted","turn":"interrupted","threadId":"01a266d3-…"}
+```
+
+The same turn that was observed `inProgress` becomes `interrupted` on the same native thread. The
+probe fails if either receipt is not `accepted` or the turn does not reach a terminal status.
+
+Two defensive changes came with it: a Grok child `exit` now rejects pending calls (a dead CLI no
+longer waits for the 90 s response timeout), and `close()` bounds its wait for the child `close`
+event so a launcher that handed stdio to a surviving child cannot wedge the executor. Neither
+change fabricates a turn state; they were not sufficient to fix the restart boundary below.
+
+### Grok/DSH/Kimi restart after a completed turn: BLOCKED at the native handshake in the restarted executor
+
+```sh
+DOVUN_REAL_ZGDK=1 DATABASE_URL=file:<tmp>/test.db DOVUN_DATA_DIR=<tmp> \
+  npx vitest run src/real-vendor-zgdk.test.ts -t 'real <Vendor> restart after completed turn'
+```
+
+| Vendor | Baseline completed turn | Restart restore | Native restart standalone |
+| --- | --- | --- | --- |
+| Grok 1.0.50 | PASS (`RESTART_BASELINE_OK`, thread `01a266…`) | **not ready in 60 s** — no new epoch, no error, `binding.epoch` stays 1; restore stalls after spawning the CLI | PASS — same CLI resumes in ~150 ms |
+| DSH 0.2.2-rc.5 | PASS (thread `95a5…`) | **not ready in 60 s** — restore stalls after the ACP process is spawned, before `initialize` returns | PASS — native `thread/resume` in ~1.1 s, including after an abrupt child exit |
+| Kimi Code 2.9.0 | PASS (thread `session_6d64…`) | **not ready in 60 s** — restore stalls at the native resume call | Native resume was not separately timed; the same launcher/stdio boundary is assumed, not claimed |
+
+Attribution from the executor log (file-backed stderr, so no pipe backpressure):
+
+- The restarted executor keeps polling: `lastSeenAt` advances every ~4 s during the stall, so this
+  is **not** a dead executor or a blocked event loop.
+- DSH reaches `dsh bridge ready` → `dsh acp spawned <pid>` and never logs `dsh initialized`.
+  Grok spawns the CLI (pid recorded) and never receives the initialize response. Kimi reaches the
+  same resume call without a response.
+- The native Grok log (`~/.grok/logs/unified.jsonl`) shows the launched process authenticating and
+  reaching `agent initialized`, so the CLI starts; its protocol reply never reaches the adapter.
+- The same native operations complete in a plain Node parent: Grok agent initialize ~150 ms,
+  DSH `thread/resume` ~1.1 s. So the native session state and native resume capability are fine;
+  the failure is in the restarted executor's native launch/stdio handshake.
+- No probe `send` was issued, no epoch was incremented, and no turn state was asserted. The
+  session stayed `status=ready` with the old epoch, so the UI fence remains the safe behavior.
+
+Next verifiable conditions (not done here): capture `lsof` fd targets for the launcher and the
+native child in the restarted executor; or start the native CLI warm before `restore()`; then
+re-run the same test and require `recoveredEpoch > baselineEpoch`, the same `threadId`, the
+baseline message exactly once, and a new `NATIVE_RECOVERY_OK` turn.
+
+### Isolation and cleanup
+
+Temporary SQLite/data dirs, synthetic projects (`/tmp/dovun-real-zgdk-*`, `/tmp/grok-acp-*`,
+`/tmp/grok-restart-*`), synthetic Grok session directories created by this run, and every spawned
+executor/native process were removed. Existing `~/.grok`, `~/.dsh`, `~/.kimi-code`,
+`~/.zcode` config, credentials and user sessions were read only as the normal CLI login and were
+not modified. `activeSyncBinding()` and `readSyncBinding()` were both `null` before and after.
+
+### Regression
+
+- `npx vitest run src/node-agent/harness-grok.test.ts`: 6/6.
+- `npx vitest run src/node-agent/harness-grok-library.test.ts`: 4/4.
+- `npx vitest run src/harness-sessions.test.ts`: 10/10.
+- `tsc --noEmit -p server/tsconfig.json`: clean.
+- `git diff --check`: clean.
+
+The seven basic real dispatches and the 37 stable E2E reds were not rerun.
+
 ## Remaining
 
 - OpenCode live SSE recovery now passes the controlled drop probe; broader project rules and settings are still unverified.
 - Claude reconnect can need a longer restore window than the safe fence allows. A real Chromium test now verifies the recovery banner and explicit 「重新同步」 action, the original session content staying visible, and zero command POSTs; the synthetic test stream did not assert the final ready transition.
-- ZCode/Grok/DSH/Kimi native capability work remains a separate task.
+- Grok native cancel is fixed and verified; Grok/DSH/Kimi restart recovery stays blocked at the native launch/stdio handshake in the restarted executor (native resume itself passes). ZCode cancel/recovery and Kimi approval were not rerun. The combined running/cancelled restart path was not re-run because the completed-turn path is still blocked upstream; the prior combined-run fence remains the recorded result.
+- ZCode/Grok/DSH/Kimi native approval triggers beyond Kimi's file write, and the wider capability matrix, remain open.
