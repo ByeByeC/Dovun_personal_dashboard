@@ -34,7 +34,9 @@
 ## 4. 活动、来源、产物与人工验收
 
 - [ ] 4.1 实现从聊天和清单创建活动及直接记录升级为活动，保留原请求和尝试组；测试覆盖两类来源、重复创建、来源删除和升级不重跑，运行 `npm test`。
+  - 服务端契约检查点：已有 `tracking='activity'` 的 WorkRequest 可通过 owner plan/authorize 首次发送；本工单未实现创建表单、升级入口或 UI，保留给活动 Worker。
 - [ ] 4.2 实现活动尝试、续跑、打回返工和产物引用，旧结果与意见不可覆盖；测试覆盖并发返工、晚到旧结果、产物 hash 不符、路径越权和失效引用，运行 `npm test`。
+  - 服务端契约检查点：`fc63955` 已实现明确续跑回原授权会话、返工同组独立子 WorkRequest/outbox/attempt，旧 outbox/回执/审阅不改；真实应用路由与 NodeAgent 首发送测试通过。并发返工、产物引用和人工 Review/完成仍由活动 Worker/后续切片覆盖。
 - [ ] 4.3 实现人工验收、打回理由及显式 `completeTask`，复用 expectedTaskRevision、子任务预览和审批；测试覆盖执行完成未验收、验收不完成任务、显式完成、版本冲突及旧 Handoff／Orchestration 原状态行为，运行 `npm test` 和 `npx playwright test e2e/platform.spec.ts e2e/orchestration-history.e2e.ts --project=chromium`。
 - [ ] 4.4 实现来源活动卡、进度／产物／历史详情和返工操作，Playwright 覆盖聊天／任务来源、执行中、失败、unknown、打回返工、验收和返回；运行主配置受影响 E2E，并同步应用内手册及 `npm run build`。
 
