@@ -1435,5 +1435,5 @@ export const en: Record<string, string> = {
   "这个活动还没有可续跑的原会话": "This activity has no original session to continue",
   "活动发送方案不存在": "The activity send proposal does not exist",
   "历史确认与发送记录无法核对": "The historical confirmation cannot be matched to a send record",
-  "这份活动发送方案已过期": "This activity send proposal expired",
+  "这份活动发送方案已过期": "This activity send proposal expired"
 };

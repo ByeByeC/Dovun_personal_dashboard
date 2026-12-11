@@ -4,15 +4,35 @@ import { isServerMode } from '../application/desktop-paths.js';
 import { isReplicaRequest } from '../application/replica-identity.js';
 import { getActor, ownerMiddleware } from '../application/security.js';
 import { activeSyncBinding } from '../application/sync-replica.js';
+import { syncWorkspaceIdentity } from '../application/sync-log.js';
 import {
   authorizeWorkActivityPlan, createWorkActivity, createWorkActivityPlan, listWorkActivities, promoteWorkActivity,
   readWorkActivity, readWorkActivityLegacyHistory, readWorkActivityPlan,
 } from '../application/work-activities.js';
+import { workActivityCoreEvidence } from '../application/work-activity-core-evidence.js';
+import { recordWorkActivityReview, workActivityCompletionService } from '../application/work-activity-review.js';
 import { DomainError } from '../domain/task.js';
 
 const route = (action: (req: Request) => Promise<unknown>) => async (req: Request, res: Response, next: NextFunction) => {
   try { res.json({ data: await action(req), error: null }); } catch (error) { next(error); }
 };
+
+async function evidenceFor(actor: ReturnType<typeof getActor>, activityId: string) {
+  const { workspaceId } = await syncWorkspaceIdentity();
+  const adapter = workActivityCoreEvidence(actor, workspaceId, activityId);
+  return { workspaceId, readResult: adapter.readResult };
+}
+
+const completionBody = z.object({
+  // Approval policy is selected by the activity entry, outside the frozen review payload.
+  approval: z.enum(['owner_confirmation', 'proposal']).default('owner_confirmation'),
+  previewToken: z.string().min(1).optional(),
+}).passthrough();
+
+function completionParts(req: Request) {
+  const { approval, previewToken, ...completion } = completionBody.parse(req.body);
+  return { approval, previewToken, completion };
+}
 
 export const workActivitiesRouter = Router();
 workActivitiesRouter.use(ownerMiddleware);
@@ -37,4 +57,33 @@ workActivitiesRouter.get('/:id/legacy-history', route((req) => {
 workActivitiesRouter.post('/:id/promote', route((req) => {
   z.object({}).strict().parse(req.body ?? {});
   return promoteWorkActivity(getActor(req), String(req.params.id));
+}));
+workActivitiesRouter.post('/:id/reviews', route(async (req) => {
+  const actor = getActor(req);
+  const { workspaceId, readResult } = await evidenceFor(actor, String(req.params.id));
+  return recordWorkActivityReview(actor, workspaceId, req.body, readResult);
+}));
+workActivitiesRouter.post('/:id/completion/preview', route(async (req) => {
+  const actor = getActor(req);
+  const { workspaceId, readResult } = await evidenceFor(actor, String(req.params.id));
+  const { approval, completion } = completionParts(req);
+  return workActivityCompletionService(workspaceId, readResult, approval).preview(actor, completion);
+}));
+workActivitiesRouter.post('/:id/completion/confirm', route(async (req) => {
+  const actor = getActor(req);
+  const { workspaceId, readResult } = await evidenceFor(actor, String(req.params.id));
+  const { approval, previewToken, completion } = completionParts(req);
+  return workActivityCompletionService(workspaceId, readResult, approval).confirm(actor, completion, previewToken);
+}));
+workActivitiesRouter.post('/:id/completion/proposals/:proposalId/approve', route(async (req) => {
+  const actor = getActor(req);
+  const { workspaceId, readResult } = await evidenceFor(actor, String(req.params.id));
+  return workActivityCompletionService(workspaceId, readResult, 'proposal')
+    .approve(actor, String(req.params.proposalId), req.body);
+}));
+workActivitiesRouter.post('/:id/completion/proposals/:proposalId/reject', route(async (req) => {
+  const actor = getActor(req);
+  const { workspaceId, readResult } = await evidenceFor(actor, String(req.params.id));
+  return workActivityCompletionService(workspaceId, readResult, 'proposal')
+    .reject(actor, String(req.params.proposalId), req.body);
 }));

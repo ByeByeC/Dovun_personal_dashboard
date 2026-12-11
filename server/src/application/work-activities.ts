@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { Prisma, type HarnessDispatchPlan, type WorkRequest } from '@prisma/client';
+import { Prisma, type HarnessDispatchPlan, type WorkAttempt, type WorkRequest } from '@prisma/client';
 import { z } from 'zod';
 import { DomainError } from '../domain/task.js';
 import { prisma } from '../infrastructure/prisma.js';
@@ -7,6 +7,8 @@ import { commandDigest, runSerializedCommand } from './commands.js';
 import { isServerMode } from './desktop-paths.js';
 import { assertOwner, assertTopicAccess, type Actor } from './security.js';
 import { aiHistory } from './orchestration/history.js';
+import { isOnline } from './orchestration/nodes.js';
+import { finalResultMatches, readStoredFinalResult } from './work-activity-final-result.js';
 import { dispatchCommandIds } from './work-dispatch-ids.js';
 import { attachWorkAttempt, frozenWorkRequestDto, persistWorkRequest, readWorkReceipt, readWorkRequest } from './work-requests.js';
 import { processWorkDispatch } from './work-dispatch.js';
@@ -127,6 +129,29 @@ export async function listWorkActivities(actor: Actor, raw: unknown = {}) {
   });
 }
 
+async function attemptFinalResult(db: Db, attempt: WorkAttempt) {
+  const { id: attemptId, sessionId, commandId, nativeThreadId, nativeTurnId } = attempt;
+  if (!sessionId || !commandId || !nativeThreadId || !nativeTurnId) return null;
+  const stored = await readStoredFinalResult(db, attemptId);
+  if (!stored || !finalResultMatches(stored, { attemptId, sessionId, commandId, nativeThreadId, nativeTurnId })) return null;
+  const session = await db.harnessSession.findUnique({
+    where: { id: sessionId }, select: { status: true, epoch: true, harness: true, nodeId: true },
+  });
+  if (!session) return null;
+  const node = await db.agentNode.findUnique({ where: { id: session.nodeId }, select: { status: true, deletedAt: true, lastSeenAt: true } });
+  return {
+    resultId: stored.resultId, commandId: stored.commandId, sessionId: stored.sessionId, epoch: stored.epoch,
+    nativeThreadId: stored.nativeThreadId, nativeTurnId: stored.nativeTurnId, nativeMessageId: stored.nativeMessageId,
+    phase: stored.phase, turnStatus: stored.turnStatus, text: stored.text, contentHash: stored.contentHash,
+    source: stored.source, observedAt: stored.observedAt,
+    refs: [{ kind: 'native_message', id: stored.nativeMessageId, contentHash: stored.contentHash }],
+    availability: {
+      stored: true, ownerOnly: true, nodeOnline: Boolean(node && !node.deletedAt && isOnline(node)),
+      sessionStatus: session.status, sessionEpoch: session.epoch, harness: session.harness,
+    },
+  };
+}
+
 async function readActivity(db: Db, actor: Actor, requestId: string) {
   const request = await db.workRequest.findFirst({ where: { id: requestId, ownerId: actor.id, tracking: 'activity' } });
   if (!request) throw notFound();
@@ -148,15 +173,17 @@ async function readActivity(db: Db, actor: Actor, requestId: string) {
     sourceConversationId: head.sourceConversationId,
     sourceMessageId: head.sourceMessageId,
     sourceAvailable: source.sourceAvailable,
-    requests: rows.map((row) => ({
+    requests: await Promise.all(rows.map(async (row) => ({
       ...frozenWorkRequestDto(row),
       previousRequestId: row.previousRequestId && requestIds.has(row.previousRequestId) ? row.previousRequestId : null,
       // These are stored links only. A native turn or current session status is not
-      // evidence that this attempt completed.
-      attempts: row.attempts.map(({ id: attemptId, sequence, sessionId, commandId, createdAt }) => ({
-        id: attemptId, sequence, sessionId, commandId, createdAt,
-      })),
-    })),
+      // evidence that this attempt completed. A frozen final result is displayed next to
+      // the attempt, but it still is not human acceptance.
+      attempts: await Promise.all(row.attempts.map(async (attempt) => ({
+        id: attempt.id, sequence: attempt.sequence, sessionId: attempt.sessionId, commandId: attempt.commandId,
+        createdAt: attempt.createdAt, finalResult: await attemptFinalResult(db, attempt),
+      }))),
+    }))),
   };
 }
 
