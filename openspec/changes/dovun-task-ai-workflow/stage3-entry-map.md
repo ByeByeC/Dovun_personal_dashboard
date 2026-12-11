@@ -2,6 +2,14 @@
 
 Baseline handoff checkpoint: `450817b` (stage-2 checkpoint `334c493` + cherry-picked shadow test fix `063ed30`). Working tree clean before this note.
 
+## Stage 3 checkpoint 8 — immutable final native result
+
+- Base `036c940`; commit `f0f7595`; migration `20261211070000_work_final_results`.
+- One immutable final assistant message per attempt, tied to the same stable command/native thread/turn/epoch; only a completed turn with a non-streaming final/neutral assistant message. Duplicate/late/conflicting snapshots cannot replace it.
+- `attempts[].finalResult` exposes resultId, text/contentHash, native IDs/source, controlled native-message refs and current session/node availability; no Review/Task writes.
+- Evidence: combined dispatch/request/migration 62/62; Harness sessions 10/10; client 4/4; tsc/i18n/OpenSpec clean.
+- Still open: real vendor/native restart, artifact content/provenance, human review/Task, Hub authoritative relay (D), and the next plan usedAt + request/outbox atomic claim checkpoint.
+
 ## Stage 3 checkpoint 7 — execution lease + Node active-send fence
 
 - Base `b50027b`/`a95b792`; commits `0e12f3b`, `cbc7503`; migration `20261211060000_dispatch_authorization_hash`.
