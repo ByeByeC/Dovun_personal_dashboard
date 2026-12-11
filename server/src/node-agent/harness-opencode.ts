@@ -45,7 +45,8 @@ export class OpenCodeHarnessRuntime implements HarnessRuntime {
     const service = await ensureOpenCodeService();
     const timeout = setTimeout(() => this.stream.abort(), 8_000);
     try {
-      await subscribeOpenCodeEvents(service, (event) => this.receive(event), this.stream.signal, () => this.disconnect());
+      await subscribeOpenCodeEvents(service, (event) => this.receive(event), this.stream.signal, () => this.reconnect());
+      this.reconnectAttempts = 0;
       // A running native turn may have started before this SSE subscription. Adopt it from
       // the service's own message/permission state instead of waiting for a start event that
       // already happened. This is the reconnect path, never a second send.
@@ -54,8 +55,40 @@ export class OpenCodeHarnessRuntime implements HarnessRuntime {
     } finally { clearTimeout(timeout); }
   }
 
+  private reconnectTimer: NodeJS.Timeout | undefined;
+  private reconnectAttempts = 0;
+
+  /** Unexpected SSE loss: reopen the subscription with bounded backoff while keeping the
+   * accepted native session. User close sets `closing`, so this path stops immediately. */
+  private reconnect() {
+    if (this.closing || this.reconnectTimer) return;
+    const attempt = this.reconnectAttempts++;
+    const delay = Math.min(4_000, 250 * 2 ** Math.min(attempt, 5));
+    this.reconnectTimer = setTimeout(() => {
+      this.reconnectTimer = undefined;
+      if (this.closing) return;
+      void this.resubscribe();
+    }, delay);
+    this.reconnectTimer.unref?.();
+  }
+
+  private async resubscribe() {
+    if (this.closing) return;
+    try {
+      const service = await ensureOpenCodeService();
+      await subscribeOpenCodeEvents(service, (event) => this.receive(event), this.stream.signal, () => this.reconnect());
+      this.connection = Promise.resolve(service);
+      this.reconnectAttempts = 0;
+      if (this.threadId) void this.adoptForeignTurn().catch(() => undefined);
+    } catch {
+      if (this.reconnectAttempts < 7) this.reconnect();
+      else this.disconnect();
+    }
+  }
+
   private disconnect() {
     if (this.closing) return;
+    if (this.reconnectTimer) { clearTimeout(this.reconnectTimer); this.reconnectTimer = undefined; }
     void this.close();
     this.onExit();
   }
@@ -422,6 +455,7 @@ export class OpenCodeHarnessRuntime implements HarnessRuntime {
 
   async close() {
     this.closing = true;
+    if (this.reconnectTimer) { clearTimeout(this.reconnectTimer); this.reconnectTimer = undefined; }
     this.stream.abort();
   }
 }

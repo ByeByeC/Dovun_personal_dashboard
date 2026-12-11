@@ -719,6 +719,9 @@
       "unavailable": "会话暂不可用",
       "reconnecting": "正在同步"
     },
+    "recoveringDisconnected": "{{error}}",
+    "recovering": "会话正在恢复，已提交的消息不会自动重发。",
+    "reconnect": "重新同步",
     "turn": {
       "inProgress": "运行中",
       "completed": "本轮完成",

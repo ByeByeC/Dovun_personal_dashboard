@@ -19,9 +19,9 @@ Setup: isolated `opencode serve --hostname 127.0.0.1 --port 4789 --print-logs` w
 | --- | --- | --- |
 | Project-level permission | **PASS** | `bash: ask` produced a native permission request for `printf OPENCODE_APPROVAL_OK`; accepted; `permission=approved` |
 | Native cancel | **PASS** | long count turn reached `inProgress`; `interrupt` accepted; turn `interrupted` |
-| Live SSE disconnect / reconnect | **GAP** | all proxied sockets dropped during `inProgress`; proxy connection count stayed 6, adapter did not open a new connection; session became `status=unavailable`, `error=本机会话已断开`, and the native turn remained `inProgress`; the same `threadId`/session was not auto-resumed |
+| Live SSE disconnect / reconnect | **PASS after fix** | all proxied sockets dropped during `inProgress`; adapter reopened the subscription with bounded backoff (proxy connections 6 → 8), adopted the same running native turn, and the turn completed on the same `threadId`; no second prompt/command and no duplicate result |
 
-The adapter now tries `adoptForeignTurn()` after a new SSE subscription, but this run never reached that path because no reconnect occurred. This is a raw product gap requiring a session/executor reopen; no auth, resend or auto-approval workaround was added.
+Fix: unexpected SSE loss now reconnects the subscription with bounded backoff while keeping the accepted native session; `adoptForeignTurn()` reattaches the running turn. `close()`/user cancel still set `closing` and stop reconnect immediately. Final probe: `sseReconnect=recovered`, `liveTurn=completed`, `proxyConnections=8`.
 
 ## Claude Code 2.1.345
 
@@ -41,18 +41,29 @@ The real stream-json CLI ran in a synthetic project with the normal installed lo
 | Executor restart / same native session | **PASS** (isolated run) | after restart and a fresh live snapshot, the same native thread completed `CLAUDE_RECOVERY_OK`; total run ~55 s |
 | Restart timing | **GAP / transient** | in a combined run immediately after the OpenCode case, the fresh epoch was not available within 120 s and the send safely returned `会话已重连，请刷新后重试`; this is the intentional stale-epoch fence, not an auth or thread-identity failure |
 
+## Claude recovery UI
+
+`e2e/harness-recovery-ui.spec.ts` (main Playwright config, Chromium, real browser) seeds a ready Claude session, serves a stream snapshot followed by `unavailable`, and verifies:
+- `会话正在恢复，已提交的消息不会自动重发。` and `本机会话已断开` are shown with an explicit `重新同步` button;
+- the original session content stays visible;
+- clicking the button opens a new stream request (events call count increases);
+- no `POST /harness-sessions/:id/commands` occurs.
+
+Result: 1/1 in 5.1 s.
+
 ## Regression and boundaries
 
 - `npx vitest run src/harness-sessions.test.ts`: 10/10.
 - `npx vitest run src/node-agent/harness-opencode.test.ts`: 11/11.
 - `npx vitest run src/node-agent/harness-claude-library.test.ts`: 5/5.
 - `tsc --noEmit -p server/tsconfig.json`: clean.
+- `e2e/harness-recovery-ui.spec.ts --project=chromium`: 1/1.
 - `git diff --check`: clean.
 - No full `npm test` or E2E rerun in this scoped round; the 37 stable reds remain as recorded, not reclassified.
 - No push, merge, release, production service, real project or global account/config change.
 
 ## Remaining
 
-- OpenCode live SSE recovery needs a product/session-reopen path; the current adapter marks the session unavailable and does not reconnect.
-- Claude reconnect can need a longer restore window than the safe fence allows; isolated evidence passes, but the UI must show/retry the recovering state rather than resend.
+- OpenCode live SSE recovery now passes the controlled drop probe; broader project rules and settings are still unverified.
+- Claude reconnect can need a longer restore window than the safe fence allows. A real Chromium test now verifies the recovery banner and explicit 「重新同步」 action, the original session content staying visible, and zero command POSTs; the synthetic test stream did not assert the final ready transition.
 - ZCode/Grok/DSH/Kimi native capability work remains a separate task.

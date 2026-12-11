@@ -104,6 +104,7 @@ function useHarnessStream(id: string) {
   const [ready, setReady] = useState(false);
   const [receipt, setReceipt] = useState<Receipt | null>(null);
   const [unavailable, setUnavailable] = useState<string | null>(null);
+  const [reconnectToken, setReconnectToken] = useState(0);
   const current = useRef(snapshot);
   useEffect(() => {
     let source: EventSource | null = null;
@@ -165,8 +166,8 @@ function useHarnessStream(id: string) {
       window.removeEventListener('online', resume);
       window.removeEventListener('offline', offline);
     };
-  }, [id, snapshotKey]);
-  return { snapshot, liveMessageId, ready, receipt, unavailable };
+  }, [id, snapshotKey, reconnectToken]);
+  return { snapshot, liveMessageId, ready, receipt, unavailable, reconnect: () => setReconnectToken((value) => value + 1) };
 }
 
 type SessionMetadata = { title?: string; pinned?: boolean; archived?: boolean; read?: boolean };
@@ -1111,6 +1112,9 @@ function HarnessDetail({ id, summary, harness, detail, phone, contextPanel, back
   const status = !session ? 'reconnecting' : !session.online ? 'offline' : enabled ? 'ready'
     : stream.unavailable ? 'unavailable' : session.status === 'ready' ? 'reconnecting' : session.status;
   const detailError = detail.error?.message ?? stream.unavailable ?? detail.data?.error;
+  // The epoch fence is intentional after an executor reconnect. Keep the accepted session
+  // and let the user refresh the stream; never resend the pending command automatically.
+  const recovering = Boolean(stream.unavailable) || (session?.status === 'ready' && !enabled && !pending && !sending);
   const approvalControls = view?.approvals.map((request) => <HarnessApprovalRequest key={request.id} request={request}
     harnessName={name} provider={provider} disabled={actionsDisabled} act={act} />);
   const visibleReceipt = receipt && (waitingForStart || receipt.commandId !== startCommandId)
@@ -1201,6 +1205,14 @@ function HarnessDetail({ id, summary, harness, detail, phone, contextPanel, back
       </div>,
     }}
     composerLead={<>
+      {recovering && (
+        <div role="status" data-testid="harness-recovering" className="mb-2 flex flex-wrap items-center gap-2 px-2 text-xs text-muted-foreground">
+          <p className="[overflow-wrap:anywhere]">{stream.unavailable
+            ? t('harness.recoveringDisconnected', { error: stream.unavailable })
+            : t('harness.recovering')}</p>
+          <Button type="button" size="sm" variant="outline" onClick={() => stream.reconnect()}>{t('harness.reconnect')}</Button>
+        </div>
+      )}
       {workspace && view?.queue && <HarnessQueueControls queue={view.queue} running={inProgress} disabled={actionsDisabled} act={act} />}
       {workspace && <ComposerAttachments items={attachments.map((file, index) => ({ key: index + ':' + file.name, label: file.name,
         removeLabel: t('harness.files.remove', { name: file.name }), disabled: actionsDisabled,

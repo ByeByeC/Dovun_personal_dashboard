@@ -726,6 +726,9 @@
       "unavailable": "Session unavailable",
       "reconnecting": "Syncing"
     },
+    "recoveringDisconnected": "{{error}}",
+    "recovering": "The session is recovering. Submitted messages are not sent again automatically.",
+    "reconnect": "Sync again",
     "turn": {
       "inProgress": "Running",
       "completed": "Turn complete",

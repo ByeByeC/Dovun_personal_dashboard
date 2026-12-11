@@ -110,3 +110,9 @@ DOVUN_REAL_VENDORS=1 ../node_modules/.bin/vitest run src/real-vendor-node-proces
 - Claude Code `2.1.345`，真实 stream-json：写合成文件的提示触发并批准原生 approval；长轮 `interrupt` 得到 `interrupted`；隔离运行中执行器重启后，用 live snapshot 的同一 native thread 完成 `CLAUDE_RECOVERY_OK`。组合运行中若新 epoch 在安全栅栏窗口内尚未就绪，发送会得到 `会话已重连，请刷新后重试`，属于有意的旧 epoch 栅栏。
 - 回归：`harness-sessions.test.ts` 10/10、`harness-opencode.test.ts` 11/11、`harness-claude-library.test.ts` 5/5；服务端 `tsc --noEmit` 和 `git diff --check` 通过。
 - 本轮未重跑全量/37 条旧红；ZCode/Grok/DSH/Kimi 原生能力仍是后续独立任务。报告：`docs/reports/2026-12-11-item23-targeted-native.md`。
+
+### OpenCode SSE 重连修复与 Claude 恢复 UI 补证（2026-12-12 续）
+
+- OpenCode `2.4.1` 的受控 SSE/HTTP 断线现在由适配器用有界退避重新订阅，并在同一 native session 上重新接回进行中的轮次；复验 `sseReconnect=recovered`、`liveTurn=completed`、代理连接 6→8，未重发已接受的 prompt。用户关闭/取消仍走 `closing` 终止路径。
+- Claude 恢复窗口的真实 Chromium UI 测试显示 `本机会话已断开`、`会话正在恢复，已提交的消息不会自动重发。` 和显式 `重新同步` 按钮，原会话内容保留；点击只增加新的 events 请求，未发送任何 command POST。1/1 通过。
+- 聚焦回归：`harness-sessions` 10/10、`harness-opencode` 11/11、`harness-claude-library` 5/5；服务端 `tsc`、`git diff --check` 通过。未重跑七家基础或 37 条旧红。
