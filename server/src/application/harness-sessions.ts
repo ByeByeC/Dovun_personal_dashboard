@@ -78,13 +78,16 @@ export function harnessSnapshot(id: string): HarnessSnapshot | null {
  * carries it. The caller must be outside a SQLite transaction: the node's sync writes need the
  * same single writer. Returns the current cached snapshot on timeout or an unusable session.
  */
-export async function requestHarnessSnapshot(sessionId: string, timeoutMs = 12_000): Promise<HarnessSnapshot | null> {
+export async function requestHarnessSnapshot(
+  sessionId: string, timeoutMs = 12_000, options: { requireFresh?: boolean } = {},
+): Promise<HarnessSnapshot | null> {
+  const cached = () => options.requireFresh ? null : harnessSnapshot(sessionId);
   const row = await prisma.harnessSession.findUnique({
     where: { id: sessionId }, select: { nodeId: true, activeNodeId: true, status: true },
   });
-  if (!row || row.status !== 'ready' || row.activeNodeId !== row.nodeId) return harnessSnapshot(sessionId);
+  if (!row || row.status !== 'ready' || row.activeNodeId !== row.nodeId) return cached();
   const node = await prisma.agentNode.findUnique({ where: { id: row.nodeId }, select: { status: true, lastSeenAt: true, deletedAt: true } });
-  if (!node || node.status !== 'active' || node.deletedAt || !isOnline(node)) return harnessSnapshot(sessionId);
+  if (!node || node.status !== 'active' || node.deletedAt || !isOnline(node)) return cached();
   refresh.add(sessionId);
   notifyHarnessNode(row.nodeId);
   return new Promise((resolve) => {
@@ -101,7 +104,7 @@ export async function requestHarnessSnapshot(sessionId: string, timeoutMs = 12_0
       resolve(snapshot);
     };
     waiters.add(waiter);
-    const timer = setTimeout(() => done(harnessSnapshot(sessionId)), timeoutMs);
+    const timer = setTimeout(() => done(cached()), timeoutMs);
   });
 }
 function pruneInactiveSnapshots() {

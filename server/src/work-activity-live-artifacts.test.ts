@@ -189,6 +189,8 @@ describe('authenticated harness snapshot read', () => {
       view: { messages: [], turn: null, approvals: [], error: null },
     });
     await expect(pending).resolves.toMatchObject({ type: 'snapshot', epoch: 2, threadId: session.threadId });
+    await expect(requestHarnessSnapshot(session.id, 20)).resolves.toMatchObject({ type: 'snapshot', epoch: 2 });
+    await expect(requestHarnessSnapshot(session.id, 20, { requireFresh: true })).resolves.toBeNull();
   });
 });
 

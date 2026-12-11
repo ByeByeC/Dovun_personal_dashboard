@@ -276,7 +276,7 @@ openspec validate dovun-task-ai-workflow --type change --strict --no-interactive
 
 ### 受控 SVG 产物
 
-- 新增 `requestHarnessSnapshot`：在数据库事务外唤醒已认证配对节点并等待同 session 的新快照；超时返回缓存或空。节点写入需要同一 SQLite 写连接，因此读取前不占用事务。
+- 新增 `requestHarnessSnapshot`：在数据库事务外唤醒已认证配对节点并等待同 session 的新快照；产物读取使用 `requireFresh`，超时或节点离线返回空，不把缓存当作当前权限。节点写入需要同一 SQLite 写连接，因此读取前不占用事务。
 - 新增 `readLiveActivityArtifact` 和 `GET /work-activities/:id/attempts/:attemptId/artifacts/:nativeId?resultId=…`。入口先证明同 owner/workspace、当前活动与最新尝试、已受理命令、终态证据、冻结终稿和结果 ID；再读取当前快照中的同 thread、同结果消息、同 turn 的 SVG。
 - 只返回本轮现有受控 `svg` 原生引用、文件名、native ID、内容 hash 和 UTF-8 字节（base64）。读取时重新核对原生 ID（含原始 source 哈希）、文件大小、SVG 安全处理、相对 `.svg` 路径（拒绝绝对路径、协议、反斜杠和 `..`）。文件内容变化返回 `changed`，当前共享根不再发布返回 `permission_revoked`，节点断连/超时返回 `read_failed`，跨消息/跨轮返回 `unverified`，非 SVG、超限或非法路径返回 `unsupported`。不落 artifact reference、Review 或 Task。
 

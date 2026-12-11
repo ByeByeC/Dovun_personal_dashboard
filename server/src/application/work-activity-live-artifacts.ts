@@ -74,7 +74,7 @@ export async function readLiveActivityArtifact(
   if (!prepared) return { status: 'unavailable', reason: 'unverified' };
 
   const provider = options.snapshotProvider
-    ?? ((sessionId: string) => requestHarnessSnapshot(sessionId, options.snapshotTimeoutMs ?? 12_000));
+    ?? ((sessionId: string) => requestHarnessSnapshot(sessionId, options.snapshotTimeoutMs ?? 12_000, { requireFresh: true }));
   const snapshot = await provider(prepared.execution.sessionId);
   if (!snapshot) return { status: 'unavailable', reason: 'read_failed' };
   const artifacts = current(snapshot, prepared.execution);
