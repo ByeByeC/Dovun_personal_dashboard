@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { CommandService } from './application/commands.js';
 import { OrchestrationService } from './application/orchestration/service.js';
@@ -52,6 +52,7 @@ async function fixture() {
   // command and result facts so the review writer's checks can run in isolation.
   const evidence: WorkActivityResultEvidence = {
     execution: identity, result: { ...identity, resultId: input.resultId, status: 'completed' },
+    output: { messageId: randomUUID(), contentHash: createHash('sha256').update('Synthetic final response').digest('hex') },
   };
   const read = vi.fn(async () => evidence);
   const review = (overrides: Record<string, unknown> = {}) => recordWorkActivityReview(actor, workspaceId, { ...input, ...overrides }, read);
@@ -192,6 +193,7 @@ describe('work activity human review', () => {
       ].map((patch) => ({ ...f.evidence, execution: { ...f.evidence.execution, ...patch }, result: { ...f.evidence.result, ...patch } })),
       { ...f.evidence, result: { ...f.evidence.result, nativeTurnId: randomUUID() } },
       { ...f.evidence, result: { ...f.evidence.result, resultId: randomUUID() } },
+      { ...f.evidence, output: { ...f.evidence.output, contentHash: '' } },
     ];
     for (const proof of proofs) {
       f.read.mockResolvedValueOnce(proof);
@@ -240,7 +242,7 @@ describe('work activity human review', () => {
       ...f.evidence.execution, attemptId: freshAttempt.id,
       commandId: freshAttempt.commandId!, nativeTurnId: freshAttempt.nativeTurnId!,
     };
-    f.read.mockResolvedValueOnce({ execution, result: { ...execution, resultId, status: 'completed' } });
+    f.read.mockResolvedValueOnce({ execution, result: { ...execution, resultId, status: 'completed' }, output: { ...f.evidence.output, messageId: randomUUID() } });
     const newReview = await f.review({ resultId, operationId: randomUUID(), attemptId: freshAttempt.id });
     expect(newReview.review).toMatchObject({ requestId: newBrief.id, resultId, decision: 'accept' });
     expect(await f.reviews()).toEqual([original.review]);
@@ -463,6 +465,19 @@ describe('work activity review with explicit task completion', () => {
     expect(await f.tasks()).toMatchObject([{ status: 'todo', revision: 5 }, { status: 'todo', revision: 4 }]);
     expect(await f.reviews()).toEqual([]);
     expect(await f.changes()).toEqual([]);
+  });
+
+  it('requires a new confirmation if the final output changed under the same observed result ID', async () => {
+    const f = await completionFixture('proposal');
+    const { previewToken } = await f.completion.preview(f.actor, f.input);
+    const { proposalId, proposalRevision } = await f.completion.confirm(f.actor, f.input, previewToken);
+    f.read.mockResolvedValue({
+      ...f.evidence, output: { ...f.evidence.output, contentHash: createHash('sha256').update('Changed synthetic final output').digest('hex') },
+    });
+    await expect(f.completion.approve(f.actor, proposalId, { expectedRevision: proposalRevision, requestId: randomUUID() }))
+      .rejects.toMatchObject({ code: 'VERSION_CONFLICT' });
+    expect(await prisma.proposal.findUnique({ where: { id: proposalId } })).toMatchObject({ status: 'pending' });
+    await f.assertUnchanged();
   });
 
   it('rolls back the task family and proposal when writing the review fails', async () => {

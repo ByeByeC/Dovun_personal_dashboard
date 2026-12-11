@@ -21,11 +21,16 @@ export const workActivityExecutionIdentity = z.object({
   nativeTurnId: id,
   epoch: z.number().int().nonnegative(),
 }).strict();
+export const workActivityFinalOutputIdentity = z.object({
+  messageId: id,
+  contentHash: z.string().regex(/^[a-f0-9]{64}$/),
+}).strict();
 
 type ExecutionIdentity = z.infer<typeof workActivityExecutionIdentity>;
 export type WorkActivityResultEvidence = {
   execution: ExecutionIdentity;
   result: ExecutionIdentity & { resultId: string; status: ReceiptStatus };
+  output: z.infer<typeof workActivityFinalOutputIdentity>;
 };
 type ResultScope = Pick<ExecutionIdentity, 'workspaceId' | 'ownerId' | 'attemptId' | 'sessionId' | 'commandId'>;
 
@@ -51,7 +56,7 @@ export async function assertLocalWorkspace(tx: Prisma.TransactionClient, actor: 
 }
 
 function verifiedResult(evidence: WorkActivityResultEvidence | null, identity: ExecutionIdentity, expectedResultId: string) {
-  if (!evidence) return false;
+  if (!evidence || !workActivityFinalOutputIdentity.safeParse(evidence.output).success) return false;
   const { status, resultId, ...resultIdentity } = evidence.result;
   const binding = commandDigest(identity);
   return status === 'completed' && resultId === expectedResultId
@@ -82,7 +87,9 @@ export async function resolveWorkActivityAttempt(
   if (!activity) throw notFound();
   const attempt = await tx.workAttempt.findFirst({
     where: { id: input.attemptId, request: { ...workActivityGroupWhere(actor.id, activity), tracking: 'activity' } },
-    include: { request: { select: { targetNodeId: true, targetLocationId: true, targetHarness: true, targetJson: true } } },
+    include: { request: { select: {
+      sourceRevision: true, targetNodeId: true, targetLocationId: true, targetHarness: true, targetJson: true,
+    } } },
   });
   if (!attempt) throw notFound();
   return { activity, attempt };

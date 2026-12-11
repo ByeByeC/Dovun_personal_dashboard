@@ -75,6 +75,7 @@ async function fixture(targetKind: 'project' | 'directory' = 'project') {
   };
   const evidence: WorkActivityArtifactEvidence = {
     execution, result: { ...execution, resultId, status: 'completed' }, resultMessageId: message.id,
+    output: { messageId: message.id, contentHash: hash(message.text) },
     artifact: { nativeId: native.id, messageId: message.id, turnId: message.turnId, kind: 'svg', resultId, contentHash: hash(svg) },
   };
   const readEvidence = vi.fn(async (): Promise<WorkActivityArtifactEvidence | null> => evidence);

@@ -132,7 +132,8 @@ async function loadArtifact(
     (db, scope) => ports.readEvidence(db, scope, selection.nativeId));
   const entry = manifestEntry.safeParse(evidence.artifact);
   if (!entry.success || entry.data.nativeId !== selection.nativeId || entry.data.resultId !== selection.resultId
-      || entry.data.turnId !== evidence.execution.nativeTurnId || entry.data.messageId !== evidence.resultMessageId) {
+      || entry.data.turnId !== evidence.execution.nativeTurnId || entry.data.messageId !== evidence.resultMessageId
+      || entry.data.messageId !== evidence.output.messageId) {
     throw new ArtifactUnavailable('unverified');
   }
   if (entry.data.kind !== 'svg' || (row && row.kind !== 'svg')) throw new ArtifactUnavailable('unsupported');

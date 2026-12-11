@@ -182,3 +182,35 @@ node_modules/.bin/tsc --noEmit -p server/tsconfig.json
 npm run i18n:check
 openspec validate dovun-task-ai-workflow --type change --strict --no-interactive
 ```
+
+## 阶段 3 C 终态证据适配检查点
+
+基于 `711f90b`，冻结核心 `b50027b`，Orca 工作项 23。先读了冻结分支的 `work-attempt-evidence.ts`、`schema.prisma` 及 `20261211010000_work_attempt_evidence`、`20261211020000_harness_dispatches`、`20261211040000_dispatch_input_evidence`、`20261211050000_dispatch_plans` 迁移，再对照本树的 `work-activity-results.ts`、`work-activity-review.ts`、`work-activity-artifacts.ts` 和 `work-activity-cancellation.ts`。
+
+冻结的核心已经持久化一次尝试的终态观察：`work_attempt_evidence` 保存 attempt、session、command、epoch、native thread/turn、turn status、观察时间和来源；`evidenceResultId(attemptId, epoch, nativeTurnId, turnStatus)` 是稳定结果身份。它没有保存原生最终消息内容、产物条目或中断归属。`HarnessDispatch` 在显式授权时保存 `workspace_id`、`authorized_at`、`request_hash`、`brief_hash`、`target_json`、`session_id` 和 `send_command_id`，发送时先预留 attempt 再附相同 command。
+
+本检查点新增内部 `workActivityCoreEvidence(actor, workspaceId, activityId, native)`，由验收、产物和取消三个服务共用，不新增路由、UI、公开读写或核心 outbox。
+
+### 证据边界
+
+- 观察只取同一 owner、同一本机 workspace、当前组内精确 activity/attempt，以及原已受理 `send/enqueue` 命令推导的 epoch。原 attempt 的 session、command、native thread、native turn 必须与证据行完全一致。
+- 证据行还必须能连回 `harness_dispatches`：同 owner、同 workspace、同 session 与 send command，`authorized_at` 非空，`request_hash`、`brief_hash`、`target_json` 与活动请求一致；会话来源还必须带原 conversation/message。目标节点与位置对得上冻结 target，当前配对版本和 `agent_node` 仍有效。
+- 只有该尝试唯一的硬终态（completed/failed/interrupted，且不互相矛盾）才生成 `resultId`。running 或 unknown 不带结果身份。晚到的旧轮、不同 epoch、不同 thread/turn、异 owner/workspace 或失去配对的观察返回不可用，不升格为终态。
+- 稳定 `resultId` 只等同已观察终态的身份，不证明原生返回内容。验收、任务完成和产物仍要求独立的最终输出证明：原生消息 ID 与内容 hash、原执行身份、结果 ID 全部复核后，才返回 `WorkActivityResultEvidence.output`。
+- 取消只在独立 `readLiveTurn` 证明同一执行仍在运行时才允许发原生命令。持久化的 running 观察本身不放行，同一 session 的 latest turn 也不作为归属证明。中断已确认但没有归属原 interrupt 命令时只显示 `interrupted`，不伪造 `cancelled`。
+- 缺少任一端口或核心表/授权列时，共享适配器返回 `core_unavailable` 或 `unverified`；三个业务服务分别落到现有的拒绝边界，不写 review、产物、命令或任务。
+
+### 需要核心追加的最少字段与适配器
+
+1. 最终输出引用：在原 command/thread/turn/epoch 和结果 ID 上保存原生回复消息 ID 与不可变内容 hash（或可直接回读的原始消息），并提供 `readFinalOutput(tx, observed, nativeId?)`；读取时重新认证节点并核对 hash。仅靠终态观察、接收回执或当前会话最新消息不足。
+2. 中断归属：在终态证据上追加可选的中断命令/来源（或由 `readLiveTurn` 从认证节点返回同一 turn 的归属），用于区分本活动发出的 interrupt 与自然中断。
+3. 不可变产物条目：按结果/消息/turn 保存 native id、类型、文件名和捕获时的原始字节 hash，并提供认证节点按不透明 ID 读取原始条目的 `readSvg(binding)`；读取时重新授权当前共享根和实际字节。
+4. 稳定读接口：核心把上述读取收成类型化服务（等价于本适配器的 `observe/readResult/readTurn/readArtifact`），替代本树为独立切片使用的只读 SQL；`work_attempt_evidence` 与 `harness_dispatches` 必须保持服务端只写、追加式和本切片使用的列语义。
+5. 阶段 4 的显式执行与返工：整合 C 后从同一 plan 和 outbox 接续。只有 owner 再次明确提交、带稳定操作 ID、预期前驱尝试和冻结交代时才发新命令；前驱未核实终态时不发送，断线只补读原回执。返工保留原来源锚点和前驱，本单不复制 outbox，也不写续跑/返工记录。
+
+### 验证与未完成项
+
+- 新增 8 项合成 SQLite 测试：终态身份在会话推进后仍可读；running/unknown 不放行验收、产物或取消；异 turn/epoch/thread、异 owner/workspace、未授权派发、配对变化和矛盾终态被拒；最终输出与产物条目必须同时匹配执行、结果和消息；中断可读但不伪造取消归属；缺少 C 表或授权列时返回 `core_unavailable` 且不改证据。
+- 现有聚焦回归 61 项通过（验收 28、只读活动 8、产物 11、取消 14），连同新增 8 项共 69 项。仅对既有测试夹具补上新的 `output` 身份，并新增“同一终态结果 ID 下最终输出变化需重新确认”的负例；没有放宽既有断言。服务端 `tsc --noEmit` 通过，`git diff --check` 通过。
+- 未访问真实正文、配置、附件、生产、浏览器、模型或网络，未安装依赖、未跑全量或 E2E，未动核心、relay 和前端活跃树。现有依赖集中在新临时目录并复用锁文件；OpenSpec CLI 不在现有依赖中，未执行严格校验。
+- 4.2–4.4 保持未勾选。真实结果、产物字节、中断归属和产品路由仍待核心端口、认证节点读取和相应产品信号接入；4.1 也仍待真实派发与回归。

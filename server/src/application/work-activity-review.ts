@@ -57,8 +57,8 @@ async function prepareReview(
   if (await tx.workActivityReview.findFirst({ where: { attemptId: attempt.id }, select: { id: true } })) {
     throw new DomainError('WORK_ACTIVITY_ALREADY_REVIEWED', '该工作尝试已有人工验收记录', 409);
   }
-  await verifyWorkActivityResult(tx, actor, workspaceId, attempt, input.resultId, readResultEvidence);
-  return { prior, activity, attempt, operationHash };
+  const { output } = await verifyWorkActivityResult(tx, actor, workspaceId, attempt, input.resultId, readResultEvidence);
+  return { prior, activity, attempt, operationHash, output };
 }
 
 async function appendReview(
@@ -141,10 +141,10 @@ function completionCommands(workspaceId: string, readResultEvidence: ReadResultE
       ownerOnly: true,
       async inspect(tx, actor, command) {
         const { review, approval } = completionCommandInput.parse(command.input);
-        const { taskCommand } = await prepare(tx, actor, review);
+        const { taskCommand, prepared } = await prepare(tx, actor, review);
         const task = await inspectCommandInTransaction(tx, actor, taskCommand);
         return {
-          preconditions: { task: task.preconditions, review, approval },
+          preconditions: { task: task.preconditions, review, output: prepared.output, approval },
           preview: { ...(task.preview as object), review: { activityId: review.activityId, attemptId: review.attemptId, resultId: review.resultId }, approval },
         };
       },
