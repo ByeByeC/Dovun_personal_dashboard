@@ -65,9 +65,9 @@
 - 4.2/4.3/4.4：取消、受控 SVG 产物、最终结果、人工验收和显式完成的聚焦服务端用例通过；item23 三浏览器项目 54/54。取消/产物仍无产品 UI 入口。
 - 6.1：旧深链、返回恢复、旧活动历史和相关 E2E 通过；没有新增旧记录写路径。
 - 6.2 Codex：真实 `codex-cli 0.172.0` 完成一次 app-server 派发、流式和终稿；`real-vendor-operations` 进一步验证原生审批接受和 `interrupt`（interrupted）；重启后立即发送会安全返回「会话已重连，请刷新后重试」，等待执行器恢复并用 live events 取到新 epoch 后同一 native thread 完成续接。steer/rerun/compact/approvePlan/fork 仍未跑，不勾选。
-- 6.3 Claude Code：真实 `2.1.345` 完成一次 stream-json 派发、流式和终稿；重启续接、缺历史、权限模式和取消仍未跑，不勾选。
+- 6.3 Claude Code：真实 `2.1.345` 完成 stream-json 派发、流式和终稿；定向探针验证原生 approval（合成文件写入）、`interrupt`（interrupted）和隔离运行的重启后续接同一 native thread。组合运行中重启窗口仍可能返回安全栅栏「会话已重连，请刷新后重试」；缺历史、权限模式和更完整矩阵未跑，不勾选。
 - 6.4 ZCode：真实 ZCode 4.2.0 app-server 完成一次派发、流式和终稿；空草稿、占用、live attach、历史分页和模型目录限制仍未跑，不勾选。
-- 6.5 OpenCode：真实 `v2.4.1` 通过 `OPENCODE_DB` 隔离服务、项目级 `opencode.json` 选择 `opencode/deepseek-v4.1-flash`，完成 shared HTTP/SSE、流式和终稿（隔离库记录 provider/model 及 firstToken/streamed/completed）。项目权限规则、运行中接回、SSE 断线恢复、取消和原生设置仍未跑，不勾选。
+- 6.5 OpenCode：真实 `v2.4.1` 通过 `OPENCODE_DB` 隔离服务、项目级 `opencode.json` 选择 `opencode/deepseek-v4.1-flash`，完成 shared HTTP/SSE、流式和终稿（隔离库记录 provider/model 及 firstToken/streamed/completed）；项目级 `bash=ask` 真实触发并批准原生 approval，原生 `interrupt` 得到 interrupted。受控断开全部 SSE/HTTP 后适配器未重连、会话转为 unavailable，SSE 断线续流仍是缺口；原生设置和更完整矩阵未跑，不勾选。
 - 6.6 Grok：真实 `grok 1.0.50` ACP 完成一次派发、流式和终稿；登录、模式切换、原生审批、取消、图片不支持反馈仍未跑，不勾选。
 - 6.7 DSH：真实 `0.2.2-rc.5` ACP 完成一次派发、流式和终稿；有/无桥、写锁、权限档、取消和错误分类仍未跑，不勾选。
 - 6.8 Kimi Code：真实 `2.9.0` ACP 完成一次派发、流式和终稿；图片、原生审批、fork、占用、取消和恢复仍未跑，不勾选。

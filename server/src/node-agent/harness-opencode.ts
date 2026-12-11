@@ -46,6 +46,10 @@ export class OpenCodeHarnessRuntime implements HarnessRuntime {
     const timeout = setTimeout(() => this.stream.abort(), 8_000);
     try {
       await subscribeOpenCodeEvents(service, (event) => this.receive(event), this.stream.signal, () => this.disconnect());
+      // A running native turn may have started before this SSE subscription. Adopt it from
+      // the service's own message/permission state instead of waiting for a start event that
+      // already happened. This is the reconnect path, never a second send.
+      if (this.threadId) void this.adoptForeignTurn().catch(() => undefined);
       return service;
     } finally { clearTimeout(timeout); }
   }

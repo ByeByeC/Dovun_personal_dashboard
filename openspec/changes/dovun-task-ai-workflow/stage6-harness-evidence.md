@@ -103,3 +103,10 @@ DOVUN_REAL_VENDORS=1 ../node_modules/.bin/vitest run src/real-vendor-node-proces
 | Grok 1.0.50 | PASS | 未跑 | 未跑 | 未跑 | 仅基础探针 |
 | DSH 0.2.2-rc.5 | PASS | 未跑 | 未跑 | 未跑 | 仅基础探针 |
 | Kimi Code 2.9.0 | PASS | 未跑 | 未跑 | 未跑 | 仅基础探针 |
+
+## 定向原生补证：OpenCode 6.5 与 Claude Code 6.3（2026-12-12）
+
+- OpenCode `2.4.1`，`opencode/deepseek-v4.1-flash`，临时 `OPENCODE_DB`、项目级 `opencode.json`（`permission.bash=ask`）和回环代理：项目权限真实触发并批准原生 approval，长轮原生 `interrupt` 得到 `interrupted`；受控断开代理上的全部 SSE/HTTP 连接后，适配器没有建立新连接，会话变为 `unavailable`（`本机会话已断开`）且同一 native turn 仍 `inProgress`，属于未修复的 SSE 重连缺口。
+- Claude Code `2.1.345`，真实 stream-json：写合成文件的提示触发并批准原生 approval；长轮 `interrupt` 得到 `interrupted`；隔离运行中执行器重启后，用 live snapshot 的同一 native thread 完成 `CLAUDE_RECOVERY_OK`。组合运行中若新 epoch 在安全栅栏窗口内尚未就绪，发送会得到 `会话已重连，请刷新后重试`，属于有意的旧 epoch 栅栏。
+- 回归：`harness-sessions.test.ts` 10/10、`harness-opencode.test.ts` 11/11、`harness-claude-library.test.ts` 5/5；服务端 `tsc --noEmit` 和 `git diff --check` 通过。
+- 本轮未重跑全量/37 条旧红；ZCode/Grok/DSH/Kimi 原生能力仍是后续独立任务。报告：`docs/reports/2026-12-11-item23-targeted-native.md`。
