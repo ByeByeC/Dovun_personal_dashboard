@@ -66,11 +66,11 @@
 - 6.1：旧深链、返回恢复、旧活动历史和相关 E2E 通过；没有新增旧记录写路径。
 - 6.2 Codex：真实 `codex-cli 0.172.0` 完成一次 app-server 派发、流式和终稿；`real-vendor-operations` 进一步验证原生审批接受和 `interrupt`（interrupted）；重启后立即发送会安全返回「会话已重连，请刷新后重试」，等待执行器恢复并用 live events 取到新 epoch 后同一 native thread 完成续接。steer/rerun/compact/approvePlan/fork 仍未跑，不勾选。
 - 6.3 Claude Code：真实 `2.1.345` 完成 stream-json 派发、流式和终稿；定向探针验证原生 approval（合成文件写入）、`interrupt`（interrupted）和隔离运行的重启后续接同一 native thread。组合运行中重启窗口仍可能返回安全栅栏「会话已重连，请刷新后重试」；真实 Chromium UI 已显示恢复提示与显式「重新同步」，点击只重开 events，不发 command。缺历史、权限模式和更完整矩阵未跑，不勾选。
-- 6.4 ZCode：真实 ZCode 4.2.0 app-server 完成一次派发、流式和终稿；空草稿、占用、live attach、历史分页和模型目录限制仍未跑，不勾选。
+- 6.4 ZCode：真实 ZCode 4.2.0 app-server 完成一次派发、流式和终稿；定向探针验证取消 interrupted，重启后同一 native session 接回。原生 approval 在该合成提示下未出现，空草稿/占用/live attach/历史分页仍未跑，不勾选。
 - 6.5 OpenCode：真实 `v2.4.1` 通过 `OPENCODE_DB` 隔离服务、项目级 `opencode.json` 选择 `opencode/deepseek-v4.1-flash`，完成 shared HTTP/SSE、流式和终稿（隔离库记录 provider/model 及 firstToken/streamed/completed）；项目级 `bash=ask` 真实触发并批准原生 approval，原生 `interrupt` 得到 interrupted。受控断开全部 SSE/HTTP 后适配器原有缺口已修复：有界退避重新订阅并接回同一进行中轮次，复验 `sseReconnect=recovered`、`liveTurn=completed`；原生设置和更完整矩阵未跑，不勾选。
-- 6.6 Grok：真实 `grok 1.0.50` ACP 完成一次派发、流式和终稿；登录、模式切换、原生审批、取消、图片不支持反馈仍未跑，不勾选。
-- 6.7 DSH：真实 `0.2.2-rc.5` ACP 完成一次派发、流式和终稿；有/无桥、写锁、权限档、取消和错误分类仍未跑，不勾选。
-- 6.8 Kimi Code：真实 `2.9.0` ACP 完成一次派发、流式和终稿；图片、原生审批、fork、占用、取消和恢复仍未跑，不勾选。
+- 6.6 Grok：真实 `grok 1.0.50` ACP 完成一次派发、流式和终稿；定向探针的原生取消请求被接受但 30 s 内仍 inProgress，重启未恢复（安全旧 epoch 栅栏），审批未出现。模式切换、图片反馈和完整矩阵仍未跑，不勾选。
+- 6.7 DSH：真实 `0.2.2-rc.5` ACP 完成一次派发、流式和终稿；定向探针验证取消 interrupted，重启未恢复（安全旧 epoch 栅栏），审批未出现。有/无桥、写锁、权限档和错误分类仍未跑，不勾选。
+- 6.8 Kimi Code：真实 `2.9.0` ACP 完成一次派发、流式和终稿；定向探针验证原生 approval approved、取消 interrupted，重启未恢复（安全旧 epoch 栅栏）。图片、fork、占用和完整恢复矩阵仍未跑，不勾选。
 - 6.9：`npm test` 通过（服务端 1860/10 skip/0 fail，客户端 946/946）；受影响 item23 浏览器矩阵 54/54；原版 15 条稳定浏览器红灯逐项复现（11 mobile + 4 WebKit），未改弱断言。完整 `npm run e2e` 1374 passed / 254 skipped / 49 failed：其中 6 条 `work-assistant-v7` 草稿恢复回归已修复并 6/6 复验，22 条 `assistant-html-blocks`/`assistant-process` 在 `8baaaeb` 同样失败，6 条单跑通过（共享服务长跑抖动）。不把基线红灯或未修分支红灯算作通过。
 - 桌面信任 UI：Settings → 关于 → 「桌面派发确认」已接入真实 Chromium；待批准/批准/换机撤销/再撤销 2/2 通过，未把 API-only 当成 UI 验收。
 - 6.10：`npm run build`、`openspec validate ... --strict`、`i18n:check`、`controls:check`、`git diff --check` 通过；迁移新增列的删除/重建已在合成库验证。完整真实端矩阵和 OpenCode 未完成，保持未勾选。

@@ -51,6 +51,25 @@ The real stream-json CLI ran in a synthetic project with the normal installed lo
 
 Result: 1/1 in 5.1 s.
 
+## ZCode, Grok, DSH and Kimi (real CLIs)
+
+Command template:
+
+```sh
+DOVUN_REAL_ZGDK=1 DATABASE_URL=file:<tmp>/test.db DOVUN_DATA_DIR=<tmp>   npx vitest run src/real-vendor-zgdk.test.ts -t 'real <Vendor>'
+```
+
+Each probe creates one synthetic project and one real NodeAgent, asks for a file write (ZCode: guarded shell `printf`), attempts native approval, interrupts a long count turn, kills/restarts the executor with the same data dir and waits up to 120 s for a fresh epoch before one follow-up send.
+
+| Adapter | Approval | Cancel | Restart / same session | Evidence |
+| --- | --- | --- | --- | --- |
+| ZCode 4.2.0 stock app-server | not surfaced after guarded mode + shell `printf` | **interrupted** | **PASS** — same `sess_…` thread completed after restart | approval needs a native permission-mode/tool trigger not found by this prompt; no approval event in the snapshot |
+| Grok 1.0.50 ACP | not surfaced | `inProgress` after 30 s, not a terminal `interrupted` | not resumed within 120 s; `reconnected_requires_refresh` | cancel request was accepted but the turn stayed inProgress |
+| DSH 0.2.2-rc.5 ACP | not surfaced | **interrupted** | not resumed within 120 s; `reconnected_requires_refresh` | — |
+| Kimi Code 2.9.0 ACP | **approved** (file write) | **interrupted** | not resumed within 120 s; `reconnected_requires_refresh` | — |
+
+`not surfaced` means the synthetic prompt completed without a native approval card; it is not a claim that the adapter lacks approval. Grok's cancel did not reach a terminal state in the 30 s window. The restart results are the same safe-epoch fence seen with Claude unless a longer restore path is available.
+
 ## Regression and boundaries
 
 - `npx vitest run src/harness-sessions.test.ts`: 10/10.
@@ -58,6 +77,7 @@ Result: 1/1 in 5.1 s.
 - `npx vitest run src/node-agent/harness-claude-library.test.ts`: 5/5.
 - `tsc --noEmit -p server/tsconfig.json`: clean.
 - `e2e/harness-recovery-ui.spec.ts --project=chromium`: 1/1.
+- `real-vendor-zgdk.test.ts` opt-in: ZCode, Grok, DSH and Kimi each ran once; no focused unit regression changed by this test-only slice.
 - `git diff --check`: clean.
 - No full `npm test` or E2E rerun in this scoped round; the 37 stable reds remain as recorded, not reclassified.
 - No push, merge, release, production service, real project or global account/config change.

@@ -116,3 +116,8 @@ DOVUN_REAL_VENDORS=1 ../node_modules/.bin/vitest run src/real-vendor-node-proces
 - OpenCode `2.4.1` 的受控 SSE/HTTP 断线现在由适配器用有界退避重新订阅，并在同一 native session 上重新接回进行中的轮次；复验 `sseReconnect=recovered`、`liveTurn=completed`、代理连接 6→8，未重发已接受的 prompt。用户关闭/取消仍走 `closing` 终止路径。
 - Claude 恢复窗口的真实 Chromium UI 测试显示 `本机会话已断开`、`会话正在恢复，已提交的消息不会自动重发。` 和显式 `重新同步` 按钮，原会话内容保留；点击只增加新的 events 请求，未发送任何 command POST。1/1 通过。
 - 聚焦回归：`harness-sessions` 10/10、`harness-opencode` 11/11、`harness-claude-library` 5/5；服务端 `tsc`、`git diff --check` 通过。未重跑七家基础或 37 条旧红。
+
+
+## 原生能力补测：ZCode/Grok/DSH/Kimi（2026-12-12）
+
+`server/src/real-vendor-zgdk.test.ts`（`DOVUN_REAL_ZGDK=1`）用真实 CLI、合成项目和临时 NodeAgent 数据目录逐家运行 approval → cancel → 重启续接。结果：ZCode 取消 interrupted、重启后同一 `sess_…` 完成；Grok 取消请求被接受但 30 s 内仍 inProgress，重启未恢复；DSH 取消 interrupted、重启未恢复；Kimi 原生 approval approved、取消 interrupted、重启未恢复。未出现 approval 的三家只记录为 `not_surfaced`，不宣称为不支持；重启未恢复的均为安全旧 epoch 栅栏，需后续真实 UI/重开路径核查。详细命令、版本和证据见 `docs/reports/2026-12-11-item23-targeted-native.md`。
