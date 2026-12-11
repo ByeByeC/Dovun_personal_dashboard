@@ -157,8 +157,7 @@ describe('work execution additive migration', () => {
       expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
       const sql = readFileSync(join(migrationRoot, dispatchMigration, 'migration.sql'), 'utf8');
       expect(sql).not.toMatch(/^\s*(?:ALTER|DROP|DELETE|UPDATE)\b/im);
-      } finally { db.close(); }
-    });
+    } finally { db.close(); }
   });
   it('adds scoped review receipts without treating older opinions as verified or changing the legacy tables', () => {
     const db = new DatabaseSync(':memory:');
