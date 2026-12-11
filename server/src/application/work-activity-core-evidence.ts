@@ -6,6 +6,9 @@ import type { Actor } from './security.js';
 import type { WorkActivityArtifactEvidence } from './work-activity-artifacts.js';
 import type { WorkActivityTurnEvidence } from './work-activity-cancellation.js';
 import {
+  finalResultMatches, readStoredFinalResult, type StoredFinalResult,
+} from './work-activity-final-result.js';
+import {
   assertLocalAuthority, assertLocalWorkspace, readWorkActivityExecutionBinding, resolveWorkActivityAttempt,
   workActivityExecutionIdentity, workActivityFinalOutputIdentity, type ReadResultEvidence, type WorkActivityResultEvidence,
 } from './work-activity-results.js';
@@ -20,8 +23,8 @@ const observationRow = z.object({
   source: z.enum(['snapshot', 'events']),
   observedAt: z.string().datetime({ offset: true }),
 });
-const outputIdentity = z.object({
-  execution: workActivityExecutionIdentity, resultId: sha256, output: workActivityFinalOutputIdentity,
+const artifactEntry = z.object({
+  nativeId: sha256, kind: z.string().min(1), resultId: sha256, turnId: id, messageId: id, contentHash: sha256,
 }).strict();
 
 type Execution = WorkActivityResultEvidence['execution'];
@@ -36,16 +39,16 @@ type CoreObservation = {
   execution: Execution;
   observation: ObservationRow & { resultId: string | null };
 };
-type FinalObservation = CoreObservation & { observation: ObservationRow & { turnStatus: 'completed'; resultId: string } };
-type OutputProof = z.infer<typeof outputIdentity> & { artifact?: WorkActivityArtifactEvidence['artifact'] };
+type FinalEvidence = {
+  execution: Execution; resultId: string; output: z.infer<typeof workActivityFinalOutputIdentity>; final: StoredFinalResult;
+};
 type NativeProofReaders = {
-  // The node/result store must independently reread authenticated final output
-  // and verify its content hash. A C observation or arbitrary session history
-  // item is not a source for this port.
-  readFinalOutput?(tx: Prisma.TransactionClient, observed: FinalObservation, nativeId?: string): Promise<OutputProof | null>;
   // A persisted running observation does not grant a live interrupt. The
   // adapter verifies this exact live command/turn from the authenticated node.
   readLiveTurn?(tx: Prisma.TransactionClient, execution: Execution): Promise<WorkActivityTurnEvidence | null>;
+  // Final text is frozen by the core. Artifact bytes and provenance still need
+  // the authenticated paired node to resolve the immutable manifest entry.
+  readArtifactEntry?(tx: Prisma.TransactionClient, final: FinalEvidence, nativeId: string): Promise<z.infer<typeof artifactEntry> | null>;
 };
 type ObservationResult = CoreObservation | { status: 'unavailable'; reason: 'core_unavailable' | 'unverified' };
 
@@ -123,9 +126,8 @@ async function readObservation(
   return {
     status: 'observed', execution,
     request: {
-      id: attempt.requestId, groupId: activity.groupId, sourceRevision: attempt.request.sourceRevision,
-      sourceKind: activity.sourceKind, sourceTaskId: activity.sourceTaskId,
-      sourceConversationId: activity.sourceConversationId, sourceMessageId: activity.sourceMessageId,
+      id: attempt.requestId, groupId: activity.groupId, sourceKind: activity.sourceKind, sourceRevision: attempt.request.sourceRevision,
+      sourceTaskId: activity.sourceTaskId, sourceConversationId: activity.sourceConversationId, sourceMessageId: activity.sourceMessageId,
     },
     observation: { ...observed, resultId },
   };
@@ -137,30 +139,30 @@ function matchesScope(execution: Execution, scope: ResultScope) {
 }
 
 // Bind to the application's authenticated owner and original activity. This
-// adapter is internal; the frozen core has no final-output or artifact provider.
+// adapter is internal; artifact bytes still require the paired node's read port.
 export function workActivityCoreEvidence(
   actor: Actor, workspaceId: string, activityId: string, native: NativeProofReaders = {},
 ) {
   const observe = (tx: Prisma.TransactionClient, attemptId: string) => readObservation(tx, actor, workspaceId, activityId, attemptId);
 
-  async function readOutput(tx: Prisma.TransactionClient, scope: ResultScope, nativeId?: string) {
+  async function readFinal(tx: Prisma.TransactionClient, scope: ResultScope): Promise<FinalEvidence | null> {
     const stored = await observe(tx, scope.attemptId);
-    if (stored.status !== 'observed' || !matchesScope(stored.execution, scope) ||
-        stored.observation.turnStatus !== 'completed' || !stored.observation.resultId || !native.readFinalOutput) return null;
-    const observed: FinalObservation = { ...stored, observation: { ...stored.observation, turnStatus: 'completed', resultId: stored.observation.resultId } };
-    const proof = await native.readFinalOutput(tx, observed, nativeId);
-    if (!proof) return null;
-    const { artifact, ...output } = proof;
-    const identity = outputIdentity.safeParse(output);
-    if (!identity.success || commandDigest(identity.data.execution) !== commandDigest(observed.execution) ||
-        identity.data.resultId !== observed.observation.resultId) return null;
+    if (stored.status !== 'observed' || !matchesScope(stored.execution, scope)
+        || stored.observation.turnStatus !== 'completed') return null;
+    const final = await readStoredFinalResult(tx, stored.execution.attemptId);
+    if (!final || !finalResultMatches(final, stored.execution)) return null;
     assertLocalAuthority();
     return {
-      evidence: {
-        execution: observed.execution, result: { ...observed.execution, status: 'completed' as const, resultId: identity.data.resultId },
-        output: identity.data.output,
-      },
-      artifact,
+      execution: stored.execution, resultId: final.resultId, final,
+      output: { messageId: final.nativeMessageId, contentHash: final.contentHash },
+    };
+  }
+
+  function evidence(final: FinalEvidence): WorkActivityResultEvidence {
+    return {
+      execution: final.execution,
+      result: { ...final.execution, status: 'completed' as const, resultId: final.resultId },
+      output: final.output,
     };
   }
 
@@ -184,13 +186,17 @@ export function workActivityCoreEvidence(
         : unknown;
     },
     async readResult(tx: Prisma.TransactionClient, scope: ResultScope): Promise<WorkActivityResultEvidence | null> {
-      return (await readOutput(tx, scope))?.evidence ?? null;
+      const final = await readFinal(tx, scope);
+      return final ? evidence(final) : null;
     },
     async readArtifact(tx: Prisma.TransactionClient, scope: ResultScope, nativeId: string): Promise<WorkActivityArtifactEvidence | null> {
-      const output = await readOutput(tx, scope, nativeId);
-      if (!output?.artifact || output.artifact.nativeId !== nativeId || output.artifact.resultId !== output.evidence.result.resultId ||
-          output.artifact.turnId !== output.evidence.execution.nativeTurnId || output.artifact.messageId !== output.evidence.output.messageId) return null;
-      return { ...output.evidence, resultMessageId: output.evidence.output.messageId, artifact: output.artifact };
+      const final = await readFinal(tx, scope);
+      if (!final || !native.readArtifactEntry) return null;
+      const entry = artifactEntry.safeParse(await native.readArtifactEntry(tx, final, nativeId));
+      if (!entry.success || entry.data.nativeId !== nativeId || entry.data.resultId !== final.resultId
+          || entry.data.turnId !== final.execution.nativeTurnId || entry.data.messageId !== final.output.messageId) return null;
+      assertLocalAuthority();
+      return { ...evidence(final), resultMessageId: final.output.messageId, artifact: entry.data };
     },
   };
 }

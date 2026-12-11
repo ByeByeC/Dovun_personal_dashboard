@@ -214,3 +214,27 @@ openspec validate dovun-task-ai-workflow --type change --strict --no-interactive
 - 现有聚焦回归 61 项通过（验收 28、只读活动 8、产物 11、取消 14），连同新增 8 项共 69 项。仅对既有测试夹具补上新的 `output` 身份，并新增“同一终态结果 ID 下最终输出变化需重新确认”的负例；没有放宽既有断言。服务端 `tsc --noEmit` 通过，`git diff --check` 通过。
 - 未访问真实正文、配置、附件、生产、浏览器、模型或网络，未安装依赖、未跑全量或 E2E，未动核心、relay 和前端活跃树。现有依赖集中在新临时目录并复用锁文件；OpenSpec CLI 不在现有依赖中，未执行严格校验。
 - 4.2–4.4 保持未勾选。真实结果、产物字节、中断归属和产品路由仍待核心端口、认证节点读取和相应产品信号接入；4.1 也仍待真实派发与回归。
+
+## 冻结最终原生结果接入检查点
+
+基于 `f8f88d8`，核心 `f0f7595` 与文档 `93b1c07`，迁移 `20261211070000_work_final_results`。本检查点没有把核心迁移合入活动工作树；核心表在当前分支尚不存在，因此先按边界证据用只读查询适配，待合并后换成核心的类型化读取。
+
+### 接缝与适配器
+
+- 新增 `work-activity-final-result.ts`，按 `attempt_id` 只读 `work_attempt_final_results`，并用与核心相同的 `finalResultId(attemptId, commandId, epoch, nativeTurnId, nativeMessageId, contentHash)` 复算稳定结果身份。表不存在、行不完整、状态不是 completed、文本为空或 hash 非法时返回空。
+- `workActivityCoreEvidence.readResult` 现在以同次终态观察和冻结最终行共同成立为前提：owner、workspace、原授权派发、attempt/session/command/native thread/turn/epoch 必须全部吻合。只有观察为 completed 且最终行的 session、command、thread、turn、epoch 与执行身份一致，才返回带 `resultId`、原生消息 ID 和内容 hash 的 `WorkActivityResultEvidence`。完成但没有终稿时返回空，验收保持拒绝。
+- 验收、产物继续共用这一读取。产物条目仍由认证配对节点提供不可变 manifest 条目（native id、类型、结果、turn、message、字节 hash），`readSvg` 仍重新读取并校验实际字节；本检查点没有用最终文本冒充产物，也没有引入原生字节或权限证据。
+- 取消仍只接受独立 `readLiveTurn` 对同一运行的证明；最终结果和终态观察都不放行中断归属。完成、失败、中断从原命令与终态观察读取，不新增派发、写命令或核心 outbox。
+
+### 只读展示与验收入口
+
+- `GET /api/v1/work-activities/:id` 的尝试补上经上述绑定校验的 `finalResult`：结果 ID、文本、内容 hash、原生消息/turn/thread、来源、观察时间、受控 `native_message` 引用，以及 stored/node/session 可用性。表缺失或绑定不符时为 null，页面保持「结果待核实」。
+- 活动页只读显示最终文本、内容 hash 和「可验收」标记；原设备离线时提示结果已保存在服务器。没有新增提交按钮或公开写路由。
+- 普通 owner 入口的验证是：owner 通过活动详情拿到 `finalResult.resultId`，再经既有 `recordWorkActivityReview` 和同一 `readResult` 提交审阅。人工验收与显式完成任务继续走各自原服务、原事务和原审批路径，本检查点未改它们的合同。
+
+### 验证与未完成项
+
+- 新增 `work-activity-final-result` 与适配器合成测试共 11 项：冻结最终行可读并出现在 owner 活动详情；无终稿的 completed 不能验收；最终行与 attempt/session/command/thread/turn/epoch 任一不符、状态非 completed、空文本或非法 hash 均拒绝；产物条目必须匹配最终结果、turn 和消息；running/unknown 不放行；授权派发、配对和 C 表缺失的拒绝边界保持。
+- 在新建合成 SQLite 上 72 项服务端聚焦测试通过（新增 11 项加既有 61 项），客户端 WorkActivities 5 项通过；服务端与客户端 `tsc --noEmit`、i18n 检查通过。测试需要每次新建合成库，复用旧库会因上一组测试的活动残留导致列表断言失败，不是代码回归。
+- 未运行全量、E2E、浏览器、真实 Harness、真实原生字节/权限、生产数据或网络；未访问真实正文、配置、附件，未安装依赖，未改核心、relay、前端活跃树。4.1–4.4 仍未勾选。
+- 后续接缝：合并核心迁移后把只读 SQL 换成 `readAttemptFinalResult`/`attempts[].finalResult` 的类型化读取，并补真实 Vendor 重启和产物 bytes/hash/provenance 验收。显式执行与返工仍待从同一 plan 和 outbox 接入；活动验收的真实路由、UI 提交、应用内手册和 4.2–4.4 一并保留待验。

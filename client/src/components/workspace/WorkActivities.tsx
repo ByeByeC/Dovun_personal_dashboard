@@ -92,11 +92,23 @@ export function ActivityHistory({ activity, activityScope, ...sourceActions }: {
           <ul className="space-y-2">{request.attempts.map((attempt) => <li className="space-y-1" key={attempt.id}>
             <div className="flex flex-wrap items-center gap-2 text-sm">
               <span>{t('workActivities.attempt', { number: attempt.sequence })}</span>
-              <Badge variant="secondary">{t('workActivities.unverified')}</Badge>
+              <Badge variant={attempt.finalResult ? 'default' : 'secondary'}>
+                {t(attempt.finalResult ? 'workActivities.reviewable' : 'workActivities.unverified')}
+              </Badge>
               <time dateTime={attempt.createdAt} className="text-xs text-muted-foreground">{activityDate(attempt.createdAt)}</time>
             </div>
             <p className="break-all text-xs text-muted-foreground">{t('workActivities.attemptId', { id: attempt.id })}</p>
             {attempt.commandId && <p className="break-all text-xs text-muted-foreground">{t('workActivities.commandId', { id: attempt.commandId })}</p>}
+            {attempt.finalResult && <div className="space-y-1 rounded-md border p-2">
+              <h5 className="text-sm font-medium">{t('workActivities.finalResult')}</h5>
+              <p className="whitespace-pre-wrap break-words text-sm">{attempt.finalResult.text}</p>
+              <p className="break-all text-xs text-muted-foreground">
+                {t('workActivities.finalResultHash', { id: attempt.finalResult.resultId, hash: attempt.finalResult.contentHash })}
+              </p>
+              {!attempt.finalResult.availability.nodeOnline && <p className="text-xs text-muted-foreground">
+                {t('workActivities.finalResultStored')}
+              </p>}
+            </div>}
           </li>)}</ul>}
       </div>
     </Surface>)}

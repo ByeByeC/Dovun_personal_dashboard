@@ -10,6 +10,7 @@ const attempt = {
   id: 'attempt-1', sequence: 1, commandId: 'command-1', createdAt,
   // A legacy/session field cannot turn a stored link into a verified result.
   receipt: { status: 'completed' }, nativeTurnId: 'different-turn', review: null,
+  finalResult: null,
 };
 const taskActivity: WorkActivityDetail = {
   id: 'request-1',
@@ -45,6 +46,25 @@ describe('work activity UI contract', () => {
       expect(html).toContain(text);
     }
     for (const text of ['different-turn', '执行完成', '已验收', '查看产物']) expect(html).not.toContain(text);
+  });
+
+  it('shows the frozen final result and marks the attempt reviewable without exposing live session state', () => {
+    const finalResult = {
+      resultId: 'f'.repeat(64), commandId: 'command-1', sessionId: 'session-1', epoch: 2,
+      nativeThreadId: 'thread-1', nativeTurnId: 'turn-1', nativeMessageId: 'assistant-final',
+      phase: 'final_answer', turnStatus: 'completed' as const, text: '最终交付内容', contentHash: 'a'.repeat(64),
+      source: 'snapshot', observedAt: createdAt,
+      refs: [{ kind: 'native_message' as const, id: 'assistant-final', contentHash: 'a'.repeat(64) }],
+      availability: { stored: true as const, ownerOnly: true as const, nodeOnline: false, sessionStatus: 'ready', sessionEpoch: 2, harness: 'codex' },
+    };
+    const html = renderToStaticMarkup(<ActivityHistory activity={{
+      ...taskActivity,
+      requests: [{ ...taskActivity.requests[0], attempts: [{ ...attempt, finalResult }] }],
+    }} {...open} />);
+    for (const text of ['最终交付内容', '可验收', '结果 ' + 'f'.repeat(64), 'a'.repeat(64), '结果已保存在服务器；原设备当前离线。']) {
+      expect(html).toContain(text);
+    }
+    expect(html).not.toContain('结果待核实');
   });
 
   it('retains frozen history after source deletion and only opens the exact source type', () => {

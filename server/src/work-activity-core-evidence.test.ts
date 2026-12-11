@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { leaseHarness, syncHarness } from './application/harness-sessions.js';
 import { ownerActor } from './application/security.js';
+import { readWorkActivity } from './application/work-activities.js';
 import { workActivityArtifactService } from './application/work-activity-artifacts.js';
 import { workActivityCancellationService } from './application/work-activity-cancellation.js';
 import { workActivityCoreEvidence } from './application/work-activity-core-evidence.js';
@@ -11,8 +12,14 @@ import { HARNESS_FEATURE } from './node-agent/harness-protocol.js';
 
 const now = () => new Date().toISOString();
 const hash = (value: string) => createHash('sha256').update(value).digest('hex');
+type InsertedFinal = {
+  attemptId: string; sessionId: string; commandId: string; epoch: number;
+  nativeThreadId: string | null; nativeTurnId: string; nativeMessageId: string;
+  phase: string | null; turnStatus: string; text: string; source: string; observedAt: string; contentHash?: string;
+};
 let createdEvidenceTable = false;
 let createdDispatchTable = false;
+let createdFinalTable = false;
 
 beforeAll(async () => {
   // Synthetic C read columns for the standalone worktree. If C's actual
@@ -20,6 +27,7 @@ beforeAll(async () => {
   const tables = await prisma.$queryRaw<Array<{ name: string }>>`SELECT name FROM sqlite_master WHERE type = 'table'`;
   createdEvidenceTable = !tables.some(({ name }) => name === 'work_attempt_evidence');
   createdDispatchTable = !tables.some(({ name }) => name === 'harness_dispatches');
+  createdFinalTable = !tables.some(({ name }) => name === 'work_attempt_final_results');
   if (createdEvidenceTable) {
     await prisma.$executeRaw`CREATE TABLE work_attempt_evidence (
       id TEXT PRIMARY KEY, attempt_id TEXT NOT NULL, session_id TEXT NOT NULL, command_id TEXT NOT NULL,
@@ -35,9 +43,18 @@ beforeAll(async () => {
       source_message_id TEXT NOT NULL, start_command_id TEXT NOT NULL, state TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
     )`;
   }
+  if (createdFinalTable) {
+    await prisma.$executeRaw`CREATE TABLE work_attempt_final_results (
+      id TEXT PRIMARY KEY, attempt_id TEXT NOT NULL UNIQUE, session_id TEXT NOT NULL, command_id TEXT NOT NULL,
+      epoch INTEGER NOT NULL, native_thread_id TEXT, native_turn_id TEXT NOT NULL, native_message_id TEXT NOT NULL,
+      phase TEXT, turn_status TEXT NOT NULL, text TEXT NOT NULL, content_hash TEXT NOT NULL, source TEXT NOT NULL,
+      observed_at TEXT NOT NULL, created_at TEXT NOT NULL
+    )`;
+  }
 });
 
 afterAll(async () => {
+  if (createdFinalTable) await prisma.$executeRaw`DROP TABLE work_attempt_final_results`;
   if (createdEvidenceTable) await prisma.$executeRaw`DROP TABLE work_attempt_evidence`;
   if (createdDispatchTable) await prisma.$executeRaw`DROP TABLE harness_dispatches`;
 });
@@ -54,11 +71,19 @@ async function fixture() {
       createdAt: now(), updatedAt: now(), lastSeenAt: now() },
   });
   const locationId = randomUUID();
+  const sourceTaskId = randomUUID();
   const targetJson = JSON.stringify({ version: 1, nodeId: node.id, locationId, harness: 'codex', pairingRevision: node.pairingRevision });
   const requestData = {
     ownerId: actor.id, tracking: 'activity', groupId: randomUUID(), requestHash: hash('request'),
-    sourceKind: 'task', sourceTaskId: randomUUID(), sourceRevision: 4, sourceSnapshotJson: '{}',
-    briefJson: '{}', briefHash: hash('brief'), targetNodeId: node.id, targetLocationId: locationId, targetHarness: 'codex', targetJson,
+    sourceKind: 'task', sourceTaskId, sourceRevision: 4,
+    sourceSnapshotJson: JSON.stringify({
+      kind: 'task', taskId: sourceTaskId, topicId: null, revision: 4, title: 'Fixture task',
+      status: 'doing', dueDate: null, description: '', resultSummary: '', capturedAt: now(),
+    }),
+    briefJson: JSON.stringify({
+      version: 1, instruction: 'Synthetic instruction', scope: '', acceptance: '', attachments: [], truncated: false, capturedAt: now(),
+    }),
+    briefHash: hash('brief'), targetNodeId: node.id, targetLocationId: locationId, targetHarness: 'codex', targetJson,
     createdAt: now(),
   };
   const activity = await prisma.workRequest.create({ data: { ...requestData, requestId: randomUUID() } });
@@ -104,11 +129,79 @@ async function fixture() {
     `;
     return { observedAt, resultId: hash([attemptId, epoch, nativeTurnId, status].join('\0')) };
   }
+  async function insertFinal(patch: Partial<InsertedFinal> = {}) {
+    const merged: InsertedFinal = {
+      attemptId: attempt.id, sessionId: session.id, commandId, epoch: 2,
+      nativeThreadId: session.threadId, nativeTurnId: attempt.nativeTurnId!,
+      nativeMessageId: randomUUID(), phase: 'final_answer', turnStatus: 'completed',
+      text: 'Synthetic final response', source: 'snapshot', observedAt: now(), ...patch,
+    };
+    const contentHash = patch.contentHash ?? hash(merged.text);
+    const observedAt = merged.observedAt;
+    await prisma.$executeRaw`
+      INSERT INTO work_attempt_final_results (
+        id, attempt_id, session_id, command_id, epoch, native_thread_id, native_turn_id, native_message_id,
+        phase, turn_status, text, content_hash, source, observed_at, created_at
+      ) VALUES (
+        ${randomUUID()}, ${merged.attemptId}, ${merged.sessionId}, ${merged.commandId},
+        ${merged.epoch}, ${merged.nativeThreadId}, ${merged.nativeTurnId},
+        ${merged.nativeMessageId}, ${merged.phase}, ${merged.turnStatus},
+        ${merged.text}, ${contentHash}, ${merged.source}, ${observedAt}, ${observedAt}
+      )
+    `;
+    return {
+      ...merged, contentHash,
+      resultId: hash([merged.attemptId, merged.commandId, String(merged.epoch), merged.nativeTurnId, merged.nativeMessageId, contentHash].join('\0')),
+    };
+  }
+  const deleteFinal = () => prisma.$executeRaw`DELETE FROM work_attempt_final_results WHERE attempt_id = ${attempt.id}`;
   const read = () => prisma.$transaction((tx) => adapter.observe(tx, attempt.id));
-  return { actor, workspaceId, node, requestData, activity, session, attempt, dispatchId, scope, execution, adapter, observe, read };
+  return {
+    actor, workspaceId, node, requestData, activity, session, attempt, dispatchId, scope, execution, adapter,
+    observe, insertFinal, deleteFinal, read,
+  };
 }
 
 describe('frozen C evidence and activity capabilities', () => {
+  it('exposes the frozen final result on the owner entry and submits the existing review path', async () => {
+    const f = await fixture();
+    await f.observe('completed');
+    const final = await f.insertFinal();
+    expect(await prisma.$transaction((tx) => f.adapter.readResult(tx, f.scope))).toMatchObject({
+      execution: f.execution,
+      result: { resultId: final.resultId, status: 'completed' },
+      output: { messageId: final.nativeMessageId, contentHash: final.contentHash },
+    });
+    const detail = await readWorkActivity(f.actor, f.activity.id);
+    expect(detail.requests[0].attempts[0]).toMatchObject({
+      id: f.attempt.id,
+      finalResult: {
+        resultId: final.resultId, text: final.text, contentHash: final.contentHash,
+        nativeMessageId: final.nativeMessageId, turnStatus: 'completed',
+        availability: { stored: true, ownerOnly: true },
+      },
+    });
+    const review = await recordWorkActivityReview(f.actor, f.workspaceId, {
+      activityId: f.activity.id, attemptId: f.attempt.id, resultId: final.resultId,
+      operationId: randomUUID(), decision: 'accept',
+    }, f.adapter.readResult);
+    expect(review.review).toMatchObject({ resultId: final.resultId, decision: 'accept' });
+    expect(await prisma.workActivityReview.count({ where: { attemptId: f.attempt.id } })).toBe(1);
+  });
+
+  it('keeps a completed attempt without a frozen final message pending and refuses review', async () => {
+    const f = await fixture();
+    await f.observe('completed');
+    expect(await prisma.$transaction((tx) => f.adapter.readResult(tx, f.scope))).toBeNull();
+    const detail = await readWorkActivity(f.actor, f.activity.id);
+    expect(detail.requests[0].attempts[0]).toMatchObject({ id: f.attempt.id, finalResult: null });
+    await expect(recordWorkActivityReview(f.actor, f.workspaceId, {
+      activityId: f.activity.id, attemptId: f.attempt.id, resultId: hash('no final'),
+      operationId: randomUUID(), decision: 'accept',
+    }, f.adapter.readResult)).rejects.toMatchObject({ code: 'WORK_ACTIVITY_RESULT_UNVERIFIED' });
+    expect(await prisma.workActivityReview.count({ where: { attemptId: f.attempt.id } })).toBe(0);
+  });
+
   it('reads the exact persisted terminal identity after the session has advanced and leaves review and artifact unavailable', async () => {
     const f = await fixture();
     const { resultId, observedAt } = await f.observe('completed');
@@ -178,31 +271,43 @@ describe('frozen C evidence and activity capabilities', () => {
     expect(await f.read()).toEqual({ status: 'unavailable', reason: 'unverified' });
   });
 
-  it('requires independent final output and ties the optional manifest entry to its exact native message and result', async () => {
+  it('requires the frozen final row to match the observed attempt, command, thread, turn and epoch', async () => {
     const f = await fixture();
-    const { resultId } = await f.observe('completed');
-    const resultMessageId = randomUUID();
+    await f.observe('completed');
+    const wrongRows: Array<Partial<InsertedFinal>> = [
+      { sessionId: randomUUID() }, { commandId: randomUUID() }, { nativeThreadId: randomUUID() }, { nativeThreadId: null },
+      { nativeTurnId: randomUUID() }, { epoch: 3 }, { turnStatus: 'failed' },
+      { text: '', contentHash: hash('') }, { contentHash: 'not-a-hash' },
+    ];
+    for (const patch of wrongRows) {
+      await f.insertFinal(patch);
+      expect(await prisma.$transaction((tx) => f.adapter.readResult(tx, f.scope))).toBeNull();
+      await f.deleteFinal();
+    }
+    const final = await f.insertFinal();
+    expect(await prisma.$transaction((tx) => f.adapter.readResult(tx, f.scope)))
+      .toMatchObject({ result: { resultId: final.resultId }, output: { messageId: final.nativeMessageId } });
+  });
+
+  it('requires the authenticated native manifest entry for artifact provenance', async () => {
+    const f = await fixture();
+    await f.observe('completed');
+    const final = await f.insertFinal();
     const nativeId = hash('synthetic SVG reference');
-    const proof = {
-      execution: f.execution, resultId, output: { messageId: resultMessageId, contentHash: hash('synthetic final message') },
-      artifact: {
-        nativeId, resultId, messageId: resultMessageId, turnId: f.execution.nativeTurnId,
-        kind: 'svg', contentHash: hash('synthetic SVG bytes'),
-      },
+    expect(await prisma.$transaction((tx) => f.adapter.readArtifact(tx, f.scope, nativeId))).toBeNull();
+    const entry = {
+      nativeId, kind: 'svg', resultId: final.resultId, turnId: f.execution.nativeTurnId,
+      messageId: final.nativeMessageId, contentHash: hash('synthetic SVG bytes'),
     };
-    const readFinalOutput = vi.fn(async () => proof);
-    const adapter = workActivityCoreEvidence(f.actor, f.workspaceId, f.activity.id, { readFinalOutput });
-    readFinalOutput.mockResolvedValueOnce({ ...proof, execution: { ...proof.execution, commandId: randomUUID() } });
-    expect(await prisma.$transaction((tx) => adapter.readResult(tx, f.scope))).toBeNull();
-    readFinalOutput.mockResolvedValueOnce({ ...proof, resultId: hash('another terminal') });
-    expect(await prisma.$transaction((tx) => adapter.readResult(tx, f.scope))).toBeNull();
-    readFinalOutput.mockResolvedValueOnce({ ...proof, artifact: { ...proof.artifact, messageId: randomUUID() } });
-    expect(await prisma.$transaction((tx) => adapter.readArtifact(tx, f.scope, nativeId))).toBeNull();
-    expect(await prisma.$transaction((tx) => adapter.readArtifact(tx, f.scope, hash('other asset')))).toBeNull();
-    expect(await prisma.$transaction((tx) => adapter.readResult(tx, f.scope)))
-      .toMatchObject({ execution: f.execution, result: { resultId, status: 'completed' }, output: proof.output });
+    const readArtifactEntry = vi.fn(async () => entry);
+    const adapter = workActivityCoreEvidence(f.actor, f.workspaceId, f.activity.id, { readArtifactEntry });
     expect(await prisma.$transaction((tx) => adapter.readArtifact(tx, f.scope, nativeId)))
-      .toMatchObject({ resultMessageId, artifact: proof.artifact });
+      .toMatchObject({ resultMessageId: final.nativeMessageId, artifact: entry });
+    for (const patch of [{ resultId: hash('another result') }, { turnId: randomUUID() }, { messageId: randomUUID() }]) {
+      readArtifactEntry.mockResolvedValueOnce({ ...entry, ...patch });
+      expect(await prisma.$transaction((tx) => adapter.readArtifact(tx, f.scope, nativeId))).toBeNull();
+    }
+    expect(await prisma.$transaction((tx) => adapter.readArtifact(tx, f.scope, hash('other asset')))).toBeNull();
   });
 
   it('can read the same interrupted turn after an accepted interrupt without manufacturing cancellation attribution', async () => {

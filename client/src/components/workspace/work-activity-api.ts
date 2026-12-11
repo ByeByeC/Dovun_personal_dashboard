@@ -15,7 +15,34 @@ export type WorkActivitySummary = {
   instructionPreview: string;
 };
 
-type WorkActivityAttempt = { id: string; sequence: number; commandId: string | null; createdAt: string };
+type WorkActivityFinalResult = {
+  resultId: string;
+  commandId: string;
+  sessionId: string;
+  epoch: number;
+  nativeThreadId: string | null;
+  nativeTurnId: string;
+  nativeMessageId: string;
+  phase: string | null;
+  turnStatus: 'completed';
+  text: string;
+  contentHash: string;
+  source: string;
+  observedAt: string;
+  refs: Array<{ kind: 'native_message'; id: string; contentHash: string }>;
+  availability: {
+    stored: true;
+    ownerOnly: true;
+    nodeOnline: boolean;
+    sessionStatus: string;
+    sessionEpoch: number;
+    harness: string;
+  };
+};
+type WorkActivityAttempt = {
+  id: string; sequence: number; commandId: string | null; createdAt: string;
+  finalResult: WorkActivityFinalResult | null;
+};
 type WorkActivityRequest = {
   id: string;
   createdAt: string;
