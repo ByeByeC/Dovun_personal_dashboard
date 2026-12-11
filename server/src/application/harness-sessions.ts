@@ -60,6 +60,49 @@ async function firstPrompts(sessions: HarnessSession[]) {
 
 function publish(id: string, event: StreamEvent) {
   for (const listener of listeners.get(id) ?? []) listener(event);
+  if (event.type === 'snapshot') {
+    const waiters = snapshotWaiters.get(id);
+    if (waiters) for (const waiter of [...waiters]) waiter(event);
+  }
+}
+const snapshotWaiters = new Map<string, Set<(snapshot: HarnessSnapshot) => void>>();
+
+/** Latest authenticated snapshot kept in memory, without forcing a node round trip. */
+export function harnessSnapshot(id: string): HarnessSnapshot | null {
+  const entry = cache.get(id);
+  return entry && !entry.stale ? entry.snapshot : null;
+}
+
+/**
+ * Ask the authenticated node for a fresh snapshot of one session and wait for the sync that
+ * carries it. The caller must be outside a SQLite transaction: the node's sync writes need the
+ * same single writer. Returns the current cached snapshot on timeout or an unusable session.
+ */
+export async function requestHarnessSnapshot(sessionId: string, timeoutMs = 12_000): Promise<HarnessSnapshot | null> {
+  const row = await prisma.harnessSession.findUnique({
+    where: { id: sessionId }, select: { nodeId: true, activeNodeId: true, status: true },
+  });
+  if (!row || row.status !== 'ready' || row.activeNodeId !== row.nodeId) return harnessSnapshot(sessionId);
+  const node = await prisma.agentNode.findUnique({ where: { id: row.nodeId }, select: { status: true, lastSeenAt: true, deletedAt: true } });
+  if (!node || node.status !== 'active' || node.deletedAt || !isOnline(node)) return harnessSnapshot(sessionId);
+  refresh.add(sessionId);
+  notifyHarnessNode(row.nodeId);
+  return new Promise((resolve) => {
+    const waiters = snapshotWaiters.get(sessionId) ?? new Set();
+    snapshotWaiters.set(sessionId, waiters);
+    let settled = false;
+    const waiter = (snapshot: HarnessSnapshot) => done(snapshot);
+    const done = (snapshot: HarnessSnapshot | null) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      waiters.delete(waiter);
+      if (!waiters.size) snapshotWaiters.delete(sessionId);
+      resolve(snapshot);
+    };
+    waiters.add(waiter);
+    const timer = setTimeout(() => done(harnessSnapshot(sessionId)), timeoutMs);
+  });
 }
 function pruneInactiveSnapshots() {
   if (cache.size <= 48) return;
@@ -838,6 +881,15 @@ export function harnessProjection(id: string, sessionEpoch?: number): HarnessPro
     approvals: entry.snapshot.view.approvals.length,
     queued: entry.snapshot.view.queue?.items.length ?? 0,
   };
+}
+
+/** Live projection for one exact native turn. Only the authenticated node's current snapshot
+ * for the same session epoch and turn can answer; it never substitutes another turn. */
+export function harnessLiveTurnStatus(id: string, epoch: number, turnId: string) {
+  const entry = cache.get(id);
+  if (!entry || entry.stale || entry.snapshot.epoch !== epoch) return null;
+  const turn = entry.snapshot.view.turn;
+  return turn?.id === turnId ? turn.status : null;
 }
 
 /**

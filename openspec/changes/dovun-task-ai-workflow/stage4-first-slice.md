@@ -263,3 +263,25 @@ openspec validate dovun-task-ai-workflow --type change --strict --no-interactive
 - 覆盖：有终稿才可审、缺终稿和错误结果 ID 拒绝、跨 owner 拒绝、陈旧/重复/异内容冲突、取消在仅有 persisted running 时拒绝且不排队命令、默认验收不动 Task、owner_confirmation 显式完成、Proposal 待批与批准、Proposal 拒绝、过期 Task revision、CSRF 缺失拒绝。
 - 服务端和客户端 `tsc --noEmit` 通过；`client` 的 WorkActivities 与作用域聚焦测试 11/11 通过；`scripts/i18n-check.mjs` 通过；`git diff --check` 通过。
 - 未运行全量、浏览器、Hub、真实 Vendor/CLI、真实原生字节或生产数据；未访问正式凭据，未推送、合入或发布。浏览器和 Hub 由其他 Worker 负责。4.1–4.4 仍保持未勾选，等待真实原生与产品验收。
+
+## 4.2 活轮次与受控产物字节检查点
+
+基于 `447b541`，本地分支 `verify/work-activity-acceptance-23`。本检查点只推进本机 owner 入口的活轮次取消和 SVG 产物读取，不重做活动派发、续跑、返工、Hub 首次确认或全量旧基线。
+
+### 活轮次取消
+
+- 新增 `harnessLiveTurnStatus`：只从同一 session epoch、同一原生 turn 的已认证节点快照读取状态；没有当前快照、epoch 或 turn 不一致时返回空。适配器不再把 live 的 completed/failed 归成 `unknown`，自然完成会走原 `TURN_NOT_RUNNING`。
+- `POST /work-activities/:id/cancel` 接入该状态。运行中才复用原 Harness interrupt；已自然完成返回不可取消；unknown 保持原状态并拒绝；重复同一 operationId 返回原回执，不补发；任何拒绝都不写 Task、Review 或新命令。
+- 中断归属仍按原规则：只有核心能证明 `interruptedByCommandId` 属于本 interrupt 时才显示 `cancelled`；当前协议只到 `interrupted`，不伪造因果归属。真实 Vendor/CLI 的活轮次矩阵仍未运行。
+
+### 受控 SVG 产物
+
+- 新增 `requestHarnessSnapshot`：在数据库事务外唤醒已认证配对节点并等待同 session 的新快照；超时返回缓存或空。节点写入需要同一 SQLite 写连接，因此读取前不占用事务。
+- 新增 `readLiveActivityArtifact` 和 `GET /work-activities/:id/attempts/:attemptId/artifacts/:nativeId?resultId=…`。入口先证明同 owner/workspace、当前活动与最新尝试、已受理命令、终态证据、冻结终稿和结果 ID；再读取当前快照中的同 thread、同结果消息、同 turn 的 SVG。
+- 只返回本轮现有受控 `svg` 原生引用、文件名、native ID、内容 hash 和 UTF-8 字节（base64）。读取时重新核对原生 ID（含原始 source 哈希）、文件大小、SVG 安全处理、相对 `.svg` 路径（拒绝绝对路径、协议、反斜杠和 `..`）。文件内容变化返回 `changed`，当前共享根不再发布返回 `permission_revoked`，节点断连/超时返回 `read_failed`，跨消息/跨轮返回 `unverified`，非 SVG、超限或非法路径返回 `unsupported`。不落 artifact reference、Review 或 Task。
+
+### 验证
+
+- 新建隔离 SQLite 并运行真实 `server/src/db-migrate.ts`，迁移全部应用。服务端和客户端 `tsc --noEmit` 通过。
+- 新增活产物 5 项、owner 路由/取消 10 项；与既有验收、证据、产物、取消、活动测试一起运行通过。覆盖：真实 Express owner 入口、CSRF、跨 owner、缺终稿、错误 resultId、运行中取消、自然完成、unknown、重复 operationId 不补发、产物正例、文件变动、共享根撤销、断连、越界路径、跨轮、超限和恶意 native ID。
+- 未运行全量、浏览器、Hub、真实供应商账户、真实 Vendor/CLI、正式数据或用户钥匙串；未推送、未合入其他分支、未发布。4.1–4.4 仍未勾选。剩余依赖：真实 Vendor/CLI 的活轮次与产物矩阵、浏览器/Hub Worker 的集成验收、活动新发/续跑/返工通过同一 plan/outbox，以及全量旧基线。

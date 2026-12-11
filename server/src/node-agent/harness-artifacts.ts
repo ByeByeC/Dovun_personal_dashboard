@@ -48,7 +48,7 @@ function linkedSvgHrefs(message: HarnessMessage, cwd: string) {
   return hrefs;
 }
 
-function nativeArtifactId(messageId: string, href: string, source: string) {
+export function nativeArtifactId(messageId: string, href: string, source: string) {
   return createHash('sha256').update(JSON.stringify([messageId, href, source])).digest('hex');
 }
 

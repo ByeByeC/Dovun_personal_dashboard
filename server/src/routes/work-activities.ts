@@ -5,9 +5,11 @@ import { isReplicaRequest } from '../application/replica-identity.js';
 import { getActor, ownerMiddleware } from '../application/security.js';
 import { activeSyncBinding } from '../application/sync-replica.js';
 import { syncWorkspaceIdentity } from '../application/sync-log.js';
+import { harnessLiveTurnStatus } from '../application/harness-sessions.js';
 import { createWorkActivity, listWorkActivities, promoteWorkActivity, readWorkActivity, readWorkActivityLegacyHistory } from '../application/work-activities.js';
 import { workActivityCancellationService } from '../application/work-activity-cancellation.js';
 import { workActivityCoreEvidence } from '../application/work-activity-core-evidence.js';
+import { readLiveActivityArtifact, type LiveArtifactOptions } from '../application/work-activity-live-artifacts.js';
 import { recordWorkActivityReview, workActivityCompletionService } from '../application/work-activity-review.js';
 import { DomainError } from '../domain/task.js';
 
@@ -32,58 +34,80 @@ function completionParts(req: Request) {
   return { approval, previewToken, completion };
 }
 
-export const workActivitiesRouter = Router();
-workActivitiesRouter.use(ownerMiddleware);
-workActivitiesRouter.use((req, _res, next) => {
-  // Activity records are local until the workspace authority and owner relay are defined.
-  if (isServerMode() || isReplicaRequest(req) || activeSyncBinding()) {
-    return next(new DomainError('WORK_ACTIVITY_LOCAL_ONLY', '工作活动目前仅支持未绑定的本机工作区', 409));
-  }
-  next();
-});
-workActivitiesRouter.get('/', route((req) => listWorkActivities(getActor(req), req.query)));
-workActivitiesRouter.post('/', route((req) => createWorkActivity(getActor(req), req.body)));
-workActivitiesRouter.get('/:id', route((req) => readWorkActivity(getActor(req), String(req.params.id))));
-workActivitiesRouter.get('/:id/legacy-history', route((req) => {
-  z.object({}).strict().parse(req.query);
-  return readWorkActivityLegacyHistory(getActor(req), String(req.params.id));
-}));
-workActivitiesRouter.post('/:id/promote', route((req) => {
-  z.object({}).strict().parse(req.body ?? {});
-  return promoteWorkActivity(getActor(req), String(req.params.id));
-}));
-workActivitiesRouter.post('/:id/reviews', route(async (req) => {
-  const actor = getActor(req);
-  const { workspaceId, readResult } = await evidenceFor(actor, String(req.params.id));
-  return recordWorkActivityReview(actor, workspaceId, req.body, readResult);
-}));
-workActivitiesRouter.post('/:id/cancel', route(async (req) => {
-  const actor = getActor(req);
-  const { workspaceId } = await evidenceFor(actor, String(req.params.id));
-  const adapter = workActivityCoreEvidence(actor, workspaceId, String(req.params.id));
-  return workActivityCancellationService(adapter.readTurn).request(actor, workspaceId, req.body);
-}));
-workActivitiesRouter.post('/:id/completion/preview', route(async (req) => {
-  const actor = getActor(req);
-  const { workspaceId, readResult } = await evidenceFor(actor, String(req.params.id));
-  const { approval, completion } = completionParts(req);
-  return workActivityCompletionService(workspaceId, readResult, approval).preview(actor, completion);
-}));
-workActivitiesRouter.post('/:id/completion/confirm', route(async (req) => {
-  const actor = getActor(req);
-  const { workspaceId, readResult } = await evidenceFor(actor, String(req.params.id));
-  const { approval, previewToken, completion } = completionParts(req);
-  return workActivityCompletionService(workspaceId, readResult, approval).confirm(actor, completion, previewToken);
-}));
-workActivitiesRouter.post('/:id/completion/proposals/:proposalId/approve', route(async (req) => {
-  const actor = getActor(req);
-  const { workspaceId, readResult } = await evidenceFor(actor, String(req.params.id));
-  return workActivityCompletionService(workspaceId, readResult, 'proposal')
-    .approve(actor, String(req.params.proposalId), req.body);
-}));
-workActivitiesRouter.post('/:id/completion/proposals/:proposalId/reject', route(async (req) => {
-  const actor = getActor(req);
-  const { workspaceId, readResult } = await evidenceFor(actor, String(req.params.id));
-  return workActivityCompletionService(workspaceId, readResult, 'proposal')
-    .reject(actor, String(req.params.proposalId), req.body);
-}));
+export function createWorkActivitiesRouter(options: LiveArtifactOptions = {}) {
+  const router = Router();
+  router.use(ownerMiddleware);
+  router.use((req, _res, next) => {
+    // Activity records are local until the workspace authority and owner relay are defined.
+    if (isServerMode() || isReplicaRequest(req) || activeSyncBinding()) {
+      return next(new DomainError('WORK_ACTIVITY_LOCAL_ONLY', '工作活动目前仅支持未绑定的本机工作区', 409));
+    }
+    next();
+  });
+  router.get('/', route((req) => listWorkActivities(getActor(req), req.query)));
+  router.post('/', route((req) => createWorkActivity(getActor(req), req.body)));
+  router.get('/:id/attempts/:attemptId/artifacts/:nativeId', route(async (req) => {
+    const query = z.object({ resultId: z.string().regex(/^[A-Za-z0-9._-]{1,200}$/) }).strict().parse(req.query);
+    const attemptId = z.string().regex(/^[A-Za-z0-9._-]{1,200}$/).parse(String(req.params.attemptId));
+    const nativeId = z.string().regex(/^[a-f0-9]{64}$/).parse(String(req.params.nativeId));
+    const { workspaceId } = await syncWorkspaceIdentity();
+    const result = await readLiveActivityArtifact(getActor(req), workspaceId, {
+      activityId: String(req.params.id), attemptId, resultId: query.resultId, nativeId,
+    }, options);
+    return result.status === 'available'
+      ? { status: 'available', artifact: result.artifact, content: result.bytes.toString('base64'), encoding: 'base64' }
+      : result;
+  }));
+  router.get('/:id', route((req) => readWorkActivity(getActor(req), String(req.params.id))));
+  router.get('/:id/legacy-history', route((req) => {
+    z.object({}).strict().parse(req.query);
+    return readWorkActivityLegacyHistory(getActor(req), String(req.params.id));
+  }));
+  router.post('/:id/promote', route((req) => {
+    z.object({}).strict().parse(req.body ?? {});
+    return promoteWorkActivity(getActor(req), String(req.params.id));
+  }));
+  router.post('/:id/reviews', route(async (req) => {
+    const actor = getActor(req);
+    const { workspaceId, readResult } = await evidenceFor(actor, String(req.params.id));
+    return recordWorkActivityReview(actor, workspaceId, req.body, readResult);
+  }));
+  router.post('/:id/cancel', route(async (req) => {
+    const actor = getActor(req);
+    const { workspaceId } = await evidenceFor(actor, String(req.params.id));
+    const adapter = workActivityCoreEvidence(actor, workspaceId, String(req.params.id), {
+      readLiveTurn: async (_tx, execution) => {
+        const status = harnessLiveTurnStatus(execution.sessionId, execution.epoch, execution.nativeTurnId);
+        return status ? { execution, status } : null;
+      },
+    });
+    return workActivityCancellationService(adapter.readTurn).request(actor, workspaceId, req.body);
+  }));
+  router.post('/:id/completion/preview', route(async (req) => {
+    const actor = getActor(req);
+    const { workspaceId, readResult } = await evidenceFor(actor, String(req.params.id));
+    const { approval, completion } = completionParts(req);
+    return workActivityCompletionService(workspaceId, readResult, approval).preview(actor, completion);
+  }));
+  router.post('/:id/completion/confirm', route(async (req) => {
+    const actor = getActor(req);
+    const { workspaceId, readResult } = await evidenceFor(actor, String(req.params.id));
+    const { approval, previewToken, completion } = completionParts(req);
+    return workActivityCompletionService(workspaceId, readResult, approval).confirm(actor, completion, previewToken);
+  }));
+  router.post('/:id/completion/proposals/:proposalId/approve', route(async (req) => {
+    const actor = getActor(req);
+    const { workspaceId, readResult } = await evidenceFor(actor, String(req.params.id));
+    return workActivityCompletionService(workspaceId, readResult, 'proposal')
+      .approve(actor, String(req.params.proposalId), req.body);
+  }));
+  router.post('/:id/completion/proposals/:proposalId/reject', route(async (req) => {
+    const actor = getActor(req);
+    const { workspaceId, readResult } = await evidenceFor(actor, String(req.params.id));
+    return workActivityCompletionService(workspaceId, readResult, 'proposal')
+      .reject(actor, String(req.params.proposalId), req.body);
+  }));
+  return router;
+}
+
+export const workActivitiesRouter = createWorkActivitiesRouter();

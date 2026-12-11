@@ -181,9 +181,8 @@ export function workActivityCoreEvidence(
       if (!current || current.epoch !== execution.epoch || current.status !== 'ready' || current.activeNodeId !== current.nodeId) return unknown;
       const live = await native.readLiveTurn(tx, stored.execution);
       assertLocalAuthority();
-      return live?.status === 'inProgress' && commandDigest(live.execution) === commandDigest(stored.execution)
-        ? { execution: stored.execution, status: 'inProgress' }
-        : unknown;
+      if (!live || commandDigest(live.execution) !== commandDigest(stored.execution)) return unknown;
+      return { execution: stored.execution, status: live.status };
     },
     async readResult(tx: Prisma.TransactionClient, scope: ResultScope): Promise<WorkActivityResultEvidence | null> {
       const final = await readFinal(tx, scope);

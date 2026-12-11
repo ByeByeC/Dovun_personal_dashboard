@@ -8,6 +8,7 @@ import { recordWorkAttemptFinalResults, finalResultId } from './application/work
 import { createWorkActivity } from './application/work-activities.js';
 import { workActivityCoreEvidence } from './application/work-activity-core-evidence.js';
 import { recordWorkActivityReview } from './application/work-activity-review.js';
+import { dropHarnessCacheForTest, syncHarness } from './application/harness-sessions.js';
 import { identityMiddleware, ownerActor } from './application/security.js';
 import { prisma } from './infrastructure/prisma.js';
 import { HARNESS_FEATURE } from './node-agent/harness-protocol.js';
@@ -53,6 +54,7 @@ const created = {
 };
 
 beforeEach(async () => {
+  dropHarnessCacheForTest();
   for (const list of Object.values(created)) list.length = 0;
   actor = ownerActor;
   const workspace = await prisma.syncWorkspace.upsert({
@@ -325,6 +327,53 @@ describe('work activity owner review over the ordinary Express entry', () => {
     })).toMatchObject({ status: 409, body: { code: 'VERSION_CONFLICT' } });
     expect(await prisma.task.findUniqueOrThrow({ where: { id: taskId } })).toMatchObject({ status: 'todo', revision });
     expect(await prisma.workActivityReview.count({ where: { attemptId: f.attempt.id } })).toBe(0);
+  });
+
+  it('cancels from a live running snapshot and recognizes natural completion and unknown without resend', async () => {
+    const f = await fixture({ running: true });
+    const snapshot = (status: 'inProgress' | 'completed' | 'unknown') => syncHarness(f.node, f.session.id, {
+      type: 'snapshot', epoch: 2, threadId: f.session.threadId!, seq: 5,
+      view: {
+        messages: [{ id: randomUUID(), role: 'user', turnId: f.nativeTurnId, text: 'Review HTTP instruction', clientCommandId: f.commandId }],
+        turn: { id: f.nativeTurnId, status }, approvals: [], error: null,
+      },
+    });
+    await snapshot('inProgress');
+    const path = `/api/v1/work-activities/${f.activity.id}/cancel`;
+    const body = { activityId: f.activity.id, attemptId: f.attempt.id, operationId: randomUUID() };
+    const first = await call({ cookie, 'x-csrf-token': csrf }, { path, body });
+    expect(first).toMatchObject({ status: 200, body: { data: { status: 'requesting' } } });
+    const commands = await prisma.harnessCommand.count({ where: { sessionId: f.session.id } });
+    expect(commands).toBe(2);
+
+    const replay = await call({ cookie, 'x-csrf-token': csrf }, { path, body });
+    expect(replay).toMatchObject({ status: 200, body: { data: { status: 'requesting', commandId: first.body.data.commandId } } });
+    expect(await prisma.harnessCommand.count({ where: { sessionId: f.session.id } })).toBe(commands);
+
+    await snapshot('completed');
+    expect(await call({ cookie, 'x-csrf-token': csrf }, {
+      path, body: { ...body, operationId: randomUUID() },
+    })).toMatchObject({ status: 409, body: { code: 'WORK_ACTIVITY_TURN_NOT_RUNNING' } });
+    expect(await prisma.harnessCommand.count({ where: { sessionId: f.session.id } })).toBe(commands);
+
+    expect(await prisma.task.findUniqueOrThrow({ where: { id: taskId } })).toMatchObject({ status: 'todo', revision });
+    expect(await prisma.workActivityReview.count({ where: { attemptId: f.attempt.id } })).toBe(0);
+
+    const unknownFixture = await fixture({ running: true });
+    await syncHarness(unknownFixture.node, unknownFixture.session.id, {
+      type: 'snapshot', epoch: 2, threadId: unknownFixture.session.threadId!, seq: 5,
+      view: {
+        messages: [{ id: randomUUID(), role: 'user', turnId: unknownFixture.nativeTurnId, text: 'Review HTTP instruction', clientCommandId: unknownFixture.commandId }],
+        turn: { id: unknownFixture.nativeTurnId, status: 'unknown' }, approvals: [], error: null,
+      },
+    });
+    const unknownPath = `/api/v1/work-activities/${unknownFixture.activity.id}/cancel`;
+    const unknownBody = { activityId: unknownFixture.activity.id, attemptId: unknownFixture.attempt.id, operationId: randomUUID() };
+    expect(await call({ cookie, 'x-csrf-token': csrf }, { path: unknownPath, body: unknownBody }))
+      .toMatchObject({ status: 409, body: { code: 'WORK_ACTIVITY_TURN_UNVERIFIED' } });
+    expect(await prisma.harnessCommand.count({ where: { sessionId: unknownFixture.session.id } })).toBe(1);
+    expect(await prisma.task.findUniqueOrThrow({ where: { id: taskId } })).toMatchObject({ status: 'todo', revision });
+    expect(await prisma.workActivityReview.count({ where: { attemptId: unknownFixture.attempt.id } })).toBe(0);
   });
 
   it('refuses cancellation when the persisted running observation has no live attribution', async () => {
