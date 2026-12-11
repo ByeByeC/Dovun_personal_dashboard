@@ -64,7 +64,7 @@ export function createChatDrafts(scope: string | undefined, options: {
   const queued = new Map<string, Promise<unknown>>();
   const known = new Map<string, string>();
 
-  const read = (identity: ChatIdentity, conversationId: string): ComposerRestore => {
+  const read = (identity: ChatIdentity, conversationId: string, options: { legacy?: boolean } = {}): ComposerRestore => {
     if (!scope) return { snapshot: null, unavailable: true, incomplete: false };
     try {
       const key = keyFor(identity, conversationId);
@@ -83,8 +83,10 @@ export function createChatDrafts(scope: string | undefined, options: {
         known.set(key, JSON.stringify(common.snapshot));
         return { snapshot: common.snapshot, unavailable: false, incomplete: false };
       }
-      // A legacy empty ID has neither conversation nor tab ownership.
+      // A legacy empty ID has neither conversation nor tab ownership; the composer's
+      // initial restore may still read the last legacy snapshot explicitly.
       if (!conversationId) return { snapshot: null, unavailable: false, incomplete: false };
+      if (options.legacy === false) return { snapshot: null, unavailable: false, incomplete: false };
       const old = legacy(identity);
       if (old.snapshot?.conversationId !== conversationId) return { ...old, snapshot: null };
       return { ...old, snapshot: old.snapshot && safeSnapshot(old.snapshot) };

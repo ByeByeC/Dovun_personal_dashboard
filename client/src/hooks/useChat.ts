@@ -67,15 +67,34 @@ export function useChat({ pageContext, selectedTopicId, taskId = '', view, ident
   tRef.current = t;
   const queryClient = useQueryClient();
   const editorRuntime=useEditorRuntime();
-  const [chatStorage]=useState(()=>createChatStorage(editorRuntime?.scopeKey));
-  const [drafts] = useState(() => createChatDrafts(editorRuntime?.scopeKey, {
+  // The authenticated runtime may arrive one render after the composer. The persisted scope
+  // marker lets the first render restore the same workspace's draft instead of dropping it.
+  const restoredScope = editorRuntime?.scopeKey
+    ?? (typeof localStorage === 'undefined' ? undefined : localStorage.getItem('dovun.chatScope') ?? undefined);
+  const [chatStorage]=useState(()=>createChatStorage(restoredScope));
+  const [drafts] = useState(() => createChatDrafts(restoredScope, {
     shared: localStorage, tab: sessionStorage, legacy: chatStorage.readComposer,
     lock: navigator.locks ? (name, write) => navigator.locks.request(name, write) : undefined,
   }));
   const initialIdentity = identityId === 'study' ? 'study' : 'work';
-  const [initialConversation] = useState(() => drafts.readTab(`active:${initialIdentity}`)
-    ?? chatStorage.readComposer(initialIdentity).snapshot?.conversationId ?? chatStorage.get('conversationId') ?? '');
-  const [restoredComposer] = useState(() => drafts.read(initialIdentity, initialConversation));
+  const [initialConversation] = useState(() => {
+    // An empty active pointer means "no conversation yet"; fall back to the draft's own
+    // conversation before declaring a new chat. Otherwise a restored legacy draft is ignored.
+    const active = drafts.readTab(`active:${initialIdentity}`);
+    if (active) return active;
+    return chatStorage.readComposer(initialIdentity).snapshot?.conversationId ?? chatStorage.get('conversationId') ?? '';
+  });
+  const [restoredComposer] = useState(() => {
+    const restored = drafts.read(initialIdentity, initialConversation);
+    if (restored.snapshot || restored.unavailable || initialConversation) return restored;
+    const legacy = chatStorage.readComposer(initialIdentity);
+    return legacy.snapshot ? legacy : restored;
+  });
+  const composerEmpty = (value: ChatComposerSnapshot) => !value.input && !value.attachments.length && !value.pinnedContext
+    && !value.referencedApproval && !value.refusedRequest && !value.webSearchPending;
+  // The first render is not an edit. Without this, it would persist an empty staged draft
+  // and shadow a legacy/restored draft that the same browser already has.
+  const skipInitialEmptyPersist = useRef(!restoredComposer.snapshot || composerEmpty(restoredComposer.snapshot));
   const [draftStorageFailed,setDraftStorageFailed]=useState(restoredComposer.unavailable);
   const composerWarning=useRef(false);
   const instanceScope=useRef(editorRuntime?.scopeKey);
@@ -327,6 +346,9 @@ export function useChat({ pageContext, selectedTopicId, taskId = '', view, ident
   };
   const composerWrite = useRef(0);
   const persistComposer = (identity: AssistantIdentity, snapshot: ChatComposerSnapshot, written = drafts.write(identity, snapshot)) => {
+    // Keep the pre-scope mirror current. Old tabs and the v7 journey tests read this key;
+    // it is a mirror only, never the authority over the scoped draft.
+    try { chatStorage.writeComposer(identity, snapshot); } catch { /* the scoped write below reports failures */ }
     const visit = visitRef.current;
     const sequence = ++composerWrite.current;
     const current = () => scopeCurrent() && visit === visitRef.current && sequence === composerWrite.current
@@ -347,16 +369,22 @@ export function useChat({ pageContext, selectedTopicId, taskId = '', view, ident
   useLayoutEffect(() => {
     if (!scopeCurrent()) return;
     const identity = currentIdentity();
+    const snapshot = composerSnapshot();
+    if (skipInitialEmptyPersist.current) {
+      skipInitialEmptyPersist.current = false;
+      if (composerEmpty(snapshot)) return;
+    }
     drafts.writeTab('visit', conversationVisit);
     drafts.writeTab('identity', identity);
     drafts.writeTab(`active:${identity}`, conversationId);
-    void persistComposer(identity, composerSnapshot());
+    void persistComposer(identity, snapshot);
   }, [input, attachments, pinnedContext, referencedApproval, conversationId, webSearchEnabled, interrupted, identityId, conversationVisit]);
-  const readDraft = (identity: AssistantIdentity, id: string, memory?: ChatComposerSnapshot | null) => {
-    const result = drafts.read(identity, id);
+  const readDraft = (identity: AssistantIdentity, id: string, memory?: ChatComposerSnapshot | null, legacy = true) => {
+    const result = drafts.read(identity, id, { legacy });
     if (result.unavailable) { setDraftStorageFailed(true); onErrorRef.current(tRef.current('errors.draftStorageFailed')); }
     if (result.incomplete) onErrorRef.current(tRef.current('errors.draftReferencesIncomplete'));
-    const saved = result.snapshot;
+    const legacyDraft = !result.snapshot && legacy && !id ? chatStorage.readComposer(identity).snapshot : null;
+    const saved = result.snapshot ?? legacyDraft;
     return saved && memory && sameStoredChatDraft(saved, memory)
       ? { ...saved, attachments: memory.attachments } : saved ?? memory;
   };
@@ -1392,7 +1420,7 @@ export function useChat({ pageContext, selectedTopicId, taskId = '', view, ident
     if (draftStorageFailed || !conversationRef.current) return;
     const identity = currentIdentity();
     inactiveDrafts.keep(identity, composerSnapshot());
-    const temporaryDraft = readDraft(identity, '', inactiveDrafts.take(identity, ''));
+    const temporaryDraft = readDraft(identity, '', inactiveDrafts.take(identity, ''), false);
     setLoadedConversation('');
     activeRunId.current = '';
     refusedRequest.current = null;

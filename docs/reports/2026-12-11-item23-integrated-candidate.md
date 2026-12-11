@@ -1,6 +1,6 @@
 # Item 23 integrated candidate
 
-- Task: Orca 工作项 23，接本机 Dovun 最终组合候选。
+- Task: Orca 工作项 23，接本机 Dovun 最终组合候选。后续本机验收结果见 [`2026-12-11-item23-final-acceptance.md`](2026-12-11-item23-final-acceptance.md)。
 - Start: `verify/dovun-item23-owner-acceptance@3a536bb` copied to local branch `verify/dovun-item23-integrated-acceptance`.
 - Scope: local implementation, combination and acceptance only. No merge to a daily branch, no push, no release, no production service, no real user credential or project.
 - Base OpenSpec: `openspec/changes/dovun-task-ai-workflow/` (owner-confirmed change).
