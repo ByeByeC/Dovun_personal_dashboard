@@ -143,6 +143,14 @@ describe('work execution additive migration', () => {
       expect(db.prepare('SELECT authorized_at, authorization_id FROM harness_dispatches WHERE id = ?').get('dispatch-row'))
         .toEqual({ authorized_at: null, authorization_id: null });
       expect(db.prepare("SELECT count(*) AS count FROM sqlite_master WHERE type = 'table' AND name = 'harness_dispatch_plans'").get()).toEqual({ count: 1 });
+      migrate(db, '20261211060000_workspace_owner_key');
+      migrate(db, '20261211070000_desktop_dispatch_trust');
+      expect(db.prepare("SELECT count(*) AS count FROM sqlite_master WHERE type = 'table' AND name = 'desktop_dispatch_trusts'").get()).toEqual({ count: 1 });
+      migrate(db, '20261211080000_dispatch_authorization_hash');
+      expect(db.prepare('SELECT authorization_hash, hub_lease_at, hub_lease_id FROM harness_dispatches WHERE id = ?').get('dispatch-row'))
+        .toEqual({ authorization_hash: '', hub_lease_at: null, hub_lease_id: null });
+      migrate(db, '20261211090000_work_final_results');
+      expect(db.prepare("SELECT count(*) AS count FROM sqlite_master WHERE type = 'table' AND name = 'work_attempt_final_results'").get()).toEqual({ count: 1 });
       expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
       const sql = readFileSync(join(migrationRoot, dispatchMigration, 'migration.sql'), 'utf8');
       expect(sql).not.toMatch(/^\s*(?:ALTER|DROP|DELETE|UPDATE)\b/im);

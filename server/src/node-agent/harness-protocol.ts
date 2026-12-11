@@ -1,5 +1,8 @@
 import { z } from 'zod';
 
+/** Direct work-dispatch commands share one reserved namespace with manual Harness commands. */
+export const directDispatchCommandId = /^wd-[a-f0-9]{32}-(?:start|send)$/;
+
 export const HARNESS_FEATURE = 'harness_sessions_v1';
 export const HARNESS_TIMELINE_FEATURE = 'harness_timeline_v1';
 export const HARNESS_LIBRARY_FEATURE = 'harness_library_v1';

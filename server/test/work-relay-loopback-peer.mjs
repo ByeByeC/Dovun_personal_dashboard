@@ -247,6 +247,11 @@ const actions = {
     const { runWorkDispatchOnce } = await import('../src/application/work-dispatch.ts');
     await runWorkDispatchOnce();
   },
+  async activate() {
+    assert.equal(role, 'hub');
+    const { runHubDispatchLeaseOnce } = await import('../src/application/work-dispatch.ts');
+    return runHubDispatchLeaseOnce();
+  },
   async reserveExistingAttempt(operationId) {
     assert.equal(role, 'hub');
     const intent = await prisma.harnessDispatch.findFirstOrThrow({ where: { operationId, state: 'awaiting_hub_lease' } });

@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import type { HarnessDispatch, HarnessDispatchPlan, Prisma } from '@prisma/client';
 import { prisma } from '../infrastructure/prisma.js';
@@ -190,6 +191,111 @@ async function markFailed(intentId: string, error: string, lease: string) {
   });
 }
 
+type DesktopOwnerFacts = { deviceId?: string; trustId?: string; trustRevision?: number };
+
+function authorizationFacts(intent: HarnessDispatch): { desktopOwner?: DesktopOwnerFacts } {
+  try {
+    const parsed = JSON.parse(intent.authorizationJson) as { desktopOwner?: DesktopOwnerFacts };
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch { return {}; }
+}
+
+/** A Hub dispatch is runnable only while the approved plan, workspace, source, target and
+ * desktop trust still match. This is the lease fence, not a second editable status. */
+async function assertHubDispatchAuthority(intent: HarnessDispatch) {
+  if (!intent.authorizationId || !intent.authorizationHash || !intent.workspaceId || !intent.authorizedAt) {
+    throw new DomainError('DISPATCH_AUTHORIZATION_MISSING', '派发授权不完整，未执行', 409);
+  }
+  const plan = await prisma.harnessDispatchPlan.findUnique({ where: { id: intent.authorizationId } });
+  if (!plan || !plan.usedAt || plan.planHash !== intent.authorizationHash || plan.ownerId !== intent.ownerId
+    || plan.operationId !== intent.operationId || plan.workspaceId !== intent.workspaceId
+    || plan.conversationId !== intent.conversationId || plan.sourceMessageId !== intent.sourceMessageId
+    || plan.usedAt !== intent.authorizedAt) {
+    throw new DomainError('DISPATCH_PLAN_CHANGED', '派发授权与当前方案不一致，未执行', 409);
+  }
+  const ownerFacts = authorizationFacts(intent).desktopOwner;
+  if (ownerFacts) {
+    if (!ownerFacts.trustId || typeof ownerFacts.trustRevision !== 'number') {
+      throw new DomainError('HUB_OWNER_TRUST_REQUIRED', '桌面确认授权不完整，未执行', 403);
+    }
+    const trust = await prisma.desktopDispatchTrust.findUnique({ where: { id: ownerFacts.trustId } });
+    if (!trust || trust.state !== 'active' || trust.ownerId !== plan.ownerId || trust.revision !== ownerFacts.trustRevision) {
+      throw new DomainError('DESKTOP_TRUST_REVOKED', '桌面确认授权已撤销或替换，未执行', 409);
+    }
+  }
+  await verifyWorkWorkspace(intent.workspaceId);
+  if (intent.conversationId && intent.sourceMessageId) {
+    const [conversation, message] = await Promise.all([
+      prisma.conversation.findUnique({ where: { id: intent.conversationId }, select: { identityId: true } }),
+      prisma.message.findFirst({ where: { id: intent.sourceMessageId, conversationId: intent.conversationId, role: 'user' }, select: { id: true } }),
+    ]);
+    if (!conversation || conversation.identityId !== 'work' || !message) {
+      throw new DomainError('DISPATCH_SOURCE_CHANGED', '派发来源已变化，未执行', 409);
+    }
+  }
+}
+
+async function assertDispatchTarget(intent: HarnessDispatch) {
+  const target = JSON.parse(intent.targetJson) as {
+    nodeId?: unknown; pairingRevision?: unknown; kind?: unknown; locationId?: unknown; path?: unknown;
+  };
+  if (typeof target.nodeId !== 'string' || typeof target.locationId !== 'string' || typeof target.path !== 'string') {
+    throw new DomainError('DISPATCH_TARGET_CHANGED', '派发目标不完整，未执行', 409);
+  }
+  const node = await prisma.agentNode.findUnique({ where: { id: target.nodeId } });
+  if (!node || node.status !== 'active' || node.deletedAt || !isOnline(node) || node.pairingRevision !== target.pairingRevision) {
+    throw new DomainError('HARNESS_OFFLINE', '派发电脑离线或配对已变化，未执行', 409);
+  }
+  if (target.kind === 'directory') {
+    const directory = await prisma.harnessDirectory.findFirst({ where: { id: target.locationId, nodeId: target.nodeId } });
+    if (!directory || directory.path !== target.path) throw new DomainError('DISPATCH_TARGET_CHANGED', '派发目录已变化，未执行', 409);
+    return;
+  }
+  const location = await prisma.projectLocation.findFirst({ where: { id: target.locationId, nodeId: target.nodeId }, include: { project: true } });
+  if (!location || location.path !== target.path || location.status !== 'verified' || location.project.archivedAt) {
+    throw new DomainError('DISPATCH_TARGET_CHANGED', '派发位置已变化或未验证，未执行', 409);
+  }
+}
+
+/** Hub-side release of one parked confirmation. The row itself is the outbox; this only makes
+ * it runnable after the owner/trust/plan/target checks, and never writes a local fallback. */
+export async function activateHubDispatch(intentId: string): Promise<'activated' | 'skipped' | 'failed'> {
+  if (!isServerMode()) return 'skipped';
+  const intent = await prisma.harnessDispatch.findUnique({ where: { id: intentId } });
+  if (!intent || intent.state !== 'awaiting_hub_lease') return 'skipped';
+  try {
+    await assertHubDispatchAuthority(intent);
+    await assertDispatchTarget(intent);
+  } catch (error) {
+    await prisma.harnessDispatch.updateMany({
+      where: { id: intent.id, state: 'awaiting_hub_lease' },
+      data: { state: 'failed', lastError: error instanceof DomainError ? error.code : 'DISPATCH_LEASE_DENIED', updatedAt: now() },
+    });
+    return 'failed';
+  }
+  const at = now();
+  const claimed = await prisma.harnessDispatch.updateMany({
+    where: { id: intent.id, state: 'awaiting_hub_lease' },
+    data: { state: 'pending_session', hubLeaseId: randomUUID(), hubLeaseAt: at, updatedAt: at },
+  });
+  if (!claimed.count) return 'skipped';
+  const outcome = await processWorkDispatch(intent.id);
+  return outcome === 'failed' ? 'failed' : 'activated';
+}
+
+export async function runHubDispatchLeaseOnce(limit = 10) {
+  if (!isServerMode()) return { activated: 0, failed: 0, skipped: 0 };
+  const rows = await prisma.harnessDispatch.findMany({
+    where: { state: 'awaiting_hub_lease' }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }], take: limit, select: { id: true },
+  });
+  const result = { activated: 0, failed: 0, skipped: 0 };
+  for (const row of rows) {
+    const outcome = await activateHubDispatch(row.id);
+    result[outcome === 'activated' ? 'activated' : outcome === 'failed' ? 'failed' : 'skipped'] += 1;
+  }
+  return result;
+}
+
 /** One outbox item. Safe to call repeatedly: command ids are deterministic and queue/attach are idempotent. */
 export function processWorkDispatch(intentId: string) {
   return withWorkspaceBindingLock(() => processWorkDispatchLocked(intentId));
@@ -210,19 +316,29 @@ async function processWorkDispatchLocked(intentId: string): Promise<'sent' | 'wa
   if (!claimed.count) return 'skipped';
   const current = await prisma.harnessDispatch.findUniqueOrThrow({ where: { id: intentId } });
   try {
-    if (!current.authorizedAt || !current.authorizationId || !current.workspaceId) {
+    if (!current.authorizedAt || !current.authorizationId || !current.workspaceId || !current.authorizationHash) {
       await markFailed(intentId, 'DISPATCH_AUTHORIZATION_MISSING', lease);
       return 'failed';
     }
-    // A bound workspace must not fall through to the generic local dispatch path. D owns the
-    // authoritative Hub write; until then a pending local send fails safely without a command.
-    await requireUnboundDispatch();
+    if (isServerMode()) {
+      // The Hub may only run a parked row after it recorded this activation lease and the
+      // owner/plan/workspace/trust/target are still current. It never falls back to a local send.
+      if (!current.hubLeaseId || !current.hubLeaseAt) {
+        await markFailed(intentId, 'DISPATCH_LEASE_REQUIRED', lease);
+        return 'failed';
+      }
+      await assertHubDispatchAuthority(current);
+      await assertDispatchTarget(current);
+    } else {
+      // A bound replica must not fall through to the generic local dispatch path.
+      await requireUnboundDispatch();
+      await verifyWorkWorkspace(current.workspaceId);
+    }
     const request = await prisma.workRequest.findUnique({ where: { id: current.workRequestId } });
     if (!request) {
       await markFailed(intentId, 'WORK_REQUEST_NOT_FOUND', lease);
       return 'failed';
     }
-    await verifyWorkWorkspace(current.workspaceId);
     let sessionId = current.sessionId;
     if (!sessionId) {
       if (current.pinnedSession) {
@@ -324,7 +440,10 @@ export async function runWorkDispatchOnce(limit = 10) {
 
 export function startWorkDispatchWorker(intervalMs = 1_000) {
   let stopped = false;
-  const tick = () => { if (!stopped) void runWorkDispatchOnce().catch((error) => console.error('Work dispatch worker:', error)); };
+  const tick = () => {
+    if (stopped) return;
+    void runHubDispatchLeaseOnce().then(() => runWorkDispatchOnce()).catch((error) => console.error('Work dispatch worker:', error));
+  };
   const timer = setInterval(tick, intervalMs);
   timer.unref?.();
   void tick();
@@ -633,7 +752,7 @@ export async function authorizeWorkDispatchPlan(actor: Actor, planId: string, ra
     }, plan.planHash, source, target, preview.brief, null, {
       operationId: plan.operationId, workspaceId: plan.workspaceId,
       sessionId: preview.continuation?.sessionId, pinnedSession: Boolean(preview.continuation),
-      authorizationId: plan.id, authorizedAt, deferExecution: Boolean(scope),
+      authorizationId: plan.id, authorizationHash: plan.planHash, authorizedAt, deferExecution: Boolean(scope),
       authorizationFacts: {
         planHash: plan.planHash, sourceBinding: preview.source.binding, continuation: preview.continuation,
         ...(scope?.desktopOwner && desktopTrust ? { desktopOwner: {

@@ -6,6 +6,7 @@ import { runSerializedCommand } from './commands.js';
 import { assertOwner, assertTopicAccess, type Actor } from './security.js';
 import { aiHistory } from './orchestration/history.js';
 import { frozenWorkRequestDto, persistWorkRequest } from './work-requests.js';
+import { finalResultId } from './work-final-results.js';
 
 const id = z.string().trim().min(1).max(200);
 const listInput = z.object({
@@ -141,15 +142,25 @@ async function readActivity(db: Db, actor: Actor, requestId: string) {
     sourceConversationId: head.sourceConversationId,
     sourceMessageId: head.sourceMessageId,
     sourceAvailable: source.sourceAvailable,
-    requests: rows.map((row) => ({
+    requests: await Promise.all(rows.map(async (row) => ({
       ...frozenWorkRequestDto(row),
       previousRequestId: row.previousRequestId && requestIds.has(row.previousRequestId) ? row.previousRequestId : null,
       // These are stored links only. A native turn or current session status is not
-      // evidence that this attempt completed.
-      attempts: row.attempts.map(({ id: attemptId, sequence, sessionId, commandId, createdAt }) => ({
-        id: attemptId, sequence, sessionId, commandId, createdAt,
+      // evidence that this attempt completed; a persisted finalResult is a separate stored fact.
+      attempts: await Promise.all(row.attempts.map(async ({ id: attemptId, sequence, sessionId, commandId, createdAt }) => {
+        const final = await db.workAttemptFinalResult.findUnique({ where: { attemptId } });
+        return {
+          id: attemptId, sequence, sessionId, commandId, createdAt,
+          finalResult: final ? {
+            resultId: finalResultId({ ...final, attemptId }), commandId: final.commandId, sessionId: final.sessionId,
+            epoch: final.epoch, nativeThreadId: final.nativeThreadId, nativeTurnId: final.nativeTurnId,
+            nativeMessageId: final.nativeMessageId, phase: final.phase, turnStatus: final.turnStatus,
+            text: final.text, contentHash: final.contentHash, source: final.source, observedAt: final.observedAt,
+            refs: [{ kind: 'native_message', id: final.nativeMessageId, contentHash: final.contentHash }],
+          } : null,
+        };
       })),
-    })),
+    }))),
   };
 }
 

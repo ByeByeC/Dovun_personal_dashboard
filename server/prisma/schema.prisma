@@ -676,6 +676,7 @@ model WorkAttempt {
   continuations        WorkAttempt[] @relation("WorkAttemptContinuation")
   session              HarnessSession? @relation(fields: [sessionId], references: [id], onDelete: Restrict)
   evidence             WorkAttemptEvidence[]
+  finalResult          WorkAttemptFinalResult?
   reviews              WorkActivityReview[]
   artifacts            WorkArtifactReference[]
 
@@ -724,6 +725,10 @@ model HarnessDispatch {
   workspaceId    String?  @map("workspace_id")
   authorizedAt   String?  @map("authorized_at")
   authorizationId String? @map("authorization_id")
+  authorizationHash String @default("") @map("authorization_hash")
+  /// Hub-side activation lease. Only this Hub grant makes a parked row runnable.
+  hubLeaseAt     String?  @map("hub_lease_at")
+  hubLeaseId     String?  @map("hub_lease_id")
   sessionId      String?  @map("session_id")
   pinnedSession  Boolean  @default(false) @map("pinned_session")
   startCommandId String   @map("start_command_id")
@@ -741,6 +746,31 @@ model HarnessDispatch {
   @@index([state, nextTryAt])
   @@index([sessionId, state])
   @@map("harness_dispatches")
+}
+
+/// Immutable final native result for one attempt. It is written once from a completed turn's
+/// final assistant message, never from a streaming/commentary message, user message or turn
+/// status alone. A later duplicate or conflicting snapshot cannot replace it.
+model WorkAttemptFinalResult {
+  id              String  @id @default(cuid())
+  attemptId       String  @unique @map("attempt_id")
+  sessionId       String  @map("session_id")
+  commandId       String  @map("command_id")
+  epoch           Int
+  nativeThreadId  String? @map("native_thread_id")
+  nativeTurnId    String  @map("native_turn_id")
+  nativeMessageId String  @map("native_message_id")
+  phase           String?
+  turnStatus      String  @map("turn_status")
+  text            String
+  contentHash     String  @map("content_hash")
+  source          String
+  observedAt      String  @map("observed_at")
+  createdAt       String  @map("created_at")
+  attempt         WorkAttempt @relation(fields: [attemptId], references: [id], onDelete: Restrict)
+
+  @@index([sessionId, nativeTurnId])
+  @@map("work_attempt_final_results")
 }
 
 /// Append-only native evidence for one attempt. A row is written only when the node reports a

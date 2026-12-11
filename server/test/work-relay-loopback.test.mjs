@@ -524,6 +524,15 @@ test('Hub frozen dispatch authority over isolated two-process loopback', { timeo
     assert.deepEqual(await desktop.control('snapshot'), beforeDesktop);
     t.diagnostic('Lost response, offline window and same-Hub restart recovered the same operation and frozen receipt');
 
+    // The Hub releases the parked row only through its activation lease; no local fallback.
+    const released = await restarted.control('activate');
+    assert.equal(released.activated, 1);
+    const leasedState = await restarted.control('dispatchState', plan.operationId);
+    assert.ok(leasedState.outbox[0].hubLeaseId);
+    assert.equal(leasedState.outbox[0].state, 'pending_session');
+    assert.equal(leasedState.commands, 0);
+    t.diagnostic('The Hub activation lease made the exact parked row runnable without a local send');
+
     // Owner revoke stops new confirmations, old approve replay and old signatures, while the
     // existing request and receipt remain readable.
     const activeTrust = (await restarted.control('ownerState')).find((row) => row.state === 'active');
