@@ -9,7 +9,7 @@ import { notifyHarnessNode } from './harness-wake.js';
 import { isServerMode } from './desktop-paths.js';
 import { nodeHarnesses, requestHarnessRead, supportsHarnessLibrary, supportsHarnessOrganization, supportsHarnessWorkspace } from './harness-library.js';
 import {
-  applyHarnessEvent, HARNESS_ADVANCED_PERMISSIONS_FEATURE, HARNESS_DSH_SETTINGS_FEATURE, HARNESS_EVENTS, HARNESS_LIBRARY_LEASES, HARNESS_PERMISSIONS_FEATURE, HARNESS_SETTINGS_FEATURE, HARNESS_OPENCODE_SETTINGS_FEATURE, HARNESS_ZCODE_LIVE_FEATURE, harnessCommandSchema, harnessCreateSchema, harnessSyncSchema,
+  applyHarnessEvent, directDispatchCommandId, HARNESS_ADVANCED_PERMISSIONS_FEATURE, HARNESS_DSH_SETTINGS_FEATURE, HARNESS_EVENTS, HARNESS_LIBRARY_LEASES, HARNESS_PERMISSIONS_FEATURE, HARNESS_SETTINGS_FEATURE, HARNESS_OPENCODE_SETTINGS_FEATURE, HARNESS_ZCODE_LIVE_FEATURE, harnessCommandSchema, harnessCreateSchema, harnessSyncSchema,
   HARNESS_IMAGE_FILE_LIMIT, HARNESS_LARGE_IMAGES_FEATURE, HARNESS_LEGACY_IMAGE_LIMIT, HARNESS_MESSAGE_ORIGIN_FEATURE, HARNESS_ZCODE_CREATE_FEATURE,
   imageAttachmentBytes,
   harnessCatalogQuerySchema, harnessFilesQuerySchema, harnessHistoryQuerySchema, harnessIndexQuerySchema, harnessMetadataSchema,
@@ -552,19 +552,17 @@ export async function leaseHarnessLibrary(nodeId: string, tokenHash: string): Pr
   return leases;
 }
 
-const directCommandId = /^wd-[a-f0-9]{32}-(?:start|send)$/;
-
 /** Direct work-dispatch commands may only be leased while their owner authorization, workspace,
  * pairing and target root still match. Manual Harness commands never match this namespace. */
 async function blockedDirectCommands(tx: Prisma.TransactionClient, node: AgentNode, commandIds: string[]) {
-  const direct = commandIds.filter((commandId) => directCommandId.test(commandId));
+  const direct = commandIds.filter((commandId) => directDispatchCommandId.test(commandId));
   if (!direct.length) return new Set<string>();
   if (isServerMode() || (await import('./sync-replica.js')).activeSyncBinding()) return new Set(direct);
   const rows = await tx.harnessDispatch.findMany({
     where: { OR: [{ startCommandId: { in: direct } }, { sendCommandId: { in: direct } }] },
     select: {
       startCommandId: true, sendCommandId: true, authorizedAt: true, authorizationId: true, authorizationHash: true,
-      state: true, workspaceId: true, targetJson: true, conversationId: true, sourceMessageId: true,
+      state: true, workspaceId: true, targetJson: true, ownerId: true, operationId: true, conversationId: true, sourceMessageId: true,
     },
   });
   const byCommand = new Map<string, typeof rows[number]>();
@@ -574,14 +572,22 @@ async function blockedDirectCommands(tx: Prisma.TransactionClient, node: AgentNo
   }
   const workspace = await tx.syncWorkspace.findUnique({ where: { id: 'workspace' }, select: { workspaceId: true } });
   const planIds = [...new Set(rows.map((row) => row.authorizationId).filter((value): value is string => Boolean(value)))];
-  const plans = planIds.length ? await tx.harnessDispatchPlan.findMany({ where: { id: { in: planIds } }, select: { id: true, planHash: true, usedAt: true, workspaceId: true } }) : [];
+  const plans = planIds.length ? await tx.harnessDispatchPlan.findMany({
+    where: { id: { in: planIds } },
+    select: { id: true, planHash: true, usedAt: true, workspaceId: true, ownerId: true, operationId: true, conversationId: true, sourceMessageId: true },
+  }) : [];
   const planById = new Map(plans.map((plan) => [plan.id, plan]));
   const blocked = new Set<string>();
   for (const commandId of direct) {
     const intent = byCommand.get(commandId);
     if (!intent || !intent.authorizedAt || !intent.authorizationId || intent.state === 'failed') { blocked.add(commandId); continue; }
     const plan = planById.get(intent.authorizationId);
-    if (!plan || !plan.usedAt || plan.planHash !== intent.authorizationHash || plan.workspaceId !== intent.workspaceId) { blocked.add(commandId); continue; }
+    if (!plan || !plan.usedAt || !intent.authorizationHash || plan.planHash !== intent.authorizationHash || plan.workspaceId !== intent.workspaceId
+      || plan.ownerId !== intent.ownerId || plan.operationId !== intent.operationId
+      || plan.conversationId !== intent.conversationId || plan.sourceMessageId !== intent.sourceMessageId) {
+      blocked.add(commandId);
+      continue;
+    }
     if (intent.workspaceId && workspace?.workspaceId !== intent.workspaceId) { blocked.add(commandId); continue; }
     if (intent.conversationId && intent.sourceMessageId) {
       const [conversation, message] = await Promise.all([

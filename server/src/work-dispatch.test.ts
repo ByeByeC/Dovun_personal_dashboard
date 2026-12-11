@@ -393,7 +393,7 @@ describe('direct work dispatch outbox', () => {
 
     const currentWorkspace = await prisma.syncWorkspace.findUniqueOrThrow({ where: { id: 'workspace' } });
     await prisma.harnessDispatchPlan.create({ data: {
-      id: 'plan-test', ownerId: ownerActor.id, operationId: 'lease-plan', conversationId: src.conversationId,
+      id: 'plan-test', ownerId: ownerActor.id, operationId: intent.operationId!, conversationId: src.conversationId,
       sourceMessageId: src.messageId, workspaceId: currentWorkspace.workspaceId, inputJson: '{}', targetJson: '{}',
       planHash: 'test-hash', createdAt: now(), expiresAt: new Date(Date.now() + 60_000).toISOString(), usedAt: now(),
     } });
