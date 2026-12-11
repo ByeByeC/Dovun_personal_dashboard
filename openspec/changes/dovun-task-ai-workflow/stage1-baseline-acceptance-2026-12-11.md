@@ -168,3 +168,11 @@ npx playwright test -c playwright.baseline.config.ts --project=webkit-editor --p
 - 15 项稳定既有红灯：移动资料库窄屏入口 7 项、移动玻璃材质 1 项、移动助手返回/导航 2 项、移动工作上下文 1 项、WebKit 移动输入条 4 项；均属基线产品/测试漂移或另一 Worker 的活动/导航范围，未改断言、未改产品行为。
 - WebKit 未取得与 Chromium 同级的沙箱进程实证；旧 Seatbelt 前置继续保留为红证据。
 - 原始日志、失败截图与 trace 在 `test-results/stage1-baseline/`（gitignored）；设计证据图已还原，未混入本轮产物。
+
+## 附：659/747 截断与 4020 代理的定位（2026-12-11 补记）
+
+- 截断日志为 `test-results/stage1-baseline/full-chromium.log`：最后一条是 659/747 的 `task-inline-sidebar.spec.ts:63`，最后一条服务端日志时间 12:14:50，文件 mtime 12:14:59，直接写 `FULL_CHROMIUM_EXIT=1`，没有 Playwright 的失败清单与汇总。该形态是测试运行器收到外部终止信号，不是用例失败退出。
+- 4020 上的 `e2e/loopback-deny-proxy.mjs` 确属本工作区该次全量：本工作区 `playwright.baseline.config.ts` 是唯一使用 `loopback-deny-proxy.mjs` + 4020 的配置（阶段 6 用 `stage6-deny-proxy.mjs`/4210，item23 用自己的配置/端口）。另一工作区报告（`dovun-item23-real-verify/test-results/item23-owner-acceptance-report.md:88`）记录为释放 4020 终止了一个约 24 分钟前残留的该脚本；其启动时间与本次 11:50 开始、12:14 截断相吻合。归属可以确认。
+- 但归属不等于根因：受控实验在同类最小运行中主动终止 4020 代理（`proxy-kill-experiment.log`，PID 72035，父进程为本轮 Playwright），19 项仍跑完，9 passed / 10 skipped / exit 0。即单独终止该代理不会让 Playwright 以无汇总方式退出，代理被终止只能算时间重合。
+- 因此 659/747 截断归类为宿主/Orca 重启或外部信号终止（与同阶段其他被取消运行一致），不是 mock 生命周期或隔离护栏缺失，也不作为产品结论。该次运行遗留的 API（PID 99290，3015）与 Vite（PID 99334，5175）已按 cwd/命令行确认属于本工作区后终止；另有一个无监听的孤儿代理（PID 70511）同样确认归属后终止。当前 3015/5175/4010/4020 均无监听，无本工作区遗留测试进程。
+- Shard 护栏复核：9 个 chromium、9 个 mobile shard 和 WebKit 日志均含 `{"event":"stage1-sync-status","mode":"local","bound":false}`；在一次最小运行中实查 4010（mock）、3015（API）、5175（Vite）、4020（deny 代理）均由本工作区 Playwright 启动并在监听，4020 对 `http://example.invalid/steal` 返回 403 与 `dovun-loopback-proxy-denied`，外联阻断有效。修正后的最小复跑：`task-inline-sidebar.spec.ts` 4/4（12.8 s，含截断点用例）、`assistant-errors.spec.ts` 9/9（48.3 s）。
