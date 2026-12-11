@@ -1,14 +1,17 @@
-import { Router, type Request, type Response } from 'express';
+import { Router, type NextFunction, type Request, type Response } from 'express';
 import { z } from 'zod';
 import { isServerMode } from '../application/desktop-paths.js';
 import { isReplicaRequest } from '../application/replica-identity.js';
 import { getActor, ownerMiddleware } from '../application/security.js';
 import { activeSyncBinding } from '../application/sync-replica.js';
-import { createWorkActivity, listWorkActivities, promoteWorkActivity, readWorkActivity, readWorkActivityLegacyHistory } from '../application/work-activities.js';
+import {
+  authorizeWorkActivityPlan, createWorkActivity, createWorkActivityPlan, listWorkActivities, promoteWorkActivity,
+  readWorkActivity, readWorkActivityLegacyHistory, readWorkActivityPlan,
+} from '../application/work-activities.js';
 import { DomainError } from '../domain/task.js';
 
-const route = (action: (req: Request) => Promise<unknown>) => async (req: Request, res: Response) => {
-  res.json({ data: await action(req), error: null });
+const route = (action: (req: Request) => Promise<unknown>) => async (req: Request, res: Response, next: NextFunction) => {
+  try { res.json({ data: await action(req), error: null }); } catch (error) { next(error); }
 };
 
 export const workActivitiesRouter = Router();
@@ -22,6 +25,10 @@ workActivitiesRouter.use((req, _res, next) => {
 });
 workActivitiesRouter.get('/', route((req) => listWorkActivities(getActor(req), req.query)));
 workActivitiesRouter.post('/', route((req) => createWorkActivity(getActor(req), req.body)));
+// Plan creation/read never sends. Only the explicit authorize POST creates the one outbox row.
+workActivitiesRouter.post('/:requestId/plans', route((req) => createWorkActivityPlan(getActor(req), String(req.params.requestId), req.body)));
+workActivitiesRouter.get('/plans/:planId', route((req) => readWorkActivityPlan(getActor(req), String(req.params.planId))));
+workActivitiesRouter.post('/plans/:planId/authorize', route((req) => authorizeWorkActivityPlan(getActor(req), String(req.params.planId), req.body)));
 workActivitiesRouter.get('/:id', route((req) => readWorkActivity(getActor(req), String(req.params.id))));
 workActivitiesRouter.get('/:id/legacy-history', route((req) => {
   z.object({}).strict().parse(req.query);

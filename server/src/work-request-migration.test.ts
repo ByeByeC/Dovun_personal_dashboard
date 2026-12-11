@@ -147,6 +147,12 @@ describe('work execution additive migration', () => {
       expect(db.prepare('SELECT authorization_hash FROM harness_dispatches WHERE id = ?').get('dispatch-row')).toEqual({ authorization_hash: '' });
       migrate(db, '20261211070000_work_final_results');
       expect(db.prepare("SELECT count(*) AS count FROM sqlite_master WHERE type = 'table' AND name = 'work_attempt_final_results'").get()).toEqual({ count: 1 });
+      migrate(db, '20261211080000_activity_dispatch_outbox');
+      db.exec(`INSERT INTO harness_dispatches (id, work_request_id, owner_id, conversation_id, source_message_id,
+        target_json, brief_hash, start_command_id, send_command_id, created_at, updated_at, operation_id)
+        VALUES ('dispatch-row-2', 'dispatch-request', 'local-owner', 'dispatch-conversation', 'dispatch-message',
+        '{"nodeId":"dispatch-node"}', 'brief-hash', 'dispatch-start-2', 'dispatch-send-2', '2026-01-05', '2026-01-05', 'op-2')`);
+      expect(db.prepare("SELECT count(*) AS count FROM harness_dispatches WHERE work_request_id = 'dispatch-request'").get()).toEqual({ count: 2 });
       expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
       const sql = readFileSync(join(migrationRoot, dispatchMigration, 'migration.sql'), 'utf8');
       expect(sql).not.toMatch(/^\s*(?:ALTER|DROP|DELETE|UPDATE)\b/im);

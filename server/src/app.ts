@@ -52,6 +52,7 @@ import { createNodeRouter, createOrchestrationRouter } from './routes/orchestrat
 import { harnessSessionsRouter } from './routes/harness-sessions.js';
 import { workRequestsRouter } from './routes/work-requests.js';
 import { workDispatchPlansRouter } from './routes/work-dispatch-plans.js';
+import { workActivitiesRouter } from './routes/work-activities.js';
 import { createSyncRouter } from './routes/sync.js';
 import { acceptReplicaRelay, relayBoundWorkspace } from './application/workspace-relay.js';
 import { createLearningPracticeRouter } from './routes/learning-practice.js';

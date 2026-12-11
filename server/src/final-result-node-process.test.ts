@@ -13,7 +13,7 @@ import { prisma } from './infrastructure/prisma.js';
 import ownerRequest from './test-auth.js';
 import { ownerActor } from './application/security.js';
 import { authorizeWorkDispatchPlan, createWorkDispatchPlan, runWorkDispatchOnce } from './application/work-dispatch.js';
-import { readWorkReceipt } from './application/work-requests.js';
+import { createWorkRequest, readWorkReceipt } from './application/work-requests.js';
 import { supportsHarness } from './application/harness-sessions.js';
 import type { HarnessKind } from './node-agent/harness-protocol.js';
 
@@ -66,7 +66,7 @@ type AdapterSpec = {
   cleanup?: () => Promise<void>;
 };
 
-async function runAdapter(spec: AdapterSpec) {
+async function runAdapter(spec: AdapterSpec, activity = false) {
   const name = `final-${spec.harness}`;
   const owner = ownerRequest(app);
   const node = await owner.post('/api/nodes').send({ name: `${name} node` });
@@ -75,7 +75,7 @@ async function runAdapter(spec: AdapterSpec) {
   nodeIds.push(nodeId);
   const token = node.body.data.token as string;
   const timestamp = new Date().toISOString();
-  const root = join(folder, name);
+  const root = join(folder, `${name}-${nodeId}`);
   const cwd = join(root, 'project');
   await mkdir(cwd, { recursive: true });
   const project = await prisma.project.create({ data: { id: `${name}-project-${nodeId}`, name: `${name} project`, createdAt: timestamp, updatedAt: timestamp } });
@@ -86,7 +86,17 @@ async function runAdapter(spec: AdapterSpec) {
   conversationIds.push(conversationId);
   messageIds.push(messageId);
   await prisma.conversation.create({ data: { id: conversationId, identityId: 'work', createdAt: timestamp, updatedAt: timestamp } });
-  await prisma.message.create({ data: { id: messageId, conversationId, role: 'user', content: spec.prompt, createdAt: timestamp } });
+  const userPrompt = activity ? spec.prompt : `${spec.prompt} 在 ${name} project 用 ${spec.harness} 执行`;
+  await prisma.message.create({ data: { id: messageId, conversationId, role: 'user', content: userPrompt, createdAt: timestamp } });
+  const runId = `${name}-run-${nodeId}`;
+  await prisma.agentRun.create({ data: {
+    id: runId, conversationId, sourceUserMessageId: messageId,
+    requestKey: `${name}-key-${nodeId}`, requestHash: `${name}-hash-${nodeId}`, state: 'completed',
+    contextJson: JSON.stringify({
+      schemaVersion: 2, identityId: 'work', page: 'chat', scope: { kind: 'inbox' }, taskId: null, materialId: null,
+      selectedTaskIds: [], taskFilter: null, timeZone: 'Asia/Shanghai', referencedApprovalId: null,
+    }), modelMessagesJson: '[]', cursorJson: '{}', createdAt: timestamp, updatedAt: timestamp,
+  } });
   const env = await spec.env(root);
   let child: ChildProcess | undefined;
   try {
@@ -109,26 +119,45 @@ async function runAdapter(spec: AdapterSpec) {
     const ready = await prisma.agentNode.findUniqueOrThrow({ where: { id: nodeId } });
     expect(supportsHarness(ready, spec.harness)).toBe(true);
 
-    const plan = await createWorkDispatchPlan(ownerActor, {
-      conversationId, messageId, harness: spec.harness, nodeId, locationId: (await prisma.projectLocation.findFirstOrThrow({ where: { projectId: project.id, nodeId } })).id,
-    }, { identityId: 'work' });
-    if (!('planId' in plan)) console.log('PLAN-DEBUG', spec.harness, JSON.stringify({ plan, node: await prisma.agentNode.findUnique({ where: { id: nodeId } }) }, null, 2));
-    expect('planId' in plan).toBe(true);
-    if (!('planId' in plan)) throw new Error('expected dispatch plan');
-    const authorized = await authorizeWorkDispatchPlan(ownerActor, plan.planId);
-    expect(authorized.workRequestId).toBeTruthy();
+    let workRequestId = '';
+    if (activity) {
+      const request = await createWorkRequest(ownerActor, {
+        requestId: `activity-${spec.harness}-${nodeId}`,
+        source: { kind: 'conversation', conversationId, messageId },
+        brief: { instruction: userPrompt, scope: '', acceptance: '' },
+        target: { nodeId, locationId: (await prisma.projectLocation.findFirstOrThrow({ where: { projectId: project.id, nodeId } })).id, harness: spec.harness },
+        tracking: 'activity',
+      });
+      const plan = await owner.post(`/api/v1/work-activities/${request.id}/plans`).send({ action: 'first_send' });
+      expect(plan.status).toBe(200);
+      const authorized = await owner.post(`/api/v1/work-activities/plans/${plan.body.data.planId}/authorize`).send({ planHash: plan.body.data.planHash });
+      expect(authorized.status).toBe(200);
+      workRequestId = authorized.body.data.workRequestId as string;
+    } else {
+      const plan = await createWorkDispatchPlan(ownerActor, {
+        conversationId, messageId, harness: spec.harness, nodeId, locationId: (await prisma.projectLocation.findFirstOrThrow({ where: { projectId: project.id, nodeId } })).id,
+      }, { runId });
+      if (!('planId' in plan)) console.log('PLAN-DEBUG', spec.harness, JSON.stringify(plan));
+      expect('planId' in plan).toBe(true);
+      const planId = 'planId' in plan ? plan.planId : undefined;
+      if (!planId) throw new Error('expected dispatch plan');
+      const planRow = await prisma.harnessDispatchPlan.findUniqueOrThrow({ where: { id: planId } });
+      const authorized = await authorizeWorkDispatchPlan(ownerActor, planId, { conversationId, planHash: planRow.planHash });
+      workRequestId = authorized.workRequestId!;
+    }
+    expect(workRequestId).toBeTruthy();
     const end = Date.now() + 25_000;
     let receipt: Awaited<ReturnType<typeof readWorkReceipt>> | null = null;
     while (Date.now() < end) {
       await runWorkDispatchOnce();
-      receipt = await readWorkReceipt(ownerActor, authorized.workRequestId!);
+      receipt = await readWorkReceipt(ownerActor, workRequestId);
       if (receipt.attempts[0]?.finalResult) break;
       await sleep(120);
     }
     const result = receipt?.attempts[0]?.finalResult as { text?: string; commandId?: string; nativeTurnId?: string; nativeMessageId?: string; source?: string; resultId?: string } | undefined;
     expect(result).toMatchObject({ text: expect.stringContaining(spec.expected), commandId: expect.any(String), nativeTurnId: expect.any(String), nativeMessageId: expect.any(String), source: expect.any(String) });
     expect(result?.resultId).toMatch(/^[a-f0-9]{64}$/);
-    const route = await owner.get(api(`/work-requests/${authorized.workRequestId}/receipt`));
+    const route = await owner.get(api(`/work-requests/${workRequestId}/receipt`));
     expect(route.status).toBe(200);
     expect(route.body.data.attempts[0].finalResult).toMatchObject({ resultId: result!.resultId, text: result!.text });
     return result;
@@ -159,6 +188,24 @@ it('delivers a Codex final result through a real NodeAgent subprocess and receip
     },
   });
   expect(result?.text).toContain('完成测试：最终结果');
+}, 45_000);
+
+it('delivers an existing activity first-send final result through the same NodeAgent child', async () => {
+  const result = await runAdapter({
+    harness: 'codex', prompt: '完成测试：活动最终结果', expected: '完成测试：活动最终结果',
+    env: async (base) => {
+      const home = join(base, 'home');
+      const library = join(base, 'library');
+      await mkdir(home, { recursive: true });
+      await mkdir(library, { recursive: true });
+      return {
+        DOVUN_CODEX_BIN: fileURLToPath(new URL('../test/stub-harness-codex.mjs', import.meta.url)),
+        CODEX_HOME: home, HARNESS_TEST_LIBRARY: library,
+        HARNESS_TEST_HISTORY: join(base, 'history.json'), HARNESS_TEST_CALLS: join(base, 'calls'),
+      };
+    },
+  }, true);
+  expect(result?.text).toContain('完成测试：活动最终结果');
 }, 45_000);
 
 it('delivers a Claude stream-json final result through the subprocess', async () => {

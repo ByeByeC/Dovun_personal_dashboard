@@ -122,7 +122,7 @@ describe('direct work dispatch outbox', () => {
     const created = await createWorkRequest(ownerActor, input(first, 'tx-request-a'), {
       dispatch: { operationId: 'same-operation', workspaceId: 'workspace-a' },
     });
-    const dispatch = await prisma.harnessDispatch.findUniqueOrThrow({ where: { workRequestId: created.id } });
+    const dispatch = await prisma.harnessDispatch.findFirstOrThrow({ where: { workRequestId: created.id } });
     expect(dispatch).toMatchObject({ operationId: 'same-operation', workspaceId: 'workspace-a' });
     expect(JSON.parse(dispatch.inputJson)).toMatchObject({ operationId: 'same-operation', sessionId: null, pinnedSession: false });
     expect(JSON.parse(dispatch.authorizationJson)).toMatchObject({ workspaceId: 'workspace-a', nodeId: where.nodeId, path: '/tmp/work-dispatch-project' });
@@ -157,7 +157,7 @@ describe('direct work dispatch outbox', () => {
     const src = await source();
     await target();
     const started = await start(ownerActor, { conversationId: src.conversationId, messageId: src.messageId, harness: 'codex' }, { identityId: 'work' });
-    const intent = await prisma.harnessDispatch.findUniqueOrThrow({ where: { workRequestId: started.workRequestId! } });
+    const intent = await prisma.harnessDispatch.findFirstOrThrow({ where: { workRequestId: started.workRequestId! } });
     const workspace = await prisma.syncWorkspace.findUniqueOrThrow({ where: { id: 'workspace' } });
     await prisma.syncWorkspace.update({ where: { id: 'workspace' }, data: { workspaceId: 'changed-workspace' } });
     try {
@@ -173,7 +173,7 @@ describe('direct work dispatch outbox', () => {
     const src = await source();
     await target();
     const started = await start(ownerActor, { conversationId: src.conversationId, messageId: src.messageId, harness: 'codex' });
-    const intent = await prisma.harnessDispatch.findUniqueOrThrow({ where: { workRequestId: started.workRequestId! } });
+    const intent = await prisma.harnessDispatch.findFirstOrThrow({ where: { workRequestId: started.workRequestId! } });
     await prisma.harnessDispatch.update({ where: { id: intent.id }, data: { authorizedAt: null, state: 'pending_session' } });
     expect(await processWorkDispatch(intent.id)).toBe('failed');
     expect((await prisma.harnessDispatch.findUniqueOrThrow({ where: { id: intent.id } })).lastError).toBe('DISPATCH_AUTHORIZATION_MISSING');
@@ -196,7 +196,7 @@ describe('direct work dispatch outbox', () => {
     ]);
     expect(first.workRequestId).toBe(replay.workRequestId);
     expect(await prisma.workRequest.findUnique({ where: { id: first.workRequestId } })).toMatchObject({ requestHash: dto.planHash });
-    expect(await prisma.harnessDispatch.findUnique({ where: { workRequestId: first.workRequestId } }))
+    expect(await prisma.harnessDispatch.findFirst({ where: { workRequestId: first.workRequestId } }))
       .toMatchObject({ authorizationId: planId, requestHash: dto.planHash });
     expect(await readWorkDispatchPlan(ownerActor, other.planId, src.conversationId)).toMatchObject({ workRequestId: null });
     await expect(authorizeWorkDispatchPlan(ownerActor, other.planId, { ...confirmation, planHash: other.dto.planHash }))
@@ -382,7 +382,7 @@ describe('direct work dispatch outbox', () => {
     const src = await source();
     const where = await target();
     const started = await start(ownerActor, { conversationId: src.conversationId, messageId: src.messageId, harness: 'codex' });
-    const intent = await prisma.harnessDispatch.findUniqueOrThrow({ where: { workRequestId: started.workRequestId! } });
+    const intent = await prisma.harnessDispatch.findFirstOrThrow({ where: { workRequestId: started.workRequestId! } });
     await readySession(intent.sessionId!);
     await queueHarnessCommand(intent.sessionId!, {
       commandId: intent.sendCommandId, operation: 'send', text: src.content, expectedEpoch: 1,
@@ -418,7 +418,7 @@ describe('direct work dispatch outbox', () => {
     const src = await source();
     const where = await target();
     const started = await start(ownerActor, { conversationId: src.conversationId, messageId: src.messageId, harness: 'codex' });
-    const intent = await prisma.harnessDispatch.findUniqueOrThrow({ where: { workRequestId: started.workRequestId! } });
+    const intent = await prisma.harnessDispatch.findFirstOrThrow({ where: { workRequestId: started.workRequestId! } });
     await readySession(intent.sessionId!);
     await queueHarnessCommand(intent.sessionId!, { commandId: intent.sendCommandId, operation: 'send', text: src.content, expectedEpoch: 1 });
     const node = await prisma.agentNode.findUniqueOrThrow({ where: { id: where.nodeId } });
@@ -452,7 +452,7 @@ describe('direct work dispatch outbox', () => {
     expect(await prisma.harnessCommand.count()).toBe(1);
     expect(await prisma.workAttempt.count()).toBe(0);
 
-    const intent = await prisma.harnessDispatch.findUniqueOrThrow({ where: { workRequestId: first.workRequestId! } });
+    const intent = await prisma.harnessDispatch.findFirstOrThrow({ where: { workRequestId: first.workRequestId! } });
     expect(intent.sessionId).toBeTruthy();
     await readySession(intent.sessionId!);
     expect(await processWorkDispatch(intent.id)).toBe('sent');
@@ -514,7 +514,7 @@ describe('direct work dispatch outbox', () => {
     const src = await source();
     await target();
     const started = await start(ownerActor, { conversationId: src.conversationId, messageId: src.messageId, harness: 'codex' }, { identityId: 'work' });
-    const intent = await prisma.harnessDispatch.findUniqueOrThrow({ where: { workRequestId: started.workRequestId! } });
+    const intent = await prisma.harnessDispatch.findFirstOrThrow({ where: { workRequestId: started.workRequestId! } });
     await readySession(intent.sessionId!);
     const request = await prisma.workRequest.findUniqueOrThrow({ where: { id: started.workRequestId! } });
     const ids = dispatchCommandIds(request.id);
@@ -537,7 +537,7 @@ describe('direct work dispatch outbox', () => {
     const src = await source();
     const where = await target();
     const started = await start(ownerActor, { conversationId: src.conversationId, messageId: src.messageId, harness: 'codex' }, { identityId: 'work' });
-    const intent = await prisma.harnessDispatch.findUniqueOrThrow({ where: { workRequestId: started.workRequestId! } });
+    const intent = await prisma.harnessDispatch.findFirstOrThrow({ where: { workRequestId: started.workRequestId! } });
     await readySession(intent.sessionId!);
     await prisma.projectLocation.update({ where: { id: where.locationId }, data: { path: '/tmp/work-dispatch-moved' } });
     expect(await processWorkDispatch(intent.id)).toBe('failed');
@@ -549,7 +549,7 @@ describe('direct work dispatch outbox', () => {
     const src = await source();
     await target();
     const started = await start(ownerActor, { conversationId: src.conversationId, messageId: src.messageId, harness: 'codex' }, { identityId: 'work' });
-    const intent = await prisma.harnessDispatch.findUniqueOrThrow({ where: { workRequestId: started.workRequestId! } });
+    const intent = await prisma.harnessDispatch.findFirstOrThrow({ where: { workRequestId: started.workRequestId! } });
     await readySession(intent.sessionId!);
     expect(await processWorkDispatch(intent.id)).toBe('sent');
     await prisma.harnessCommand.update({
@@ -574,7 +574,7 @@ describe('direct work dispatch outbox', () => {
     expect(await prisma.workRequest.count()).toBe(1);
     expect(await prisma.harnessDispatch.count()).toBe(1);
     expect(await prisma.harnessSession.count()).toBe(1);
-    const intent = await prisma.harnessDispatch.findUniqueOrThrow({ where: { workRequestId: a.workRequestId! } });
+    const intent = await prisma.harnessDispatch.findFirstOrThrow({ where: { workRequestId: a.workRequestId! } });
     expect(intent.startCommandId).toBe(dispatchCommandIds(a.workRequestId!).startCommandId);
     expect(await processWorkDispatch(intent.id)).toBe('waiting');
   });
@@ -653,7 +653,7 @@ describe('direct work dispatch outbox', () => {
     expect(started.attempts?.[0]).toMatchObject({ sessionId: created.sessionId });
     expect(started.attempts).toHaveLength(1);
     expect(await prisma.harnessSession.count()).toBe(1);
-    const intent = await prisma.harnessDispatch.findUniqueOrThrow({ where: { workRequestId: started.workRequestId! } });
+    const intent = await prisma.harnessDispatch.findFirstOrThrow({ where: { workRequestId: started.workRequestId! } });
     expect(intent.sessionId).toBe(created.sessionId);
     expect(await prisma.harnessCommand.count({ where: { sessionId: created.sessionId } })).toBe(2);
 
@@ -667,7 +667,7 @@ describe('direct work dispatch outbox', () => {
     const src = await source();
     await target();
     const started = await start(ownerActor, { conversationId: src.conversationId, messageId: src.messageId, harness: 'codex' }, { identityId: 'work' });
-    const intent = await prisma.harnessDispatch.findUniqueOrThrow({ where: { workRequestId: started.workRequestId! } });
+    const intent = await prisma.harnessDispatch.findFirstOrThrow({ where: { workRequestId: started.workRequestId! } });
     await readySession(intent.sessionId!);
     await prisma.workRequest.update({ where: { id: started.workRequestId! }, data: { ownerId: 'another-owner' } });
     expect(await processWorkDispatch(intent.id)).toBe('failed');
@@ -679,7 +679,7 @@ describe('direct work dispatch outbox', () => {
     const src = await source();
     await target();
     const started = await start(ownerActor, { conversationId: src.conversationId, messageId: src.messageId, harness: 'codex' }, { identityId: 'work' });
-    const intent = await prisma.harnessDispatch.findUniqueOrThrow({ where: { workRequestId: started.workRequestId! } });
+    const intent = await prisma.harnessDispatch.findFirstOrThrow({ where: { workRequestId: started.workRequestId! } });
     await readySession(intent.sessionId!);
     const reserved = await reserveWorkAttempt(ownerActor, started.workRequestId!, { sessionId: intent.sessionId!, commandId: intent.sendCommandId });
     await prisma.harnessDispatch.update({ where: { id: intent.id }, data: { state: 'sending', leaseUntil: '2000-01-01T00:00:00.000Z', attemptCount: 1 } });
@@ -693,7 +693,7 @@ describe('direct work dispatch outbox', () => {
     const src = await source();
     await target();
     const started = await start(ownerActor, { conversationId: src.conversationId, messageId: src.messageId, harness: 'codex' }, { identityId: 'work' });
-    const intent = await prisma.harnessDispatch.findUniqueOrThrow({ where: { workRequestId: started.workRequestId! } });
+    const intent = await prisma.harnessDispatch.findFirstOrThrow({ where: { workRequestId: started.workRequestId! } });
     await readySession(intent.sessionId!);
     const before = await prisma.workRequest.findUniqueOrThrow({ where: { id: started.workRequestId! } });
     await prisma.workRequest.update({ where: { id: before.id }, data: { tracking: 'activity' } });
@@ -712,7 +712,7 @@ describe('direct work dispatch outbox', () => {
     const started = await start(ownerActor, {
       conversationId: src.conversationId, messageId: src.messageId, harness: 'codex', sessionId: selected.sessionId,
     }, { identityId: 'work' });
-    const intent = await prisma.harnessDispatch.findUniqueOrThrow({ where: { workRequestId: started.workRequestId! } });
+    const intent = await prisma.harnessDispatch.findFirstOrThrow({ where: { workRequestId: started.workRequestId! } });
     expect(intent.pinnedSession).toBe(true);
     await prisma.harnessCommand.deleteMany({ where: { sessionId: selected.sessionId } });
     await prisma.harnessSession.delete({ where: { id: selected.sessionId } });
@@ -728,7 +728,7 @@ describe('direct work dispatch outbox', () => {
     const src = await source();
     await target();
     const started = await start(ownerActor, { conversationId: src.conversationId, messageId: src.messageId, harness: 'codex' }, { identityId: 'work' });
-    const intent = await prisma.harnessDispatch.findUniqueOrThrow({ where: { workRequestId: started.workRequestId! } });
+    const intent = await prisma.harnessDispatch.findFirstOrThrow({ where: { workRequestId: started.workRequestId! } });
     await readySession(intent.sessionId!);
     await processWorkDispatch(intent.id);
     await recordWorkAttemptEvidence(intent.sessionId!, 1, 2, 'events', [{

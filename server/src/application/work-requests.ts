@@ -497,7 +497,7 @@ export async function persistWorkRequest(actor: Actor, raw: unknown, tracking: W
     const prior = await tx.workRequest.findUnique({ where: { ownerId_requestId: { ownerId: actor.id, requestId: input.requestId } } });
     if (prior) {
       if (prior.requestHash !== requestHash) throw new DomainError('REQUEST_CONFLICT', '相同请求 ID 不能对应不同内容', 409);
-      const priorDispatch = await tx.harnessDispatch.findUnique({ where: { workRequestId: prior.id } });
+      const priorDispatch = await tx.harnessDispatch.findFirst({ where: { workRequestId: prior.id } });
       // A historical request without a dispatch row stays unverified. Never invent an outbox
       // (and therefore never send) just because the same operation is replayed.
       return { id: prior.id, replayed: true, dispatch: priorDispatch, orphan: Boolean(options.dispatch && !priorDispatch) };
