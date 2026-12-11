@@ -6,6 +6,7 @@
   - `d937ca2` — explicit Hub-owner trust for the bound desktop (independent checkpoint).
   - `27dc129` — Hub activation lease, authorization hash and immutable final results.
   - `300cfba` — English translations and the wrong-trust-generation lease negative.
+  - `1807a08` — explicit re-request marker reset after revoke/replacement.
   - The evidence report commit is the tip of this local branch.
 - This report does not cover activity rerun, artifacts, full browser acceptance, real Codex/Claude/other harnesses, push, merge or publish.
 
@@ -15,6 +16,7 @@
 - The Hub owner session (`requireOwner` + CSRF) lists and approves or revokes the exact `workspaceId`, `deviceId` and Ed25519 public key. Approval revokes the previous active trust for the workspace; a pending trust cannot authorize.
 - The first confirmation rechecks the active trust (`state`, `ownerId`, public key, scope and revision) inside the same transaction as the plan claim. A sync bearer, a first registration, a revoked trust, a replaced key or a wrong owner/workspace cannot claim the plan.
 - Revocation and replacement do not delete `WorkRequest`, `HarnessDispatch` or receipts. A used plan still replays its original receipt; a pending plan needs the active trust.
+- A confirmation rejected with `HUB_OWNER_TRUST_REQUIRED` or `DESKTOP_TRUST_REVOKED` clears the local pending-request marker, so the next explicit desktop confirmation asks the Hub owner again instead of staying stuck on the old key.
 - Verified by the isolated two-process loopback test: pending request, owner approval, CSRF/bearer rejection, wrong workspace, second device, revoke, approve replay, old-key rejection, new-key replacement, wrong owner and historical receipt read.
 
 ## Hub lease and native command
