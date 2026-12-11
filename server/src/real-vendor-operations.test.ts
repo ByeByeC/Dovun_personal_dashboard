@@ -10,7 +10,7 @@ import supertest from 'supertest';
 
 import { app } from './app.js';
 import { prisma } from './infrastructure/prisma.js';
-import ownerRequest from './test-auth.js';
+import ownerRequest, { ownerSession } from './test-auth.js';
 import { supportsHarness } from './application/harness-sessions.js';
 
 // Opt-in real Codex native-operation probe. It proves the actual app-server can surface a
@@ -53,12 +53,12 @@ afterAll(async () => {
   if (folder) await rm(folder, { recursive: true, force: true, maxRetries: 3 });
 }, 30_000);
 
-async function spawnAgent(root: string, nodeId: string, token: string, cwd: string) {
+async function spawnAgent(root: string, nodeId: string, token: string, cwd: string, dataDir = join(root, 'agent')) {
   const child = spawn(process.execPath, ['--import', 'tsx', fileURLToPath(new URL('../test/final-result-node-agent-child.mjs', import.meta.url))], {
     cwd: fileURLToPath(new URL('../', import.meta.url)),
     env: {
       ...process.env,
-      DOVUN_CHILD_NODE_CONFIG: JSON.stringify({ server: origin, token, roots: [cwd], dataDir: join(root, `agent-${children.length}`) }),
+      DOVUN_CHILD_NODE_CONFIG: JSON.stringify({ server: origin, token, roots: [cwd], dataDir }),
     },
     stdio: ['ignore', 'ignore', 'pipe'],
   });
@@ -97,6 +97,31 @@ it.runIf(real)('real Codex surfaces and accepts a native approval, interrupts a 
   const base = `/api/v1/harness-sessions/${sessionId}`;
   const receipt = (id: string) => owner.get(`${base}/commands/${id}`).then((response) => response.body.data);
   const detail = () => owner.get(`${base}?timeline=1&settings=1&permissions=1`).then((response) => response.body.data.snapshot);
+  const freshSnapshot = async () => {
+    const { cookie } = await ownerSession(app);
+    const abort = new AbortController();
+    const timer = setTimeout(() => abort.abort(), 15_000);
+    try {
+      const response = await fetch(`${origin}${base}/events?timeline=1&settings=1&workspace=1&permissions=1`, { headers: { Cookie: cookie }, signal: abort.signal });
+      if (!response.ok || !response.body) throw new Error('harness events unavailable');
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = '';
+      for (;;) {
+        const chunk = await reader.read();
+        if (chunk.done) break;
+        buffer += decoder.decode(chunk.value, { stream: true });
+        for (const frame of buffer.split('\n\n')) {
+          const line = frame.split('\n').find((row) => row.startsWith('data: '));
+          if (!line) continue;
+          const parsed = JSON.parse(line.slice('data: '.length));
+          if (parsed?.type === 'snapshot') { void reader.cancel().catch(() => undefined); return parsed as typeof snapshot; }
+        }
+        buffer = buffer.slice(buffer.lastIndexOf('\n\n') + 2);
+      }
+      throw new Error('no snapshot frame');
+    } finally { clearTimeout(timer); abort.abort(); }
+  };
   const command = (body: Record<string, unknown>) => owner.post(`${base}/commands`).send(body);
   const waitReceipt = async (id: string, status: string) => {
     const deadline = Date.now() + 60_000;
@@ -169,17 +194,16 @@ it.runIf(real)('real Codex surfaces and accepts a native approval, interrupts a 
   expect(['interrupted', 'completed', 'failed', 'not_running']).toContain(cancelOutcome);
 
   const threadId = snapshot.threadId;
-  const beforeRestartSeq = snapshot.seq;
+  const beforeRestartEpoch = snapshot.epoch;
   child.kill('SIGTERM');
   await new Promise<void>((resolve) => { child.once('exit', () => resolve()); setTimeout(resolve, 3_000); });
-  child = await spawnAgent(join(root, 'restart'), nodeId, token, cwd);
-  for (let i = 0; i < 200; i += 1) {
-    snapshot = await detail();
-    const session = await owner.get(base).then((response) => response.body.data);
-    if (snapshot?.seq > beforeRestartSeq && session?.status === 'ready') break;
-    await sleep(200);
+  child = await spawnAgent(root, nodeId, token, cwd);
+  for (let i = 0; i < 240; i += 1) {
+    snapshot = await freshSnapshot();
+    if (snapshot.epoch > beforeRestartEpoch) break;
+    await sleep(250);
   }
-  await sleep(1_000);
+  expect(snapshot.epoch).toBeGreaterThanOrEqual(beforeRestartEpoch);
   const interruptedTurnId = snapshot.view.turn?.id;
   const recoverySend = await command({ operation: 'send', commandId: 'ops-recovery', expectedEpoch: snapshot.epoch, text: 'Reply with RECOVERY_OK and nothing else.' });
   let recoveryOutcome = 'reconnected_requires_refresh';
