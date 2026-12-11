@@ -56,17 +56,19 @@ export type LearningCardPart = {
 };
 
 /** A direct Harness dispatch receipt shown in the original chat. It reads the live receipt by id. */
-export type HarnessDispatchPart = {
+type HarnessDispatchMessagePart = {
   schemaVersion: 1;
   type: 'harness_dispatch';
   id: string;
-  workRequestId: string;
   requestId: string;
   attemptId?: string;
   targetLabel: string;
   instruction: string;
   status: string;
 };
+export type HarnessDispatchReceiptPart = HarnessDispatchMessagePart & { workRequestId: string; planId?: never };
+export type HarnessDispatchPlanPart = HarnessDispatchMessagePart & { planId: string; workRequestId?: never };
+export type HarnessDispatchPart = HarnessDispatchReceiptPart | HarnessDispatchPlanPart;
 
 export type ChatPart = ExternalPromptPart | WorktreeCleanupPart | LearningCardPart | HarnessDispatchPart;
 
@@ -243,9 +245,12 @@ export function toolPreview(name: string, args: Record<string, unknown> = {}, re
   if (name === 'read_webpage') return clip(typeof args.url === 'string' && args.url.trim() ? args.url : (status === 'running' ? t('chat:toolPreview.readingWebpage') : t('chat:toolPreview.read')));
   if (name === 'propose_worktree_cleanup') return t('chat:toolPreview.waitingCleanup');
   if (name === 'dispatch_harness') {
-    const status = result?.data && typeof result.data === 'object' ? (result.data as { status?: unknown }).status : undefined;
-    if (status === 'needs_target') return t('chat:toolPreview.dispatchNeedsTarget');
-    return status === 'failed' ? t('chat:toolPreview.runFailed') : t('chat:toolPreview.dispatchStarted');
+    const reported = result?.data && typeof result.data === 'object' ? (result.data as { status?: unknown }).status : undefined;
+    if (reported === 'needs_target') return t('chat:toolPreview.dispatchNeedsTarget');
+    if (reported === 'failed' || result?.success === false) return t('chat:toolPreview.runFailed');
+    if (reported === 'pending_authorization' || !result) return t('chat:toolPreview.dispatchProposal');
+    if (reported === 'started') return t('chat:toolPreview.dispatchStarted');
+    return t(reported === 'waiting_device' ? 'chat:harnessDispatch.status.waiting_device' : 'chat:harnessDispatch.status.unknown');
   }
   if (name === 'orchestration_read') return orchestrationReadPreview(args, status);
   if (name === 'orchestration_stats') return t('chat:toolPreview.orchestration.stats');
@@ -297,7 +302,7 @@ export function groupToolActivities(tools: ToolActivity[]): ToolGroup[] {
   return groups;
 }
 
-type StoredCall = { id: string; function: { name: string; arguments: string } };
+type StoredCall = { id: string; function: { name: string; arguments: string | null } };
 
 function parseStoredCalls(raw: string | null | undefined): StoredCall[] {
   if (!raw) return [];
@@ -309,7 +314,7 @@ function parseStoredCalls(raw: string | null | undefined): StoredCall[] {
       const call = item as { id?: unknown; function?: { name?: unknown; arguments?: unknown } };
       const id = typeof call.id === 'string' ? call.id : '';
       const name = typeof call.function?.name === 'string' ? call.function.name : '';
-      const args = typeof call.function?.arguments === 'string' ? call.function.arguments : '{}';
+      const args = typeof call.function?.arguments === 'string' ? call.function.arguments : null;
       if (!id || !name) return [];
       return [{ id, function: { name, arguments: args } }];
     });
@@ -318,14 +323,20 @@ function parseStoredCalls(raw: string | null | undefined): StoredCall[] {
   }
 }
 
-function parseArgs(raw: string): Record<string, unknown> {
+function parseArgs(raw: string | null): Record<string, unknown> | undefined {
+  if (raw === null) return undefined;
   try {
     const parsed = JSON.parse(raw) as unknown;
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return undefined;
     return parsed as Record<string, unknown>;
   } catch {
-    return {};
+    return undefined;
   }
+}
+
+export function readStoredToolArguments(message: ChatMessage, activity: ToolActivity) {
+  const calls = parseStoredCalls(message.toolCalls).filter(call => call.id === activity.toolCallId && call.function.name === activity.name);
+  return calls.length === 1 ? parseArgs(calls[0].function.arguments) : undefined;
 }
 
 function parseToolBody(content: string): ToolResult & { toolName?: string } {
@@ -349,7 +360,7 @@ function findApproval(callId: string, name: string, args: Record<string, unknown
 }
 
 function activityForCall(call: StoredCall, row: ChatMessage | undefined, approvals: Approval[], used: Set<string>): ToolActivity {
-  const args = parseArgs(call.function.arguments);
+  const args = parseArgs(call.function.arguments) ?? {};
   const body = row ? parseToolBody(row.content) : undefined;
   const approval = findApproval(call.id, call.function.name, args, approvals, used);
   if (approval) used.add(approval.approvalId);
@@ -647,7 +658,9 @@ function isChatPart(value: unknown): value is ChatPart {
   if (!value || typeof value !== 'object') return false;
   const raw = value as Record<string, unknown>;
   if (raw.type === 'harness_dispatch') {
-    return raw.schemaVersion === 1 && [raw.id, raw.workRequestId, raw.requestId].every((id) => typeof id === 'string' && id.length > 0)
+    const plan = typeof raw.planId === 'string' && raw.planId.length > 0 && raw.workRequestId === undefined;
+    const receipt = typeof raw.workRequestId === 'string' && raw.workRequestId.length > 0 && raw.planId === undefined;
+    return raw.schemaVersion === 1 && (plan || receipt) && [raw.id, raw.requestId].every((id) => typeof id === 'string' && id.length > 0)
       && (raw.attemptId === undefined || typeof raw.attemptId === 'string' && raw.attemptId.length > 0)
       && typeof raw.targetLabel === 'string' && typeof raw.instruction === 'string' && typeof raw.status === 'string';
   }

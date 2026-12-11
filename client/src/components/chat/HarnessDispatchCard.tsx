@@ -1,17 +1,26 @@
 import { useContext, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
-import type { HarnessDispatchPart } from '@/chat.js';
+import type { ChatMessage, HarnessDispatchPart, HarnessDispatchReceiptPart } from '@/chat.js';
 import { useEditorRuntime } from '@/lib/task-editor-runtime.js';
 import { loadDispatchReceipt, receiptScopeIsCurrent, verifyDispatchSession } from '@/lib/harness-dispatch-receipt.js';
 import { workspaceReadBoundary } from '@/lib/workspace-read-boundary.js';
 import { VerifiedHarnessNavigation } from '@/lib/verified-harness-navigation.js';
 import { Button } from '@/components/ui/button.js';
 import { Surface } from '@/components/ui/surface.js';
+import { HarnessDispatchPlanCard } from './HarnessDispatchPlanCard.js';
 
 const ongoing = new Set(['received', 'waiting_device', 'accepted', 'running']);
 
-export function HarnessDispatchCard({ part }: { part: HarnessDispatchPart }) {
+export function HarnessDispatchCard({ part, message }: { part: HarnessDispatchPart; message: ChatMessage }) {
+  if (part.planId !== undefined) {
+    return <HarnessDispatchPlanCard part={part} message={message} renderReceipt={(workRequestId) =>
+      <HarnessDispatchReceipt part={{ ...part, planId: undefined, workRequestId }} embedded />} />;
+  }
+  return <HarnessDispatchReceipt part={part} />;
+}
+
+function HarnessDispatchReceipt({ part, embedded = false }: { part: HarnessDispatchReceiptPart; embedded?: boolean }) {
   const { t } = useTranslation('chat');
   const scope = useEditorRuntime()?.scopeKey ?? '';
   const { generation } = useSyncExternalStore(workspaceReadBoundary.subscribe, workspaceReadBoundary.get);
@@ -61,10 +70,7 @@ export function HarnessDispatchCard({ part }: { part: HarnessDispatchPart }) {
     }
   };
 
-  return <Surface as="section" tone="card" className="task-batch-card" data-testid="harness-dispatch-card" aria-live="polite">
-    <h2 className="task-batch-title">{t('harnessDispatch.title')}</h2>
-    <p className="task-batch-summary">{t('harnessDispatch.target', { target: part.targetLabel || t('harnessDispatch.targetPending') })}</p>
-    {part.instruction && <p className="task-batch-summary">{t('harnessDispatch.instruction', { instruction: part.instruction })}</p>}
+  const content = <>
     {receipt ? <div role="status" className="task-batch-summary">
       <span className="font-medium">{t(`harnessDispatch.status.${receipt.status}`)}</span>
       {receipt.detail && <span> · {receipt.detail}</span>}
@@ -74,5 +80,11 @@ export function HarnessDispatchCard({ part }: { part: HarnessDispatchPart }) {
     {receipt?.updatedAt && <p className="task-batch-summary">{t('harnessDispatch.updated', { at: new Date(receipt.updatedAt).toLocaleString() })}</p>}
     {session && <Button variant="outline" size="sm" disabled={opening} onClick={() => void open()}>{t('harnessDispatch.openSession')}</Button>}
     {openFailed && <p role="alert" className="task-batch-summary text-destructive">{t('harnessDispatch.sessionUnavailable')}</p>}
+  </>;
+  return embedded ? content : <Surface as="section" tone="card" className="task-batch-card" data-testid="harness-dispatch-card" aria-live="polite">
+    <h2 className="task-batch-title">{t('harnessDispatch.title')}</h2>
+    <p className="task-batch-summary">{t('harnessDispatch.target', { target: part.targetLabel || t('harnessDispatch.targetPending') })}</p>
+    {part.instruction && <p className="task-batch-summary">{t('harnessDispatch.instruction', { instruction: part.instruction })}</p>}
+    {content}
   </Surface>;
 }

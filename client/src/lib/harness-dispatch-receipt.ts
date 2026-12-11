@@ -1,4 +1,4 @@
-import type { HarnessDispatchPart } from '@/chat.js';
+import type { HarnessDispatchReceiptPart } from '@/chat.js';
 import { networkApiMutation } from '@/lib/api.js';
 import { isEditorRuntimeActive } from '@/lib/task-editor-runtime.js';
 import { workspaceReadBoundary } from '@/lib/workspace-read-boundary.js';
@@ -44,7 +44,7 @@ export function receiptScopeIsCurrent(read: ReceiptScope) {
     && isEditorRuntimeActive(read.scope);
 }
 
-async function scopedRead<T>(read: ReceiptScope, path: string, signal: AbortSignal): Promise<T> {
+export async function scopedDispatchRead<T>(read: ReceiptScope, path: string, signal: AbortSignal): Promise<T> {
   const check = () => {
     signal.throwIfAborted();
     if (!receiptScopeIsCurrent(read)) throw new DOMException('Workspace changed', 'AbortError');
@@ -71,7 +71,7 @@ function attemptStatus(attempt: Attempt): ReceiptStatus {
   return receipt.status;
 }
 
-export function projectDispatchReceipt(part: HarnessDispatchPart, response: WorkReceiptResponse): DispatchView {
+export function projectDispatchReceipt(part: HarnessDispatchReceiptPart, response: WorkReceiptResponse): DispatchView {
   if (response?.id !== part.workRequestId || response.requestId !== part.requestId || response.tracking !== 'direct'
     || !Array.isArray(response.attempts)) return { status: 'unknown' };
   if (!response.attempts.length && !part.attemptId) {
@@ -97,17 +97,17 @@ export function projectDispatchReceipt(part: HarnessDispatchPart, response: Work
   return { status, ...(status !== 'unknown' ? { detail: receipt.detail } : {}), updatedAt: receipt.updatedAt, commandId: receipt.commandId, session };
 }
 
-export async function loadDispatchReceipt(read: ReceiptScope, part: HarnessDispatchPart, signal: AbortSignal) {
-  const response = await scopedRead<WorkReceiptResponse>(read, `/api/v1/work-requests/${encodeURIComponent(part.workRequestId)}/receipt`, signal);
+export async function loadDispatchReceipt(read: ReceiptScope, part: HarnessDispatchReceiptPart, signal: AbortSignal) {
+  const response = await scopedDispatchRead<WorkReceiptResponse>(read, `/api/v1/work-requests/${encodeURIComponent(part.workRequestId)}/receipt`, signal);
   return projectDispatchReceipt(part, response);
 }
 
-export async function verifyDispatchSession(read: ReceiptScope, part: HarnessDispatchPart, expected: ReceiptSession, signal: AbortSignal, current: () => boolean) {
+export async function verifyDispatchSession(read: ReceiptScope, part: HarnessDispatchReceiptPart, expected: ReceiptSession, signal: AbortSignal, current: () => boolean) {
   if (!current()) return null;
   const { session } = await loadDispatchReceipt(read, part, signal);
   if (!current() || !session || session.id !== expected.id || session.epoch !== expected.epoch
     || session.attemptId !== expected.attemptId || session.commandId !== expected.commandId || session.threadId !== expected.threadId) return null;
-  const live = await scopedRead<{ id: string; epoch: number; threadId: string | null; status: string; harness?: string }>(
+  const live = await scopedDispatchRead<{ id: string; epoch: number; threadId: string | null; status: string; harness?: string }>(
     read, `/api/v1/harness-sessions/${encodeURIComponent(session.id)}`, signal);
   if (!current() || live?.id !== session.id || live.epoch !== session.epoch || !live.threadId || live.status !== 'ready'
     || (session.threadId && session.threadId !== live.threadId)) return null;

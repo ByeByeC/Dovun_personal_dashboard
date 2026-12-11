@@ -18,6 +18,7 @@ import { ChatHistoryList, useConversationHistory } from './ChatPickers.js';
 import { DecisionLayoutProvider } from './decision-layout.js';
 import { Button } from '@/components/ui/button.js';
 import { MessageList, type ChatPositionHandle } from './MessageList.js';
+import { DispatchPlanThread } from './DispatchPlanThread.js';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type Ref } from 'react';
 import { toast } from 'sonner';
 import { openSkillEditor } from '@/components/skills/skill-format.js';
@@ -256,7 +257,7 @@ export function ChatPanel({ chat, identityId, visibleHost, positionRef, onSwitch
           <ContextUsageDetails stats={chat.contextStats} preview={chat.contextPreview} busy={busy} onNavigate={closeLayer} />
         </ConversationSheet>}
       </>}>
-      {chat.identityReady && <AssistantInputProvider setInput={setInput}><DecisionLayoutProvider value={workTools}><MessageList positionRef={positionRef} visible={Boolean(visibleHost)} emptyState={<>
+      {chat.identityReady && <AssistantInputProvider setInput={setInput}><DecisionLayoutProvider value={workTools}><DispatchPlanThread.Provider value={workTools && visibleHost ? { conversationId: chat.conversationId, visit: chat.conversationVisit, messages } : null}><MessageList positionRef={positionRef} visible={Boolean(visibleHost)} emptyState={<>
       <div className="dovun-assistant-welcome">
         <img src={mark} alt="" />
         <h3>{t(identityId === 'study' ? 'chatPanel.studyWelcomeTitle' : 'chatPanel.title')}</h3>
@@ -264,7 +265,7 @@ export function ChatPanel({ chat, identityId, visibleHost, positionRef, onSwitch
         {identityId === 'study' && topicId && <div className="mt-4"><Button onClick={() => setGuidedOpen(true)}>{t('guided:title')}</Button></div>}
       </div>
       <Surface tone="sheet" className="dovun-assistant-suggestions workspace-chat-prompts workspace-rows">{(identityId === 'study' ? studySuggestions() : suggestions(chat.context?.page ?? '')).map((item) => <Button key={item} size="sm" variant="row" className="workspace-row h-auto whitespace-normal text-left" onClick={() => setInput(input.trim() ? `${input}\n\n${item}` : item)}>{item}</Button>)}</Surface>
-      </>} messages={messages} activeRunId={chat.activeRunId} approvals={approvals} approvalPending={approve.isPending || reject.isPending} executingApprovalId={executingApprovalId} unknownApprovalIds={unknownApprovalIds} unresolvedApprovalIds={unresolvedApprovalIds} phase={decisionPhase} onApprove={(id) => approve.mutate(id)} onReject={(id) => reject.mutate(id)} onChanged={refreshApprovals} onRepreviewed={showRepreview} sendSeq={sendSeq} notice={conversationNotice} onScrolledChange={setScrolled} history={chat.history} onLoadOlder={chat.loadOlder} historyKey={chat.conversationId} /></DecisionLayoutProvider></AssistantInputProvider>}
+      </>} messages={messages} activeRunId={chat.activeRunId} approvals={approvals} approvalPending={approve.isPending || reject.isPending} executingApprovalId={executingApprovalId} unknownApprovalIds={unknownApprovalIds} unresolvedApprovalIds={unresolvedApprovalIds} phase={decisionPhase} onApprove={(id) => approve.mutate(id)} onReject={(id) => reject.mutate(id)} onChanged={refreshApprovals} onRepreviewed={showRepreview} sendSeq={sendSeq} notice={conversationNotice} onScrolledChange={setScrolled} history={chat.history} onLoadOlder={chat.loadOlder} historyKey={chat.conversationId} /></DispatchPlanThread.Provider></DecisionLayoutProvider></AssistantInputProvider>}
     </ConversationShell>
     </Popover>
   );

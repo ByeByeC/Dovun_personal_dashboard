@@ -1,10 +1,10 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { applyMessageEvent, parseExternalParts, type HarnessDispatchPart } from '@/chat.js';
+import { applyMessageEvent, parseExternalParts, type HarnessDispatchReceiptPart } from '@/chat.js';
 import { workspaceReadBoundary } from './workspace-read-boundary.js';
 import { loadDispatchReceipt, projectDispatchReceipt, verifyDispatchSession } from './harness-dispatch-receipt.js';
 
 vi.mock('@/lib/task-editor-runtime.js', () => ({ isEditorRuntimeActive: (scope: string) => scope === 'owner/workspace' }));
-const part: HarnessDispatchPart = {
+const part: HarnessDispatchReceiptPart = {
   schemaVersion: 1, type: 'harness_dispatch', id: 'part-1', workRequestId: 'work-1', requestId: 'request-1',
   targetLabel: 'Computer', instruction: 'Frozen work', status: 'started',
 };
