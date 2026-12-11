@@ -96,7 +96,9 @@ const previousOwnerKeys = [];
 const server = createServer((req, res) => {
   const path = req.url.split('?', 1)[0];
   const dispatchPath = path.startsWith(relay + '/') ? path.slice(relay.length) : path;
-  if (!authorityRoute(req.method, dispatchPath) && !ownerTrustsRoute.test(req.url) && !workReceiptRoute.test(path)
+  const nodeRoute = role === 'hub' && req.method === 'POST'
+    && /^\/api\/v1\/node\/(?:lease|harness-sessions\/[^/]+\/sync)$/.test(path);
+  if (!nodeRoute && !authorityRoute(req.method, dispatchPath) && !ownerTrustsRoute.test(req.url) && !workReceiptRoute.test(path)
     && (!['GET', 'HEAD'].includes(req.method) || !readRoutes.has(path))) {
     res.writeHead(405).end();
     return;
@@ -220,6 +222,40 @@ const actions = {
       id: true, planHash: true, operationId: true, conversationId: true, sourceMessageId: true,
     } });
   },
+  async seedFreshPlan(tag) {
+    assert.equal(role, 'hub');
+    assert.ok(/^[a-z-]{1,30}$/.test(tag));
+    const { createWorkDispatchPlan } = await import('../src/application/work-dispatch.ts');
+    const { ownerActor } = await import('../src/application/security.ts');
+    const { HARNESS_FEATURE } = await import('../src/node-agent/harness-protocol.ts');
+    const at = new Date().toISOString();
+    const nodeId = 'fixture-dispatch-node';
+    const locationId = 'fixture-dispatch-location';
+    await prisma.agentNode.upsert({ where: { id: nodeId }, update: {}, create: {
+      id: nodeId, name: 'isolated-node', tokenHash: hash('fixture-node'), platform: 'darwin', version: 'test',
+      status: 'active', capabilitiesJson: JSON.stringify({ harnessSessions: HARNESS_FEATURE }),
+      lastSeenAt: at, createdAt: at, updatedAt: at,
+    } });
+    await prisma.project.upsert({ where: { id: 'fixture-dispatch-project' }, update: {}, create: {
+      id: 'fixture-dispatch-project', name: 'isolated-project', createdAt: at, updatedAt: at,
+      locations: { create: { id: locationId, nodeId, path: join(dataDir, 'home'), status: 'verified', createdAt: at, updatedAt: at } },
+    } });
+    const conversationId = tag + '-conversation';
+    const messageId = tag + '-user';
+    await prisma.conversation.create({ data: { id: conversationId, identityId: 'work', createdAt: at, updatedAt: at } });
+    await prisma.message.create({ data: { id: messageId, conversationId, role: 'user', content: '完成测试：请交给 codex 执行隔离验收', createdAt: at } });
+    const run = await prisma.agentRun.create({ data: {
+      conversationId, sourceUserMessageId: messageId, requestKey: tag, requestHash: hash(tag), state: 'completed',
+      contextJson: JSON.stringify({ schemaVersion: 2, page: 'chat', scope: { kind: 'inbox' }, taskId: null,
+        materialId: null, selectedTaskIds: ['same-task'], taskFilter: null, timeZone: 'Asia/Shanghai', referencedApprovalId: null, identityId: 'work' }),
+      modelMessagesJson: '[]', cursorJson: '{}', createdAt: at, updatedAt: at,
+    } });
+    const proposed = await createWorkDispatchPlan(ownerActor, { conversationId, messageId, taskIds: ['same-task'] }, { runId: run.id });
+    assert.equal(proposed.status, 'pending_authorization');
+    return prisma.harnessDispatchPlan.findUniqueOrThrow({ where: { id: proposed.planId }, select: {
+      id: true, planHash: true, operationId: true, conversationId: true, sourceMessageId: true,
+    } });
+  },
   async configuration(change) {
     if (change === 'move') return prisma.projectLocation.update({ where: { id: 'fixture-dispatch-location' }, data: { path: join(dataDir, 'moved') } });
     if (change === 'move-back') return prisma.projectLocation.update({ where: { id: 'fixture-dispatch-location' }, data: { path: join(dataDir, 'home') } });
@@ -241,7 +277,20 @@ const actions = {
       requests: await prisma.workRequest.findMany({ where: { requestId: operationId }, include: { attempts: true } }),
       outbox: await prisma.harnessDispatch.findMany({ where: { operationId } }),
       commands: await prisma.harnessCommand.count(), sessions: await prisma.harnessSession.count(),
+      sessionRows: await prisma.harnessSession.findMany({ where: { nodeId: 'fixture-dispatch-node' }, select: { id: true, status: true, error: true, epoch: true, threadId: true, startCommandId: true } }),
     };
+  },
+  async receipt(operationId) {
+    assert.equal(role, 'hub');
+    const { readWorkReceipt } = await import('../src/application/work-requests.ts');
+    const { ownerActor } = await import('../src/application/security.ts');
+    const request = await prisma.workRequest.findFirstOrThrow({ where: { requestId: operationId } });
+    return readWorkReceipt(ownerActor, request.id);
+  },
+  async nodeState(nodeId) {
+    assert.equal(role, 'hub');
+    const node = await prisma.agentNode.findUnique({ where: { id: nodeId } });
+    return node && { id: node.id, status: node.status, lastSeenAt: node.lastSeenAt };
   },
   async tick() {
     const { runWorkDispatchOnce } = await import('../src/application/work-dispatch.ts');

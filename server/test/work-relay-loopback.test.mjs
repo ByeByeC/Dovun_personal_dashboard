@@ -624,3 +624,154 @@ test('Hub frozen dispatch authority over isolated two-process loopback', { timeo
     t.diagnostic('All fixture PIDs and process groups exited cleanly');
   }
 });
+
+test('two Express processes plus a real NodeAgent complete one Hub-leased dispatch and recover the same final result', { timeout: 90_000 }, async t => {
+  assert.equal(process.platform, 'darwin');
+  assert.ok(!Object.keys(process.env).some(name => /^(?:DOVUN_|WWA_|DATABASE_URL$|VITEST$)|PROXY/i.test(name)));
+  const root = mkdtempSync('/private/tmp/dovun-dispatch-real-node.');
+  const restoreSockets = restrictDriverSockets();
+  const peers = [];
+  let canaryHits = 0;
+  const canary = createServer(socket => { canaryHits += 1; socket.destroy(); });
+  let nodeChild;
+  try {
+    canary.listen(0, host);
+    await once(canary, 'listening');
+    const canaryPort = canary.address().port;
+    const options = { authority: true };
+    const hub = await launch(root, 'hub', canaryPort, peers, undefined, options);
+    const desktop = await launch(root, 'desktop', canaryPort, peers, hub.port, options);
+    assert.equal(canaryHits, 0);
+    assert.notEqual(hub.database, desktop.database);
+    t.diagnostic('Hub SQLite main=' + hub.database + ', desktop SQLite main=' + desktop.database);
+
+    const owner = () => {
+      const session = randomBytes(32).toString('base64url');
+      return { session, headers: { cookie: 'dovun_session=' + session, [scope]: 'hub-scope',
+        'x-csrf-token': createHash('sha256').update('csrf:' + session).digest('hex') } };
+    };
+    const hubOwner = owner(), desktopOwner = owner();
+    const token = await hub.control('seed', hubOwner.session);
+    await desktop.control('seed', desktopOwner.session);
+    const bound = await desktop.control('bind', token);
+    assert.ok(bound.deviceId && bound.publicKey);
+    const pending = (await hub.control('ownerState'))[0];
+    assert.equal(pending.state, 'pending');
+    const approved = await read(hub, ownerTrustsPath + '/' + pending.id + '/approve', {
+      method: 'POST', headers: hubOwner.headers, body: { workspaceId: 'hub-scope' },
+    });
+    assert.equal(approved.status, 200);
+    assert.equal(approved.json.data.state, 'active');
+
+    const plan = await hub.control('seedFreshPlan', 'real-node');
+    const body = { conversationId: plan.conversationId, planHash: plan.planHash };
+    const confirmed = await read(desktop, plans + '/' + plan.id + '/authorize', { method: 'POST', headers: desktopOwner.headers, body });
+    assert.equal(confirmed.status, 200);
+    assert.equal(confirmed.json.data.execution, 'awaiting_hub_lease');
+    const parking = await hub.control('dispatchState', plan.operationId);
+    assert.equal(parking.outbox.length, 1);
+    assert.equal(parking.outbox[0].state, 'awaiting_hub_lease');
+    assert.equal(parking.commands, 0);
+    assert.equal(parking.sessions, 0);
+
+    // Spawn the real NodeAgent under its own Seatbelt profile. It can only reach the Hub port
+    // and only read this synthetic project; the Codex entry stays the reviewed stub.
+    const agentBase = join(root, 'agent');
+    mkdirSync(join(hub.base, 'data', 'home'), { recursive: true, mode: 0o700 });
+    for (const name of ['data', 'data/library', 'home', 'tmp', 'bin']) mkdirSync(join(agentBase, name), { recursive: true, mode: 0o700 });
+    const prismaPackage = realpathSync(fileURLToPath(import.meta.resolve('prisma/package.json')));
+    const engines = join(dirname(dirname(prismaPackage)), '@prisma/engines');
+    const schemaEngine = realpathSync(join(engines, 'schema-engine-darwin-' + process.arch));
+    const esbuild = realpathSync(fileURLToPath(import.meta.resolve('@esbuild/darwin-' + process.arch + '/bin/esbuild')));
+    const readRoots = [...new Set([
+      checkout, realpathSync(join(checkout, 'node_modules')), dirname(dirname(prismaPackage)),
+      realpathSync(join(checkout, 'server/node_modules')), dirname(dirname(esbuild)),
+      join(hub.base, 'data', 'home'),
+    ])];
+    const agentProfile = join(agentBase, 'node.sb');
+    writeFileSync(agentProfile, profile({ root: agentBase, readRoots, programs: [node, schemaEngine, esbuild], hubPort: hub.port }), { mode: 0o600 });
+    const stub = fileURLToPath(new URL('./stub-harness-codex.mjs', import.meta.url));
+    const childScript = fileURLToPath(new URL('./final-result-node-agent-child.mjs', import.meta.url));
+    nodeChild = spawn('/usr/bin/sandbox-exec', ['-f', agentProfile, node, '--import', import.meta.resolve('tsx'), childScript], {
+      cwd: agentBase,
+      env: {
+        ...process.env,
+        HOME: join(agentBase, 'home'), TMPDIR: join(agentBase, 'tmp'), PATH: join(agentBase, 'bin'),
+        NODE_ENV: 'test', CHECKPOINT_DISABLE: '1',
+        DOVUN_CHILD_NODE_CONFIG: JSON.stringify({
+          server: ownOrigin(hub.port), token: 'fixture-node',
+          roots: [join(hub.base, 'data', 'home')], dataDir: join(agentBase, 'data', 'agent'),
+        }),
+        DOVUN_CODEX_BIN: stub,
+        HARNESS_TEST_HISTORY: join(agentBase, 'data', 'history.json'),
+        HARNESS_TEST_CALLS: join(agentBase, 'data', 'calls.log'),
+        HARNESS_TEST_LIBRARY: join(agentBase, 'data', 'library'),
+      },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    let childOutput = '';
+    for (const stream of [nodeChild.stdout, nodeChild.stderr]) stream.on('data', chunk => { childOutput = (childOutput + chunk).slice(-4000); });
+    const nodeId = 'fixture-dispatch-node';
+    for (let attempt = 0; attempt < 80; attempt += 1) {
+      const state = await hub.control('nodeState', nodeId);
+      if (state?.lastSeenAt) break;
+      await delay(50);
+    }
+
+    const released = await hub.control('activate');
+    assert.equal(released.activated, 1);
+    const leased = await hub.control('dispatchState', plan.operationId);
+    assert.equal(leased.outbox[0].state, 'pending_session');
+    assert.ok(leased.outbox[0].hubLeaseId && leased.outbox[0].hubLeaseAt);
+    await hub.control('tick');
+
+    let receipt;
+    for (let attempt = 0; attempt < 300; attempt += 1) {
+      await hub.control('tick');
+      receipt = await hub.control('receipt', plan.operationId);
+      if (receipt?.attempts?.[0]?.finalResult) break;
+      await delay(100);
+    }
+    if (!receipt?.attempts?.[0]?.finalResult) {
+      const debug = await hub.control('dispatchState', plan.operationId);
+      assert.fail('real NodeAgent did not produce a final result: ' + childOutput + '\nSTATE=' + JSON.stringify(debug) + '\nRECEIPT=' + JSON.stringify(receipt));
+    }
+    const result = receipt.attempts[0].finalResult;
+    assert.equal(result.turnStatus, 'completed');
+    assert.match(result.resultId, /^[a-f0-9]{64}$/);
+    assert.match(result.text, /已回复/);
+    const stateAfter = await hub.control('dispatchState', plan.operationId);
+    assert.equal(stateAfter.requests.length, 1);
+    assert.equal(stateAfter.requests[0].attempts.length, 1);
+    assert.equal(stateAfter.commands, 2);
+    assert.equal((await hub.control('receipt', plan.operationId)).attempts[0].finalResult.resultId, result.resultId);
+    t.diagnostic('One Hub lease, one real NodeAgent start/send and one immutable final result');
+
+    nodeChild.kill('SIGTERM');
+    await Promise.race([once(nodeChild, 'exit'), delay(3_000)]);
+    nodeChild = undefined;
+
+    const requestId = stateAfter.requests[0].id;
+    await hub.stop();
+    approvedPorts.delete(hub.port);
+    const offline = await read(desktop, '/api/v1/work-requests/' + requestId + '/receipt', { headers: desktopOwner.headers });
+    assert.equal(offline.status, 502);
+    assert.equal(offline.json.code, 'SYNC_UNAVAILABLE');
+    const restarted = await launch(root, 'hub', canaryPort, peers, undefined, { ...options, restartPort: hub.port });
+    const recovered = await read(desktop, '/api/v1/work-requests/' + requestId + '/receipt', { headers: desktopOwner.headers });
+    assert.equal(recovered.status, 200);
+    assert.equal(recovered.json.data.attempts[0].finalResult.resultId, result.resultId);
+    assert.equal(recovered.json.data.attempts[0].finalResult.text, result.text);
+    assert.equal(canaryHits, 0);
+    t.diagnostic('The same final result survives Hub restart and desktop readback');
+  } finally {
+    if (nodeChild) {
+      nodeChild.kill('SIGTERM');
+      await Promise.race([once(nodeChild, 'exit'), delay(3_000)]).catch(() => undefined);
+    }
+    for (const peer of peers) await peer.stop().catch(() => undefined);
+    canary.close();
+    restoreSockets();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
