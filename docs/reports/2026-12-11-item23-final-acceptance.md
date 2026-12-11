@@ -137,14 +137,14 @@ The 49 failures from the monolithic 1.3-hour run were closed as follows. Each gr
 | Group | Count | Isolated-DB result | Disposition |
 | --- | --- | --- | --- |
 | work-assistant-v7 draft/unknown-ownership | 6 | 6/6 passed after the chat-draft fix | fixed in `c5006db`; item23 matrix 54/54 after the fix |
-| assistant-html-blocks lazy/scroll | 20 | still fail individually | pre-existing on `8baaaeb`: reproduced the same mobile `连接中断`/expanded-history behavior in a clean `8baaaeb` worktree; outside the item23 changed surface |
+| assistant-html-blocks lazy/scroll | 20 | still fail individually | pre-existing on `8baaaeb`: the same 22 tests (20 html + 2 process) were rerun in a clean `8baaaeb` worktree and produced exactly 22 failed / 3 passed; outside the item 23 changed surface |
 | assistant-process failed-query history | 2 | still fail individually | same pre-existing `8baaaeb` result |
 | ai-repair | 3 | 13/13 passed individually | monolithic shared-server flake |
 | conversation-visual-unification | 2 | 1/1 passed individually | monolithic flake |
 | mobile global-assistant swipe | 1 | passed individually | monolithic flake |
 | original stage-1 reds | 15 | unchanged (11 mobile + 4 WebKit) | unrelated test/product drift; paths and reasons recorded above |
 
-No assertion was weakened. The 22 `assistant-html-blocks`/`assistant-process` failures are genuine base-branch reds, not shared-database pollution; the six flake samples are pollution/ordering.
+No assertion was weakened. The 22 `assistant-html-blocks`/`assistant-process` failures are genuine base-branch reds, not shared-database pollution; the six flake samples are pollution/ordering. The final full-suite state is therefore **not all green**: 37 stable reds remain (15 original + 22 base-branch). The 49-item monolithic statistic is retained only as the starting inventory, not as a final pass claim.
 
 ## 9. Still unverified
 
