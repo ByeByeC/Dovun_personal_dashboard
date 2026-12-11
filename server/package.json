@@ -4,7 +4,7 @@
   "scripts": {
     "dev": "tsx watch src/index.ts",
     "build": "tsc",
-    "test": "vitest run",
+    "test": "vitest run src/application/sync-replica.test.ts && vitest run src/work-record-relay.test.ts && vitest run --exclude src/application/sync-replica.test.ts --exclude src/work-record-relay.test.ts",
     "db:migrate": "node --import tsx src/db-migrate.ts",
     "prisma:generate": "prisma generate --schema prisma/schema.prisma",
     "mcp": "node dist/mcp/index.js"

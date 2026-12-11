@@ -35,7 +35,13 @@ Ran the exact original red files/tests on this candidate with a separate `E2E_DA
 - mobile: `document-editing`, `document-workspace`, `document-large-upload`, `library-composer`, `glass-chrome`, `app`, `learning-assistant`, `knowledge-memory` → **11 failed, 29 passed**. The 11 are the same mobile reds as the stage 1 baseline.
 - `webkit-chat` `composer-mobile-layout` → **4 failed, 3 passed**. Same four WebKit input-bar reds.
 
-No new browser red light was introduced. The failures remain test/product drift outside this item's changed surface:
+No new *stable* browser red light was introduced by this acceptance round. Two additional groups were found and handled:
+
+- **Fixed in this round:** six `work-assistant-v7` failures (`chromium`, `mobile`, `webkit-chat` × the two draft/unknown-ownership cases). The first render no longer persists an empty staged draft over a legacy draft; the persisted scope marker restores the draft before the runtime arrives; the legacy composer mirror stays current; an explicit new conversation does not inherit the old draft. Re-run: 6/6 passed.
+- **Pre-existing on the continuation base `8baaaeb`:** `assistant-html-blocks` lazy-load/scroll cases (20 across chromium/mobile/webkit-html) and `assistant-process` (2). A direct `8baaaeb` worktree reproduced the same mobile `连接中断`/expanded-history failures, so they are not caused by this acceptance round and are left unchanged.
+- **Full-run flake/contamination:** `ai-repair` (3), `conversation-visual-unification` (2) and the mobile `global-assistant` swipe (1) failed in the 1.3-hour shared-server run but pass individually on a fresh database.
+
+The original 15 red groups remain unchanged test/product drift outside this item's changed surface:
 
 | Group | Count | Evidence / disposition |
 | --- | --- | --- |
@@ -103,7 +109,7 @@ OpenCode minimum repro and required manual action: start an isolated OpenCode 2.
 - `git diff --check`: clean.
 - Migration rollback: on a fresh migrated SQLite, dropped `hub_lease_id`/`hub_lease_at` and `desktop_dispatch_trusts`, re-applied `20261211090000_dispatch_hub_lease_and_trust/migration.sql`, and confirmed both columns and the table return. No production data touched.
 - Runtime boundaries: all acceptance commands set `DOVUN_SYNC_URL=''`, `DOVUN_SYNC_TOKEN=''`, `DOVUN_SERVER_MODE=0` unless the Hub case sets server mode, a temporary `DATABASE_URL`/`DOVUN_DATA_DIR` and loopback ports. Browser runs report `{"mode":"local","bound":false}`. Process isolation: `harness-isolation.test.mjs` 7/7, `harness-process-isolation.test.mjs` 1/1 and `harness-node-process.test.mjs` 1/1.
-- Full `npm run e2e` result is appended after the run completed; the original 15 stable reds are expected and separately classified above.
+- Full `npm run e2e`: **1374 passed / 254 skipped / 49 failed** in 1.3 h on one shared server. Of the 49: 15 are the original stable reds above, 6 were the `work-assistant-v7` regressions fixed in this round, 22 are the same `assistant-html-blocks`/`assistant-process` failures reproduced on `8baaaeb`, and 6 failed only under the monolithic run and pass individually on a fresh database (`ai-repair` 3, `conversation-visual-unification` 2, mobile `global-assistant` swipe 1). The item 23 real-browser matrix was rerun after the fixes: 54/54 passed.
 
 ## 7. Still unverified
 
