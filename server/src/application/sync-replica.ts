@@ -72,6 +72,7 @@ export function writeSyncBinding(binding: SyncBinding) {
   writeFileSync(path, JSON.stringify({ url, token, ...(binding.workspaceId ? { workspaceId: binding.workspaceId } : {}) }), { mode: 0o600 });
   chmodSync(path, 0o600);
   workspaceEvents.emit('sync-bound');
+  publishWorkspaceChange({ kind: 'sync-binding' });
   return { url };
 }
 

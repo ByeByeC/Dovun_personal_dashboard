@@ -7,6 +7,7 @@ import { describe, expect, it } from 'vitest';
 
 const migrationRoot = fileURLToPath(new URL('../prisma/migrations/', import.meta.url));
 const migrationName = '20261211000000_work_execution_receipts';
+const reviewMigrationName = '20261211030000_work_activity_review_receipts';
 const names = readdirSync(migrationRoot, { withFileTypes: true }).filter(entry => entry.isDirectory()).map(entry => entry.name).sort();
 const legacyTables = ['tasks', 'conversations', 'messages', 'Handoff', 'Run', 'Orchestration', 'harness_sessions'];
 
@@ -150,6 +151,43 @@ describe('work execution additive migration', () => {
       expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
       const sql = readFileSync(join(migrationRoot, dispatchMigration, 'migration.sql'), 'utf8');
       expect(sql).not.toMatch(/^\s*(?:ALTER|DROP|DELETE|UPDATE)\b/im);
+    } finally { db.close(); }
+  });
+
+  it('adds scoped review receipts without treating older opinions as verified or changing the legacy tables', () => {
+    const db = new DatabaseSync(':memory:');
+    try {
+      for (const name of names.filter(name => name < reviewMigrationName)) migrate(db, name);
+      db.exec(`
+        INSERT INTO tasks (id, title, revision, created_at, updated_at)
+          VALUES ('review-task', '旧任务', 7, '2026-01-01', '2026-01-02');
+        INSERT INTO work_requests (id, owner_id, request_id, request_hash, source_kind, source_task_id,
+          source_snapshot_json, brief_json, brief_hash, target_node_id, target_location_id, target_harness,
+          target_json, group_id, created_at)
+          VALUES ('request', 'owner', 'client', 'request-hash', 'task', 'review-task', '{}', '{}',
+            'hash', 'node', 'location', 'codex', '{}', 'group', '2026-01-03');
+        INSERT INTO work_attempts (id, request_id, sequence, created_at) VALUES
+          ('attempt', 'request', 1, '2026-01-03'), ('retry', 'request', 2, '2026-01-04');
+        INSERT INTO work_activity_reviews (id, request_id, attempt_id, decision, comment, actor_id, created_at) VALUES
+          ('old-review', 'request', 'attempt', 'reject', '旧意见', 'owner', '2026-01-03'),
+          ('another-old-review', 'request', 'attempt', 'accept', '旧确认', 'owner', '2026-01-04');
+      `);
+      const legacy = digest(db);
+      const oldColumns = 'id, request_id, attempt_id, decision, comment, actor_id, created_at';
+      const oldReviews = db.prepare(`SELECT ${oldColumns} FROM work_activity_reviews ORDER BY id`);
+      const before = oldReviews.all();
+      migrate(db, reviewMigrationName);
+      expect(digest(db)).toBe(legacy);
+      expect(oldReviews.all()).toEqual(before);
+      expect(db.prepare('SELECT workspace_id, operation_id, operation_hash, result_id FROM work_activity_reviews').all())
+        .toEqual(Array(2).fill({ workspace_id: null, operation_id: null, operation_hash: null, result_id: null }));
+      const insert = db.prepare(`INSERT INTO work_activity_reviews
+        (id, request_id, attempt_id, decision, actor_id, created_at, workspace_id, operation_id, operation_hash, result_id)
+        VALUES (?, 'request', ?, 'accept', 'owner', '2026-01-05', 'workspace', ?, 'operation-hash', 'verified-result')`);
+      insert.run('receipt', 'retry', 'operation');
+      expect(() => insert.run('duplicate-operation', 'attempt', 'operation')).toThrow(/UNIQUE/);
+      expect(() => insert.run('another-decision', 'retry', 'next-operation')).toThrow(/UNIQUE/);
+      expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
     } finally { db.close(); }
   });
 });

@@ -38,6 +38,8 @@
 - [ ] 4.3 实现人工验收、打回理由及显式 `completeTask`，复用 expectedTaskRevision、子任务预览和审批；测试覆盖执行完成未验收、验收不完成任务、显式完成、版本冲突及旧 Handoff／Orchestration 原状态行为，运行 `npm test` 和 `npx playwright test e2e/platform.spec.ts e2e/orchestration-history.e2e.ts --project=chromium`。
 - [ ] 4.4 实现来源活动卡、进度／产物／历史详情和返工操作，Playwright 覆盖聊天／任务来源、执行中、失败、unknown、打回返工、验收和返回；运行主配置受影响 E2E，并同步应用内手册及 `npm run build`。
 
+本阶段首个切片已通过本机 owner 活动 API 与合成数据隔离验证。真实派发、审核、来源卡与全量验收仍待接线，见 [阶段 4 首个切片](stage4-first-slice.md)。
+
 ## 5. UI 主线与跨模块小交互收敛
 
 - [ ] 5.1 先调用 `dovun-frontend-design` 并用真实公共组件完成三入口走查，再实现来源工作现场恢复；测试覆盖会话、路由、视图、滚动、展开、输入与任务草稿，刷新和草稿升级不丢较新输入，运行客户端单测及 `npx playwright test e2e/global-assistant.spec.ts e2e/task-editor-lightweight.spec.ts e2e/schedule.spec.ts --project=chromium --project=mobile`。
@@ -48,6 +50,7 @@
 ## 6. 旧路径兼容、真实端矩阵与整体验收
 
 - [ ] 6.1 实现 Handoff／Run、Orchestration／Step／NodeJob、独立 HarnessSession 的只读回执适配器和旧深链；合成混合旧数据验证状态、产物、验收与原始详情不串义，运行 `npm test` 和 `npx playwright test e2e/platform.spec.ts e2e/harness-entry.spec.ts --project=chromium`。
+  - 只读兼容首个检查点已通过合成验证。原入口、回读证据和未运行的浏览器验收见 [阶段 6.1 记录](stage4-first-slice.md#61-旧记录兼容首个检查点)。
 - [ ] 6.2 Codex 真实端派单：在隔离项目用用户已配置 CLI 验收握手、新旧／共享会话、派发、权限、流式、steer／取消、断线恢复、重复／晚到、unknown、rerun／compact／approvePlan／fork；记录版本与日志，失败保持红，不用桩替代。
 - [ ] 6.3 Claude Code 真实端派单：按同一矩阵验收 stream-json initialize、重启续接、历史缺失、权限模式和不支持操作；保留真实版本、退出状态和日志。
 - [ ] 6.4 ZCode 真实端派单：按同一矩阵验收 app-server、空草稿、原生占用、live attach、历史分页、模型目录限制和不支持操作；保留真实版本与日志。

@@ -936,11 +936,11 @@ export function useChat({ pageContext, selectedTopicId, taskId = '', view, ident
     finally { setStopping(false); }
   };
   const selectConversation = (id: string) => {
-    if (busyRef.current || mutatingRef.current) return;
-    if (pendingRequestKey.current) { onErrorRef.current(tRef.current('errors.retryBeforeSwitch')); return; }
+    if (busyRef.current || mutatingRef.current) return false;
+    if (pendingRequestKey.current) { onErrorRef.current(tRef.current('errors.retryBeforeSwitch')); return false; }
     cancelAdjustment();
     setConversationIdentityKnown(true); // History is already filtered by the chosen identity.
-    if (id === conversationRef.current) return;
+    if (id === conversationRef.current) return true;
     topicSelectionGeneration.current++;
     // Keep the current composer draft, explicit references and the identity's saved model selection.
     refusedRequest.current=null;
@@ -953,6 +953,7 @@ export function useChat({ pageContext, selectedTopicId, taskId = '', view, ident
     setReferencedApproval(null); setUnknownApprovalIds([]); setUnresolvedApprovalIds([]);
     conversationRef.current = id;
     setConversationId(id);
+    return true;
   };
   const pinContext = () => { if (pageContext) setPinnedContext(structuredClone(pageContext)); };
   const clearContext = () => {

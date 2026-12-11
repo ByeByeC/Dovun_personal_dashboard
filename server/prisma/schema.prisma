@@ -793,16 +793,23 @@ model WorkAttemptEvidence {
 }
 
 model WorkActivityReview {
-  id        String   @id @default(cuid())
-  requestId String   @map("request_id")
-  attemptId String   @map("attempt_id")
-  decision  String
-  comment   String   @default("")
-  actorId   String   @map("actor_id")
-  createdAt String   @map("created_at")
-  request   WorkRequest @relation(fields: [requestId], references: [id], onDelete: Restrict)
-  attempt   WorkAttempt @relation(fields: [attemptId], references: [id], onDelete: Restrict)
+  id            String   @id @default(cuid())
+  requestId     String   @map("request_id")
+  attemptId     String   @map("attempt_id")
+  decision      String
+  comment       String   @default("")
+  actorId       String   @map("actor_id")
+  createdAt     String   @map("created_at")
+  // Existing review rows have no verified result receipt. Leave those fields unset.
+  workspaceId   String? @map("workspace_id")
+  operationId   String? @map("operation_id")
+  operationHash String? @map("operation_hash")
+  resultId      String? @map("result_id")
+  request       WorkRequest @relation(fields: [requestId], references: [id], onDelete: Restrict)
+  attempt       WorkAttempt @relation(fields: [attemptId], references: [id], onDelete: Restrict)
 
+  @@unique([workspaceId, actorId, operationId])
+  @@unique([attemptId, workspaceId])
   @@index([requestId, createdAt])
   @@index([attemptId, createdAt])
   @@map("work_activity_reviews")
