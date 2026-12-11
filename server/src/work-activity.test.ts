@@ -280,10 +280,12 @@ it('mounts the ordinary API behind authenticated owner identity and refuses boun
   expect(await queryActivities({ authorization: `Bearer ${connectionToken}` }, history)).toMatchObject({ status: 403 });
   vi.stubEnv('DOVUN_SYNC_URL', 'http://127.0.0.1:1');
   vi.stubEnv('DOVUN_SYNC_TOKEN', 'synthetic-unused-replica-token');
-  expect(await queryActivities({ cookie })).toMatchObject({ status: 409, body: { code: 'WORK_ACTIVITY_LOCAL_ONLY' } });
-  expect(await queryActivities({ cookie }, history)).toMatchObject({ status: 409, body: { code: 'WORK_ACTIVITY_LOCAL_ONLY' } });
+  // Environment-only sync config has no verified workspace identity, so every work-record
+  // entry fails closed until a real binding exists. A real binding allows reads only.
+  expect(await queryActivities({ cookie })).toMatchObject({ status: 409, body: { code: 'WORK_BINDING_INVALID' } });
+  expect(await queryActivities({ cookie }, history)).toMatchObject({ status: 409, body: { code: 'WORK_BINDING_INVALID' } });
   expect(await queryActivities(auth, { ...create, body: request() })).toMatchObject({
-    status: 409, body: { code: 'WORK_ACTIVITY_LOCAL_ONLY' },
+    status: 409, body: { code: 'WORK_BINDING_INVALID' },
   });
 });
 

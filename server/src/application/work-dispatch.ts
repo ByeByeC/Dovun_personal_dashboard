@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import type { HarnessDispatch, HarnessDispatchPlan, Prisma } from '@prisma/client';
 import { prisma } from '../infrastructure/prisma.js';
@@ -15,6 +16,10 @@ import { dispatchSources } from './work-dispatch-sources.js';
 import { HARNESS_TEXT_LIMIT, harnessKind, harnessNames, type HarnessKind } from '../node-agent/harness-protocol.js';
 import { isServerMode } from './desktop-paths.js';
 import { dispatchRequestId } from './work-dispatch-ids.js';
+import { withWorkspaceBindingLock, workRecordBinding } from './sync-replica.js';
+import { assertWorkWorkspace, verifyWorkWorkspace } from './work-record-authority.js';
+import { desktopOwnerKeyHash, desktopOwnerProofFresh, verifyDesktopOwnerProof, type DesktopOwnerProofHeaders } from './desktop-owner-proof.js';
+import { activeDesktopDispatchTrust } from './desktop-dispatch-trust.js';
 
 /**
  * Direct work dispatch from the saved owner chat turn.
@@ -250,8 +255,117 @@ async function markFailed(intentId: string, error: string, lease: string) {
   });
 }
 
+type DesktopOwnerFacts = { deviceId?: string; trustId?: string; trustRevision?: number };
+
+function authorizationFacts(intent: HarnessDispatch): { desktopOwner?: DesktopOwnerFacts } {
+  try {
+    const parsed = JSON.parse(intent.authorizationJson) as { desktopOwner?: DesktopOwnerFacts };
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch { return {}; }
+}
+
+/** A Hub dispatch is runnable only while the approved plan, workspace, source, target and
+ * desktop trust still match. This is the lease fence, not a second editable status. */
+async function assertHubDispatchAuthority(intent: HarnessDispatch) {
+  if (!intent.authorizationId || !intent.authorizationHash || !intent.workspaceId || !intent.authorizedAt) {
+    throw new DomainError('DISPATCH_AUTHORIZATION_MISSING', '派发授权不完整，未执行', 409);
+  }
+  const plan = await prisma.harnessDispatchPlan.findUnique({ where: { id: intent.authorizationId } });
+  if (!plan || !plan.usedAt || plan.planHash !== intent.authorizationHash || plan.ownerId !== intent.ownerId
+    || plan.operationId !== intent.operationId || plan.workspaceId !== intent.workspaceId
+    || plan.conversationId !== intent.conversationId || plan.sourceMessageId !== intent.sourceMessageId
+    || plan.usedAt !== intent.authorizedAt) {
+    throw new DomainError('DISPATCH_PLAN_CHANGED', '派发授权与当前方案不一致，未执行', 409);
+  }
+  const ownerFacts = authorizationFacts(intent).desktopOwner;
+  if (ownerFacts) {
+    if (!ownerFacts.trustId || typeof ownerFacts.trustRevision !== 'number') {
+      throw new DomainError('HUB_OWNER_TRUST_REQUIRED', '桌面确认授权不完整，未执行', 403);
+    }
+    const trust = await prisma.desktopDispatchTrust.findUnique({ where: { id: ownerFacts.trustId } });
+    if (!trust || trust.state !== 'active' || trust.ownerId !== plan.ownerId || trust.revision !== ownerFacts.trustRevision) {
+      throw new DomainError('DESKTOP_TRUST_REVOKED', '桌面确认授权已撤销或替换，未执行', 409);
+    }
+  }
+  await verifyWorkWorkspace(intent.workspaceId);
+  if (intent.conversationId && intent.sourceMessageId) {
+    const [conversation, message] = await Promise.all([
+      prisma.conversation.findUnique({ where: { id: intent.conversationId }, select: { identityId: true } }),
+      prisma.message.findFirst({ where: { id: intent.sourceMessageId, conversationId: intent.conversationId, role: 'user' }, select: { id: true } }),
+    ]);
+    if (!conversation || conversation.identityId !== 'work' || !message) {
+      throw new DomainError('DISPATCH_SOURCE_CHANGED', '派发来源已变化，未执行', 409);
+    }
+  }
+}
+
+async function assertDispatchTarget(intent: HarnessDispatch) {
+  const target = JSON.parse(intent.targetJson) as {
+    nodeId?: unknown; pairingRevision?: unknown; kind?: unknown; locationId?: unknown; path?: unknown;
+  };
+  if (typeof target.nodeId !== 'string' || typeof target.locationId !== 'string' || typeof target.path !== 'string') {
+    throw new DomainError('DISPATCH_TARGET_CHANGED', '派发目标不完整，未执行', 409);
+  }
+  const node = await prisma.agentNode.findUnique({ where: { id: target.nodeId } });
+  if (!node || node.status !== 'active' || node.deletedAt || !isOnline(node) || node.pairingRevision !== target.pairingRevision) {
+    throw new DomainError('HARNESS_OFFLINE', '派发电脑离线或配对已变化，未执行', 409);
+  }
+  if (target.kind === 'directory') {
+    const directory = await prisma.harnessDirectory.findFirst({ where: { id: target.locationId, nodeId: target.nodeId } });
+    if (!directory || directory.path !== target.path) throw new DomainError('DISPATCH_TARGET_CHANGED', '派发目录已变化，未执行', 409);
+    return;
+  }
+  const location = await prisma.projectLocation.findFirst({ where: { id: target.locationId, nodeId: target.nodeId }, include: { project: true } });
+  if (!location || location.path !== target.path || location.status !== 'verified' || location.project.archivedAt) {
+    throw new DomainError('DISPATCH_TARGET_CHANGED', '派发位置已变化或未验证，未执行', 409);
+  }
+}
+
+/** Hub-side release of one parked confirmation. The row itself is the outbox; this only makes
+ * it runnable after the owner/trust/plan/target checks, and never writes a local fallback. */
+export async function activateHubDispatch(intentId: string): Promise<'activated' | 'skipped' | 'failed'> {
+  if (!isServerMode()) return 'skipped';
+  const intent = await prisma.harnessDispatch.findUnique({ where: { id: intentId } });
+  if (!intent || intent.state !== 'awaiting_hub_lease') return 'skipped';
+  try {
+    await assertHubDispatchAuthority(intent);
+    await assertDispatchTarget(intent);
+  } catch (error) {
+    await prisma.harnessDispatch.updateMany({
+      where: { id: intent.id, state: 'awaiting_hub_lease' },
+      data: { state: 'failed', lastError: error instanceof DomainError ? error.code : 'DISPATCH_LEASE_DENIED', updatedAt: now() },
+    });
+    return 'failed';
+  }
+  const at = now();
+  const claimed = await prisma.harnessDispatch.updateMany({
+    where: { id: intent.id, state: 'awaiting_hub_lease' },
+    data: { state: 'pending_session', hubLeaseId: randomUUID(), hubLeaseAt: at, updatedAt: at },
+  });
+  if (!claimed.count) return 'skipped';
+  const outcome = await processWorkDispatch(intent.id);
+  return outcome === 'failed' ? 'failed' : 'activated';
+}
+
+export async function runHubDispatchLeaseOnce(limit = 10) {
+  if (!isServerMode()) return { activated: 0, failed: 0, skipped: 0 };
+  const rows = await prisma.harnessDispatch.findMany({
+    where: { state: 'awaiting_hub_lease' }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }], take: limit, select: { id: true },
+  });
+  const result = { activated: 0, failed: 0, skipped: 0 };
+  for (const row of rows) {
+    const outcome = await activateHubDispatch(row.id);
+    result[outcome === 'activated' ? 'activated' : outcome === 'failed' ? 'failed' : 'skipped'] += 1;
+  }
+  return result;
+}
+
 /** One outbox item. Safe to call repeatedly: command ids are deterministic and queue/attach are idempotent. */
-export async function processWorkDispatch(intentId: string): Promise<'sent' | 'waiting' | 'failed' | 'skipped'> {
+export function processWorkDispatch(intentId: string) {
+  return withWorkspaceBindingLock(() => processWorkDispatchLocked(intentId));
+}
+
+async function processWorkDispatchLocked(intentId: string): Promise<'sent' | 'waiting' | 'failed' | 'skipped'> {
   const at = now();
   const intent = await prisma.harnessDispatch.findUnique({ where: { id: intentId } });
   if (!intent) return 'skipped';
@@ -270,23 +384,24 @@ export async function processWorkDispatch(intentId: string): Promise<'sent' | 'w
       await markFailed(intentId, 'DISPATCH_AUTHORIZATION_MISSING', lease);
       return 'failed';
     }
-    // A bound workspace must not fall through to the generic local dispatch path. D owns the
-    // authoritative Hub write; until then a pending local send fails safely without a command.
-    if ((await import('./sync-replica.js')).activeSyncBinding()) {
-      await markFailed(intentId, 'WORKSPACE_BOUND', lease);
-      return 'failed';
+    if (isServerMode()) {
+      // The Hub may only run a parked row after it recorded this activation lease and the
+      // owner/plan/workspace/trust/target are still current. It never falls back to a local send.
+      if (!current.hubLeaseId || !current.hubLeaseAt) {
+        await markFailed(intentId, 'DISPATCH_LEASE_REQUIRED', lease);
+        return 'failed';
+      }
+      await assertHubDispatchAuthority(current);
+      await assertDispatchTarget(current);
+    } else {
+      // A bound replica must not fall through to the generic local dispatch path.
+      await requireUnboundDispatch();
+      if (current.workspaceId) await verifyWorkWorkspace(current.workspaceId);
     }
     const request = await prisma.workRequest.findUnique({ where: { id: current.workRequestId } });
     if (!request) {
       await markFailed(intentId, 'WORK_REQUEST_NOT_FOUND', lease);
       return 'failed';
-    }
-    if (current.workspaceId) {
-      const workspace = (await (await import('./sync-log.js')).syncWorkspaceIdentity()).workspaceId;
-      if (workspace !== current.workspaceId) {
-        await markFailed(intentId, 'WORKSPACE_CHANGED', lease);
-        return 'failed';
-      }
     }
     let sessionId = current.sessionId;
     if (!sessionId) {
@@ -360,7 +475,7 @@ export async function processWorkDispatch(intentId: string): Promise<'sent' | 'w
       await releaseWaiting(intentId, current.attemptCount, error.code, lease);
       return 'waiting';
     }
-    await markFailed(intentId, error instanceof Error ? error.message : 'DISPATCH_FAILED', lease);
+    await markFailed(intentId, error instanceof DomainError ? error.code : 'DISPATCH_FAILED', lease);
     return 'failed';
   }
 }
@@ -389,20 +504,33 @@ export async function runWorkDispatchOnce(limit = 10) {
 
 export function startWorkDispatchWorker(intervalMs = 1_000) {
   let stopped = false;
-  const tick = () => { if (!stopped) void runWorkDispatchOnce().catch((error) => console.error('Work dispatch worker:', error)); };
+  const tick = () => {
+    if (stopped) return;
+    void runHubDispatchLeaseOnce().then(() => runWorkDispatchOnce()).catch((error) => console.error('Work dispatch worker:', error));
+  };
   const timer = setInterval(tick, intervalMs);
   timer.unref?.();
   void tick();
   return () => { stopped = true; clearInterval(timer); };
 }
 
-function ensureOperationAllowed(actor: Actor, identityId: string | undefined) {
+function assertWorkIdentity(actor: Actor, identityId: string | undefined) {
   assertOwner(actor);
-  if (isServerMode()) throw new DomainError('WORKSPACE_BOUND', '绑定工作区暂不支持直接派发，请先解除绑定或等待工作区同步完成', 409);
   // The direct path is the local owner's work assistant. Study/personal identities and
   // external connection actors never reach it.
   if (actor.id !== ownerActor.id || (identityId !== undefined && identityId !== 'work')) {
     throw new DomainError('FORBIDDEN', '此操作需要本机工作助手确认', 403);
+  }
+}
+
+function ensureOperationAllowed(actor: Actor, identityId: string | undefined) {
+  assertWorkIdentity(actor, identityId);
+  if (isServerMode()) throw new DomainError('WORKSPACE_BOUND', '绑定工作区暂不支持直接派发，请先解除绑定或等待工作区同步完成', 409);
+}
+
+async function requireUnboundDispatch() {
+  if (isServerMode() || await workRecordBinding()) {
+    throw new DomainError('WORKSPACE_BOUND', '绑定工作区暂不支持直接派发，请先解除绑定或等待工作区同步完成', 409);
   }
 }
 
@@ -422,24 +550,39 @@ export type WorkDispatchStart = {
 
 const planProposal = dispatchInput.extend({ attachmentIds: z.array(id).max(20).optional() });
 const planConfirmation = z.object({ conversationId: id, planHash: z.string().regex(/^[a-f0-9]{64}$/) }).strict();
+export const parseWorkDispatchPlanConfirmation = (input: unknown) => planConfirmation.parse(input);
 type PlanProposal = z.infer<typeof planProposal>;
 type PlanDb = Prisma.TransactionClient;
 
-async function assertLocalPlanOwner(actor: Actor) {
-  ensureOperationAllowed(actor, 'work');
-  if ((await import('./sync-replica.js')).activeSyncBinding()) {
-    throw new DomainError('WORKSPACE_BOUND', '绑定工作区暂不支持直接派发', 409);
-  }
+// Only the dedicated authority entry constructs a Hub scope. A replica can read or replay
+// an accepted receipt. A first confirmation needs the bound desktop's local owner session and
+// CSRF plus a proof signed by the one workspace key the Hub pinned for that device.
+export type WorkDispatchPlanScope = {
+  workspaceId: string;
+  source: 'hub-owner' | 'replica';
+  desktopOwner?: DesktopOwnerProofHeaders & { deviceId: string };
+};
+
+async function assertPlanScope(actor: Actor, scope?: WorkDispatchPlanScope) {
+  assertWorkIdentity(actor, 'work');
+  if (!scope) await requireUnboundDispatch();
+  else if (!isServerMode()) throw new DomainError('SCOPE_DENIED', '工作区派发入口无效', 403);
 }
 
-async function writeLocalDispatchPlan<T>(actor: Actor, write: (tx: PlanDb) => Promise<T>) {
-  await assertLocalPlanOwner(actor);
-  const result = await coordinatorWork(() => runSerializedCommand(async tx => {
-    await assertLocalPlanOwner(actor);
-    return write(tx);
-  }));
-  if (result === undefined) throw new DomainError('WORKSPACE_BOUND', '工作区正在切换，暂不能确认派发', 409);
-  return result;
+async function writeDispatchPlan<T>(
+  actor: Actor, scope: WorkDispatchPlanScope | undefined, write: (tx: PlanDb) => Promise<T>,
+  { initializeLocalWorkspace = false } = {},
+) {
+  const run = async () => {
+    await assertPlanScope(actor, scope);
+    const result = await coordinatorWork(async () => {
+      if (!scope && initializeLocalWorkspace) await (await import('./sync-log.js')).syncWorkspaceIdentity();
+      return runSerializedCommand(write);
+    });
+    if (result === undefined) throw new DomainError('WORKSPACE_BOUND', '工作区正在切换，暂不能确认派发', 409);
+    return result;
+  };
+  return scope ? run() : withWorkspaceBindingLock(run);
 }
 
 function namedValue(text: string, value: string) {
@@ -514,14 +657,14 @@ async function buildDispatchPlan(
   };
 }
 
-export async function createWorkDispatchPlan(actor: Actor, raw: unknown, authority: { runId: string }) {
-  await assertLocalPlanOwner(actor);
+export async function createWorkDispatchPlan(actor: Actor, raw: unknown, authority: { runId: string }, scope?: WorkDispatchPlanScope) {
+  const effectiveScope = scope ?? (isServerMode() ? { workspaceId: await existingPlanWorkspace(), source: 'hub-owner' as const } : undefined);
+  await assertPlanScope(actor, effectiveScope);
   assertNoSecretDispatchInput(raw);
   const proposal = planProposal.parse(raw);
-  // Initialize the workspace identifier before opening the plan transaction.
-  await (await import('./sync-log.js')).syncWorkspaceIdentity();
-  return writeLocalDispatchPlan(actor, async tx => {
+  return writeDispatchPlan(actor, effectiveScope, async tx => {
     const { workspaceId } = await tx.syncWorkspace.findUniqueOrThrow({ where: { id: 'workspace' } });
+    if (effectiveScope) assertWorkWorkspace(effectiveScope.workspaceId, workspaceId);
     const createdAt = now();
     const built = await buildDispatchPlan(tx, actor, proposal, authority.runId, workspaceId, createdAt);
     if (built.kind === 'needs_target') return { needsTarget: built.needsTarget, reason: built.reason };
@@ -537,13 +680,19 @@ export async function createWorkDispatchPlan(actor: Actor, raw: unknown, authori
       conversationId: plan.conversationId, target: built.preview.target, instruction: built.preview.brief.instruction.slice(0, 500),
       expiresAt, note: '派发方案等待用户确认',
     };
-  });
+  }, { initializeLocalWorkspace: true });
 }
 
-async function scopedDispatchPlan(tx: PlanDb, actor: Actor, planId: string, conversationId: string) {
-  await assertLocalPlanOwner(actor);
+async function existingPlanWorkspace() {
+  const workspace = await prisma.syncWorkspace.findUnique({ where: { id: 'workspace' } });
+  if (!workspace) throw new DomainError('WORKSPACE_CHANGED', '工作区身份缺失或已变化，请核对绑定', 409);
+  return workspace.workspaceId;
+}
+
+async function scopedDispatchPlan(tx: PlanDb, actor: Actor, planId: string, conversationId: string, scope?: WorkDispatchPlanScope) {
   const plan = await tx.harnessDispatchPlan.findFirst({ where: { id: planId, ownerId: actor.id, conversationId } });
   const workspace = await tx.syncWorkspace.findUnique({ where: { id: 'workspace' } });
+  if (scope) assertWorkWorkspace(scope.workspaceId, workspace?.workspaceId);
   const conversation = plan && await tx.conversation.findFirst({ where: { id: conversationId, identityId: 'work' } });
   if (!plan || plan.workspaceId !== workspace?.workspaceId || !conversation) {
     throw new DomainError('DISPATCH_PLAN_NOT_FOUND', '当前会话和工作区内没有这份派发方案', 404);
@@ -551,13 +700,24 @@ async function scopedDispatchPlan(tx: PlanDb, actor: Actor, planId: string, conv
   return plan;
 }
 
-async function rebuildDispatchPlan(tx: PlanDb, actor: Actor, plan: HarnessDispatchPlan) {
-  const proof = JSON.parse(plan.inputJson) as { version?: number; runId?: unknown; proposal?: unknown };
-  if (proof.version !== 2 || typeof proof.runId !== 'string' || commandDigest(proof) !== plan.planHash) {
+function frozenDispatchProof(plan: HarnessDispatchPlan) {
+  let proof: {
+    version?: number; runId?: unknown; proposal?: unknown;
+    ownerId?: string; workspaceId?: string; operationId?: string; proposal2?: unknown;
+  } | null = null;
+  try { proof = JSON.parse(plan.inputJson); } catch { /* Checked below. */ }
+  if (proof?.version !== 2 || typeof proof.runId !== 'string' || commandDigest(proof) !== plan.planHash
+    || proof.ownerId !== plan.ownerId || proof.workspaceId !== plan.workspaceId || proof.operationId !== plan.operationId) {
     throw new DomainError('DISPATCH_PLAN_INVALID', '派发方案无法核对，请重新提议', 409);
   }
-  const proposal = planProposal.parse(proof.proposal);
-  const rebuilt = await buildDispatchPlan(tx, actor, proposal, proof.runId, plan.workspaceId, plan.createdAt);
+  // prove the frozen proposal is parseable before the preview is rebuilt
+  planProposal.parse(proof.proposal);
+  return { proposal: planProposal.parse(proof.proposal), runId: proof.runId };
+}
+
+async function rebuildDispatchPlan(tx: PlanDb, actor: Actor, plan: HarnessDispatchPlan) {
+  const { proposal, runId } = frozenDispatchProof(plan);
+  const rebuilt = await buildDispatchPlan(tx, actor, proposal, runId, plan.workspaceId, plan.createdAt);
   if (rebuilt.kind === 'needs_target' || commandDigest(rebuilt.proof) !== plan.planHash
     || rebuilt.proof.operationId !== plan.operationId || proposal.conversationId !== plan.conversationId
     || proposal.messageId !== plan.sourceMessageId) {
@@ -566,46 +726,72 @@ async function rebuildDispatchPlan(tx: PlanDb, actor: Actor, plan: HarnessDispat
   return rebuilt;
 }
 
-async function planWorkRequest(tx: PlanDb, plan: HarnessDispatchPlan) {
+async function planWorkRequest(tx: PlanDb, plan: HarnessDispatchPlan, hub: boolean) {
   if (!plan.usedAt) return null;
+  if (hub) frozenDispatchProof(plan);
   const dispatch = await tx.harnessDispatch.findFirst({
     where: {
       authorizationId: plan.id, ownerId: plan.ownerId, workspaceId: plan.workspaceId, operationId: plan.operationId,
       conversationId: plan.conversationId, sourceMessageId: plan.sourceMessageId, authorizedAt: { not: null },
       request: { ownerId: plan.ownerId, requestId: plan.operationId, sourceConversationId: plan.conversationId, sourceMessageId: plan.sourceMessageId },
     },
-    select: { workRequestId: true, requestHash: true, request: { select: { requestHash: true } } },
+    select: { workRequestId: true, requestHash: true, authorizedAt: true, request: { select: { requestHash: true } } },
   });
   if (!dispatch) return null;
   // Earlier valid authorizations predate the request hash binding, but still carry their original plan id.
   const proof = JSON.parse(plan.inputJson) as { version?: number };
-  if (proof.version === 2 && (dispatch.requestHash !== plan.planHash || dispatch.request.requestHash !== plan.planHash)) return null;
+  if (proof.version === 2 && (dispatch.requestHash !== plan.planHash || dispatch.request.requestHash !== plan.planHash
+    || dispatch.authorizedAt !== plan.usedAt)) return null;
   return dispatch.workRequestId;
 }
 
-export async function readWorkDispatchPlan(actor: Actor, planId: string, conversationId: unknown) {
-  return prisma.$transaction(async tx => {
-    const plan = await scopedDispatchPlan(tx, actor, planId, id.parse(conversationId));
-    const workRequestId = await planWorkRequest(tx, plan);
-    const status = plan.usedAt ? (workRequestId ? 'used' : 'unverified') : plan.expiresAt <= now() ? 'expired' : 'pending';
-    const preview = status === 'pending' ? (await rebuildDispatchPlan(tx, actor, plan)).preview : null;
-    return {
-      planId: plan.id, operationId: plan.operationId, workspaceId: plan.workspaceId, conversationId: plan.conversationId,
-      status, planHash: plan.planHash, expiresAt: plan.expiresAt, workRequestId, preview,
-    };
-  });
+export async function readWorkDispatchPlan(actor: Actor, planId: string, conversationId: unknown, scope?: WorkDispatchPlanScope) {
+  const read = async () => {
+    await assertPlanScope(actor, scope);
+    return prisma.$transaction(async tx => {
+      const plan = await scopedDispatchPlan(tx, actor, planId, id.parse(conversationId), scope);
+      const workRequestId = await planWorkRequest(tx, plan, Boolean(scope));
+      const status = plan.usedAt ? (workRequestId ? 'used' : 'unverified') : plan.expiresAt <= now() ? 'expired' : 'pending';
+      const preview = status === 'pending' ? (await rebuildDispatchPlan(tx, actor, plan)).preview : null;
+      return {
+        planId: plan.id, operationId: plan.operationId, workspaceId: plan.workspaceId, conversationId: plan.conversationId,
+        status, planHash: plan.planHash, expiresAt: plan.expiresAt, workRequestId, preview,
+      };
+    });
+  };
+  return scope ? read() : withWorkspaceBindingLock(read);
 }
 
-export async function authorizeWorkDispatchPlan(actor: Actor, planId: string, raw: unknown) {
-  const confirmation = planConfirmation.parse(raw);
-  const workRequestId = await writeLocalDispatchPlan(actor, async tx => {
-    const plan = await scopedDispatchPlan(tx, actor, planId, confirmation.conversationId);
+async function assertDesktopOwnerConfirmation(tx: PlanDb, scope: WorkDispatchPlanScope, plan: HarnessDispatchPlan) {
+  const proof = scope.desktopOwner;
+  if (!proof) throw new DomainError('HUB_OWNER_TRUST_REQUIRED', '请先在 Hub 原会话批准这台桌面的派发确认权限', 403);
+  const trust = await activeDesktopDispatchTrust(tx, {
+    workspaceId: plan.workspaceId, deviceId: proof.deviceId, ownerId: plan.ownerId, publicKey: proof.publicKey,
+  });
+  if (!trust) throw new DomainError('HUB_OWNER_TRUST_REQUIRED', '请先在 Hub 原会话批准这台桌面的派发确认权限', 403);
+  const facts = {
+    planId: plan.id, planHash: plan.planHash, conversationId: plan.conversationId,
+    workspaceId: plan.workspaceId, ownerId: plan.ownerId, signedAt: proof.signedAt,
+  };
+  if (!desktopOwnerProofFresh(proof.signedAt)) {
+    throw new DomainError('DESKTOP_OWNER_PROOF_EXPIRED', '桌面确认已过期，请重新确认派发方案', 409);
+  }
+  if (!verifyDesktopOwnerProof(proof.publicKey, facts, proof.signature)) {
+    throw new DomainError('DESKTOP_OWNER_PROOF_INVALID', '桌面确认与派发方案不一致，请重新确认', 409);
+  }
+  return trust;
+}
+
+export async function authorizeWorkDispatchPlan(actor: Actor, planId: string, raw: unknown, scope?: WorkDispatchPlanScope) {
+  const confirmation = parseWorkDispatchPlanConfirmation(raw);
+  const confirmed = await writeDispatchPlan(actor, scope, async tx => {
+    const plan = await scopedDispatchPlan(tx, actor, planId, confirmation.conversationId, scope);
     if (confirmation.planHash !== plan.planHash) {
       throw new DomainError('DISPATCH_PLAN_CHANGED', '当前确认与显示的方案不一致', 409);
     }
     if (plan.usedAt) {
-      const existing = await planWorkRequest(tx, plan);
-      if (existing) return existing;
+      const existing = await planWorkRequest(tx, plan, Boolean(scope));
+      if (existing) return { workRequestId: existing, operationId: plan.operationId };
       throw new DomainError('DISPATCH_PLAN_UNVERIFIED', '历史确认与派发记录无法核对', 409);
     }
     if (plan.expiresAt <= now()) throw new DomainError('DISPATCH_PLAN_EXPIRED', '这份派发方案已过期，请重新提议', 409);
@@ -618,7 +804,7 @@ export async function authorizeWorkDispatchPlan(actor: Actor, planId: string, ra
       throw new DomainError(existing.requestHash === plan.planHash ? 'DISPATCH_PLAN_CONFLICT' : 'REQUEST_CONFLICT',
         '这个用户轮已关联另一份工作请求', 409);
     }
-    await assertLocalPlanOwner(actor);
+    const desktopTrust = scope?.source === 'replica' ? await assertDesktopOwnerConfirmation(tx, scope, plan) : null;
     const authorizedAt = now();
     const claimed = await tx.harnessDispatchPlan.updateMany({
       where: { id: plan.id, usedAt: null, planHash: confirmation.planHash, expiresAt: { gt: authorizedAt } },
@@ -636,12 +822,20 @@ export async function authorizeWorkDispatchPlan(actor: Actor, planId: string, ra
     }, plan.planHash, source, target, preview.brief, null, {
       operationId: plan.operationId, workspaceId: plan.workspaceId,
       sessionId: preview.continuation?.sessionId, pinnedSession: Boolean(preview.continuation),
-      authorizationId: plan.id, authorizationHash: plan.planHash, authorizedAt,
-      authorizationFacts: { planHash: plan.planHash, sourceBinding: preview.source.binding, continuation: preview.continuation },
+      authorizationId: plan.id, authorizationHash: plan.planHash, authorizedAt, deferExecution: Boolean(scope),
+      authorizationFacts: {
+        planHash: plan.planHash, sourceBinding: preview.source.binding, continuation: preview.continuation,
+        ...(scope?.desktopOwner && desktopTrust ? { desktopOwner: {
+          deviceId: scope.desktopOwner.deviceId, signedAt: scope.desktopOwner.signedAt,
+          publicKeyHash: desktopOwnerKeyHash(scope.desktopOwner.publicKey),
+          trustId: desktopTrust.id, trustRevision: desktopTrust.revision,
+        } } : {}),
+      },
     });
-    return requestId;
+    return { workRequestId: requestId, operationId: plan.operationId };
   });
-  return { planId, workRequestId, ...(await readWorkReceipt(actor, workRequestId)) };
+  return { planId, ...confirmed, ...(await readWorkReceipt(actor, confirmed.workRequestId)),
+    ...(scope ? { execution: 'awaiting_hub_lease' as const } : {}) };
 }
 
 export async function startWorkDispatch(actor: Actor, raw: unknown, authority: WorkDispatchAuthority = {}): Promise<WorkDispatchStart> {

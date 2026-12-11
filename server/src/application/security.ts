@@ -11,6 +11,7 @@ import { prisma } from '../infrastructure/prisma.js';
 import { DomainError } from '../domain/task.js';
 import { DESKTOP_PORT, desktopDataDir, desktopMcpConfiguration, isDesktopPackage, isServerMode, publicWorkspaceUrl } from './desktop-paths.js';
 import { isReplicaRequest } from './replica-identity.js';
+import { isWorkRecordPath, verifyWorkWorkspace } from './work-record-authority.js';
 
 export type Actor = {
   id: string;
@@ -262,7 +263,9 @@ export async function identityMiddleware(req: Request, _res: Response, next: Nex
     const identity = await authenticate(req);
     if (!identity) throw new DomainError('AUTH_REQUIRED', '请先登录本机工作区', 401);
     const expectedWorkspace = req.headers['x-dovun-workspace-id'];
-    if (typeof expectedWorkspace === 'string') {
+    if (isWorkRecordPath(req.baseUrl + req.path)) {
+      if (!isReplicaRequest(req) && expectedWorkspace !== undefined) await verifyWorkWorkspace(expectedWorkspace);
+    } else if (typeof expectedWorkspace === 'string') {
       const { syncWorkspaceIdentity } = await import('./sync-log.js');
       if ((await syncWorkspaceIdentity()).workspaceId !== expectedWorkspace) throw new DomainError('WORKSPACE_CHANGED', '工作区身份已变化，本机待同步修改已保留', 409);
     }

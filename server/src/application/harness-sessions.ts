@@ -15,7 +15,7 @@ import {
   harnessCatalogQuerySchema, harnessFilesQuerySchema, harnessHistoryQuerySchema, harnessIndexQuerySchema, harnessMetadataSchema,
   harnessOpenThreadSchema, harnessStartSchema, harnessKind, harnessNames, harnessOrganizationSchema, harnessProjectPinsSchema,
   harnessEventForClient, harnessSnapshotForClient, HARNESS_WORKSPACE_OPERATIONS, requiresAdvancedPermissions, requiresHarnessWorkspace, requiresNativePermissionSettings,
-  type HarnessDelivery, type HarnessEvent, type HarnessKind, type HarnessLease, type HarnessLibraryLease, type HarnessOrganization, type HarnessReceipt, type HarnessSnapshot, type HarnessView,
+  type HarnessCommand, type HarnessDelivery, type HarnessEvent, type HarnessKind, type HarnessLease, type HarnessLibraryLease, type HarnessOrganization, type HarnessReceipt, type HarnessSnapshot, type HarnessView,
 } from '../node-agent/harness-protocol.js';
 import { recordWorkAttemptEvidence, type AttemptEvidenceFact } from './work-attempt-evidence.js';
 import { recordWorkAttemptFinalResults } from './work-final-results.js';
@@ -60,6 +60,52 @@ async function firstPrompts(sessions: HarnessSession[]) {
 
 function publish(id: string, event: StreamEvent) {
   for (const listener of listeners.get(id) ?? []) listener(event);
+  if (event.type === 'snapshot') {
+    const waiters = snapshotWaiters.get(id);
+    if (waiters) for (const waiter of [...waiters]) waiter(event);
+  }
+}
+const snapshotWaiters = new Map<string, Set<(snapshot: HarnessSnapshot) => void>>();
+
+/** Latest authenticated snapshot kept in memory, without forcing a node round trip. */
+export function harnessSnapshot(id: string): HarnessSnapshot | null {
+  const entry = cache.get(id);
+  return entry && !entry.stale ? entry.snapshot : null;
+}
+
+/**
+ * Ask the authenticated node for a fresh snapshot of one session and wait for the sync that
+ * carries it. The caller must be outside a SQLite transaction: the node's sync writes need the
+ * same single writer. Returns the current cached snapshot on timeout or an unusable session.
+ */
+export async function requestHarnessSnapshot(
+  sessionId: string, timeoutMs = 12_000, options: { requireFresh?: boolean } = {},
+): Promise<HarnessSnapshot | null> {
+  const cached = () => options.requireFresh ? null : harnessSnapshot(sessionId);
+  const row = await prisma.harnessSession.findUnique({
+    where: { id: sessionId }, select: { nodeId: true, activeNodeId: true, status: true },
+  });
+  if (!row || row.status !== 'ready' || row.activeNodeId !== row.nodeId) return cached();
+  const node = await prisma.agentNode.findUnique({ where: { id: row.nodeId }, select: { status: true, lastSeenAt: true, deletedAt: true } });
+  if (!node || node.status !== 'active' || node.deletedAt || !isOnline(node)) return cached();
+  refresh.add(sessionId);
+  notifyHarnessNode(row.nodeId);
+  return new Promise((resolve) => {
+    const waiters = snapshotWaiters.get(sessionId) ?? new Set();
+    snapshotWaiters.set(sessionId, waiters);
+    let settled = false;
+    const waiter = (snapshot: HarnessSnapshot) => done(snapshot);
+    const done = (snapshot: HarnessSnapshot | null) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      waiters.delete(waiter);
+      if (!waiters.size) snapshotWaiters.delete(sessionId);
+      resolve(snapshot);
+    };
+    waiters.add(waiter);
+    const timer = setTimeout(() => done(cached()), timeoutMs);
+  });
 }
 function pruneInactiveSnapshots() {
   if (cache.size <= 48) return;
@@ -411,14 +457,22 @@ function conflict(): never { throw new DomainError('HARNESS_COMMAND_CONFLICT', '
 
 export async function queueHarnessCommand(id: string, body: unknown, advanced = false) {
   const input = harnessCommandSchema.parse(body);
+  const { receipt, wakeNodeId } = await prisma.$transaction((tx) => queueHarnessCommandInTransaction(tx, id, input, advanced));
+  if (wakeNodeId) notifyHarnessNode(wakeNodeId);
+  return receipt;
+}
+
+// Share native queue validation and its stable command receipt with callers whose
+// authorization and operation receipt need to commit in the same transaction.
+export async function queueHarnessCommandInTransaction(
+  tx: Prisma.TransactionClient, id: string, input: HarnessCommand, advanced = false,
+) {
   const payload = JSON.stringify(input);
-  let recipient: string | null = null;
-  const receipt = await prisma.$transaction(async (tx) => {
-    const prior = await tx.harnessCommand.findUnique({ where: { sessionId_commandId: { sessionId: id, commandId: input.commandId } } });
-    if (prior) {
-      if (prior.payload !== payload) conflict();
-      return commandDto(prior);
-    }
+  const prior = await tx.harnessCommand.findUnique({ where: { sessionId_commandId: { sessionId: id, commandId: input.commandId } } });
+  if (prior) {
+    if (prior.payload !== payload) conflict();
+    return { receipt: commandDto(prior), wakeNodeId: null };
+  }
     const session = await tx.harnessSession.findUnique({ where: { id } });
     if (!session) throw new DomainError('HARNESS_NOT_FOUND', '会话不存在', 404);
     const node = await tx.agentNode.findUnique({ where: { id: session.nodeId } });
@@ -483,14 +537,11 @@ export async function queueHarnessCommand(id: string, body: unknown, advanced = 
       throw new DomainError('HARNESS_PERMISSION_STALE', '这条权限请求已处理或决定无效', 409);
     }
     const now = new Date();
-    recipient = session.activeNodeId;
-    return commandDto(await tx.harnessCommand.create({ data: {
+    const receipt = commandDto(await tx.harnessCommand.create({ data: {
       sessionId: id, commandId: input.commandId, payload, createdAt: now.toISOString(),
       expiresAt: new Date(now.getTime() + expiresAfter).toISOString(),
     } }));
-  });
-  if (recipient) notifyHarnessNode(recipient);
-  return receipt;
+    return { receipt, wakeNodeId: session.activeNodeId };
 }
 export async function readHarnessReceipt(sessionId: string, commandId: string) {
   const row = await prisma.harnessCommand.findUnique({ where: { sessionId_commandId: { sessionId, commandId } }, select: receiptFields });
@@ -558,11 +609,12 @@ export async function leaseHarnessLibrary(nodeId: string, tokenHash: string): Pr
 async function blockedDirectCommands(tx: Prisma.TransactionClient, node: AgentNode, commandIds: string[]) {
   const direct = commandIds.filter((commandId) => directDispatchCommandId.test(commandId));
   if (!direct.length) return new Set<string>();
-  if (isServerMode() || (await import('./sync-replica.js')).activeSyncBinding()) return new Set(direct);
+  if ((await import('./sync-replica.js')).activeSyncBinding()) return new Set(direct);
   const rows = await tx.harnessDispatch.findMany({
     where: { OR: [{ startCommandId: { in: direct } }, { sendCommandId: { in: direct } }] },
     select: {
       startCommandId: true, sendCommandId: true, authorizedAt: true, authorizationId: true, authorizationHash: true,
+      authorizationJson: true, hubLeaseAt: true, hubLeaseId: true,
       state: true, workspaceId: true, targetJson: true, ownerId: true, operationId: true, conversationId: true, sourceMessageId: true,
     },
   });
@@ -590,6 +642,18 @@ async function blockedDirectCommands(tx: Prisma.TransactionClient, node: AgentNo
       continue;
     }
     if (intent.workspaceId && workspace?.workspaceId !== intent.workspaceId) { blocked.add(commandId); continue; }
+    if (isServerMode()) {
+      // A parked Hub dispatch becomes leaseable only after Hub activation recorded this lease.
+      if (!intent.hubLeaseId || !intent.hubLeaseAt) { blocked.add(commandId); continue; }
+      const authorization = parseAuthorization(intent.authorizationJson);
+      const desktopOwner = authorization?.desktopOwner;
+      if (desktopOwner) {
+        const trust = await tx.desktopDispatchTrust.findUnique({ where: { id: desktopOwner.trustId } });
+        if (!trust || trust.state !== 'active' || trust.ownerId !== plan.ownerId || trust.revision !== desktopOwner.trustRevision) {
+          blocked.add(commandId); continue;
+        }
+      }
+    }
     if (intent.conversationId && intent.sourceMessageId) {
       const [conversation, message] = await Promise.all([
         tx.conversation.findUnique({ where: { id: intent.conversationId }, select: { identityId: true } }),
@@ -611,6 +675,17 @@ async function blockedDirectCommands(tx: Prisma.TransactionClient, node: AgentNo
     if (!location || location.path !== target.path || location.status !== 'verified' || location.project.archivedAt) blocked.add(commandId);
   }
   return blocked;
+}
+
+function parseAuthorization(raw: string): { desktopOwner?: { trustId: string; trustRevision: number } } | null {
+  try {
+    const parsed = JSON.parse(raw) as { desktopOwner?: { trustId?: unknown; trustRevision?: unknown } };
+    const owner = parsed?.desktopOwner;
+    if (owner && typeof owner.trustId === 'string' && typeof owner.trustRevision === 'number') {
+      return { desktopOwner: { trustId: owner.trustId, trustRevision: owner.trustRevision } };
+    }
+    return {};
+  } catch { return null; }
 }
 
 async function dispatchHarness(id: string, nodeId: string, tokenHash: string, library: boolean, byteBudget: number):
@@ -832,6 +907,15 @@ export function harnessProjection(id: string, sessionEpoch?: number): HarnessPro
     approvals: entry.snapshot.view.approvals.length,
     queued: entry.snapshot.view.queue?.items.length ?? 0,
   };
+}
+
+/** Live projection for one exact native turn. Only the authenticated node's current snapshot
+ * for the same session epoch and turn can answer; it never substitutes another turn. */
+export function harnessLiveTurnStatus(id: string, epoch: number, turnId: string) {
+  const entry = cache.get(id);
+  if (!entry || entry.stale || entry.snapshot.epoch !== epoch) return null;
+  const turn = entry.snapshot.view.turn;
+  return turn?.id === turnId ? turn.status : null;
 }
 
 /**

@@ -726,6 +726,8 @@ model HarnessDispatch {
   authorizedAt   String?  @map("authorized_at")
   authorizationId String? @map("authorization_id")
   authorizationHash String @default("") @map("authorization_hash")
+  hubLeaseId     String?  @map("hub_lease_id")
+  hubLeaseAt     String?  @map("hub_lease_at")
   sessionId      String?  @map("session_id")
   pinnedSession  Boolean  @default(false) @map("pinned_session")
   startCommandId String   @map("start_command_id")
@@ -832,6 +834,27 @@ model WorkArtifactReference {
   @@index([requestId, createdAt])
   @@index([attemptId, createdAt])
   @@map("work_artifact_references")
+}
+
+/// Hub-owner trust for a bound desktop's first dispatch confirmation. A paired device may
+/// only request it; the Hub owner approves or revokes the exact workspace/device/key.
+model DesktopDispatchTrust {
+  id          String  @id @default(cuid())
+  workspaceId String  @map("workspace_id")
+  deviceId    String  @map("device_id")
+  ownerId     String  @default("") @map("owner_id")
+  publicKey   String  @map("public_key")
+  scopeJson   String  @default("[]") @map("scope_json")
+  state       String  @default("pending")
+  revision    Int     @default(1)
+  requestedAt String  @map("requested_at")
+  approvedAt  String? @map("approved_at")
+  revokedAt   String? @map("revoked_at")
+  updatedAt   String  @map("updated_at")
+
+  @@index([workspaceId, state])
+  @@index([deviceId, state])
+  @@map("desktop_dispatch_trusts")
 }
 
 model ReviewRule {

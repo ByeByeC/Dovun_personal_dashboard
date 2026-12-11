@@ -1,0 +1,72 @@
+# 阶段 6 Harness 证据与验收交接
+
+规格基准是 `2d29a0f` 内的 `tasks.md:48–59` 和 `design.md:93–105`，执行隔离基准是 `0bcd4d0`，最新合成补证是 `f0e4496`。本页为 6.2–6.8 的交接记录。真实结果栏留空，待实际运行记录填入后再由主控核对任务状态。
+
+```sh
+git show 2d29a0f:openspec/changes/dovun-task-ai-workflow/tasks.md
+git show 2d29a0f:openspec/changes/dovun-task-ai-workflow/design.md
+```
+
+## 已有结果及入口
+
+| 证据 | 结果与适用范围 | 原始位置与命令 |
+| --- | --- | --- |
+| 冻结 C 检查点 | 记录聚焦服务端 76/76、客户端回执 4/4。清单包含 Harness sessions，但缺逐供应商运行日志；保留原报告的汇总粒度。 | `git show 2d29a0f:openspec/changes/dovun-task-ai-workflow/stage3-entry-map.md` 第 12–23 行。这里引用冻结树中的记录，报告指向的 `test-results` 文件和临时日志未纳入冻结树。 |
+| 进程边界和真实 NodeAgent 合成 | 使用真实 Dovun 路由、真实 NodeAgent、临时节点身份及合成仓库完成注册和位置验证。进程边界只允许本轮 Unix socket，中继向私有回环转发合成作业请求。编排原套件和 cleanup 有各自入口。这些结果覆盖进程、目录及租约边界。 | `node --test e2e/harness-process-isolation.test.mjs`、`node --test e2e/harness-node-process.test.mjs`。编排入口 `node e2e/run-orchestration-isolated.mjs --cleanup` 和 `node e2e/run-orchestration-isolated.mjs`。配置、前置条件及记录项见 [`0bcd4d0` 的验收记录](../../../docs/dovun-mobile-harness-implementation.md#本机执行器进程隔离回归)。 |
+| Chromium 前置 | 既有 macOS 26.4、Node 22.17.1、Chromium 153.0.8010.12 前置在首个请求前收到 `SIGABRT`。合成网络拒绝与进程清理已有记录，产品 HTTP/SSE、页面和调度缺浏览器签收。 | `node --test e2e/run-harness-chromium-preflight.mjs`。见 [Chromium 启动前置检查](../../../docs/dovun-mobile-harness-implementation.md#chromium-启动前置检查)。 |
+| ZCode 首次派发 | `f0e4496`，1/1。macOS 26.4（25E246）arm64、Node 22.17.1、npm 10.9.2、tsx 4.23.13、Zod 3.25.76、Dovun 源码 0.6.21。使用已审 Seatbelt、只读复用依赖和本轮 SQLite，子进程无 IP/DNS。TAP 结束后清理临时目录及依赖链接。 | 在同一隔离边界内从仓库根目录运行 `node --import tsx --experimental-test-isolation=none --test server/src/node-agent/harness-zcode-fresh.node-test.ts`。实际运行回执在 Orca `task_9b92d815d4b3`，worker_done `msg_4599738bd5a3`。[测试源码](../../../server/src/node-agent/harness-zcode-fresh.node-test.ts#L12) |
+
+## 七家协议矩阵
+
+生产入口为 `NodeAgent.consumeHarness` → `HarnessController` → `openHarnessRuntime`。下表的 Vitest 用例是当前树的可定位合约入口，单条已有独立运行回执时在上表列出。原生版本字段按实际 CLI、启动参数及握手记录。`harness_adapters_v2`、`harness_kimi_v1`、`harness_zcode_live_v1` 和 `harness_zcode_create_v1` 是 Dovun 的功能协商标识。 [NodeAgent 入口](../../../server/src/node-agent/agent.ts#L380) · [生产注册表](../../../server/src/node-agent/harness-runtimes.ts#L33) · [协议标识](../../../server/src/node-agent/harness-protocol.ts#L3)
+
+| OpenSpec | 生产 adapter、模型和协议 | 已有 mock／本机合成用例 | 真实版结果／证据 |
+| --- | --- | --- | --- |
+| 6.2 Codex | `CodexAppServer.open`。`codex app-server --listen stdio://` 的 JSON-RPC 或同一隔离环境内的原生共享 socket。`model/list` 返回目录及 effort，执行受原生管理策略约束。 [适配器](../../../server/src/node-agent/harness-codex.ts#L78) | `harness-sessions.test.ts` → `preserves one thread across browsers, receipt loss, an expired target and executor restart`。真实 NodeAgent 与 Codex 桩覆盖会话、丢 ACK 后一次 `turn/start`、旧 epoch、许可、取消。`indexes approved projects and promotes a frozen queue exactly once before branching the original session` 补队列与分支。 [首项](../../../server/src/harness-sessions.test.ts#L141) · [队列项](../../../server/src/harness-sessions.test.ts#L317) | |
+| 6.3 Claude Code | `ClaudeHarnessRuntime`。CLI `--print` 双向 stream-json、`control initialize`，原生返回模型及权限数据。使用 `--session-id` 或 `--resume`，协议包含 partial、result、许可与 interrupt。 [适配器](../../../server/src/node-agent/harness-claude.ts#L70) | `node-agent/harness-model-selection.test.ts` → `refreshes Claude’s native initializer catalogue without sending or changing the original session`。`node-agent/harness-claude-library.test.ts` → `refuses to start an empty Claude Code session in place of a missing original transcript`，另有错误投影。浏览器桩入口为 `opens saved Codex history and keeps multiple chats in the same project independent` 内的 Claude 分支，保留待浏览器验收。 [目录](../../../server/src/node-agent/harness-model-selection.test.ts#L349) · [缺历史](../../../server/src/node-agent/harness-claude-library.test.ts#L9) · [浏览器用例](../../../e2e/harness-sessions.spec.ts#L1118) | |
+| 6.4 ZCode | `ZCodeHarnessRuntime` → `openZCode`。Follow-Mac 走 stock `app-server --surface desktop`，V4 方法、wire v3 和本机 SQLite。模型取原生会话的可选目录，目录可能为 partial。既有 stdio 桩自报 `0.18.0`。 [适配器](../../../server/src/node-agent/harness-zcode.ts#L73) · [wire 处理](../../../server/src/node-agent/harness-zcode-live.ts#L53) | `harness-zcode-fresh.node-test.ts` 经生产控制器新建空草稿，收到首发受理回执后，同一原生 ID 写入 SQLite，显示一条匹配 `sendId` 的用户消息和合成回复，投影进入完成态。`harness-sessions.test.ts` → `indexes ZCode by project and resumes the native session without sending a duplicate`，`node-agent/harness-zcode-draft.test.ts` → `restores the saved effort for the first turn in the same unmaterialized ZCode draft`，分别覆盖旧会话接回和草稿恢复。 [首发](../../../server/src/node-agent/harness-zcode-fresh.node-test.ts#L62) · [旧会话](../../../server/src/harness-sessions.test.ts#L488) · [草稿](../../../server/src/node-agent/harness-zcode-draft.test.ts#L9) | |
+| 6.5 OpenCode | `OpenCodeHarnessRuntime`。专用 2.x 共享服务用 `/api/info` 判协议，HTTP 原生 model/variant/agent、项目权限、`/api/event` SSE。关闭适配器会取消 SSE。既有共享服务桩自报 `2.4.1`。 [适配器](../../../server/src/node-agent/harness-opencode.ts#L128) · [服务版本检查](../../../server/src/node-agent/harness-opencode-client.ts#L52) | `node-agent/harness-model-selection.test.ts` 的 `new-first-choice` 检查显式保存模型、high 和 plan 先于首条 prompt，检查实际 prompt 采用该选择。`node-agent/harness-opencode.test.ts` 的 `starts a session, streams the answer and completes the turn through the shared service` 覆盖原生默认；`reattaches to the native running turn and recovers a pending approval before interrupting` 与 `reopens the accepted native prompt by its original id when its HTTP response is lost` 覆盖接回及丢响应。 [显式首发](../../../server/src/node-agent/harness-model-selection.test.ts#L160) · [默认首发](../../../server/src/node-agent/harness-opencode.test.ts#L71) · [接回](../../../server/src/node-agent/harness-opencode.test.ts#L221) | |
+| 6.6 Grok | `GrokAgentRuntime.open`。`grok agent stdio`，ACP v1，源码要求 CLI 主版本至少 1。初始化返回认证提示和模型目录，运行态支持原生模式及选项。 [适配器](../../../server/src/node-agent/harness-grok.ts#L80) | `node-agent/harness-grok.test.ts` → `starts a session, streams a turn and maps native updates onto the shared contract`，同文件覆盖许可、`session/cancel`、模式重开、模型目录和图片不支持。`harness-grok-library.test.ts` 覆盖按项目读历史与终态。 [合约](../../../server/src/node-agent/harness-grok.test.ts#L118) · [历史](../../../server/src/node-agent/harness-grok-library.test.ts#L82) | |
+| 6.7 DSH | `DshHarnessRuntime` → `openDshAcp`。macOS `dsh --profile acp --patch`，ACP v1，源码从 `0.2.2-rc.5` 起接受。模型和 effort 来自 ACP config 与桥目录，桥补档位和增量，计划模式不可用。 [适配器](../../../server/src/node-agent/harness-dsh.ts#L62) · [版本与启动](../../../server/src/node-agent/harness-dsh-client.ts#L24) | `node-agent/harness-dsh.test.ts` → `streams and commits one answer with %s delivery`，另有 `keeps working without the bridge plugin, with whole messages and no preset switch`。`harness-sessions.test.ts` → `indexes DSH by project and resumes the native session without sending a duplicate`、`reports a failed restore of a stored DSH conversation and retries it from the same entry`，覆盖真实 NodeAgent 加桩的丢 ACK、unknown 和续接。 [流式](../../../server/src/node-agent/harness-dsh.test.ts#L83) · [无桥](../../../server/src/node-agent/harness-dsh.test.ts#L201) · [NodeAgent](../../../server/src/harness-sessions.test.ts#L720) | |
+| 6.8 Kimi Code | `KimiHarnessRuntime` → `openKimiAcp`。`kimi acp`，ACP v1，源码从 `2.6.3` 起接受，初始化协商图片、模型及原生配置选项。 [适配器](../../../server/src/node-agent/harness-kimi.ts#L55) · [版本与启动](../../../server/src/node-agent/harness-kimi-client.ts#L31) | `node-agent/harness-kimi.test.ts` → `streams, applies native settings and images, and forks without changing the current session`，另有原生 option ID、并发拒绝、取消及历史用例。 [合约](../../../server/src/node-agent/harness-kimi.test.ts#L86) · [许可](../../../server/src/node-agent/harness-kimi.test.ts#L149) | |
+
+定点复核既有合约时，在已隔离并完成数据库迁移的测试环境中，从仓库根目录按上表名称筛选。Vitest 文件路径以 `server` 为根，例如 `npm run test -w server -- src/harness-sessions.test.ts -t 'preserves one thread across browsers'`。测试用户目录、共享服务和子进程都使用本轮夹具。下列命令分别定位 OpenCode 显式模型首发和 ZCode 新草稿首发。
+
+```sh
+npm run test -w server -- src/node-agent/harness-model-selection.test.ts -t new-first-choice
+node --import tsx --experimental-test-isolation=none --test server/src/node-agent/harness-zcode-fresh.node-test.ts
+```
+
+浏览器前置成功后，用 `e2e/harness-sessions.spec.ts --project=chromium` 定位原 Playwright 用例。验收配置要明确使用本轮 `E2E_UI_PORT`、`E2E_API_PORT`、`E2E_MOCK_PORT` 和 `E2E_DATABASE_FILE`，并实查启动参数及 Chromium 的原生沙箱状态。当前仓库配置未显式设置 `launchOptions.chromiumSandbox`，验收宿主需经启用原生沙箱的启动配置后再运行。批准/取消、回原聊及 Harness SSE 都要看到真实浏览器请求和对应回执。 [原 Playwright 配置](../../../playwright.config.ts#L25)
+
+公共工具行和合成产物入口见 `updates a single command row`、`registers bounded linked SVGs from paired directories without following an escaping symlink`。每家仍需核对真实回答内显式引用的产物及读取权限。 [投影用例](../../../server/src/node-agent/harness-timeline.test.ts#L9) · [产物入口](../../../server/src/node-agent/harness-artifacts.ts#L39)
+
+## 真实验收方法
+
+每家先在隔离用户下记录实际 CLI/宿主版本、启动方式、协议握手、原生模型 ID 和权限模式。新建会话读取本轮的 `fixture.txt` 并回显 `STAGE6_FIXTURE_OK`，另用同一个原生 ID 续接。让原生工具仅在临时仓库请求生成 `result.svg`，用独立回合验证批准和拒绝，检查流式状态、取消、丢回执后的原命令核实、同一原生用户消息及产物回读。初始、恢复和退出记录均保留 `sessionId`、`commandId`、native turn、终态、退出码或断开状态。OpenCode 记录本轮服务 PID 与 SSE 退订，其他适配器记录本轮拥有的子进程和 socket 是否清空。
+
+| Harness | 在上述最小任务之外还要核对 |
+| --- | --- |
+| Codex | 分别走 stdio 与本轮专用共享 socket，校验有效模型/effort 和原生策略，验 steer、取消、重开与历史一致，按规格分别签收 rerun、compact、approvePlan 及 fork。 |
+| Claude Code | 对照 initializer 返回的实际模型和权限，核对 tool control 往返、interrupt、CLI 退出重开后原 UUID，缺转录时拒绝继续，记录不支持的操作。 |
+| ZCode | 新空草稿第一次发送才物化，实测所选模型和 partial 目录，再测原生占用释放、审批、停止、live attach 和历史分页。 |
+| OpenCode | 第一条 prompt 前回读原生模型/variant/agent，按项目规则审批。用专用服务重接运行中的 SSE 并对照历史，关闭适配器后核对服务仍在线。 |
+| Grok | 记录认证和初始化目录，验模式切换重开仍是原会话、审批、取消、重复事件和图片不支持反馈。 |
+| DSH | 在受支持的 Mac 分别有桥和无桥运行，核对档位与模型生效、写锁、取消、错误分类、unknown 恢复及桥清理。 |
+| Kimi Code | 核对协商能力和实际模型，用本轮合成图片验原生附件，保留许可 option ID，测取消、占用和 fork 后原会话完整。 |
+
+真实证据入账时按供应商填写运行日期、宿主、CLI/协议、有效模型、用例命令、日志位置、初发/审批/取消/恢复/产物/退出结果及缺项。回执报告仅用非敏感夹具文本与经过脱敏的标识，认证材料留在隔离环境。
+
+## 最小宿主与分工
+
+| 范围 | 最低配置及准入检查 |
+| --- | --- |
+| 浏览器 | 已有匹配架构和版本的 Chromium/Playwright，独立普通用户和空白 profile，保留 Chromium 原生沙箱。Chromium 及后代只访问本轮私有 Dovun origin。先用合成页面及 SSE 验允许路径，用合成代理、假端和重定向验阻断，再检查退出及进程树清理。首请求前退出时保留原生信号并停在前置。 |
+| Dovun 与执行器 | 使用匹配提交与已生成的 Prisma Client、Node 22 和独立 SQLite/数据/工作区/节点配置，确认 `bound: false`。服务仅在本轮私有回环、socket 或受限私网暴露。编排样本租约需要测试卷实测至少 2 GiB 可用，分别记录宿主物理盘与测试卷，沿用现有门槛。上轮本机物理盘约 0.75 GiB。 |
+| 供应商进程 | 每家从本轮执行器启动并约束后代，原生供应商出站仅经独立代理访问该家获批域。核对代理端域名解析、IPv4/IPv6 直连、重定向和外部回退均受限，供应商进程的本地端口或 socket 只属于本轮。用合成的拒绝目标和代理日志核验生产 workspace、宿主代理及现存共享服务均不可达，探针使用假地址。登录由获授权人员在隔离环境内走正式流程，测试夹具中的 Dovun/节点 token、文本、图片与文件均为临时合成数据。 |
+| 宿主选择 | 可选择专用 Mac、能通过同等文件及网络边界检查的本机隔离用户/进程，或已有可用的独立宿主和 Linux 命名空间。选择前检查架构、缓存和依赖、浏览器原生沙箱、无宿主目录挂载、无共享凭据或宿主 socket，以及分区网络和清理能力。DSH 与 stock ZCode 真实端需要合适的 Mac 入口，允许浏览器与原生端采用不同隔离宿主。Colima 已知安装且未连接，是否可用留待获授权的宿主负责人核验。 |
+
+1. **主控与授权人**确定供应商及允许域、正式登录负责人、运行提交和受控宿主，给每家的用例开出独立记录。
+2. **宿主验证负责人**验明进程、文件、网络边界及容量，先签收浏览器和供应商两条出站策略，再交对应夹具。
+3. **浏览器与适配器验收人**按上表分别执行，用原始回执、原生会话和退出证据回填本页。遇到结果未知，按原命令查原生历史。
+4. **独立复核人**逐条核对版本、运行日志和矩阵证据，把已签收结果交主控汇总。6.9 完整任务流及 6.10 整体验收使用同一证据链再更新状态。

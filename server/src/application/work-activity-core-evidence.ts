@@ -3,10 +3,8 @@ import type { Prisma } from '@prisma/client';
 import { z } from 'zod';
 import { commandDigest } from './commands.js';
 import type { Actor } from './security.js';
-// Cancellation and artifact provenance belong to the C slice (ctx_9275bc1694d7). This
-// worktree only wires the review/completion read path, so the native ports stay empty and a
-// missing live observation degrades to `unknown` instead of inventing a native fact.
-type WorkActivityTurnEvidence = { execution: Execution; status: 'inProgress' | 'completed' | 'interrupted' | 'failed' | 'unknown' };
+import type { WorkActivityArtifactEvidence } from './work-activity-artifacts.js';
+import type { WorkActivityTurnEvidence } from './work-activity-cancellation.js';
 import {
   finalResultMatches, readStoredFinalResult, type StoredFinalResult,
 } from './work-activity-final-result.js';
@@ -25,6 +23,9 @@ const observationRow = z.object({
   source: z.enum(['snapshot', 'events']),
   observedAt: z.string().datetime({ offset: true }),
 });
+const artifactEntry = z.object({
+  nativeId: sha256, kind: z.string().min(1), resultId: sha256, turnId: id, messageId: id, contentHash: sha256,
+}).strict();
 
 type Execution = WorkActivityResultEvidence['execution'];
 type ResultScope = Parameters<ReadResultEvidence>[1];
@@ -45,6 +46,9 @@ type NativeProofReaders = {
   // A persisted running observation does not grant a live interrupt. The
   // adapter verifies this exact live command/turn from the authenticated node.
   readLiveTurn?(tx: Prisma.TransactionClient, execution: Execution): Promise<WorkActivityTurnEvidence | null>;
+  // Final text is frozen by the core. Artifact bytes and provenance still need
+  // the authenticated paired node to resolve the immutable manifest entry.
+  readArtifactEntry?(tx: Prisma.TransactionClient, final: FinalEvidence, nativeId: string): Promise<z.infer<typeof artifactEntry> | null>;
 };
 type ObservationResult = CoreObservation | { status: 'unavailable'; reason: 'core_unavailable' | 'unverified' };
 
@@ -177,13 +181,21 @@ export function workActivityCoreEvidence(
       if (!current || current.epoch !== execution.epoch || current.status !== 'ready' || current.activeNodeId !== current.nodeId) return unknown;
       const live = await native.readLiveTurn(tx, stored.execution);
       assertLocalAuthority();
-      return live?.status === 'inProgress' && commandDigest(live.execution) === commandDigest(stored.execution)
-        ? { execution: stored.execution, status: 'inProgress' }
-        : unknown;
+      if (!live || commandDigest(live.execution) !== commandDigest(stored.execution)) return unknown;
+      return { execution: stored.execution, status: live.status };
     },
     async readResult(tx: Prisma.TransactionClient, scope: ResultScope): Promise<WorkActivityResultEvidence | null> {
       const final = await readFinal(tx, scope);
       return final ? evidence(final) : null;
+    },
+    async readArtifact(tx: Prisma.TransactionClient, scope: ResultScope, nativeId: string): Promise<WorkActivityArtifactEvidence | null> {
+      const final = await readFinal(tx, scope);
+      if (!final || !native.readArtifactEntry) return null;
+      const entry = artifactEntry.safeParse(await native.readArtifactEntry(tx, final, nativeId));
+      if (!entry.success || entry.data.nativeId !== nativeId || entry.data.resultId !== final.resultId
+          || entry.data.turnId !== final.execution.nativeTurnId || entry.data.messageId !== final.output.messageId) return null;
+      assertLocalAuthority();
+      return { ...evidence(final), resultMessageId: final.output.messageId, artifact: entry.data };
     },
   };
 }

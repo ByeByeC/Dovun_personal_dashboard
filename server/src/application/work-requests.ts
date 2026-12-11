@@ -481,7 +481,9 @@ export type WorkDispatchIntentOptions = {
   authorizedAt?: string;
   authorizationId?: string;
   authorizationHash?: string;
-  authorizationFacts?: { planHash: string; sourceBinding: unknown; continuation: unknown };
+  /** A Hub confirmation parks the row until the activation lease releases it. */
+  deferExecution?: boolean;
+  authorizationFacts?: { planHash: string; sourceBinding: unknown; continuation: unknown } & Record<string, unknown>;
 };
 
 export async function persistWorkRequest(actor: Actor, raw: unknown, tracking: WorkTracking, options: { dispatch?: WorkDispatchIntentOptions } = {}) {
@@ -583,7 +585,7 @@ export async function persistFrozenWorkRequest(
       pinnedSession: Boolean(intent.pinnedSession), authorizedAt: intent.authorizedAt ?? null,
       authorizationId: intent.authorizationId ?? null, authorizationHash: intent.authorizationHash ?? '',
       startCommandId: ids.startCommandId,
-      sendCommandId: ids.sendCommandId, state: 'pending_session', createdAt: now(), updatedAt: now(),
+      sendCommandId: ids.sendCommandId, state: intent.deferExecution ? 'awaiting_hub_lease' : 'pending_session', createdAt: now(), updatedAt: now(),
     } });
   }
   return { id: row.id, replayed: false, dispatch, orphan: false };

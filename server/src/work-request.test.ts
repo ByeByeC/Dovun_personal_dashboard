@@ -694,9 +694,10 @@ describe('unified receipts projected from Harness facts', () => {
     }
   });
 
-  it('is not exposed through the bound-workspace relay', () => {
+  it('exposes only owner work-record reads through the bound-workspace relay', () => {
+    expect(relayPathAllowed('/api/v1/work-requests', 'GET')).toBe(true);
+    expect(relayPathAllowed('/api/v1/work-requests/abc/receipt', 'GET')).toBe(true);
     expect(relayPathAllowed('/api/v1/work-requests', 'POST')).toBe(false);
-    expect(relayPathAllowed('/api/v1/work-requests/abc/receipt', 'GET')).toBe(false);
     expect(relayPathAllowed('/api/v1/work-requests/abc/attempts', 'POST')).toBe(false);
   });
 

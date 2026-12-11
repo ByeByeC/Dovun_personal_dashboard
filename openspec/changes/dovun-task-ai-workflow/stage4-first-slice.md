@@ -146,3 +146,16 @@ openspec validate dovun-task-ai-workflow --type change --strict --no-interactive
 - 取消和产物原生实现仍由 C 支（ctx_9275bc1694d7）持有；本分支的 core-evidence 适配器保留空的原生读取端口，未接取消/产物路由。
 
 隔离验收在 e2e/item23-owner-actions.spec.ts：全新 HOME/profile 与合成 SQLite，`item23-` 文件名与 127.0.0.1 端口，合成 NodeAgent 协议桩。Chromium 桌面、Pixel 7 Chromium、WebKit 三个项目各 3/3 通过；同时跑通 item23 原有四个 spec（18/18）和主配置工作活动页 3/3。
+
+## Item 23 组合候选交接（verify/dovun-item23-integrated-acceptance）
+
+基于 `3a536bb` 构造本机组合候选，未改动原分支和旧树引用。本候选从历史提交矩阵中只取仍未进入基线的两段：C 支 `c3e6d59` 的取消与受控 SVG 产物，以及 Hub 支 `74de172` 的 owner 显式信任、激活租约和终稿证据；基线的导航恢复、旧深链、owner 活动发送/审查/完成任务和终稿表保持不变，没有重复引入同义表或第二套终稿身份。浏览器与原生进程隔离入口沿用 `e3a904b`/`208557d` 的独立脚本，不进入产品运行时。
+
+接缝按 owner、租约、终稿、受控产物和显式确认契约处理：
+
+- Hub 首次确认必须由已售信设备签名，Hub owner 审批的 `DesktopDispatchTrust` 在计划领取事务内复核；同步 bearer、pending 信任、撤销或替换后的密钥不能授权。
+- 确认后的 outbox 停在 `awaiting_hub_lease`；只有在 Hub 租赁核对 owner/plan/workspace/trust/target 后才转为可执行，NodeAgent 领取时再次按相同事实过滤，服务器模式无租约不会退回本机发送。
+- 终稿只来自已存在的不可变最终原生结果；没有终稿的 completed 仍是「结果待核实」。取消要求同一 session/epoch/turn 的当前活动运行证据；产物要求同终稿消息/轮次的当前认证节点快照和字节哈希。
+- 绑定桌面只读工作记录，写入仍限本机；工作记录作用域读取不创建 workspace。
+
+聚焦服务端、两个真实 Express 进程回环、真实 NodeAgent 子进程和 item23 三浏览器项目的结果、红灯及未验原因见 [`docs/reports/2026-12-11-item23-integrated-candidate.md`](../../../docs/reports/2026-12-11-item23-integrated-candidate.md)。6.2–6.8 真实供应商矩阵仍未运行；Kimi 保持 `session/new` 鉴权阻塞，未读取或变更用户认证。
