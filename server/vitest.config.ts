@@ -11,7 +11,9 @@ export default defineConfig({
     minWorkers: 1,
     // This two-process loopback fixture is a node:test entry (`node --test ...`), not a
     // Vitest suite; it owns its launcher environment and must not be collected here.
-    exclude: ['test/work-relay-loopback.test.mjs'],
-    setupFiles: ['./test/settle-runs.ts'],
+    // Compiled `dist` output repeats the source suites with stale expectations. The isolated
+    // two-process loopback is a node:test entry (`node --test ...`), not a Vitest suite.
+    exclude: ['dist/**', 'test/work-relay-loopback.test.mjs'],
+    setupFiles: ['./test/reset-suite-database.ts', './test/settle-runs.ts'],
   },
 });
