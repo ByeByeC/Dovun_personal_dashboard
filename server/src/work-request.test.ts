@@ -498,6 +498,24 @@ describe('unified receipts projected from Harness facts', () => {
     expect(later.body.data.attempts[0].finalResult).toMatchObject({ resultId: result.resultId, text: '最终交付内容' });
   });
 
+  it('does not create a final result from failed, interrupted or terminal-only turns', async () => {
+    const created = await ownerRequest(app).post(api('/work-requests')).send(body());
+    const session = await createSession();
+    const commandId = await addCommand(session, { status: 'accepted' });
+    await ownerRequest(app).post(api(`/work-requests/${created.body.data.id}/attempts`)).send({ sessionId: session, commandId });
+    await syncSnapshot(session, { threadId: 'thread-no-final', seq: 1,
+      messages: [{ id: 'user-no-final', turnId: 'turn-no-final', role: 'user', text: dispatchText, clientCommandId: commandId },
+        { id: 'assistant-failed', turnId: 'turn-no-final', role: 'assistant', text: '失败说明', phase: 'final_answer' }],
+      turn: { id: 'turn-no-final', status: 'failed' }, turns: [{ id: 'turn-no-final', status: 'failed' }] });
+    let read = await ownerRequest(app).get(api(`/work-requests/${created.body.data.id}/receipt`));
+    expect(read.body.data.attempts[0].finalResult).toBeNull();
+    await syncSnapshot(session, { threadId: 'thread-no-final', seq: 2,
+      messages: [{ id: 'user-no-final', turnId: 'turn-no-final', role: 'user', text: dispatchText, clientCommandId: commandId }],
+      turn: { id: 'turn-no-final', status: 'completed' }, turns: [{ id: 'turn-no-final', status: 'completed' }] });
+    read = await ownerRequest(app).get(api(`/work-requests/${created.body.data.id}/receipt`));
+    expect(read.body.data.attempts[0].finalResult).toBeNull();
+  });
+
   it('keeps final results separate for two executions in one session', async () => {
     const first = await ownerRequest(app).post(api('/work-requests')).send(body());
     const second = await ownerRequest(app).post(api('/work-requests')).send(body());
