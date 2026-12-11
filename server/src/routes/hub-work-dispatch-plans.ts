@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { DomainError } from '../domain/task.js';
 import { isServerMode } from '../application/desktop-paths.js';
 import { ownerActor, requireOwner } from '../application/security.js';
-import { ensureDesktopOwnerKey, withWorkspaceBindingLock, workRecordBinding } from '../application/sync-replica.js';
+import { ensureDesktopOwnerKey, withWorkspaceBindingLock, workRecordBinding, writeSyncBinding } from '../application/sync-replica.js';
 import { assertWorkWorkspace, requireWorkWorkspace } from '../application/work-record-authority.js';
 import { authorizeWorkDispatchPlan, parseWorkDispatchPlanConfirmation, readWorkDispatchPlan } from '../application/work-dispatch.js';
 import { prisma } from '../infrastructure/prisma.js';
@@ -92,6 +92,13 @@ export async function hubWorkDispatchPlans(req: Request, res: Response, next: Ne
           if (req.method === 'HEAD') { res.status(response.status).type('json').end(); return; }
           const result: unknown = await response.json();
           if (!result || typeof result !== 'object' || !('data' in result)) throw new Error();
+          // A revoked/replaced trust lets the next explicit desktop confirmation ask the Hub
+          // owner again instead of staying permanently stuck on the old key.
+          const code = (result as { code?: unknown }).code;
+          if ((response.status === 403 && code === 'HUB_OWNER_TRUST_REQUIRED')
+            || (response.status === 409 && code === 'DESKTOP_TRUST_REVOKED')) {
+            writeSyncBinding({ ...binding, ownerTrustRequested: false });
+          }
           res.status(response.status).json(result);
         } catch (error) {
           if (error instanceof DomainError) throw error;
