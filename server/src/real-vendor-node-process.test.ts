@@ -85,6 +85,13 @@ async function runVendor(harness: HarnessKind, binary: string) {
   const cwd = join(root, 'project');
   await mkdir(cwd, { recursive: true });
   await writeFile(join(cwd, 'README.md'), '# Synthetic vendor smoke project\n');
+  if (harness === 'opencode') {
+    // Project-level model selection only; the global provider/auth config is untouched.
+    await writeFile(join(cwd, 'opencode.json'), JSON.stringify({
+      '$schema': 'https://opencode.ai/config.json',
+      model: process.env.DOVUN_OPENCODE_MODEL || 'opencode/deepseek-v4.1-flash',
+    }, null, 2) + '\n');
+  }
   await exec('git', ['init', '-q'], { cwd });
   await exec('git', ['add', 'README.md'], { cwd });
   await exec('git', ['-c', 'user.email=fixture@example.invalid', '-c', 'user.name=Fixture', 'commit', '-qm', 'fixture'], { cwd });

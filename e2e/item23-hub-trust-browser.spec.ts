@@ -11,6 +11,8 @@ let base = '';
 let session = '';
 let csrf = '';
 let deviceToken = '';
+let ui: ChildProcess | undefined;
+const uiPort = 5499;
 const workspaceId = 'browser-hub-scope';
 
 function keyPair() {
@@ -24,7 +26,7 @@ function keyPair() {
 test.beforeAll(async () => {
   hub = spawn(process.execPath, ['--import', 'tsx', require('node:path').join(process.cwd(), 'e2e/hub-trust-fixture.mjs')], {
     cwd: process.cwd(),
-    env: process.env,
+    env: { ...process.env, CLIENT_ORIGIN: 'http://127.0.0.1:' + uiPort },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   const line = await new Promise<string>((resolve, reject) => {
@@ -46,9 +48,27 @@ test.beforeAll(async () => {
   session = info.session;
   csrf = info.csrf;
   deviceToken = info.token;
+  ui = spawn('npm', ['run', 'dev', '-w', 'client', '--', '--host', '127.0.0.1', '--port', String(uiPort)], {
+    cwd: process.cwd(),
+    env: { ...process.env, VITE_API_URL: base, CLIENT_ORIGIN: 'http://127.0.0.1:' + uiPort },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  const uiDeadline = Date.now() + 90_000;
+  for (;;) {
+    try {
+      const response = await fetch('http://127.0.0.1:' + uiPort);
+      if (response.ok) break;
+    } catch { /* not ready */ }
+    if (Date.now() > uiDeadline) throw new Error('Vite UI did not start');
+    await new Promise((resolve) => setTimeout(resolve, 500));
+  }
 });
 
 test.afterAll(async () => {
+  if (ui) {
+    ui.kill('SIGTERM');
+    await Promise.race([once(ui, 'exit'), new Promise((resolve) => setTimeout(resolve, 5_000))]);
+  }
   if (!hub) return;
   hub.kill('SIGTERM');
   await Promise.race([once(hub, 'exit'), new Promise((resolve) => setTimeout(resolve, 5_000))]);
@@ -60,6 +80,7 @@ async function ownerContext(context: BrowserContext) {
 }
 
 test('browser owner approves, replaces and revokes the desktop dispatch trust', async ({ browser }) => {
+  await fetch(base + '/__fixture/reset-trusts', { method: 'POST' });
   const context = await browser.newContext();
   const request = await ownerContext(context);
   const device = keyPair();
@@ -120,4 +141,34 @@ test('browser owner approves, replaces and revokes the desktop dispatch trust', 
     steps: ['pending', 'list', 'csrf-rejected', 'workspace-rejected', 'approved', 'replacement-approved', 'old-revoked', 'revoked'],
   }, null, 2), contentType: 'application/json' });
   await context.close();
+});
+
+
+test('settings UI approves, replaces and revokes the desktop trust', async ({ page, context }) => {
+  await fetch(base + '/__fixture/reset-trusts', { method: 'POST' });
+  const request = await ownerContext(context);
+  const first = keyPair();
+  const replacement = keyPair();
+  const deviceHeaders = { authorization: 'Bearer ' + deviceToken, 'x-dovun-workspace-id': workspaceId };
+  await request.post(base + '/api/v1/sync/relay/api/v1/work-dispatch-authority/desktop-trust', {
+    headers: deviceHeaders, data: { publicKey: first.publicKey },
+  });
+  await page.goto('http://127.0.0.1:' + uiPort + '/#/settings/about');
+  await expect(page.getByRole('heading', { name: '桌面派发确认' })).toBeVisible();
+  await expect(page.getByText('待批准')).toBeVisible();
+  await page.getByRole('button', { name: '批准', exact: true }).click();
+  await expect(page.getByText('已生效')).toBeVisible();
+  await expect(page.getByRole('button', { name: '撤销', exact: true })).toBeVisible();
+
+  await request.post(base + '/api/v1/sync/relay/api/v1/work-dispatch-authority/desktop-trust', {
+    headers: deviceHeaders, data: { publicKey: replacement.publicKey },
+  });
+  await page.reload();
+  await expect(page.getByText('待批准')).toBeVisible();
+  await page.getByRole('button', { name: '批准', exact: true }).click();
+  await expect(page.getByText('已撤销')).toBeVisible();
+  await expect(page.getByText('已生效')).toBeVisible();
+  await page.getByRole('button', { name: '撤销', exact: true }).click();
+  await expect(page.getByText('已生效')).toHaveCount(0);
+  await expect(page.getByText('已撤销')).toHaveCount(2);
 });

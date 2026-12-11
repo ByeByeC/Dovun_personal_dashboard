@@ -10,7 +10,8 @@ const root = mkdtempSync(join(tmpdir(), 'dovun-hub-trust-'));
 process.env.NODE_ENV = 'test';
 process.env.CHECKPOINT_DISABLE = '1';
 process.env.DOVUN_SERVER_MODE = '1';
-process.env.DOVUN_PUBLIC_URL = 'http://127.0.0.1';
+process.env.DOVUN_PUBLIC_URL ||= 'http://127.0.0.1';
+process.env.CLIENT_ORIGIN ||= 'http://127.0.0.1:5499';
 process.env.DOVUN_DATA_DIR = root;
 process.env.DATABASE_URL = 'file:' + join(root, 'hub.db');
 
@@ -28,6 +29,10 @@ await prisma.localSession.create({ data: {
   id: 'browser-hub-owner', tokenHash: hash(session), csrfHash: hash(csrf),
   expiresAt: '2099-01-01T00:00:00.000Z', createdAt: new Date().toISOString(),
 } });
+app.post('/__fixture/reset-trusts', async (_req, res) => {
+  await prisma.desktopDispatchTrust.deleteMany({});
+  res.json({ ok: true });
+});
 const device = await pairSyncDevice('browser trust desktop');
 const server = app.listen(0, '127.0.0.1');
 server.once('listening', () => {

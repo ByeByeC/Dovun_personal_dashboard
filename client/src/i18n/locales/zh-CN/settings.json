@@ -404,6 +404,20 @@
     "version": "服务版本",
     "switchMode": "切换工作区模式"
   },
+  "desktopTrust": {
+    "title": "桌面派发确认",
+    "description": "已配对电脑第一次确认派发前，需要这台 Hub 的 owner 明确批准。批准后只允许该设备用这把钥匙确认；换机或撤销后旧钥匙不能再确认。",
+    "loading": "正在读取桌面确认授权…",
+    "empty": "没有待批准或已生效的桌面确认授权。",
+    "loadFailed": "暂时无法读取桌面确认授权。",
+    "statePending": "待批准",
+    "stateActive": "已生效",
+    "stateRevoked": "已撤销",
+    "requestedAt": "请求时间：{{value}}",
+    "approve": "批准",
+    "revoke": "撤销",
+    "failed": "操作失败，请重试。"
+  },
   "cli": {
     "title": "本机 AI 命令",
     "description": "从登录 shell 查找 Codex 和 Claude Code 的启动命令。手动填写的绝对路径优先，自动检查不会覆盖它。",

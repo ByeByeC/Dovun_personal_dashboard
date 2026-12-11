@@ -405,6 +405,20 @@
     "version": "Service version",
     "switchMode": "Switch workspace mode"
   },
+  "desktopTrust": {
+    "title": "Desktop dispatch confirmation",
+    "description": "Before a paired computer confirms its first dispatch, the Hub owner must approve this exact device. After approval only that key can confirm; replacing or revoking the trust stops the old key.",
+    "loading": "Loading desktop confirmation trusts…",
+    "empty": "No pending or active desktop confirmation trust.",
+    "loadFailed": "Desktop confirmation trusts are temporarily unavailable.",
+    "statePending": "Pending",
+    "stateActive": "Active",
+    "stateRevoked": "Revoked",
+    "requestedAt": "Requested: {{value}}",
+    "approve": "Approve",
+    "revoke": "Revoke",
+    "failed": "The action failed. Try again."
+  },
   "cli": {
     "title": "Local AI commands",
     "description": "Find the Codex and Claude Code launch commands from the login shell. A manual absolute path takes priority, and auto-check will not overwrite it.",
