@@ -5,7 +5,7 @@ import { ownerActor } from './application/security.js';
 import { HARNESS_FEATURE } from './node-agent/harness-protocol.js';
 import { syncHarness, dropHarnessCacheForTest, queueHarnessCommand, createHarnessSession } from './application/harness-sessions.js';
 import {
-  authorizeWorkDispatchPlan, createWorkDispatchPlan, hasExplicitDispatchIntent, processWorkDispatch, runWorkDispatchOnce, startWorkDispatch,
+  authorizeWorkDispatchPlan, createWorkDispatchPlan, readWorkDispatchPlan, hasExplicitDispatchIntent, processWorkDispatch, runWorkDispatchOnce, startWorkDispatch,
 } from './application/work-dispatch.js';
 import { dispatchCommandIds, dispatchRequestId } from './application/work-dispatch-ids.js';
 import { readWorkReceipt, attachWorkAttempt, reserveWorkAttempt, createWorkRequest } from './application/work-requests.js';
@@ -31,6 +31,27 @@ async function source(content = '请把这件事交给本机的 Harness 执行')
   await prisma.message.create({ data: { id: messageId, conversationId, role: 'user', content, createdAt: now() } });
   return { conversationId, messageId, content };
 }
+
+const workContext = {
+  schemaVersion: 2 as const, page: 'chat', scope: { kind: 'inbox' as const }, taskId: null, materialId: null,
+  selectedTaskIds: [], taskFilter: null, timeZone: 'Asia/Shanghai', referencedApprovalId: null,
+  identityId: 'work' as const, timeZoneSource: 'default' as const,
+};
+
+async function saveRun(src: Awaited<ReturnType<typeof source>>, context: unknown = workContext) {
+  return prisma.agentRun.create({ data: {
+    conversationId: src.conversationId, sourceUserMessageId: src.messageId, requestKey: randomUUID(), requestHash: 'fixture',
+    contextJson: JSON.stringify(context), modelMessagesJson: '[]', cursorJson: '{}',
+    state: 'completed', createdAt: now(), updatedAt: now(),
+  } });
+}
+
+async function propose(src: Awaited<ReturnType<typeof source>>, runId: string, extra = {}) {
+  const plan = await createWorkDispatchPlan(ownerActor, { conversationId: src.conversationId, messageId: src.messageId, ...extra }, { runId });
+  if (!('planId' in plan) || !plan.planId) throw new Error('expected plan');
+  return { planId: plan.planId, dto: await readWorkDispatchPlan(ownerActor, plan.planId, src.conversationId) };
+}
+
 
 async function target(overrides: { name?: string; path?: string; verified?: boolean } = {}) {
   const nodeId = `wd-node-${randomUUID()}`;
@@ -158,17 +179,202 @@ describe('direct work dispatch outbox', () => {
     expect(await prisma.harnessCommand.count({ where: { commandId: intent.sendCommandId } })).toBe(0);
   });
 
-  it('authorizes one stored plan exactly once', async () => {
+
+  it('replays the same confirmed preview and does not merge another plan into its receipt', async () => {
     const src = await source();
+    const run = await saveRun(src);
     await target();
-    const plan = await createWorkDispatchPlan(ownerActor, { conversationId: src.conversationId, messageId: src.messageId, harness: 'codex' }, { identityId: 'work' });
-    if (!('planId' in plan)) throw new Error('expected plan');
+    const { planId, dto } = await propose(src, run.id);
+    const confirmation = { conversationId: dto.conversationId, planHash: dto.planHash };
+    const other = await propose(src, run.id, { scope: '另一个范围' });
+    expect(dto.preview?.sendText).toBe(src.content);
     expect(await prisma.workRequest.count()).toBe(0);
-    const first = await authorizeWorkDispatchPlan(ownerActor, plan.planId);
-    expect(first.workRequestId).toBeTruthy();
-    await expect(authorizeWorkDispatchPlan(ownerActor, plan.planId)).rejects.toMatchObject({ code: 'DISPATCH_PLAN_USED' });
+    const [first, replay] = await Promise.all([
+      authorizeWorkDispatchPlan(ownerActor, planId, confirmation),
+      authorizeWorkDispatchPlan(ownerActor, planId, confirmation),
+    ]);
+    expect(first.workRequestId).toBe(replay.workRequestId);
+    expect(await prisma.workRequest.findUnique({ where: { id: first.workRequestId } })).toMatchObject({ requestHash: dto.planHash });
+    expect(await prisma.harnessDispatch.findUnique({ where: { workRequestId: first.workRequestId } }))
+      .toMatchObject({ authorizationId: planId, requestHash: dto.planHash });
+    expect(await readWorkDispatchPlan(ownerActor, other.planId, src.conversationId)).toMatchObject({ workRequestId: null });
+    await expect(authorizeWorkDispatchPlan(ownerActor, other.planId, { ...confirmation, planHash: other.dto.planHash }))
+      .rejects.toMatchObject({ code: 'REQUEST_CONFLICT' });
     expect(await prisma.workRequest.count()).toBe(1);
     expect(await prisma.harnessDispatch.count()).toBe(1);
+    expect(await prisma.harnessCommand.count()).toBe(0);
+  });
+
+  it('rejects a different owner, conversation, workspace, source text or target at confirmation', async () => {
+    const src = await source();
+    const run = await saveRun(src);
+    const location = await target();
+    const { planId, dto } = await propose(src, run.id);
+    const confirmation = { conversationId: src.conversationId, planHash: dto.planHash };
+    await expect(readWorkDispatchPlan({ ...ownerActor, id: 'other-owner' }, planId, src.conversationId)).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await expect(readWorkDispatchPlan(ownerActor, planId, 'other-conversation')).rejects.toMatchObject({ code: 'DISPATCH_PLAN_NOT_FOUND' });
+    await expect(authorizeWorkDispatchPlan(ownerActor, planId, { ...confirmation, planHash: 'f'.repeat(64) }))
+      .rejects.toMatchObject({ code: 'DISPATCH_PLAN_CHANGED' });
+    await prisma.syncWorkspace.update({ where: { id: 'workspace' }, data: { workspaceId: 'different-workspace' } });
+    try {
+      await expect(readWorkDispatchPlan(ownerActor, planId, src.conversationId)).rejects.toMatchObject({ code: 'DISPATCH_PLAN_NOT_FOUND' });
+      await expect(authorizeWorkDispatchPlan(ownerActor, planId, confirmation)).rejects.toMatchObject({ code: 'DISPATCH_PLAN_NOT_FOUND' });
+    } finally {
+      await prisma.syncWorkspace.update({ where: { id: 'workspace' }, data: { workspaceId: dto.workspaceId } });
+    }
+    await prisma.message.update({ where: { id: src.messageId }, data: { content: '改过的交代' } });
+    await expect(authorizeWorkDispatchPlan(ownerActor, planId, confirmation)).rejects.toMatchObject({ code: 'DISPATCH_PLAN_CHANGED' });
+    await prisma.message.update({ where: { id: src.messageId }, data: { content: src.content } });
+    await prisma.projectLocation.update({ where: { id: location.locationId }, data: { path: '/tmp/different-registered-path' } });
+    await expect(authorizeWorkDispatchPlan(ownerActor, planId, confirmation)).rejects.toMatchObject({ code: 'DISPATCH_PLAN_CHANGED' });
+    await prisma.projectLocation.update({ where: { id: location.locationId }, data: { path: dto.preview!.target.registeredCwd } });
+    await prisma.agentNode.update({ where: { id: location.nodeId }, data: { pairingRevision: { increment: 1 } } });
+    await expect(authorizeWorkDispatchPlan(ownerActor, planId, confirmation)).rejects.toMatchObject({ code: 'DISPATCH_PLAN_CHANGED' });
+    expect(await prisma.harnessDispatchPlan.findUnique({ where: { id: planId } })).toMatchObject({ usedAt: null });
+    expect(await prisma.workRequest.count()).toBe(0);
+  });
+
+  it('prefers the saved source binding and requires the user to name a different location', async () => {
+    const src = await source();
+    const bound = await target({ name: 'Source Mac', path: '/tmp/bound-fixture' });
+    const other = await target({ name: 'Other Mac', path: '/tmp/other-fixture' });
+    const topic = await prisma.topic.create({ data: { name: '合成派发清单', createdAt: now(), updatedAt: now() } });
+    const scopeType_scopeId = { scopeType: 'topic', scopeId: topic.id };
+    await prisma.projectBinding.create({ data: { ...scopeType_scopeId, projectId: bound.projectId, updatedAt: now() } });
+    try {
+      const run = await saveRun(src, { ...workContext, scope: { kind: 'topic', topicId: topic.id } });
+      const { planId, dto } = await propose(src, run.id);
+      expect(dto.preview?.target.locationId).toBe(bound.locationId);
+      const modelChoice = await createWorkDispatchPlan(ownerActor, {
+        conversationId: src.conversationId, messageId: src.messageId, locationId: other.locationId,
+      }, { runId: run.id });
+      expect(modelChoice).toMatchObject({ needsTarget: [{ locationId: bound.locationId }] });
+      const explicit = await source('请用 Codex 在 Other Mac 的 /tmp/other-fixture 执行');
+      const explicitRun = await saveRun(explicit, { ...workContext, scope: { kind: 'topic', topicId: topic.id } });
+      expect((await propose(explicit, explicitRun.id)).dto.preview?.target.locationId).toBe(other.locationId);
+      await prisma.projectBinding.update({ where: { scopeType_scopeId }, data: { projectId: other.projectId } });
+      await expect(authorizeWorkDispatchPlan(ownerActor, planId, { conversationId: src.conversationId, planHash: dto.planHash }))
+        .rejects.toMatchObject({ code: 'DISPATCH_PLAN_CHANGED' });
+    } finally {
+      await prisma.projectBinding.delete({ where: { scopeType_scopeId } });
+      await prisma.topic.delete({ where: { id: topic.id } });
+    }
+  });
+
+  it('freezes an explicitly named ready session and rejects native identity drift', async () => {
+    const where = await target();
+    const selected = await createHarnessSession({ nodeId: where.nodeId, locationId: where.locationId, harness: 'codex', commandId: 'fixture-plan-start' });
+    await readySession(selected.sessionId);
+    const quoted = await source(`用户引用：“继续会话 ${selected.sessionId}”`);
+    const quoteRun = await saveRun(quoted);
+    await expect(createWorkDispatchPlan(ownerActor, {
+      conversationId: quoted.conversationId, messageId: quoted.messageId, sessionId: selected.sessionId,
+    }, { runId: quoteRun.id })).rejects.toMatchObject({ code: 'HARNESS_SESSION_NOT_SELECTED' });
+    const src = await source(`请用 Codex 继续会话 ${selected.sessionId}`);
+    const run = await saveRun(src);
+    await expect(createWorkDispatchPlan(ownerActor, { conversationId: src.conversationId, messageId: src.messageId }, { runId: run.id }))
+      .rejects.toMatchObject({ code: 'HARNESS_SESSION_NOT_SELECTED' });
+    const { planId, dto } = await propose(src, run.id, { sessionId: selected.sessionId });
+    expect(dto.preview?.continuation).toMatchObject({ sessionId: selected.sessionId, nativeThreadId: `thread-${selected.sessionId}`, epoch: 1 });
+    await prisma.harnessSession.update({ where: { id: selected.sessionId }, data: { epoch: 2 } });
+    await expect(authorizeWorkDispatchPlan(ownerActor, planId, { conversationId: src.conversationId, planHash: dto.planHash }))
+      .rejects.toMatchObject({ code: 'DISPATCH_PLAN_CHANGED' });
+    expect(await prisma.workRequest.count()).toBe(0);
+  });
+
+  it('uses the exact historical selection and denies page-follow or a retired attachment', async () => {
+    const src = await source();
+    await target();
+    const material = await prisma.material.create({ data: {
+      title: '合成历史资料', kind: 'text', revision: 2, createdAt: now(), updatedAt: now(),
+      versions: { create: [
+        { revision: 1, content: '旧版前缀 独立选段 旧版后缀', contentHash: 'old-hash', createdAt: now() },
+        { revision: 2, content: '最新版不同正文', contentHash: 'new-hash', createdAt: now() },
+      ] },
+    } });
+    try {
+      const run = await saveRun(src, {
+        ...workContext, schemaVersion: 3, label: '资料页', section: null, mode: 'follow', taskRevision: null,
+        materialId: material.id, materialRevision: 2, materialVersionMode: 'latest', selectedMaterialIds: [], pageState: {},
+        attachments: [{ id: 'picked', materialId: material.id, materialRevision: 1, kind: 'selection', title: '选段', text: '独立选段', unsaved: false }],
+      });
+      await expect(createWorkDispatchPlan(ownerActor, { conversationId: src.conversationId, messageId: src.messageId, materialIds: [material.id] }, { runId: run.id }))
+        .rejects.toMatchObject({ code: 'ATTACHMENT_NOT_ALLOWED' });
+      const { planId, dto } = await propose(src, run.id, { attachmentIds: ['picked'] });
+      expect(dto.preview?.brief.attachments).toMatchObject([
+        { id: material.id, revision: 1, hash: 'old-hash', content: '独立选段', selectionId: 'picked' },
+      ]);
+      expect(dto.preview?.sendText).not.toMatch(/旧版前缀|旧版后缀|最新版/);
+      await prisma.material.update({ where: { id: material.id }, data: { archivedAt: now() } });
+      const confirmation = { conversationId: src.conversationId, planHash: dto.planHash };
+      await expect(readWorkDispatchPlan(ownerActor, planId, src.conversationId)).rejects.toMatchObject({ code: 'ATTACHMENT_NOT_ALLOWED' });
+      await expect(authorizeWorkDispatchPlan(ownerActor, planId, confirmation)).rejects.toMatchObject({ code: 'ATTACHMENT_NOT_ALLOWED' });
+      await prisma.material.update({ where: { id: material.id }, data: { archivedAt: null } });
+      const result = await authorizeWorkDispatchPlan(ownerActor, planId, confirmation);
+      const request = await prisma.workRequest.findUniqueOrThrow({ where: { id: result.workRequestId } });
+      expect(JSON.parse(request.briefJson)).toEqual(dto.preview?.brief);
+    } finally {
+      await prisma.materialVersion.deleteMany({ where: { materialId: material.id } });
+      await prisma.material.delete({ where: { id: material.id } });
+    }
+  });
+
+  it('does not treat the followed task drawer as an attachment selection', async () => {
+    const src = await source();
+    await target();
+    const task = await prisma.task.create({ data: { title: '合成当前任务', createdAt: now(), updatedAt: now() } });
+    try {
+      const context = {
+        ...workContext, schemaVersion: 3, label: '任务页', section: null, mode: 'follow', taskRevision: task.revision,
+        taskId: task.id, selectedTaskIds: [task.id], materialRevision: null, selectedMaterialIds: [], pageState: {}, attachments: [],
+      };
+      const run = await saveRun(src, context);
+      const input = { conversationId: src.conversationId, messageId: src.messageId, taskIds: [task.id] };
+      await expect(createWorkDispatchPlan(ownerActor, input, { runId: run.id })).rejects.toMatchObject({ code: 'ATTACHMENT_NOT_ALLOWED' });
+      await prisma.agentRun.update({ where: { id: run.id }, data: { contextJson: JSON.stringify({ ...context, mode: 'pinned' }) } });
+      const { dto } = await propose(src, run.id, { taskIds: [task.id] });
+      expect(dto.preview?.brief.attachments).toMatchObject([{ type: 'task', id: task.id, revision: task.revision }]);
+    } finally {
+      await prisma.task.delete({ where: { id: task.id } });
+    }
+  });
+
+  it('rolls back the plan claim when the outbox insert fails', async () => {
+    const src = await source();
+    const run = await saveRun(src);
+    await target();
+    const { planId, dto } = await propose(src, run.id);
+    const confirmation = { conversationId: src.conversationId, planHash: dto.planHash };
+    await prisma.$executeRawUnsafe('CREATE TRIGGER plan_fixture_failure BEFORE INSERT ON harness_dispatches BEGIN SELECT RAISE(ABORT, "fixture"); END');
+    try {
+      await expect(authorizeWorkDispatchPlan(ownerActor, planId, confirmation)).rejects.toThrow();
+      expect(await prisma.workRequest.count()).toBe(0);
+      expect(await readWorkDispatchPlan(ownerActor, planId, src.conversationId)).toMatchObject({ status: 'pending', workRequestId: null });
+    } finally {
+      await prisma.$executeRawUnsafe('DROP TRIGGER plan_fixture_failure');
+    }
+    expect(await authorizeWorkDispatchPlan(ownerActor, planId, confirmation)).toMatchObject({ workRequestId: expect.any(String) });
+  });
+
+  it('returns only the original authorized history and hides expired previews', async () => {
+    const src = await source();
+    const run = await saveRun(src);
+    await target();
+    const expired = await propose(src, run.id);
+    await prisma.harnessDispatchPlan.update({ where: { id: expired.planId }, data: { expiresAt: '2000-01-01T00:00:00.000Z' } });
+    expect(await readWorkDispatchPlan(ownerActor, expired.planId, src.conversationId))
+      .toMatchObject({ status: 'expired', preview: null, workRequestId: null });
+    await expect(authorizeWorkDispatchPlan(ownerActor, expired.planId, { conversationId: src.conversationId, planHash: expired.dto.planHash }))
+      .rejects.toMatchObject({ code: 'DISPATCH_PLAN_EXPIRED' });
+
+    const legacy = await propose(src, run.id);
+    const oldRun = await start(ownerActor, { conversationId: src.conversationId, messageId: src.messageId, harness: 'codex' },
+      { authorization: { planId: legacy.planId, planHash: legacy.dto.planHash } });
+    await prisma.harnessDispatchPlan.update({ where: { id: legacy.planId }, data: { usedAt: now(), inputJson: '{}' } });
+    expect(await readWorkDispatchPlan(ownerActor, legacy.planId, src.conversationId))
+      .toMatchObject({ status: 'used', preview: null, workRequestId: oldRun.workRequestId });
+    expect(await readWorkDispatchPlan(ownerActor, expired.planId, src.conversationId))
+      .toMatchObject({ status: 'expired', preview: null, workRequestId: null });
   });
 
   it('reads explicit dispatch intent and rejects discussion', () => {
@@ -500,7 +706,8 @@ describe('direct work dispatch outbox', () => {
       selectedTaskIds: [], taskFilter: null, timeZone: 'Asia/Shanghai', referencedApprovalId: null,
       identityId: 'work' as const, timeZoneSource: 'default' as const,
     };
-    const run = { id: 'wd-run', leaseToken: 'lease', conversationId: src.conversationId, assistantMessageId, sourceUserMessageId: src.messageId };
+    const saved = await saveRun(src, context);
+    const run = { id: saved.id, leaseToken: 'lease', conversationId: src.conversationId, assistantMessageId, sourceUserMessageId: src.messageId };
     const beforeTasks = await prisma.task.count();
     const result = await executeBuiltinTool({
       name: 'dispatch_harness', args: { harness: 'codex' }, context, run, toolCallId: 'call-dispatch',
@@ -514,7 +721,8 @@ describe('direct work dispatch outbox', () => {
     expect(await prisma.workActivityReview.count()).toBe(0);
     expect(await prisma.workRequest.count()).toBe(0);
     const planId = (result.part as { planId: string }).planId;
-    const authorized = await authorizeWorkDispatchPlan(ownerActor, planId);
+    const dto = await readWorkDispatchPlan(ownerActor, planId, src.conversationId);
+    const authorized = await authorizeWorkDispatchPlan(ownerActor, planId, { conversationId: src.conversationId, planHash: dto.planHash });
     expect(authorized.workRequestId).toBeTruthy();
     expect(await prisma.workRequest.count()).toBe(1);
     expect(await prisma.harnessDispatch.count()).toBe(1);
@@ -532,7 +740,8 @@ describe('direct work dispatch outbox', () => {
       selectedTaskIds: [], taskFilter: null, timeZone: 'Asia/Shanghai', referencedApprovalId: null,
       identityId: 'work' as const, timeZoneSource: 'default' as const,
     };
-    const run = { id: 'wd-run', leaseToken: 'lease', conversationId: discussed.conversationId, assistantMessageId, sourceUserMessageId: discussed.messageId };
+    const saved = await saveRun(discussed, context);
+    const run = { id: saved.id, leaseToken: 'lease', conversationId: discussed.conversationId, assistantMessageId, sourceUserMessageId: discussed.messageId };
     const proposed = await executeBuiltinTool({ name: 'dispatch_harness', args: {}, context, run, toolCallId: 'call-propose' });
     expect(proposed).toMatchObject({ success: true, part: { type: 'harness_dispatch', planId: expect.any(String) } });
     expect(await prisma.workRequest.count()).toBe(0);
