@@ -304,7 +304,7 @@ export class ClaudeHarnessRuntime implements HarnessRuntime {
     this.turn = { id, messageId: '', interrupted: false };
     const turn = { id, status: 'inProgress' };
     this.emit('turn/started', { turn });
-    this.emit('item/completed', { turnId: id, item: { id, clientId: id, type: 'userMessage', content: inputs } });
+    this.emit('item/completed', { turnId: id, item: { id, clientId: requested || id, type: 'userMessage', content: inputs } });
     await this.write({ type: 'user', uuid: id, session_id: this.threadId, parent_tool_use_id: null, message: { role: 'user', content } });
     this.needsNativeHistory = true;
     return { turn };
