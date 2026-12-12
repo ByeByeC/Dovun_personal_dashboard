@@ -150,12 +150,19 @@ export async function zcodeAvailable() {
   } catch { return false; }
 }
 
-export async function openZCode(cwd: string, onMessage: HarnessNotification, onExit: () => void, accountAware = false) {
+export async function openZCode(cwd: string, onMessage: HarnessNotification, onExit: () => void, accountAware = false,
+  deferRequest: (method: string, params: Record<string, unknown>) => boolean = () => false) {
   const { node, script, env } = accountAware ? await resolveZCode(true) : await resolveZCodeFollowMac();
   const child = spawn(node, [script, 'app-server', '--surface', 'desktop'], { cwd, env, windowsHide: true, stdio: 'pipe' });
   const app = CodexAppServer.fromStdio(child, (method, params, id) => {
     if (id === undefined) { onMessage(method, params); return; }
     // The CLI obtains its policies from local config. Host-only search requires a separate integration.
+    // A tool approval is registered in the app-server's v4 interaction table before this request
+    // goes out, and the gateway resolves it through `resolveInteraction`. Answering the request
+    // here would race that path: `unsupported` fails the tool immediately, and an early reply
+    // would settle the approval before the user chose. Leave it pending for the subscribed
+    // session; its v4 resolution ends the app-server request.
+    if (deferRequest(method, params)) return;
     const response = method === 'session/requestRuntimePreferences'
       ? app.reply(id, { nativeSearchEnhancementsEnabled: false })
       : method === 'session/readReplyLanguage' ? app.reply(id, { language: null }) : app.unsupported(id);
