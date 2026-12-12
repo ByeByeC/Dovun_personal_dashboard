@@ -468,11 +468,11 @@ function ReadingPageContent({ scope, mapId, resourceId, onQuery, onAskAssistant,
           </nav>
         </div>
       </>}
-      {menu && selection && <Surface role="toolbar" aria-label={t('reading.selectionToolbar')} className="reading-selection px-2 py-1" style={{ top: menu.top, left: menu.left }}
+      {menu && selection && <Surface tone="overlay" role="toolbar" aria-label={t('reading.selectionToolbar')} className="reading-selection px-2 py-1" style={{ top: menu.top, left: menu.left }}
         onPointerDown={event => event.preventDefault()} onMouseDown={event => event.preventDefault()}>
         <Button size="sm" className="pointer-coarse:min-h-11" onClick={commitSelection}>{t('reading.highlight')}</Button>
       </Surface>}
-      {marksOpen && <Surface className="reading-marks" data-testid="reading-marks" aria-label={t('reading.marksTitle')}>
+      {marksOpen && <Surface tone="overlay" className="reading-marks" data-testid="reading-marks" aria-label={t('reading.marksTitle')}>
         <PanelHeader as="div" nav={{ close: { label: t('reading.closeMarks'), onClick: () => setMarksOpen(false) } }}>
           <h2 className="truncate text-sm font-semibold">{t('reading.marksTitle')}</h2>
         </PanelHeader>

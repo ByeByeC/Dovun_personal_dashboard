@@ -71,6 +71,16 @@
 .assistant-navigation-sheet.glass-overlay[data-dragging] { box-shadow: inset -1px 0 0 var(--glass-highlight); }
 .assistant-navigation-sheet .app-sidebar { background: transparent; }
 
+/* The open drawer replaces the corner buttons. Keep the banner clear of its last link. */
+@media (max-width: 639px) {
+  body:has(.assistant-navigation-sheet) [data-sonner-toaster][data-y-position='bottom'] {
+    bottom: calc(8px + env(safe-area-inset-bottom));
+  }
+  body:has([data-sonner-toaster][data-y-position='bottom'] [data-sonner-toast]) .assistant-navigation-sheet .app-sidebar {
+    padding-bottom: calc(84px + env(safe-area-inset-bottom));
+  }
+}
+
 /* The overlay stays a plain hit target: any opacity, filter or backdrop-filter on it would make it
    a backdrop root and the blur layers inside could no longer see the page. */
 .assistant-navigation-backdrop.assistant-navigation-backdrop { background: transparent; backdrop-filter: none; -webkit-backdrop-filter: none; animation: none; opacity: 1; }

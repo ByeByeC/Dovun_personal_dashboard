@@ -13,7 +13,7 @@ import { Toaster as Sonner, type ToasterProps } from "sonner"
 import { useMediaQuery } from "@/hooks/useMediaQuery.js"
 import { hashRouteHead } from "@/lib/focus-presentation.js"
 
-/** 手机上排期页用底部横幅（见下）；随 hash 路由切换即时生效。 */
+/** 手机上任务页和排期页用底部横幅（见下）；随 hash 路由切换即时生效。 */
 const subscribeToHash = (onChange: () => void) => {
   window.addEventListener("hashchange", onChange)
   return () => window.removeEventListener("hashchange", onChange)
@@ -61,13 +61,13 @@ function bannerStackHeight() {
 }
 
 /**
- * 手机排期页横幅的落点：
+ * 手机任务页和排期页横幅的落点：
  * - 暂存栏展开时，整条横幅抬到暂存栏上方，最后一行仍可拖动，栏头按钮也不被盖。
  * - 任务详情 / AI 助手 / 待安排抽屉打开时，抬到抽屉顶边之上；抽屉接近全屏、上方放不下时，
  *   落在抽屉页头下方，避开页头按钮、输入框和发送。
  * - 其余情况保持在浮动导航 / 助手按钮上方（--dovun-float-clearance）。
  */
-function measurePlanPlacement(): BannerPlacement {
+function measureBannerPlacement(): BannerPlacement {
   const viewport = window.innerHeight
   let sheet: HTMLElement | null = null
   let sheetTop = Number.POSITIVE_INFINITY
@@ -102,7 +102,7 @@ function samePlacement(a: BannerPlacement, b: BannerPlacement) {
   return a.position === b.position && a.top === b.top && a.bottom === b.bottom
 }
 
-function usePlanBannerPlacement(active: boolean) {
+function useMobileBannerPlacement(active: boolean) {
   const [placement, setPlacement] = useState<BannerPlacement>(defaultPlacement)
   const placementRef = useRef(placement)
   placementRef.current = placement
@@ -113,8 +113,8 @@ function usePlanBannerPlacement(active: boolean) {
     let disposed = false
     const update = () => {
       frame = 0
-      if (disposed) return
-      const next = measurePlanPlacement()
+      if (disposed || !document.querySelector("[data-sonner-toast]")) return
+      const next = measureBannerPlacement()
       if (!samePlacement(placementRef.current, next)) {
         placementRef.current = next
         setPlacement(next)
@@ -167,17 +167,15 @@ const Toaster = ({ ...props }: ToasterProps) => {
   const { theme = "system" } = useTheme()
   const phone = useMediaQuery("(max-width: 639px)")
   const hash = useSyncExternalStore(subscribeToHash, hashSnapshot, hashServerSnapshot)
-  // 顶部横幅在手机上占满整行，会压住排期页头的「添加任务 / 更多规划操作」和它们打开的菜单，
-  // 横幅里的「撤销」也正好落在「更多」按钮上。排期页按当前暂存栏和抽屉的实际位置把横幅抬到它们上方；
-  // 桌面和其余页面保持顶部居中。
-  const planBanner = phone && hashRouteHead(hash) === "plan"
-  const placement = usePlanBannerPlacement(planBanner)
-  const offset = planBanner ? { top: placement.top, bottom: placement.bottom } : {}
+  // 任务与规划共用底部浮动导航和抽屉。手机横幅让开页头的「更多」，并跟随抽屉上移。
+  const mobileBanner = phone && ["inbox", "today", "board", "quadrant", "search", "tags", "topics", "plan"].includes(hashRouteHead(hash))
+  const placement = useMobileBannerPlacement(mobileBanner)
+  const offset = mobileBanner ? { top: placement.top, bottom: placement.bottom } : {}
 
   return (
     <Sonner
       theme={theme as ToasterProps["theme"]}
-      position={planBanner ? placement.position : "top-center"}
+      position={mobileBanner ? placement.position : "top-center"}
       offset={offset}
       mobileOffset={offset}
       className="toaster group"

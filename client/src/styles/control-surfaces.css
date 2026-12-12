@@ -141,6 +141,35 @@
   :root:has(.app-backdrop[data-assistant-open]) [data-workspace-dialog] { left: calc((100% - var(--dovun-right-reserved)) / 2); width: min(560px, calc(100vw - var(--dovun-right-reserved) - 32px)); }
 }
 
+/* Radix mounts these outside the workspace. Use root tokens for both menus and pickers. */
+.glass-overlay:is([data-slot='dropdown-menu-content'], [data-slot='dropdown-menu-sub-content'], [data-slot='select-content']) {
+  max-width: calc(100vw - 16px);
+}
+.glass-overlay :is([role^='menuitem'], [data-slot='select-item']) {
+  min-height: var(--surface-overlay-height);
+  border-radius: var(--surface-button-radius);
+  font-size: var(--control-font-size);
+  line-height: var(--control-line-height);
+  overflow-wrap: anywhere;
+}
+.glass-overlay :is([role^='menuitem'], [data-slot='select-item'])[data-disabled] {
+  opacity: var(--control-disabled-opacity);
+}
+.glass-overlay :is([role^='menuitem'], [data-slot='select-item'])[data-highlighted]:not([data-variant='destructive']) {
+  color: var(--foreground);
+  background: var(--menu-highlight);
+}
+.glass-overlay [data-slot='select-item-indicator'] { color: var(--link); }
+@media (max-width: 639px), (pointer: coarse) {
+  .glass-overlay :is([role^='menuitem'], [data-slot='select-item']),
+  .assistant-navigation-sheet .app-sidebar .sidebar-link { min-height: 44px; }
+  [data-slot='panel-header'] > button[data-size^='icon'],
+  [data-slot='panel-header-nav'] > button[data-size^='icon'] {
+    min-width: 44px;
+    min-height: 44px;
+  }
+}
+
 /* Sonner owns inline layout/animation; only its material is shared. */
 [data-sonner-toaster] [data-sonner-toast][data-styled='true'] {
   background: var(--surface-overlay-paint);
@@ -150,9 +179,9 @@
   box-shadow: var(--surface-overlay-shadow);
   font-family: var(--control-font-family);
 }
-[data-sonner-toaster] [data-sonner-toast][data-type='success'] { color: var(--success); }
-[data-sonner-toaster] [data-sonner-toast][data-type='warning'] { color: var(--warning); }
-[data-sonner-toaster] [data-sonner-toast][data-type='error'] { color: var(--destructive); }
+[data-sonner-toaster] [data-sonner-toast][data-type='success'] [data-icon] { color: var(--success); }
+[data-sonner-toaster] [data-sonner-toast][data-type='warning'] [data-icon] { color: var(--warning); }
+[data-sonner-toaster] [data-sonner-toast][data-type='error'] [data-icon] { color: var(--destructive); }
 [data-sonner-toaster] [data-description] { color: var(--muted-foreground); }
 
 @media (prefers-reduced-motion: reduce) {

@@ -220,7 +220,7 @@ export function ProposalsPage() {
       {!listLoading && !listError && !listed.length ? (
         status === 'pending' && view.mode !== 'single' ? (
           <Surface as="div" tone="sheet" className="rounded-xl px-4 py-8">
-            <h2 className="text-base font-semibold">{t('empty.title')}</h2>
+            <h2 className="text-lg font-semibold">{t('empty.title')}</h2>
             <p className="mt-2 text-sm text-muted-foreground">{t(memoryScope ? 'empty.memoryPending' : 'empty.pending')}</p>
             <ul className="mt-4 space-y-3">
               {(memoryScope ? memoryEmptySources : emptySources).map((id) => (

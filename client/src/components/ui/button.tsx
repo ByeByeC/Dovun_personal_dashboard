@@ -4,7 +4,7 @@ import { cn } from "cn"
 import { Slot } from "radix-ui"
 
 const buttonVariants = cva(
-  "surface-action outline-none disabled:pointer-events-none disabled:opacity-[var(--surface-button-disabled-opacity)] aria-invalid:border-destructive",
+  "surface-action disabled:pointer-events-none disabled:opacity-[var(--surface-button-disabled-opacity)] aria-invalid:border-destructive",
   {
     variants: {
       variant: {

@@ -53,8 +53,8 @@ export function KnowledgeGraph({ topicId }: { topicId: string | null }) {
     catch (error) { toast.error(error instanceof Error ? error.message : t('graph.askFailed')); }
     finally { setAsking(false); }
   }
-  return <div className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_22rem]">
-    <div className="space-y-3">
+  return <div className="grid min-w-0 grid-cols-1 gap-4 xl:grid-cols-[minmax(0,1fr)_22rem]">
+    <div className="min-w-0 space-y-3">
       <div className="flex flex-wrap items-center gap-2">
         <Input aria-label={t('graph.searchLabel')} placeholder={t('graph.searchPlaceholder')} value={draft} onChange={(event) => setDraft(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter') { setQ(draft.trim()); setFocus(null); } }} className="max-w-sm" />
         <Button size="sm" variant={mode === 'smart' ? 'secondary' : 'ghost'} onClick={() => setMode('smart')}>{t('graph.smart')}</Button>
@@ -68,10 +68,10 @@ export function KnowledgeGraph({ topicId }: { topicId: string | null }) {
       {query.data?.truncated && <p className="text-xs text-muted-foreground">{t('graph.truncated')}</p>}
       <GraphCanvas nodes={nodes} edges={edges} selectedId={selectedId} spatial={spatial} onSelect={(node) => { setSelectedId(node.id); setFocus({ type: node.type, id: node.rawId }); }} />
       <div className="flex flex-wrap gap-3 text-xs text-muted-foreground">{nodeTypes.map((type) => <span key={type} className="inline-flex items-center gap-1"><i className="inline-block size-2 rounded-full" style={{ background: colors[type] }} />{t(`graph.types.${type}`)}</span>)}<span className="inline-flex items-center gap-1"><i className="inline-block size-2 rounded-full" style={{ background: colors.thread }} />{t('graph.types.thread')}</span><span className="inline-flex items-center gap-1"><i className="inline-block size-2 rounded-full" style={{ background: colors.crystal }} />{t('graph.types.crystal')}</span></div>
-      <div aria-label={t('graph.nodesLabel')} className="flex max-h-28 flex-wrap gap-2 overflow-y-auto">{nodes.map((node) => <Button key={node.id} size="sm" variant={selectedId === node.id ? 'secondary' : 'ghost'} onClick={() => { setSelectedId(node.id); setFocus({ type: node.type, id: node.rawId }); }}>{node.title}</Button>)}{!nodes.length && <p className="text-sm text-muted-foreground">{t('graph.noNodes')}</p>}</div>
+      <div aria-label={t('graph.nodesLabel')} className="flex max-h-28 flex-wrap gap-2 overflow-y-auto">{nodes.map((node) => <Button key={node.id} size="sm" className="max-w-full" variant={selectedId === node.id ? 'secondary' : 'ghost'} onClick={() => { setSelectedId(node.id); setFocus({ type: node.type, id: node.rawId }); }}><span className="truncate">{node.title}</span></Button>)}{!nodes.length && <p className="text-sm text-muted-foreground">{t('graph.noNodes')}</p>}</div>
       <label className="flex items-center gap-2 text-xs text-muted-foreground"><Checkbox  checked={history} onChange={(event) => setHistory(event.target.checked)} />{t('graph.includeHistory')}</label>
     </div>
-    <Surface as="aside" tone="subtle" className="space-y-3 rounded-xl p-4">
+    <Surface as="aside" tone="subtle" className="min-w-0 space-y-3 rounded-xl p-4 [overflow-wrap:anywhere]">
       <div className="flex flex-wrap gap-1" role="tablist" aria-label={t('graph.sidebar')}>{(['read', 'open', 'ontology', 'maintain'] as const).map((id) => <Button key={id} size="sm" variant={panel === id ? 'secondary' : 'ghost'} onClick={() => setPanel(id)}>{t(`graph.panels.${id}`)}</Button>)}</div>
       {panel === 'read' && <div className="space-y-3 text-sm">{selected ? <><h2 className="font-semibold">{selected.title}</h2><p className="text-xs text-muted-foreground">{selected.kind ? t('graph.nodeMeta', { type: typeLabel(selected.type), kind: entityKindLabel(selected.kind) }) : typeLabel(selected.type)}</p><BodyText text={selected.excerpt || selected.description || t('graph.noExcerpt')} className="text-muted-foreground" /><h3 className="text-xs font-semibold">{t('graph.neighbors')}</h3><ul className="space-y-2">{neighbors.map(({ edge, node }) => <li key={edge.id}><Button variant="row" size="bare" type="button" className="text-left" onClick={() => node && setSelectedId(node.id)}>{node?.title}</Button><span className="ml-2 text-xs text-muted-foreground">{relationLabel(edge.relation)}</span></li>)}{!neighbors.length && <li className="text-xs text-muted-foreground">{t('graph.noNeighbors')}</li>}</ul></> : <p className="text-muted-foreground">{t('graph.selectNode')}</p>}</div>}
       {panel === 'open' && <div className="space-y-2 text-sm">{!selected && <p className="text-muted-foreground">{t('graph.selectRecord')}</p>}{selected && <h2 className="font-semibold">{selected.title}</h2>}{detail.data?.content && <BodyText text={detail.data.content} />}{selected?.type === 'entity' && <BodyText text={selected.description || t('graph.noEntityDescription')} />}{selected && !['memory', 'material', 'entity'].includes(selected.type) && <BodyText text={selected.excerpt ?? ''} className="text-muted-foreground" />}</div>}
@@ -440,7 +440,12 @@ function GraphCanvas({ nodes, edges, selectedId, spatial, onSelect }: { nodes: G
         const cy = mates.reduce((sum, item) => sum + item.y, 0) / mates.length;
         const dx = node.x - cx; const dy = node.y - cy; const length = Math.hypot(dx, dy) || 1;
         const text = node.title.slice(0, 16);
-        const box = { x: point.x + (dx / length) * 14, y: point.y + (dy / length) * 14 - 8, w: context.measureText(text).width, h: 16 };
+        const labelWidth = context.measureText(text).width;
+        const anchor = point.x + (dx / length) * 14;
+        // Keep labels on the canvas when the graph is narrow. Panned-out nodes stay out of view.
+        if (point.x < 0 || point.x > width) continue;
+        const x = Math.max(6, Math.min(anchor, width - labelWidth - 6));
+        const box = { x, y: point.y + (dy / length) * 14 - 8, w: labelWidth, h: 16 };
         if (occupied.some((item) => box.x < item.x + item.w + 6 && box.x + box.w + 6 > item.x && box.y < item.y + item.h + 4 && box.y + box.h + 4 > item.y)) continue;
         occupied.push(box);
         context.fillText(text, box.x, box.y + 12);

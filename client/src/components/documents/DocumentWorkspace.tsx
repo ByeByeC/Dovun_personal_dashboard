@@ -148,7 +148,7 @@ function DocumentPane({ scopeKey, target, viewId, onOpenTask }: { scopeKey: stri
   }, [query.data, registry, target.revision]);
   if (target.revision != null && query.data) return <DocumentSurface scopeKey={scopeKey} target={target} viewId={viewId} resource={query.data} session={null} onOpenTask={onOpenTask} />;
   if (session) return <SessionSurface scopeKey={scopeKey} target={target} viewId={viewId} resource={query.data} session={session} onOpenTask={onOpenTask} />;
-  return <Surface tone="card" className="document-pane"><div className="document-notice" role={query.isError || restoreError ? 'alert' : 'status'}><p>{restoreError || (query.error instanceof Error ? query.error.message : t('document.loading'))}</p>{query.isError && <Button variant="outline" size="sm" onClick={() => { void query.refetch(); }}>{t('shared.retry')}</Button>}</div></Surface>;
+  return <Surface tone="sheet" className="document-pane"><div className="document-notice" role={query.isError || restoreError ? 'alert' : 'status'}><p>{restoreError || (query.error instanceof Error ? query.error.message : t('document.loading'))}</p>{query.isError && <Button variant="outline" size="sm" onClick={() => { void query.refetch(); }}>{t('shared.retry')}</Button>}</div></Surface>;
 }
 
 function SessionSurface(props: { scopeKey: string; target: OpenDocumentTab; viewId: string; resource?: ResourceDocument; session: DocumentSession; onOpenTask: (id: string) => void | Promise<void> }) {
@@ -273,7 +273,7 @@ function DocumentSurface({ scopeKey, target, viewId, resource, session, snapshot
     } catch { toast.error(t('document.localFileUnavailable')); }
     finally { setDownloadingAttachment(null); }
   };
-  return <Surface tone="card" className="document-pane" data-testid="document-pane" onDragOver={(event) => { if (format === 'richdoc-v1' && [...event.dataTransfer.items].some((item) => item.kind === 'file')) { event.preventDefault(); event.stopPropagation(); event.dataTransfer.dropEffect = bodyReadOnly || mode === 'read' ? 'none' : 'copy'; } }} onDrop={(event) => { if (event.defaultPrevented || format !== 'richdoc-v1') return; const files = [...event.dataTransfer.files]; if (!files.length) return; event.preventDefault(); event.stopPropagation(); if (!bodyReadOnly && mode !== 'read') insert(files); }}>
+  return <Surface tone="sheet" className="document-pane" data-testid="document-pane" onDragOver={(event) => { if (format === 'richdoc-v1' && [...event.dataTransfer.items].some((item) => item.kind === 'file')) { event.preventDefault(); event.stopPropagation(); event.dataTransfer.dropEffect = bodyReadOnly || mode === 'read' ? 'none' : 'copy'; } }} onDrop={(event) => { if (event.defaultPrevented || format !== 'richdoc-v1') return; const files = [...event.dataTransfer.files]; if (!files.length) return; event.preventDefault(); event.stopPropagation(); if (!bodyReadOnly && mode !== 'read') insert(files); }}>
     <header className="document-header">
       <Input ref={titleField} variant="inline" className="document-title" aria-label={t('document.title')} value={title} readOnly={readOnly} onFocus={() => setTitleEditing(true)} onChange={(event) => setTitle(event.target.value)} onBlur={() => { void rename(); }} onKeyDown={(event) => {
         if (event.key !== 'Enter' || event.nativeEvent.isComposing) return;

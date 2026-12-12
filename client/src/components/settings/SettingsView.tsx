@@ -46,13 +46,13 @@ function DesktopSettings({ category, onCategoryChange, onNavigate }: { category:
                       aria-describedby={`settings-nav-hint-${id}`}
                       onClick={() => { if (!active) onCategoryChange(id); }}
                       className={cn(
-                        'group flex w-full items-start gap-2.5 rounded-xl px-3 py-2 text-left transition-colors duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60 motion-reduce:transition-none',
+                        'group flex w-full items-start gap-2.5 rounded-[var(--surface-button-radius)] px-3 py-2 text-left transition-colors duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60 motion-reduce:transition-none',
                       )}
                     >
                       <Icon aria-hidden="true" className={cn('mt-0.5 size-4 shrink-0', active ? 'text-brand-link' : 'text-muted-foreground group-hover:text-foreground')} />
                       <span className="min-w-0 flex-1">
                         <span className="block text-[13px] font-medium">{t(`layout.categories.${id}.title`)}</span>
-                        <span id={`settings-nav-hint-${id}`} className="mt-0.5 block truncate text-[11px] text-muted-foreground">{hints[id]}</span>
+                        <span id={`settings-nav-hint-${id}`} className="mt-0.5 block truncate text-xs text-muted-foreground">{hints[id]}</span>
                       </span>
                     </Button>
                   </li>

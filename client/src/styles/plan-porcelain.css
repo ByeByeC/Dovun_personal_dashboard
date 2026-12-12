@@ -27,6 +27,8 @@
   color: var(--preview-ink);
 }
 
+:root:not(.dark) .plan-page { background: transparent; }
+
 :root .plan-page {
   width: 100%;
   max-width: 1600px;

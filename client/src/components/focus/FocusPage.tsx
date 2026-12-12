@@ -69,9 +69,9 @@ export function FocusPage({ presentation = 'direct', onExpand, onShrink, onClose
       <Timer className="size-4 shrink-0 text-muted-foreground" />
       <h2 className="min-w-0 flex-1 truncate text-sm font-semibold">{t('focus.title')}</h2>
     </PanelHeader>}
-    <div className={compact ? 'glass-scrollbar min-h-0 flex-1 space-y-4 overflow-x-hidden overflow-y-auto p-3' : 'mx-auto w-full max-w-5xl space-y-6 p-5 sm:p-7'}>
+    <div className={compact ? 'glass-scrollbar min-h-0 flex-1 space-y-4 overflow-x-hidden overflow-y-auto p-3' : 'workspace-page mx-auto w-full max-w-5xl space-y-6'}>
     {!compact && <PanelHeader as="div" className="gap-2" actions={settings} nav={presentation === 'expanded' && onShrink ? { shrink: { onClick: onShrink, label: t('focus.shrink') } } : undefined}><h1 className="truncate text-2xl font-semibold">{t('focus.title')}</h1></PanelHeader>}
-    <Surface as="section" tone="sheet" className={compact ? 'glass-subtle flex flex-col items-center gap-4 rounded-2xl p-4' : 'glass-subtle flex flex-col items-center gap-6 rounded-2xl p-8'}>
+    <Surface as="section" tone="sheet" className={compact ? 'glass-subtle flex flex-col items-center gap-4 rounded-2xl p-4' : 'glass-subtle flex flex-col items-center gap-6 rounded-2xl p-4 sm:p-8'}>
       <div className={compact ? 'relative grid size-[180px] place-items-center' : 'relative grid size-[240px] place-items-center'}>
         <svg width={ring} height={ring} viewBox={`0 0 ${ring} ${ring}`} aria-hidden="true">
           <circle cx={center} cy={center} r={radius} fill="none" stroke="var(--glass-hover)" strokeWidth={compact ? 10 : 12} />
@@ -80,7 +80,7 @@ export function FocusPage({ presentation = 'direct', onExpand, onShrink, onClose
         <div className="absolute inset-0 flex flex-col items-center justify-center">
           <p data-testid="focus-remaining" className={compact ? 'text-[32px] font-semibold tabular-nums' : 'text-[40px] font-semibold tabular-nums'}>{remainingLabel}</p>
           <p role="status" className={compact ? 'text-xs text-muted-foreground' : 'text-sm text-muted-foreground'}>{phaseLabel(state.phase)}</p>
-          <p className={compact ? 'max-w-[150px] truncate text-xs' : 'max-w-[320px] truncate text-[13px]'}>{state.taskTitle || t('focus.free')}</p>
+          <p className={compact ? 'max-w-[150px] truncate text-xs' : 'max-w-[80%] truncate text-[13px]'}>{state.taskTitle || t('focus.free')}</p>
         </div>
       </div>
       <div className={compact ? 'flex flex-wrap items-center justify-center gap-3' : 'flex items-center gap-3'}>
@@ -94,7 +94,7 @@ export function FocusPage({ presentation = 'direct', onExpand, onShrink, onClose
         {(state.phase === 'breaking' || state.phase === 'breakPaused' || state.phase === 'breakReady') && <Button type="button" variant="secondary" onClick={() => dispatch({ type: 'SKIP_BREAK' })}><SkipForward className="size-4" strokeWidth={1.75} />{t('focus.skipBreak')}</Button>}
       </div>
     </Surface>
-    <section className={compact ? 'grid grid-cols-2 gap-3' : 'grid grid-cols-2 gap-4'}>
+    <section className={compact ? 'grid grid-cols-[minmax(0,1fr)_minmax(140px,1.5fr)] gap-3' : 'grid min-w-0 grid-cols-[repeat(auto-fit,minmax(min(100%,16rem),1fr))] gap-4'}>
       <Surface as="article" tone="subtle" className="rounded-xl p-4">
         <p className="text-xs text-muted-foreground">{t('focus.today')}</p>
         <p className="text-2xl font-semibold tabular-nums">{todayMinutes}</p>
@@ -105,8 +105,8 @@ export function FocusPage({ presentation = 'direct', onExpand, onShrink, onClose
         <div className="mt-2 flex h-16 items-end gap-1.5">
           {minutes.map((value, index) => <span key={days[index]} className={cn('flex-1 rounded-sm', value ? days[index] === today ? 'bg-[var(--primary)]' : 'bg-[var(--primary)]/80' : 'h-1 bg-[var(--glass-hover)]')} style={value ? { height: `${Math.max(4, Math.round(value / peak * 64))}px` } : undefined} />)}
         </div>
-        <div className="mt-1 flex gap-1.5">
-          {weekdayIds.map((day) => <span key={day} title={t(`weekday.${day}.full`)} className="flex-1 whitespace-nowrap text-center text-[10px] text-muted-foreground">{compact ? t(`weekday.${day}.narrow`) : t(`weekday.${day}.short`)}</span>)}
+        <div className={compact ? 'mt-1 flex gap-1.5' : 'mt-1 flex gap-1.5 text-xs'}>
+          {weekdayIds.map((day) => <span key={day} title={t(`weekday.${day}.full`)} className={cn('flex-1 whitespace-nowrap text-center text-muted-foreground', compact && 'text-[10px]')}>{compact ? t(`weekday.${day}.narrow`) : t(`weekday.${day}.short`)}</span>)}
         </div>
       </Surface>
     </section>

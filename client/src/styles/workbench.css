@@ -11,16 +11,16 @@
 .dovun-workspace .app-sidebar { padding: 16px 12px 12px; }
 .dovun-workspace .sidebar-header { min-height: 52px; padding: 0 8px 14px; }
 .dovun-workspace .sidebar-header .glass-button-ghost { background: transparent; box-shadow: none; }
-.dovun-workspace .sidebar-link { min-height: 38px; padding: 0 10px; gap: 10px; border-radius: 8px; font-size: 13px; color: color-mix(in srgb, var(--foreground) 82%, transparent); box-shadow: none; }
-.dovun-workspace .sidebar-link svg { width: 17px; height: 17px; color: var(--muted-foreground); }
-.dovun-workspace .sidebar-link:hover { background: color-mix(in srgb, var(--foreground) 5%, transparent); color: var(--foreground); }
+.dovun-workspace .sidebar-link { min-height: 38px; padding: 0 10px; gap: 10px; border-radius: var(--surface-button-radius); font-size: 13px; line-height: var(--control-line-height); color: var(--foreground); box-shadow: none; }
+.dovun-workspace .sidebar-link svg { width: 16px; height: 16px; color: var(--muted-foreground); }
+.dovun-workspace .sidebar-link:hover { background: var(--workspace-hover); color: var(--foreground); }
 .dovun-workspace .sidebar-link[aria-current='page'] {
   background: var(--selected);
   color: var(--foreground);
   box-shadow: none;
   font-weight: 600;
 }
-.dovun-workspace .sidebar-link[aria-current='page'] svg { color: var(--primary); }
+.dovun-workspace .sidebar-link[aria-current='page'] svg { color: var(--link); }
 .dovun-nav-group { padding-top: 4px; }
 .dovun-nav-group + .dovun-nav-group { margin-top: 10px; }
 .dovun-workspace .sidebar-section { min-height: 28px; padding: 0 10px; margin: 0 0 4px; font-size: 11px; font-weight: 550; letter-spacing: .04em; color: var(--muted-foreground); }
@@ -117,7 +117,6 @@
 }
 .dovun-task-content { max-width: 960px; padding: 38px 44px 64px; }
 .dovun-page-header { margin-bottom: 24px; }
-.dovun-page-header h1 { color: var(--foreground); font-size: 28px; font-weight: 650; letter-spacing: -.7px; line-height: 1.25; }
 .dovun-today-header h1 { font-size: 36px; letter-spacing: -1.2px; }
 .dovun-page-date { margin-bottom: 6px; color: var(--muted-foreground); font-size: 13px; letter-spacing: 0; }
 .dovun-task-content .quick-capture { min-height: 54px; margin-bottom: 22px; padding: 6px 12px; border: 1px solid var(--glass-border-soft); border-radius: 10px; background: var(--surface-panel); box-shadow: none; }
@@ -265,7 +264,6 @@
   .dovun-main { margin: 0; border-inline: 0; border-radius: 0; box-shadow: none; }
   .dovun-task-content { padding: 26px 20px 44px; }
   .dovun-today-header h1 { font-size: 32px; letter-spacing: -1px; }
-  .dovun-page-header h1 { font-size: 28px; }
   .dovun-page-date { font-size: 12px; }
   .dovun-page-header { margin-bottom: 20px; }
   .dovun-task-content .quick-capture { min-height: 54px; margin-bottom: 22px; }

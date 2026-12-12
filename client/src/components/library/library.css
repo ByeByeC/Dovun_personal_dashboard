@@ -43,7 +43,7 @@
 
 .library-titlebar {
   display: flex;
-  height: 40px;
+  min-height: 44px;
   align-items: center;
   justify-content: space-between;
   gap: 12px;

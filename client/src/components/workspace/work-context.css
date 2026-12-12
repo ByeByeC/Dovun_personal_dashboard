@@ -1,11 +1,11 @@
 .work-context {
-  --ctx-bg: var(--surface-panel);
+  --ctx-bg: var(--background);
   --ctx-panel: var(--card);
   --ctx-control: var(--surface-input-bg);
   --ctx-hover: var(--glass-hover);
   --ctx-text: var(--foreground);
   --ctx-muted: var(--muted-foreground);
-  --ctx-border: var(--border);
+  --ctx-border: var(--workspace-divider);
   --ctx-primary-bg: var(--primary);
   --ctx-primary-text: var(--primary-foreground);
   --ctx-focus: var(--ring);
@@ -51,7 +51,7 @@
 .ctx-list-trigger svg { flex: none; width: 16px; height: 16px; color: var(--ctx-muted); }
 .ctx-list-menu { max-height: min(24rem, 60dvh); overflow-y: auto; }
 .ctx-menu { min-width: 12rem; }
-.ctx-menu-label { color: var(--ctx-muted); font-size: 12px; font-weight: 500; }
+.ctx-menu-label { color: var(--muted-foreground); font-size: 12px; font-weight: 500; }
 .work-context .ctx-icon-btn { flex: none; width: 40px; height: 40px; }
 .work-context .ctx-icon-btn-sm { width: 32px; height: 32px; }
 
@@ -109,16 +109,15 @@
 .ctx-tabs {
   display: flex;
   align-items: stretch;
-  gap: 24px;
+  gap: 4px;
   height: 44px;
   margin: 0 0 24px;
   border-bottom: 1px solid var(--ctx-border);
 }
 .ctx-tab {
   height: 44px;
-  padding: 0;
-
-  font-size: 14px;
+  padding: 0 12px;
+  font-size: var(--control-font-size);
   line-height: 22px;
 }
 
@@ -193,7 +192,7 @@
 @container work (max-width: 479px) {
   .work-context-frame { padding: 20px 16px; }
   .ctx-tabs { gap: 0; }
-  .ctx-tab { flex: 1 1 0; min-width: 0; text-align: center; }
+  .ctx-tab { flex: 1 1 0; min-width: 0; padding-inline: 2px; text-align: center; }
   .work-context .ctx-btn,
   .work-context .ctx-field,
   .work-context .ctx-select,
@@ -214,7 +213,7 @@
   grid-template-columns: minmax(0, 1.15fr) minmax(17rem, 0.85fr);
   min-width: 0;
   border: 1px solid var(--ctx-border);
-  border-radius: 12px;
+  border-radius: var(--surface-card-radius);
   background: var(--ctx-panel);
 }
 .ctx-brief-col { min-width: 0; padding: 20px; }
@@ -283,11 +282,11 @@
 .ctx-sheet-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 12px; }
 .ctx-sheet-end { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-left: auto; }
 .ctx-sheet-bar .ctx-select { width: auto; min-width: 8rem; }
-.ctx-table-wrap { max-width: 100%; min-width: 0; overflow-x: auto; border: 1px solid var(--ctx-border); border-radius: 12px; background: var(--ctx-panel); }
+.ctx-table-wrap { max-width: 100%; min-width: 0; overflow-x: auto; border: 1px solid var(--ctx-border); border-radius: var(--surface-card-radius); background: var(--ctx-panel); }
 .ctx-table { width: 100%; min-width: 640px; border-collapse: collapse; font-size: 14px; line-height: 22px; }
 .ctx-table th,
 .ctx-table td { padding: 10px 12px; text-align: left; border-bottom: 1px solid var(--ctx-border); vertical-align: middle; }
-.ctx-table tr[aria-selected="true"] { background: var(--ctx-hover); }
+.ctx-table tr[aria-selected="true"] { background: var(--selected); }
 .work-context .ctx-name-link {
   height: auto;
   min-height: 0;
@@ -309,7 +308,7 @@
 .ctx-memory-split { grid-template-columns: minmax(0, 0.86fr) minmax(0, 1fr); }
 .ctx-mem-list { min-width: 0; max-height: min(36rem, calc(100dvh - 16rem)); overflow: auto; }
 .ctx-mem-list button { width: 100%; border-radius: 0; box-shadow: none; padding: 12px 14px; }
-.ctx-mem-list button[aria-pressed="true"] { background: var(--ctx-hover); box-shadow: none; }
+.ctx-mem-list button[aria-pressed="true"] { background: var(--selected); box-shadow: inset 2px 0 var(--ring); }
 .ctx-mem-row + .ctx-mem-row { border-top: 1px solid var(--ctx-border); }
 .ctx-mem-detail { min-width: 0; min-height: 12rem; padding: 16px 20px; }
 .ctx-mem-detail summary {
@@ -337,9 +336,9 @@
   .work-context-frame { padding-bottom: 88px; }
   .ctx-head { min-height: 44px; margin-bottom: 12px; }
   .ctx-title-row { align-items: center; gap: 2px; }
-  .work-context .ctx-head .ctx-title-row h1.ctx-title { flex: none; font-size: 17px; line-height: 24px; letter-spacing: 0.02em; }
+  .work-context .ctx-head .ctx-title-row h1.ctx-title { flex: none; font-size: 22px; line-height: 1.25; letter-spacing: 0.02em; }
   .ctx-title-sep { margin: 0 2px; font-size: 16px; }
-  .work-context .ctx-list-trigger { height: 44px; padding-inline: 6px; font-size: 17px; line-height: 24px; }
+  .work-context .ctx-list-trigger { height: 44px; padding-inline: 6px; font-size: 15px; line-height: 24px; }
   .work-context .ctx-icon-btn,
   .work-context .ctx-icon-btn-sm { width: 44px; height: 44px; }
   .work-context .ctx-head .task-filter-more { width: 44px; height: 44px; }
@@ -352,14 +351,6 @@
   .ctx-mem-search { flex-basis: 100%; max-width: none; }
   .ctx-sheet-end { width: 100%; margin-left: 0; }
   .ctx-sheet-end > [data-slot='button'] { flex: 1; }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .work-context button,
-  .work-context a,
-  .work-context input,
-  .work-context select,
-  .work-context textarea { transition: none; }
 }
 
 @media (prefers-reduced-motion: reduce) { .work-context :is(button, a, input, select, textarea) { transition: none; } }

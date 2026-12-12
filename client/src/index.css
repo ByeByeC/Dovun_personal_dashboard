@@ -2117,26 +2117,17 @@ textarea.task-title.line-through {
 [data-sonner-toast].dovun-toast {
   gap: 10px;
   padding: 9px 9px 9px 12px;
-  border-radius: 13px;
-  background: var(--surface-overlay-paint);
-  border: 1px solid var(--surface-overlay-border);
-  box-shadow: inset 0 1px 0 var(--glass-highlight), var(--surface-overlay-shadow);
-  color: var(--surface-overlay-text);
-  font-family: var(--control-font-family);
 }
 [data-sonner-toast].dovun-toast .dovun-toast-title { font-size: 13px; font-weight: 450; line-height: 1.5; }
-[data-sonner-toast].dovun-toast[data-type="success"] [data-icon] { color: var(--success); }
-[data-sonner-toast].dovun-toast[data-type="error"] [data-icon] { color: var(--destructive); }
-[data-sonner-toast].dovun-toast[data-type="warning"] [data-icon] { color: var(--warning); }
 [data-sonner-toast].dovun-toast[data-type="info"] [data-icon] { color: var(--link); }
 [data-sonner-toast].dovun-toast.dovun-toast--undo [data-icon] { display: grid; place-items: center; width: 26px; height: 26px; border-radius: 50%; background: var(--success-bg); color: var(--success); }
 [data-sonner-toast].dovun-toast.dovun-toast--undo.dovun-toast--danger [data-icon] { background: var(--danger-bg); color: var(--destructive); }
 [data-sonner-toast].dovun-toast .dovun-toast-action {
-  height: 28px;
+  min-height: 32px;
   padding: 0 13px;
-  border-radius: 8px;
+  border-radius: var(--surface-button-radius);
   background: var(--surface-button-paint);
-  border: 1px solid var(--surface-button-border);
+  border: var(--surface-button-border);
   box-shadow: inset 0 1px 0 var(--glass-highlight);
   color: var(--surface-button-text);
   font-family: var(--control-font-family);
@@ -2144,5 +2135,9 @@ textarea.task-title.line-through {
   font-weight: 500;
   cursor: pointer;
   transition: filter var(--surface-button-duration) ease;
+}
+[data-sonner-toast].dovun-toast .dovun-toast-action:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
+@media (max-width: 639px), (pointer: coarse) {
+  [data-sonner-toast].dovun-toast .dovun-toast-action { min-height: 44px; }
 }
 [data-sonner-toast].dovun-toast .dovun-toast-action:hover { filter: brightness(var(--surface-button-hover-brightness)); }

@@ -74,7 +74,7 @@ export function WorkspaceModal({ suspended = false, assistantOpen, assistantSlot
   // Close leads the header unless a back button already holds the top-left (then close trails).
   const closeButton = !assistantOpen && (
     <DialogClose asChild>
-      <CloseIconButton label={t('modal.close')} />
+      <CloseIconButton className="max-lg:min-h-11 max-lg:min-w-11" label={t('modal.close')} />
     </DialogClose>
   );
 
@@ -99,11 +99,11 @@ export function WorkspaceModal({ suspended = false, assistantOpen, assistantSlot
   }, [assistantSheet, sheetNode, sheetMotion]);
 
   const header = mobile ? (
-    <header className="flex h-14 shrink-0 items-center gap-2 border-b border-black/[0.06] px-3 dark:border-white/[0.08]">
+    <header className="flex h-14 shrink-0 items-center gap-2 border-b border-[var(--workspace-divider)] px-3">
       {mobileDetail ? (
         <>
-          <BackButton ref={backButton} className="-ml-1" aria-label={t('settings:layout.nav.back')} onClick={onBack}>
-            <span className="workspace-modal-detail-title truncate">{mobileDetail}</span>
+          <BackButton ref={backButton} className="-ml-1 min-h-11" aria-label={t('settings:layout.nav.back')} onClick={onBack}>
+            <span className="workspace-modal-detail-title truncate text-base text-foreground">{mobileDetail}</span>
           </BackButton>
           <DialogTitle className="sr-only">{mobileDetail}</DialogTitle>
           <span className="flex-1" />
@@ -117,7 +117,7 @@ export function WorkspaceModal({ suspended = false, assistantOpen, assistantSlot
       )}
     </header>
   ) : (
-    <header className="flex shrink-0 items-center gap-3 border-b border-black/[0.06] px-5 py-3 dark:border-white/[0.08] sm:px-6">
+    <header className="flex shrink-0 items-center gap-3 border-b border-[var(--workspace-divider)] px-5 py-3 sm:px-6">
       {closeButton}
       <DialogTitle className="sr-only">{currentLabel}</DialogTitle>
       <nav className="min-w-0 overflow-x-auto [scrollbar-width:none]" aria-label={t('modal.nav')}>

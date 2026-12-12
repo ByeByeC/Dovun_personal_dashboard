@@ -17,10 +17,11 @@
 .harness-workspace-panes[data-layout='split'] .harness-list-pane { border-right: 1px solid var(--workspace-divider); }
 
 /* 列表：顶部（页签、标题、工具栏）固定，只有会话行滚动。单列时内容居中限宽，与原独立页一致。 */
-.harness-list-pane { display: flex; flex-direction: column; background: var(--background); }
+.harness-list-pane { display: flex; flex-direction: column; }
 .harness-list-top { flex: none; padding: 12px 12px 4px; }
 .harness-list-top > [role='tablist'] { padding-inline: 2px; }
-.harness-list-header { height: 48px; padding-inline: 2px 0; }
+.harness-list-header { min-height: 48px; }
+.harness-list-top .harness-list-header { padding-inline: 2px 0; }
 .harness-list-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding-top: 4px; }
 .harness-list-select { width: auto; min-width: 9.5em; }
 .harness-list-views { display: flex; flex-wrap: wrap; gap: 2px; }

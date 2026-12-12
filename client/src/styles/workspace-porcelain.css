@@ -8,17 +8,16 @@
   --porcelain-sheet: linear-gradient(149deg, #fffefa, #fbf8f1);
   --porcelain-recess: #f2eee5;
   --porcelain-quiet: rgb(100 91 78 / 0.045);
-}
-
-:root:not(.dark) :is(main.dovun-main:not([data-page='plan']), .dovun-work-rail, .dovun-assistant, .workspace-settings, [data-testid='workspace-modal-scroller']) {
+  /* Shared sheet material must also reach body-level portals and drag previews. */
   --workspace-divider: var(--preview-rule);
   --workspace-hover: var(--porcelain-quiet);
   --workspace-sheet-paint: var(--porcelain-sheet);
   --workspace-sheet-shadow: var(--preview-lift);
+}
+
+:root:not(.dark) :is(main.dovun-main:not([data-page='plan']), .dovun-work-rail, .dovun-assistant, .workspace-settings, [data-testid='workspace-modal-scroller']) {
   --glass-divider: var(--preview-rule);
-  --selected: var(--preview-blue-soft);
   --glass-control: var(--porcelain-recess);
-  --glass-hover: var(--preview-blue-soft);
   color: var(--preview-ink);
 }
 
@@ -27,7 +26,7 @@
 }
 
 :root :is(.dovun-task-content, .dovun-main .workspace-page) {
-  padding: clamp(29px, 3.3vw, 48px) clamp(20px, 3.6vw, 54px) 60px;
+  padding: var(--workspace-top) var(--workspace-gutter) 60px;
 }
 
 :root .dovun-task-content {
@@ -44,7 +43,7 @@
   [data-testid='focus-page'] h1
 ) {
   font-family: var(--porcelain-heading);
-  font-size: clamp(28px, 3.2vw, 39px);
+  font-size: var(--workspace-title-size);
   font-weight: 650;
   line-height: 1.22;
   letter-spacing: 0.055em;
@@ -80,12 +79,7 @@
 
 :root .dovun-task-content :is(.list-surface, [data-testid='task-list']) {
   border: 1px solid var(--workspace-divider);
-  border-radius: 11px;
-}
-
-:root:not(.dark) .dovun-task-content :is(.list-surface, [data-testid='task-list']) {
-  background: var(--porcelain-sheet);
-  box-shadow: var(--preview-lift);
+  border-radius: var(--surface-card-radius);
 }
 
 :root .dovun-task-content .list-surface [data-testid='task-list'] {
@@ -108,7 +102,7 @@
 }
 
 :root .dovun-task-content :is(.quick-capture, .quick-capture-row) {
-  border-radius: 8px;
+  border-radius: var(--surface-button-radius);
 }
 
 :root:not(.dark) .dovun-task-content :is(.quick-capture, .quick-capture-row) {
@@ -126,7 +120,7 @@
 }
 
 :root:not(.dark) .dovun-task-content .task-row[data-selected] {
-  background: var(--preview-blue-soft);
+  background: var(--selected);
   box-shadow: inset 2px 0 var(--preview-blue);
 }
 
@@ -142,7 +136,7 @@
 
 :root .dovun-task-detail textarea.task-title {
   font-size: 20px;
-  font-weight: 630;
+  font-weight: 650;
   letter-spacing: 0;
 }
 
@@ -176,15 +170,12 @@
 
 :root .dovun-assistant .assistant-identity h2 {
   font-size: 15px;
+  font-weight: 650;
+  line-height: 1.4;
 }
 
 :root .dovun-assistant .workspace-chat-prompts {
   border: 1px solid var(--workspace-divider);
-}
-
-:root:not(.dark) .dovun-assistant .workspace-chat-prompts {
-  background: var(--porcelain-sheet);
-  box-shadow: var(--preview-lift);
 }
 
 :root:not(.dark) .dovun-assistant .assistant-input-box:focus-within {
@@ -193,7 +184,9 @@
 
 :root .dovun-assistant-welcome h3 {
   font-family: var(--porcelain-heading);
-  font-size: 25px;
+  font-size: clamp(22px, 2.2vw, 25px);
+  font-weight: 650;
+  line-height: 1.3;
   letter-spacing: 0.04em;
 }
 
@@ -210,20 +203,12 @@
   margin-inline: 0;
 }
 
-:root:not(.dark) .library-page.library-surface {
-  --lib-bg: transparent;
-  --lib-border: var(--preview-rule);
-}
+:root:not(.dark) .library-page.library-surface { --lib-bg: transparent; }
+:root:not(.dark) .work-context { --ctx-bg: transparent; }
 
 :root .library-page .library-panel.workspace-sheet:not(.library-folders),
 :root .library-page .document-pane {
   border: 1px solid var(--workspace-divider);
-}
-
-:root:not(.dark) .library-page .library-panel.workspace-sheet:not(.library-folders),
-:root:not(.dark) .library-page .document-pane {
-  background: var(--porcelain-sheet);
-  box-shadow: var(--preview-lift);
 }
 
 :root:not(.dark) .library-page .library-table thead {
@@ -231,7 +216,7 @@
 }
 
 :root:not(.dark) .library-page .library-row[aria-selected='true'] {
-  background: var(--preview-blue-soft);
+  background: var(--selected);
 }
 
 :root :is(.learning-page, .workspace-topics, .work-context) .workspace-sheet {
@@ -240,11 +225,6 @@
 
 :root [data-testid='stats-page'] .workspace-kpis {
   border: 1px solid var(--workspace-divider);
-}
-
-:root:not(.dark) [data-testid='stats-page'] .workspace-kpis {
-  background: var(--porcelain-sheet);
-  box-shadow: var(--preview-lift);
 }
 
 :root [data-testid='stats-page'] [data-testid^='stats-section-'] h2 {
@@ -260,12 +240,6 @@
   font-weight: 500;
 }
 
-:root:not(.dark) :is(.workspace-settings-content, [data-testid='workspace-modal-scroller']) {
-  --workspace-divider: var(--preview-rule);
-  --workspace-sheet-paint: var(--porcelain-sheet);
-  --workspace-sheet-shadow: var(--preview-lift);
-}
-
 :root:not(.dark) [data-testid='workspace-modal-scroller'] {
   background: var(--porcelain-reading-face);
 }
@@ -278,6 +252,8 @@
 :root .workspace-modal-title,
 :root .workspace-modal-detail-title {
   font-family: var(--porcelain-heading);
+  font-weight: 650;
+  line-height: 1.35;
   letter-spacing: 0.045em;
 }
 
@@ -345,15 +321,11 @@
 
 @media (max-width: 639px) {
   :root :is(.dovun-main .workspace-page, .dovun-task-content) {
-    padding: 22px 14px 78px;
+    padding-bottom: 78px;
   }
 
   :root :is(.dovun-page-header, .workspace-page > header, .library-titlebar) {
     padding-bottom: 11px;
-  }
-
-  :root .library-titlebar h1 {
-    font-size: 27px;
   }
 
   :root .dovun-task-detail .task-info-rows {
