@@ -493,6 +493,56 @@ describe('attachment drafts remain tied to the original document session', () =>
     expect(requests[1]).not.toBe(requests[0]);
     expect(session.getSnapshot().uploads[0]).toMatchObject({ id, state: 'ready', result: { resourceId: 'recovered-file', revision: 1 } });
   });
+
+  it('keeps an attachment when a newer body is serialized while its receipt is written', async () => {
+    const base = new DocumentDraftStore(new IDBFactory());
+    let releaseReceipt!: () => void;
+    const receiptGate = new Promise<void>((resolve) => { releaseReceipt = resolve; });
+    let receiptWriteStarted = false;
+    const store: DocumentDraftStorage = {
+      load: base.load.bind(base), listScope: base.listScope.bind(base), readFile: base.readFile.bind(base), adopt: base.adopt.bind(base), discard: base.discard.bind(base), putWithFile: base.putWithFile.bind(base),
+      put: async (record) => {
+        // The upload receipt is the first write that carries a server upload identity.
+        if (!receiptWriteStarted && record.uploads.some((upload) => upload.uploadId)) { receiptWriteStarted = true; await receiptGate; }
+        return base.put(record);
+      },
+    };
+    const h = setup({ store });
+    h.transport.upload = async (_upload, _file, _context, checkpoint) => { await checkpoint('server-upload'); return { resourceId: 'attachment-resource', revision: 2 }; };
+    const rich = { ...resource(), format: 'richdoc-v1' as const, schemaVersion: 1, content: emptyRichDocument() };
+    const session = await DocumentSession.open(h.deps, rich);
+    await session.addUpload(new File(['retained bytes'], 'evidence.zip'), { kind: 'file' });
+    await drain();
+    expect(receiptWriteStarted).toBe(true);
+    const content = session.getSnapshot().content;
+    if (typeof content === 'string') throw new Error('expected rich document');
+    session.edit({ ...content, blocks: [...content.blocks, { id: 'typed-during-upload', kind: 'paragraph', text: [{ text: '继续写作' }] }] });
+    releaseReceipt();
+    await drain();
+    const snapshot = session.getSnapshot();
+    expect(snapshot.uploads[0]).toMatchObject({ state: 'ready', durable: true, result: { resourceId: 'attachment-resource', revision: 2 } });
+    expect(uploadIds(snapshot.content).size).toBe(0);
+    expect(canonicalContent(snapshot.content)).toContain('attachment-resource');
+    expect(canonicalContent(snapshot.content)).toContain('继续写作');
+  });
+
+  it('resuming an attachment keeps one attempt and one inserted reference', async () => {
+    const h = setup(); let calls = 0; let finish!: (result: { resourceId: string; revision: number }) => void;
+    h.transport.upload = async (_upload, _file, _context, checkpoint) => { calls += 1; await checkpoint('server-upload'); return new Promise((resolve) => { finish = resolve; }); };
+    const session = await DocumentSession.open(h.deps, { ...resource(), format: 'richdoc-v1', schemaVersion: 1, content: emptyRichDocument() });
+    await session.addUpload(new File(['bytes'], 'evidence.zip'), { kind: 'file' });
+    await drain();
+    expect(calls).toBe(1);
+    await Promise.all([session.resumeUploads(), session.resumeUploads()]);
+    expect(calls).toBe(1);
+    finish({ resourceId: 'attachment-resource', revision: 2 }); await drain();
+    await session.resumeUploads();
+    expect(calls).toBe(1);
+    const content = session.getSnapshot().content;
+    if (typeof content === 'string') throw new Error('expected rich document');
+    expect(content.blocks.filter((block) => block.kind === 'file')).toHaveLength(1);
+    expect(uploadIds(content).size).toBe(0);
+  });
 });
 
 describe('session undo history', () => {
