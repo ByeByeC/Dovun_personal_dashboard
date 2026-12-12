@@ -318,6 +318,10 @@ test('空白处创建支持输入法和取消，完成后保留且隐藏选择�
   const block = page.locator(`[data-task-id="${rows[0].id}"]`);
   await block.getByLabel('完成任务：输入法创建', { exact: true }).click();
   await expect(block.getByLabel('重开任务：输入法创建')).toBeChecked();
+  // 创建/完成横幅是 8 秒的可撤销提示，手机上横跨整个顶部，压住右上角“更多规划操作”及其菜单前两项；
+  // 指针停在横幅上还会暂停它的收起计时（Sonner 悬停暂停）。等横幅按设计自行收起再打开菜单，
+  // 否则点击会落在横幅上并一直重试，而不是测到“隐藏选择可恢复”本身。
+  await expect(page.locator('[data-sonner-toast]')).toHaveCount(0, { timeout: 15_000 });
   await page.getByRole('button', { name: '更多规划操作', exact: true }).click();
   await page.getByRole('menuitemcheckbox', { name: '显示已完成', exact: true }).click();
   await expect(block).toHaveCount(0);
