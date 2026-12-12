@@ -20,6 +20,9 @@ export class OpenCodeHarnessRuntime implements HarnessRuntime {
   private turn: string | null = null;
   private pendingEvents: Frame[] | null = null;
   private model = '';
+  // OpenCode stamps state-changing frames with a per-session durable sequence. Frames at or
+  // below the last seen sequence are a replayed or late copy and must not mutate a newer turn.
+  private lastSeq = 0;
   // OpenCode 2 Model.Ref carries variant separately from the bare model id.
   private variant: string | null = null;
   private agent = 'build';
@@ -249,6 +252,7 @@ export class OpenCodeHarnessRuntime implements HarnessRuntime {
       const id = codexText(session.id);
       if (!id) throw new CodexRejected('OpenCode 会话创建结果待核实');
       this.threadId = id;
+      this.lastSeq = 0;
       return this.threadResult(session);
     }
     if (method === 'thread/read') {
@@ -258,6 +262,7 @@ export class OpenCodeHarnessRuntime implements HarnessRuntime {
     }
     if (method === 'thread/resume') {
       const session = await this.session(threadId);
+      if (this.threadId !== threadId) this.lastSeq = 0;
       this.threadId = threadId;
       await this.adoptForeignTurn();
       return this.threadResult(session);
@@ -366,6 +371,11 @@ export class OpenCodeHarnessRuntime implements HarnessRuntime {
       this.pendingEvents.push(event);
       if (this.pendingEvents.length > HARNESS_EVENTS) this.pendingEvents.shift();
       return;
+    }
+    const durableSeq = Number(asObject(event.durable).seq);
+    if (Number.isSafeInteger(durableSeq) && durableSeq > 0) {
+      if (durableSeq <= this.lastSeq) return;
+      this.lastSeq = durableSeq;
     }
     if (type === 'session.execution.started') {
       if (!this.turn) void this.adoptForeignTurn().catch(() => this.disconnect());
