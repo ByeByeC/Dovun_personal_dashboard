@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import JSZip from 'jszip';
 import { randomUUID } from 'node:crypto';
 import { defaultEditBudgets } from '../client/src/components/documents/edit-budget.js';
+import { openNewDocument } from './library-entry.js';
 const api = process.env.E2E_API_URL!;
 test.beforeEach(async ({ page }) => { await resetE2eDatabase(); await page.addInitScript(() => { (window as unknown as { __REACT_GRAB_DISABLED__: boolean }).__REACT_GRAB_DISABLED__ = true; }); });
 test.afterAll(async () => { await e2eDatabase.$disconnect(); });
@@ -18,7 +19,7 @@ test('100 MiB 附件上传中继续写作，刷新后正文和占位可恢复', 
   let release!: () => void; const held = new Promise<void>((resolve) => { release = resolve; });
   await page.route('**/api/v1/library/uploads', async (route) => { if (route.request().method() === 'POST') await held; try { await route.continue(); } catch { /* The first request is intentionally interrupted by refresh. */ } });
   try {
-    await page.goto('/#/library'); await page.getByRole('button', { name: '新建文档', exact: true }).click();
+    await page.goto('/#/library'); await openNewDocument(page);
     const editor = page.getByRole('textbox', { name: '文档正文', exact: true }); await editor.fill('大附件前的正文');
     const started = page.waitForRequest((request) => request.method() === 'POST' && request.url().endsWith('/uploads'), { timeout: 40_000 });
     await page.locator('.document-editor-toolbar input[type=file]').setInputFiles(file); await started;
@@ -42,7 +43,7 @@ test('100 MiB 附件上传中继续写作，刷新后正文和占位可恢复', 
 });
 
 test('无法转换的最新富编辑器状态刷新后仍可从本机恢复包取回', async ({ page }) => {
-  await page.goto('/#/library'); await page.getByRole('button', { name: '新建文档', exact: true }).click();
+  await page.goto('/#/library'); await openNewDocument(page);
   const editor = page.getByRole('textbox', { name: '文档正文', exact: true });
   await editor.fill('最后有效正文'); await page.getByRole('button', { name: '立即保存', exact: true }).click();
   await expect(page.getByTestId('document-save-state')).toHaveText('已保存到 Dovun');

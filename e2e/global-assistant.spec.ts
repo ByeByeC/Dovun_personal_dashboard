@@ -352,8 +352,28 @@ for (const route of ['inbox', 'chat']) test(`mobile full-page swipes open naviga
         await scroller.evaluate(node => { node.scrollTop = 0; });
       });
     }
+    if (route === 'inbox') {
+      await test.step('a swipe that starts on the completion checkbox stays with the control', async () => {
+        const checkbox = page.getByTestId('task-list').getByRole('checkbox').first();
+        // The header expands over 200ms after the scroll reset above, so read the box once it settles.
+        let previous = '';
+        await expect.poll(async () => {
+          const box = await checkbox.boundingBox();
+          const key = box ? `${box.x}:${box.y}:${box.width}:${box.height}` : '';
+          const stable = Boolean(key) && key === previous;
+          previous = key;
+          return stable;
+        }, { message: '完成复选框位置稳定' }).toBe(true);
+        const bounds = (await checkbox.boundingBox())!;
+        await touchDrag(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2, 200, 6);
+        await release();
+        await expect(drawer).toHaveCount(0);
+      });
+    }
     await test.step(`${route}: start inside the page, away from the system edge`, async () => {
-      for (const x of [64, 120, 180]) {
+      // The populated inbox puts the completion checkbox at the old x=64 start, so navigation is
+      // covered from content points that no form control owns.
+      for (const x of route === 'inbox' ? [120, 180] : [64, 120, 180]) {
         await touchDrag(x, 360, 200, 6);
         await release();
         await expect(drawer).toBeVisible();

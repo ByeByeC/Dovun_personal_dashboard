@@ -1,12 +1,8 @@
-import { test, expect, type Page } from './fixtures.js';
+import { test, expect } from './fixtures.js';
 import { e2eDatabase, resetE2eDatabase } from './database.js';
+import { openLinkComposer } from './library-entry.js';
 
 // Text materials are written as documents now (see document-*.spec.ts); only links keep a composer.
-async function openLinkComposer(page: Page) {
-  await page.getByRole('button', { name: '添加', exact: true }).click();
-  await page.getByRole('menuitem', { name: '链接', exact: true }).click();
-  return page.getByRole('dialog', { name: '添加链接', exact: true });
-}
 
 test.beforeEach(async ({ page }) => {
   await resetE2eDatabase();

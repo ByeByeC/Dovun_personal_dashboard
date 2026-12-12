@@ -14,7 +14,7 @@ async function switchToStudy(page: Page) {
 
 test.beforeEach(async ({ page, request }) => {
   await resetE2eDatabase();
-  const response = await request.patch(`${api}/api/settings`, { data: { baseUrl: 'http://127.0.0.1:4010/v1', model: 'mock-model', apiKey: 'e2e-key' } });
+  const response = await request.patch(`${api}/api/settings`, { data: { baseUrl: `http://127.0.0.1:${process.env.E2E_MOCK_PORT ?? '4010'}/v1`, model: 'mock-model', apiKey: 'e2e-key' } });
   expect(response.ok()).toBe(true);
   await page.addInitScript(() => { localStorage.setItem('dovun.theme', 'light'); (window as any).__REACT_GRAB_DISABLED__ = true; });
 });
@@ -25,9 +25,9 @@ test('study assistant keeps its own session and writes learning maps through app
   await open(page);
   await switchToStudy(page);
 
-  // 手机上助手全屏；先收起再看学习地图空态。
+  // 手机上助手全屏；先收起再看学习地图空态。从收集箱拉起时是侧栏，收起动作是「关闭聊天」。
   if (isMobile) {
-    await (await assistantHeaderAction(page, /^(返回当前页面|返回学习)$/)).click();
+    await (await assistantHeaderAction(page, '关闭聊天')).click();
   }
   await page.evaluate(() => { location.hash = '/learning'; });
   await expect(page.getByRole('heading', { name: '还没有学习主题' })).toBeVisible();
@@ -48,7 +48,7 @@ test('study assistant keeps its own session and writes learning maps through app
 
   // 地图落地后学习地图页展示目标、统计与图谱。手机上面板全屏，先收起再看页面。
   if (isMobile) {
-    await (await assistantHeaderAction(page, /^(返回当前页面|返回学习)$/)).click();
+    await (await assistantHeaderAction(page, '返回学习')).click();
   }
   await expect(page.getByRole('heading', { name: '学习地图', exact: true })).toBeVisible();
   await expect(page.getByText('掌握 Rust 基础')).toBeVisible();

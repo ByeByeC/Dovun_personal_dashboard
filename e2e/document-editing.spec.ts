@@ -1,6 +1,7 @@
 import { test, expect, type Page, type APIRequestContext } from './fixtures.js';
 import { e2eDatabase, resetE2eDatabase } from './database.js';
 import { randomUUID } from 'node:crypto';
+import { openNewDocument } from './library-entry.js';
 
 // Editing behaviour of the document workspace: keyboard, attributes, undo, creation, paste and budgets.
 const api = process.env.E2E_API_URL!;
@@ -166,7 +167,7 @@ test('只点新建文档不写内容，不会在 Dovun 建出空文档，关闭�
     await page.keyboard.press('Escape');
   };
   await page.goto('/#/library');
-  await page.getByRole('button', { name: '新建文档', exact: true }).click();
+  await openNewDocument(page);
   await expect(richEditor(page)).toBeVisible();
   await expect(page.getByTestId('document-save-state')).toHaveText('输入内容后开始保存');
   await page.waitForTimeout(3_000);
@@ -176,7 +177,7 @@ test('只点新建文档不写内容，不会在 Dovun 建出空文档，关闭�
     await page.getByRole('button', { name: '关闭 未命名文档', exact: true }).click();
     await expect(page.getByTestId('document-pane')).toHaveCount(0);
     await expectNoLocalDrafts();
-    await page.getByRole('button', { name: '新建文档', exact: true }).click();
+    await openNewDocument(page);
     await expect(richEditor(page)).toBeVisible();
   }
   // Returning to the list discards an untouched blank document too.
@@ -190,7 +191,7 @@ test('只点新建文档不写内容，不会在 Dovun 建出空文档，关闭�
 
 test('新建后直接输入标题，回车进入正文，标题和正文一起保存', async ({ page, request }) => {
   await page.goto('/#/library');
-  await page.getByRole('button', { name: '新建文档', exact: true }).click();
+  await openNewDocument(page);
   const title = page.getByRole('textbox', { name: '文档标题', exact: true });
   await expect(title).toBeFocused();
   await page.keyboard.type('支付方案');

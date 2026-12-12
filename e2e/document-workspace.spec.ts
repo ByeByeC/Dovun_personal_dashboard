@@ -7,6 +7,7 @@ import JSZip from 'jszip';
 import { readFile } from 'node:fs/promises';
 import { cjkPdf } from './fixtures/cjk-pdf.js';
 import { defaultEditBudgets } from '../client/src/components/documents/edit-budget.js';
+import { openNewDocument } from './library-entry.js';
 
 const api = process.env.E2E_API_URL!;
 test.beforeEach(async ({ page }) => { await resetE2eDatabase(); await page.addInitScript(() => { (window as unknown as { __REACT_GRAB_DISABLED__: boolean }).__REACT_GRAB_DISABLED__ = true; }); });
@@ -125,7 +126,7 @@ async function upload(request: APIRequestContext, name: string, mime: string, by
 
 test('新建富文档可混合编辑并在刷新后恢复确切正文', async ({ page, request }, info) => {
   const errors: string[] = []; page.on('pageerror', (error) => errors.push(error.message));
-  await page.goto('/#/library'); await page.getByRole('button', { name: '新建文档', exact: true }).click();
+  await page.goto('/#/library'); await openNewDocument(page);
   const editor = page.getByRole('textbox', { name: '文档正文', exact: true }); await expect(editor).toBeVisible();
   await editor.fill('支付方案的正文');
   await page.getByRole('toolbar', { name: '格式工具', exact: true }).getByRole('button', { name: '插入', exact: true }).click();
@@ -228,7 +229,7 @@ test('并发保存保留双方正文并提示冲突', async ({ page, request }) 
 
 test('上传中切换文档并刷新，附件只插回原文档', async ({ page, request }) => {
   const other = await create(request, '对照文档');
-  await page.goto('/#/library'); await page.getByRole('button', { name: '新建文档', exact: true }).click();
+  await page.goto('/#/library'); await openNewDocument(page);
   const editor = page.getByRole('textbox', { name: '文档正文', exact: true }); await editor.fill('等待附件也能继续写');
   let release!: () => void; const held = new Promise<void>((resolve) => { release = resolve; });
   await page.route('**/api/v1/library/uploads/*/content', async (route) => { if (route.request().method() === 'PUT') await held; try { await route.continue(); } catch { /* Navigation may close an intercepted request; the upload retries from its durable draft. */ } });
@@ -303,7 +304,7 @@ test('复制混合正文保留附件并分配新的块身份', async ({ page, re
 });
 
 test('输入后立即撤销并重做不会等待草稿节流', async ({ page }) => {
-  await page.goto('/#/library'); await page.getByRole('button', { name: '新建文档', exact: true }).click();
+  await page.goto('/#/library'); await openNewDocument(page);
   const editor = page.getByRole('textbox', { name: '文档正文', exact: true });
   await editor.pressSequentially('instant'); await editor.press('ControlOrMeta+z');
   await expect(editor).not.toContainText('instant');
