@@ -73,6 +73,10 @@
     box-shadow: var(--surface-overlay-shadow);
     font-family: var(--surface-overlay-font);
   }
+  /* Allow a task submenu's narrower utility to respect the space beside its parent. */
+  .glass-overlay[data-slot='dropdown-menu-sub-content'] {
+    max-width: min(calc(100vw - 16px), var(--radix-dropdown-menu-content-available-width, 100vw));
+  }
   .glass-button {
     position: relative;
     border: var(--surface-button-border);
@@ -142,7 +146,7 @@
 }
 
 /* Radix mounts these outside the workspace. Use root tokens for both menus and pickers. */
-.glass-overlay:is([data-slot='dropdown-menu-content'], [data-slot='dropdown-menu-sub-content'], [data-slot='select-content']) {
+.glass-overlay:is([data-slot='dropdown-menu-content'], [data-slot='select-content']) {
   max-width: calc(100vw - 16px);
 }
 .glass-overlay :is([role^='menuitem'], [data-slot='select-item']) {
