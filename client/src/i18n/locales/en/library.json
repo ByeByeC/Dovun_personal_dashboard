@@ -360,6 +360,7 @@
       "recovery": "Draft recovery needed"
     },
     "bundleExport": "Document bundle (with Markdown / HTML)",
+    "invalidBundleArchive": "Unable to read the document bundle. Choose a complete Dovun ZIP file.",
     "bundleImport": "Import Dovun document bundle",
     "exporting": "Exporting…",
     "extracted": "Extracted text",

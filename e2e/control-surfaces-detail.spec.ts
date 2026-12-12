@@ -117,3 +117,60 @@ test('a phone board sheet opens its move choices inside the viewport', async ({ 
   await inbox.click();
   await expect(page.getByRole('button', { name: '任务操作：核对文案' })).toBeHidden();
 });
+
+test('worktree details and confirmation contain long branch names at phone width', async ({ page }) => {
+  const name = 'local-integration-workspace-collection-2026-release-candidate';
+  const entry = { path: '/tmp/visual/' + name, name, branch: 'review/' + name, head: '2ae4743f862a', dirtyCount: 0,
+    sizeBytes: 945123456, usage: { role: 'integration', status: 'accepted', pushed: false }, action: 'remove' };
+  const other = { ...entry, path: '/tmp/visual/notes', name: '笔记校对', branch: 'review/notes', dirtyCount: 3,
+    usage: null, action: 'blocked', reason: '有未提交修改' };
+  const card = { id: 'preview', nodeId: 'fixture', nodeName: '校对机', status: 'pending', source: 'assistant',
+    items: [entry, other], removableCount: 1, removableBytes: entry.sizeBytes, expiresAt: '2026-12-21T18:00:00Z' };
+  await page.route('**/api/worktrees', route => route.fulfill({ json: { data: [{
+    node: { id: 'fixture', name: card.nodeName, online: true }, inventoryAt: '2026-12-21T12:00:00Z',
+    runs: { count: 16, sizeBytes: 7300000 }, freeBytes: 9553531311, worktrees: [entry, other], pendingCards: [card],
+  }] } }));
+  await page.route('**/api/worktree-cleanups', route => route.fulfill({ json: { data: card } }));
+  await page.goto('/#/worktrees');
+  const checkbox = page.getByRole('checkbox', { name: '选择 ' + name });
+  await expect(checkbox).toBeEnabled();
+  const table = page.getByRole('table');
+  for (const width of [1440, 390, 320]) {
+    await page.setViewportSize({ width, height: 844 });
+    const state = table.locator('tbody tr').last().locator('td').nth(4);
+    // A six-column phone table can fit the viewport yet wrap the status one glyph per line.
+    await expect.poll(async () => (await state.boundingBox())?.width).toBeGreaterThan(80);
+    expect(await table.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+  }
+  await checkbox.check();
+  const preview = page.getByRole('button', { name: /删除选中的/ });
+  await expect(preview).toBeEnabled();
+  await preview.click();
+  const dialog = page.getByRole('dialog', { name: '确认删除 worktree' });
+  await expect(dialog).toBeVisible();
+  expect(await dialog.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+});
+
+test('plugin history and receipt wrap long identifiers', async ({ page }) => {
+  const id = '8f0132c171db448fa1e37ffcdf040fd78f0132c171db448fa1e37ffcdf040fd7';
+  const title = '学习记录导出';
+  const catalog = {
+    definitions: [{ id: 'docs', label: '归档', endpoint: 'https://example.invalid', accounts: ['本机'] }],
+    accounts: [{ id: 'demo', provider: 'docs', account: '本机', active: true }],
+    grants: [{ id: 'one', title, subject: 'workbench', tool: 'list_archives', argsJson: '{"scope":"notes"}', active: true, connectionId: 'demo' }],
+    calls: [{ id, status: 'completed', grantId: 'one' }],
+  };
+  const receipt = { id, status: 'completed', title, provider: 'docs', account: '本机', tool: 'list_archives', subject: 'workbench',
+    messageId: id, canPreview: true, data: { title: '练习记录', reference: id }, artifacts: [{ id, name: '学习记录.pdf', mime: 'application/pdf', version: '1' }] };
+  await page.route('**/api/plugins', route => route.fulfill({ json: { data: catalog } }));
+  await page.route('**/api/plugins/calls/*', route => route.fulfill({ json: { data: receipt } }));
+  await page.goto('/#/connections');
+  const row = page.getByRole('button', { name: /8f0132c1/ });
+  await row.waitFor();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect.poll(async () => (await row.boundingBox())?.height).toBeGreaterThanOrEqual(44);
+  await row.click();
+  const result = page.getByText(/学习记录.pdf/);
+  await expect(result).toBeVisible();
+  expect(await result.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+});

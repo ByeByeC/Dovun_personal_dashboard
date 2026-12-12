@@ -34,11 +34,15 @@ export default function WorkbookReader({ bytes }: { bytes: ArrayBuffer }) {
     {error && <p role="alert">{error}</p>}
     <div className="document-reader-toolbar">
       <NativeSelect aria-label={t('docsReader.worksheet')} value={sheetId} onChange={(event) => { setSheetId(Number(event.target.value)); setStart({ row: 1, col: 1 }); }}>{workbook?.worksheets.map((sheet) => <option key={sheet.id} value={sheet.id}>{sheet.name}</option>)}</NativeSelect>
-      <Input aria-label={t('docsReader.range')} aria-invalid={addressInvalid} value={address} onChange={(event) => { setAddress(event.target.value); setAddressInvalid(false); }} onKeyDown={(event) => { if (event.key === 'Enter' && !event.nativeEvent.isComposing) locate(); }} />
-      <Button variant="ghost" size="sm" onClick={locate}>{t('docsReader.locate')}</Button>
-      <Button variant="ghost" size="sm" disabled={start.row <= 1} onClick={() => setStart((value) => ({ ...value, row: Math.max(1, value.row - 100) }))}>{t('docsReader.previous')}</Button>
-      <Button variant="ghost" size="sm" disabled={!sheet || start.row + 100 > sheet.rowCount} onClick={() => setStart((value) => ({ ...value, row: value.row + 100 }))}>{t('docsReader.next')}</Button>
-      {sheet && rows.length > 0 && <span>{start.row}–{Math.min(sheet.rowCount, start.row + 99)} / {sheet.rowCount}</span>}
+      <div className="document-reader-group">
+        <Input aria-label={t('docsReader.range')} aria-invalid={addressInvalid} value={address} onChange={(event) => { setAddress(event.target.value); setAddressInvalid(false); }} onKeyDown={(event) => { if (event.key === 'Enter' && !event.nativeEvent.isComposing) locate(); }} />
+        <Button variant="ghost" size="sm" onClick={locate}>{t('docsReader.locate')}</Button>
+      </div>
+      <div className="document-reader-group">
+        <Button variant="ghost" size="sm" disabled={start.row <= 1} onClick={() => setStart((value) => ({ ...value, row: Math.max(1, value.row - 100) }))}>{t('docsReader.previous')}</Button>
+        <Button variant="ghost" size="sm" disabled={!sheet || start.row + 100 > sheet.rowCount} onClick={() => setStart((value) => ({ ...value, row: value.row + 100 }))}>{t('docsReader.next')}</Button>
+        {sheet && rows.length > 0 && <span>{start.row}–{Math.min(sheet.rowCount, start.row + 99)} / {sheet.rowCount}</span>}
+      </div>
     </div>
     {addressInvalid && <p role="alert">{t('docsReader.invalidRange')}</p>}
     {sheet && (!rows.length || !columns.length) && <p>{t('docsReader.emptyRange')}</p>}

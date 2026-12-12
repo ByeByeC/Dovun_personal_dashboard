@@ -107,7 +107,7 @@ export function ProjectCard({ project, nodes, topics }: { project: ProjectRow; n
     bind.mutate({ ids: next, replace: false });
   };
   return (
-    <Surface as="article" tone="subtle" className="space-y-4 rounded-xl p-4">
+    <Surface as="article" tone="subtle" className="project-settings-card space-y-4 rounded-xl p-4">
       <div className="flex flex-wrap items-end gap-2">
         <div className="min-w-0 flex-1 space-y-1">
           <Label htmlFor={`project-${project.id}-name`}>{t('projects.card.name')}</Label>
@@ -124,14 +124,14 @@ export function ProjectCard({ project, nodes, topics }: { project: ProjectRow; n
         <div className="space-y-1">
           <Label htmlFor={`project-${project.id}-engine`}>{t('projects.fields.engine')}</Label>
           <Select value={provider} onValueChange={setProvider}>
-            <SelectTrigger id={`project-${project.id}-engine`} aria-label={t('projects.fields.engine')}><SelectValue /></SelectTrigger>
+            <SelectTrigger className="w-full" id={`project-${project.id}-engine`} aria-label={t('projects.fields.engine')}><SelectValue /></SelectTrigger>
             <SelectContent>{engines.map((engine) => <SelectItem key={engine} value={engine}>{engineLabel(engine)}</SelectItem>)}</SelectContent>
           </Select>
         </div>
         <div className="space-y-1">
           <Label htmlFor={`project-${project.id}-parallel`}>{t('projects.fields.parallel')}</Label>
           <Select value={parallel} onValueChange={setParallel}>
-            <SelectTrigger id={`project-${project.id}-parallel`} aria-label={t('projects.fields.parallel')}><SelectValue /></SelectTrigger>
+            <SelectTrigger className="w-full" id={`project-${project.id}-parallel`} aria-label={t('projects.fields.parallel')}><SelectValue /></SelectTrigger>
             <SelectContent>
               {[1, 2, 3, 4].map((value) => (
                 <SelectItem key={value} value={String(value)} disabled={value > cap.limit}>
@@ -152,18 +152,20 @@ export function ProjectCard({ project, nodes, topics }: { project: ProjectRow; n
               <span>{location.nodeName}</span>
               <code className="break-all text-xs">{location.path}</code>
               <span className={location.status === 'failed' ? 'text-destructive' : 'text-muted-foreground'}>{statusText(location, t)}</span>
-              <Button type="button" size="sm" variant="ghost" disabled={verify.isPending} onClick={() => verify.mutate(location.id)}>{t('projects.location.verify')}</Button>
-              <Button type="button" size="sm" variant="ghost" onClick={() => setRemoveId(location.id)}>{t('projects.location.remove')}</Button>
+              <div className="flex flex-wrap items-center gap-2">
+                <Button type="button" size="sm" variant="ghost" disabled={verify.isPending} onClick={() => verify.mutate(location.id)}>{t('projects.location.verify')}</Button>
+                <Button type="button" size="sm" variant="ghost" onClick={() => setRemoveId(location.id)}>{t('projects.location.remove')}</Button>
+              </div>
             </li>
           ))}
         </ul>
         {activeNodes.length === 0 ? <p className="text-xs text-muted-foreground">{t('projects.location.noComputers')}</p> : (
           <form className="flex flex-wrap gap-2" onSubmit={(event) => { event.preventDefault(); if (path.trim() && chosenNode) addLocation.mutate(false); }}>
             <Select value={chosenNode} onValueChange={setNodeId}>
-              <SelectTrigger size="sm" type="button" aria-label={t('projects.location.computer')}><SelectValue /></SelectTrigger>
+              <SelectTrigger className="max-sm:w-full" type="button" aria-label={t('projects.location.computer')}><SelectValue /></SelectTrigger>
               <SelectContent>{activeNodes.map((node) => <SelectItem key={node.id} value={node.id}>{node.name}</SelectItem>)}</SelectContent>
             </Select>
-            <Input value={path} maxLength={4096} placeholder={t('projects.location.pathPlaceholder')} className="h-8 max-w-sm text-xs" aria-label={t('projects.location.path')} onChange={(event) => setPath(event.target.value)} />
+            <Input value={path} maxLength={4096} placeholder={t('projects.location.pathPlaceholder')} className="max-w-sm" aria-label={t('projects.location.path')} onChange={(event) => setPath(event.target.value)} />
             <Button type="submit" size="sm" disabled={!path.trim() || addLocation.isPending}>{t('projects.location.add')}</Button>
           </form>
         )}
@@ -182,7 +184,7 @@ export function ProjectCard({ project, nodes, topics }: { project: ProjectRow; n
           <PopoverTrigger asChild><Button type="button" size="sm" variant="outline" disabled={bind.isPending}>{t('projects.topics.pick')}</Button></PopoverTrigger>
           <PopoverContent className="max-h-64 overflow-auto">
             {topics.length === 0 ? <p className="text-xs text-muted-foreground">{t('projects.topics.empty')}</p> : topics.map((topic) => (
-              <Button variant="row" size="bare" key={topic.id} type="button" aria-pressed={topicIds.includes(topic.id)} disabled={bind.isPending} className="flex w-full items-center rounded-lg px-2 py-1.5 text-left text-sm hover:bg-[var(--glass-hover)] aria-pressed:font-medium" onClick={() => toggleTopic(topic.id)}>{topic.name}</Button>
+              <Button variant="row" size="bare" key={topic.id} type="button" aria-pressed={topicIds.includes(topic.id)} disabled={bind.isPending} className="flex min-h-[var(--surface-overlay-height)] w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-sm [overflow-wrap:anywhere] hover:bg-[var(--glass-hover)] aria-pressed:bg-[var(--selected)] aria-pressed:font-medium max-sm:min-h-11" onClick={() => toggleTopic(topic.id)}>{topic.name}</Button>
             ))}
           </PopoverContent>
         </Popover>

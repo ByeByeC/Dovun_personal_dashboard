@@ -282,7 +282,12 @@ test('A13 A15 A22: hints and solutions remain recorded across retries without cl
   await openPractice(page, current);
   await page.getByRole('button', { name: '提示', exact: true }).click();
   await expect(page.getByTestId('practice-session')).toContainText('想想重做后是否还需要回看旧答案');
-  await page.getByRole('radio', { name: '提交时保存原始答案' }).check();
+  const answer = page.getByRole('radio', { name: '提交时保存原始答案' });
+  const fill = () => answer.evaluate(el => getComputedStyle(el).backgroundColor);
+  const empty = await fill();
+  await answer.check();
+  // Before any choice, :indeterminate matches the whole radio group. It must not paint a mixed checkbox.
+  expect(await fill()).not.toBe(empty);
   await page.getByTestId('practice-submit').click();
   current = await waitForGrade(request, current.id);
   expect(current.items[0].attempts[0].assisted).toBe(true);

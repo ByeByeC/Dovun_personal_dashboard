@@ -39,7 +39,7 @@ export function ControllerCard({ origin }: { origin: string }) {
         </div>
       </dl>
       <Collapsible className="mt-4 border-t border-[var(--glass-divider)] pt-3">
-        <CollapsibleTrigger type="button" className="group flex w-full items-center gap-2 text-left text-sm font-medium">
+        <CollapsibleTrigger type="button" className="group flex w-full items-center gap-2 text-left max-sm:min-h-11 text-sm font-medium">
           <ChevronDown aria-hidden="true" className="size-4 text-muted-foreground transition-transform group-data-[state=open]:rotate-180" />
           {t('computers.controller.commands')}
         </CollapsibleTrigger>

@@ -159,8 +159,10 @@ export function LibraryPage({ topics, selectedTopicId = '', onOpenTask }: { topi
     if (!documentScope || importingBundle) return;
     setImportingBundle(true);
     try { const { importResourceBundle } = await import('@/lib/documents/bundle.js'); const imported = await importResourceBundle(file, documentScope, { folderId: snapshot.folderId || null }); await refresh(); openDocument({ resourceId: imported.resourceId }); }
-    catch (error) { toast.error(error instanceof Error ? error.message : t('shared.actionFailed')); }
-    finally { setImportingBundle(false); }
+    catch (error) {
+      const message = error instanceof Error ? error.message : t('shared.actionFailed');
+      toast.error(message === 'INVALID_BUNDLE_ARCHIVE' ? t('document.invalidBundleArchive') : message);
+    } finally { setImportingBundle(false); }
   };
   const onDrop = async (event: DragEvent) => {
     if (event.defaultPrevented || (event.target instanceof Element && event.target.closest('[data-testid="document-workspace"]'))) return;

@@ -1,0 +1,25 @@
+/* Use the space left after the navigation and assistant panes, not the device width. */
+.worktree-node { container: worktree / inline-size; }
+.worktree-list { table-layout: fixed; overflow-wrap: anywhere; }
+.worktree-list :is(th, td) { padding-block: .625rem; padding-inline-end: .75rem; }
+.worktree-list th:nth-child(2) { width: 30%; }
+.worktree-list th:nth-child(3) { width: 23%; }
+.worktree-list th:nth-child(4) { width: 12%; }
+.worktree-list code { display: block; }
+.worktree-field { display: none; }
+
+@container worktree (max-width: 42rem) {
+  .worktree-node button { scroll-margin-block-end: 5rem; }
+  .worktree-list, .worktree-list :is(thead, tbody) { display: block; }
+  .worktree-list tr {
+    display: grid;
+    grid-template-columns: 1.5rem minmax(0, 1fr);
+    gap: .375rem;
+    padding-block: .75rem;
+  }
+  .worktree-list tr :is(th, td) { width: auto; padding: 0; line-height: 1.5; }
+  .worktree-list th:nth-child(n+3) { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden; }
+  .worktree-list td:nth-child(2) > div { font-size: var(--control-font-size); }
+  .worktree-list td:nth-child(n+3) { grid-column: 2; position: relative; padding-inline-start: 4rem; }
+  .worktree-field { display: block; position: absolute; inset-inline-start: 0; color: var(--muted-foreground); }
+}

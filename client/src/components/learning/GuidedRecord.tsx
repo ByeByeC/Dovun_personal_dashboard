@@ -36,9 +36,9 @@ export function GuidedRecord({ scope, unit, lease, onAskAssistant }: {
     askAssistant({ kind: 'draft', title: contextLabel(unit.nodeTitle), learningMapId: unit.session.mapId, learningNodeId: unit.nodeId,
       text: JSON.stringify({ sessionId, submitted: data.submitted, blockers: data.blockers, nextStep: data.nextStep, attemptIds: unit.session.items.flatMap(i => i.attempts.map(a => a.id)) }), unsaved: false }, { prompt: t('proposalPrompt') });
   }
-  return <Surface tone="sheet" className="space-y-3 p-4" data-testid="guided-settlement">
-  <h3 className="font-semibold">{t('settlement')}</h3><p>{t('outcomes.' + data.outcome)} · {t('savedAttempts', { n: data.saved.attempts })}</p>
-  <dl className="grid grid-cols-2 gap-2">{(['preTeachingAttempts', 'trainingPassed', 'crossDayPassed', 'pendingGrading', 'unresolved'] as const).map(k => <div key={k}><dt className="text-xs text-muted-foreground">{t(k)}</dt><dd>{data[k]}</dd></div>)}</dl>
+  return <Surface tone="sheet" className="space-y-4 p-4" data-testid="guided-settlement">
+  <h3 className="text-lg font-semibold">{t('settlement')}</h3><p>{t('outcomes.' + data.outcome)} · {t('savedAttempts', { n: data.saved.attempts })}</p>
+  <dl className="grid grid-cols-2 gap-3 sm:grid-cols-3">{(['preTeachingAttempts', 'trainingPassed', 'crossDayPassed', 'pendingGrading', 'unresolved'] as const).map(k => <div key={k}><dt className="text-xs text-muted-foreground">{t(k)}</dt><dd className="mt-1 text-xl font-semibold">{data[k]}</dd></div>)}</dl>
   <p>{t('blockers')} · {data.blockers.length ? data.blockers.join(' · ') : t('noneRecorded')}</p><p>{t('nextStep')} · {data.nextStep}</p>
   <p>{t('engineering', { n: data.saved.artifacts })}</p>
   {data.engineering.map(a => <div key={a.id} className="break-words"><strong>{a.title}</strong><p>{a.reference}</p><p>{a.observedResult}</p></div>)}

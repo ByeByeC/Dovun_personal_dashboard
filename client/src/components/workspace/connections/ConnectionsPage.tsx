@@ -80,7 +80,7 @@ export function ConnectionsPage({ topics, archivedTopics = [] }: { topics: Topic
   };
   const dialogKey = mode.kind === 'edit' ? mode.connection.id : 'create';
   return (
-    <section className="workspace-page mx-auto max-w-4xl space-y-6 p-5 sm:p-7">
+    <section className="connections-page workspace-page mx-auto max-w-4xl space-y-6 p-5 sm:p-7">
       <header className="flex items-start justify-between gap-3">
         <div className="min-w-0">
           <h1 className="text-2xl font-semibold">{t('connections.title')}</h1>

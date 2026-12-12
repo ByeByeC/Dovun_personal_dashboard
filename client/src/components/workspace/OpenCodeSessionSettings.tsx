@@ -125,7 +125,7 @@ export function OpenCodeSessionSettings({ settings, online, supported, busy, ref
             onChange={(mode) => edit({ mode: mode === 'plan' ? 'plan' : 'default' })} />}
           {stale && <div className="space-y-2">
             <p role="alert" className="text-sm text-destructive">{t('harness.settings.openCodeStale')}</p>
-            <Button type="button" variant="outline" size="sm" disabled={disabled} onClick={() => edit({ revision: settings.revision })}>
+            <Button type="button" variant="outline" size="sm" className="max-sm:min-h-11" disabled={disabled} onClick={() => edit({ revision: settings.revision })}>
               {t('harness.settings.keepDraft')}</Button>
           </div>}
           {dirty && !saving && <p className="text-xs text-muted-foreground">{t('harness.settings.openCodeDraft')}</p>}
@@ -136,7 +136,7 @@ export function OpenCodeSessionSettings({ settings, online, supported, busy, ref
       {saving && !error && <p role="status" className="text-sm text-muted-foreground">{t('harness.settings.saving')}</p>}
       {saved && !dirty && <p role="status" className="text-sm text-muted-foreground">{t('harness.settings.saved')}</p>}
       {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
-      <DialogFooter className="sm:flex-wrap">
+      <DialogFooter className="harness-settings-actions">
         {onRetry && <Button type="button" variant="outline" onClick={onRetry}>{t('harness.retry')}</Button>}
         <Button type="button" variant="outline" disabled={!online || busy || saving || refreshing === 'loading'} onClick={onRefresh}>
           {t('harness.settings.refreshSettings')}</Button>
