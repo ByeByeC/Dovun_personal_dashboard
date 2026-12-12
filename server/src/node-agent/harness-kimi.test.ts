@@ -189,6 +189,25 @@ it('rejects a concurrent prompt, interrupts the active turn, and reports native 
   await locked.close();
 });
 
+it('reopens a native turn when the next user chunk follows an uncommitted answer', () => {
+  const replay = [
+    { sessionId: 's', update: { sessionUpdate: 'user_message_chunk', content: { type: 'text', text: '第一条原消息' } } },
+    { sessionId: 's', update: { sessionUpdate: 'user_message_chunk', content: { type: 'text', text: '<system-reminder>\nfixture only\n</system-reminder>' } } },
+    { sessionId: 's', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '第一条原回复' } } },
+    { sessionId: 's', update: { sessionUpdate: 'user_message_chunk', content: { type: 'text', text: '从手机接着聊' } } },
+    { sessionId: 's', update: { sessionUpdate: 'user_message_chunk', content: { type: 'text', text: '<system-reminder>\nfixture only\n</system-reminder>' } } },
+    { sessionId: 's', update: { sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: '先核对请求' } } },
+    { sessionId: 's', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Kimi stub 记得 从手机接着聊' } } },
+  ];
+  const turns = kimiHistoryTurns(replay, 's');
+  expect(turns.map((turn) => [turn.id, turn.status])).toEqual([['kimi-turn-1', 'completed'], ['kimi-turn-2', 'completed']]);
+  const rows = (turn: (typeof turns)[number]) => turn.items.map((item) => [item.id, item.type === 'userMessage'
+    ? (item.content as Array<{ text: string }>).map((part) => part.text).join('\n') : item.text, item.phase ?? '']);
+  expect(rows(turns[0])).toEqual([['kimi-turn-1:user', '第一条原消息', ''], ['kimi-turn-1:answer:0', '第一条原回复', 'final_answer']]);
+  expect(rows(turns[1])).toEqual([['kimi-turn-2:user', '从手机接着聊', ''],
+    ['kimi-turn-2:thought:0', '先核对请求', 'commentary'], ['kimi-turn-2:answer:1', 'Kimi stub 记得 从手机接着聊', 'final_answer']]);
+});
+
 it('does not mark a completed thought-only replay as interrupted', () => {
   const turns = kimiHistoryTurns([
     { sessionId: 's', update: { sessionUpdate: 'user_message_chunk', content: { type: 'text', text: 'question' } } },
