@@ -575,6 +575,23 @@ function explicitTargetFilter(text: string) {
     && (!path || candidate.path === path);
 }
 
+export async function matchDispatchTargets(tx: PlanDb, text: string) {
+  const candidates = await workDispatchTargetCandidates(undefined, undefined, undefined, tx, true);
+  const namesNode = (candidate: DispatchTarget) => namedValue(text, candidate.nodeId) || namedValue(text, candidate.nodeName);
+  const namesLocation = (candidate: DispatchTarget) => namedValue(text, candidate.locationId)
+    || namedValue(text, candidate.path) || namedValue(text, candidate.projectName);
+  const matchesSelection = explicitTargetFilter(text);
+  const namedNodes = candidates.some(namesNode);
+  const namedLocations = candidates.some(namesLocation);
+  const namedHarnesses = harnessKind.options.filter(kind => namedValue(text, kind) || namedValue(text, harnessNames[kind]));
+  const targets = candidates.filter(candidate =>
+    matchesSelection(candidate)
+    && (!namedHarnesses.length || namedHarnesses.includes(candidate.harness))
+    && (!namedNodes || namesNode(candidate))
+    && (!namedLocations || namesLocation(candidate)));
+  return { targets, namesLocation };
+}
+
 async function buildDispatchPlan(
   tx: PlanDb, actor: Actor, proposal: PlanProposal, runId: string, workspaceId: string, capturedAt: string,
 ) {
@@ -590,19 +607,7 @@ async function buildDispatchPlan(
   if (sessionId && (!session || !session.threadId || !session.cwd || session.archivedAt || session.status !== 'ready' || session.activeNodeId !== session.nodeId)) {
     throw new DomainError('HARNESS_SESSION_RETIRED', '选择的会话没有可核对的原生线程或已不可用', 409);
   }
-  const candidates = await workDispatchTargetCandidates(undefined, undefined, undefined, tx, true);
-  const namesNode = (candidate: DispatchTarget) => namedValue(text, candidate.nodeId) || namedValue(text, candidate.nodeName);
-  const namesLocation = (candidate: DispatchTarget) => namedValue(text, candidate.locationId)
-    || namedValue(text, candidate.path) || namedValue(text, candidate.projectName);
-  const matchesSelection = explicitTargetFilter(text);
-  const namedNodes = candidates.some(namesNode);
-  const namedLocations = candidates.some(namesLocation);
-  const namedHarnesses = harnessKind.options.filter(kind => namedValue(text, kind) || namedValue(text, harnessNames[kind]));
-  const targets = candidates.filter(candidate =>
-    matchesSelection(candidate)
-    && (!namedHarnesses.length || namedHarnesses.includes(candidate.harness))
-    && (!namedNodes || namesNode(candidate))
-    && (!namedLocations || namesLocation(candidate)));
+  const { targets, namesLocation } = await matchDispatchTargets(tx, text);
   const bound = saved.sourceBinding?.projectId;
   const eligible = session
     ? targets.filter(candidate => candidate.nodeId === session.nodeId && candidate.locationId === session.locationId && candidate.harness === session.harness)

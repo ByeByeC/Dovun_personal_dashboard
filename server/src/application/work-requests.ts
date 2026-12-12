@@ -109,7 +109,7 @@ export function workBriefDigest(raw: unknown): string {
 
 type Db = Prisma.TransactionClient;
 type ResolvedSource = {
-  kind: 'task' | 'conversation';
+  kind: 'task' | 'conversation' | 'personal';
   topicId: string | null;
   revision: number | null;
   sourceTaskId: string | null;
@@ -307,7 +307,7 @@ async function assertAttachmentsAuthorized(tx: Db, brief: FrozenBrief) {
  * A replacement project location with the same project and path is the only accepted alias;
  * a changed path, re-pairing, retired node/location or another owner is rejected.
  */
-async function assertTargetBinding(tx: Db, actor: Actor, request: WorkRequest, session: HarnessSession, command: { commandId: string; payload: string } | null) {
+export async function assertTargetBinding(tx: Db, actor: Actor, request: WorkRequest, session: HarnessSession, command: { commandId: string; payload: string } | null) {
   if (request.ownerId !== actor.id) throw new DomainError('WORK_REQUEST_NOT_FOUND', '工作请求不存在', 404);
   const rawTarget = (() => { try { return JSON.parse(request.targetJson) as unknown; } catch { return null; } })();
   const target = targetSnapshotSchema.safeParse(rawTarget);
@@ -344,6 +344,13 @@ async function assertTargetBinding(tx: Db, actor: Actor, request: WorkRequest, s
   }
 
   // The source operator must still be the owner's saved user turn, not an assistant or tool message.
+  if (request.sourceKind === 'personal') {
+    const { timelineId, seq, contentHash } = JSON.parse(request.sourceSnapshotJson);
+    const workspace = await tx.syncWorkspace.findUniqueOrThrow({ where: { id: 'workspace' } });
+    const timeline = await tx.personalTimeline.findFirst({ where: { id: timelineId, ownerId: actor.id, workspaceId: workspace.workspaceId } });
+    const turn = timeline && await tx.personalTurn.findFirst({ where: { timelineId, seq, kind: 'chat', status: 'completed' } });
+    if (!turn || digest(turn.question) !== contentHash) throw new DomainError('SOURCE_UNAVAILABLE', '个人原话已不可用', 409);
+  }
   if (request.sourceKind === 'conversation') {
     const conversation = request.sourceConversationId ? await tx.conversation.findUnique({ where: { id: request.sourceConversationId } }) : null;
     const message = conversation && request.sourceMessageId ? await tx.message.findUnique({ where: { id: request.sourceMessageId } }) : null;
@@ -539,7 +546,7 @@ export async function persistWorkRequest(actor: Actor, raw: unknown, tracking: W
 
 /** Shared write step. The plan caller supplies the verified snapshot and owns the transaction. */
 export async function persistFrozenWorkRequest(
-  tx: Db, actor: Actor, input: Omit<z.infer<typeof createInput>, 'tracking'> & { tracking: WorkTracking }, requestHash: string,
+  tx: Db, actor: Actor, input: Omit<z.infer<typeof createInput>, 'tracking' | 'source'> & { tracking: WorkTracking; source: WorkSourceInput | { kind: 'personal'; seq: number } }, requestHash: string,
   source: ResolvedSource, target: ResolvedTarget, frozen: FrozenBrief,
   previous: Pick<WorkRequest, 'id' | 'groupId'> | null, intent?: WorkDispatchIntentOptions,
 ) {
@@ -603,7 +610,9 @@ export function frozenWorkRequestDto(row: WorkRequest) {
   const brief = JSON.parse(row.briefJson) as FrozenBrief;
   const sourceSnapshot = JSON.parse(row.sourceSnapshotJson) as Record<string, unknown>;
   const target = JSON.parse(row.targetJson) as Record<string, unknown>;
-  const sourceDto = sourceSnapshot.kind === 'task'
+  const sourceDto = sourceSnapshot.kind === 'personal'
+    ? { kind: 'personal', seq: sourceSnapshot.seq, contentHash: sourceSnapshot.contentHash, capturedAt: sourceSnapshot.capturedAt }
+    : sourceSnapshot.kind === 'task'
     ? { kind: 'task', taskId: sourceSnapshot.taskId, topicId: sourceSnapshot.topicId, revision: sourceSnapshot.revision,
       title: sourceSnapshot.title, status: sourceSnapshot.status, dueDate: sourceSnapshot.dueDate,
       contentHash: digest({ title: sourceSnapshot.title, description: sourceSnapshot.description, status: sourceSnapshot.status,
@@ -693,6 +702,7 @@ export async function attachWorkAttempt(actor: Actor, requestId: string, raw: un
         seq: native?.seq ?? null,
       };
     }
+    if (request.sourceKind === 'personal') throw new DomainError('FORBIDDEN', '个人交付仅允许已授权的执行尝试', 403);
     if (request.tracking === 'activity') {
       throw new DomainError('ACTIVITY_ATTEMPT_REQUIRES_DISPATCH', '活动的新尝试需要通过执行入口创建', 409);
     }

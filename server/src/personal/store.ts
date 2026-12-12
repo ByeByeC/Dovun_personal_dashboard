@@ -46,6 +46,7 @@ export function publicTurn({
   sourcesJson,
 }: PersonalTurn) {
   return {
+    ...(topic === 'delivery:v1' && status === 'completed' ? { delegation: true } : {}),
     suggestRemember:
       kind === 'chat' &&
       status === 'completed' &&
