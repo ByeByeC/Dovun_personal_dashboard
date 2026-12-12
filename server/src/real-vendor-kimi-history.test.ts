@@ -67,7 +67,7 @@ async function spawnAgent(root: string, nodeId: string, token: string, cwd: stri
 type Message = { id?: string; turnId?: string; role?: string; text?: string; clientCommandId?: string; phase?: string };
 type View = { turn?: { id?: string; status?: string } | null; turns?: Array<{ id: string; status: string }>; messages?: Message[] };
 
-it.runIf(real)('real Kimi live history read is blocked while the active CLI holds the session', async () => {
+it.runIf(real)('real Kimi history read reuses the live connection and adopts the command identity', async () => {
   const owner = ownerRequest(app);
   const paired = await owner.post('/api/nodes').send({ name: 'kimi48-node' });
   expect(paired.status).toBe(200);
@@ -122,13 +122,15 @@ it.runIf(real)('real Kimi live history read is blocked while the active CLI hold
   const liveMessages = liveView.messages ?? [];
 
   const historyResponse = await owner.post(`${base}/history`).send({});
-  const historyView = (historyResponse.body.data?.view ?? {}) as View;
+  expect(historyResponse.status, JSON.stringify(historyResponse.body)).toBe(200);
+  const historyView = historyResponse.body.data.view as View;
   const historyMessages = historyView.messages ?? [];
   const pick = (messages: Message[], marker: string) => messages.filter((message) => message.role === 'assistant' && message.phase === 'final_answer' && String(message.text).includes(marker));
   const liveOne = pick(liveMessages, 'KIMI48_HISTORY_ONE');
   const liveTwo = pick(liveMessages, 'KIMI48_HISTORY_TWO');
   const historyOne = pick(historyMessages, 'KIMI48_HISTORY_ONE');
   const historyTwo = pick(historyMessages, 'KIMI48_HISTORY_TWO');
+  const historyUser = (commandId: string) => historyMessages.filter((message) => message.role === 'user' && message.clientCommandId === commandId);
 
   const out = {
     version: '2.9.0',
@@ -143,11 +145,22 @@ it.runIf(real)('real Kimi live history read is blocked while the active CLI hold
     },
     history: {
       http: historyResponse.status,
-      code: historyResponse.body.code ?? null,
-      error: historyResponse.body.error ?? null,
-      messages: historyMessages.length,
+      turns: historyView.turns?.map((turn) => [turn.id, turn.status]),
       one: historyOne.map((message) => [message.id, message.turnId, message.text]),
       two: historyTwo.map((message) => [message.id, message.turnId, message.text]),
+      userOne: historyUser('kimi48-one').map((message) => [message.id, message.turnId, message.clientCommandId]),
+      userTwo: historyUser('kimi48-two').map((message) => [message.id, message.turnId, message.clientCommandId]),
+    },
+    paired: {
+      secondTurnAdopted: historyTwo.length === 1 && historyTwo[0].turnId === 'kimi48-two',
+      secondMessageAdopted: historyTwo.length === 1 && liveTwo.length === 1 && historyTwo[0].id === liveTwo[0].id,
+      firstTurnAdopted: historyOne.length === 1 && historyOne[0].turnId === 'kimi48-one',
+      firstMessageAdopted: historyOne.length === 1 && liveOne.length === 1 && historyOne[0].id === liveOne[0].id,
+      userTwoHasLiveCommand: historyUser('kimi48-two').length === 1,
+      userOneHasLiveCommand: historyUser('kimi48-one').length === 1,
+      sameTurnIds: (historyView.turns ?? []).some((turn) => turn.id === 'kimi48-one')
+        && (historyView.turns ?? []).some((turn) => turn.id === 'kimi48-two'),
+      noDuplicateFinals: historyOne.length === 1 && historyTwo.length === 1,
     },
   };
   console.log(JSON.stringify({ event: 'real-kimi-history', ...out }));
@@ -155,10 +168,14 @@ it.runIf(real)('real Kimi live history read is blocked while the active CLI hold
   expect(liveOne.length).toBe(1);
   expect(liveTwo.length).toBe(1);
   expect(liveView.turn?.status).toBe('completed');
-  // Characterization of the current product gap: a second `kimi acp` cannot load a session that
-  // the active runtime still owns, so the HTTP history read returns a stable 409. The companion
-  // real-vendor-kimi-history-lock probe proves the same-process replay and identity pairing work.
-  expect(historyResponse.status).toBe(409);
-  expect(historyResponse.body.code).toBe('HARNESS_READ_UNAVAILABLE');
-  expect(historyMessages.length).toBe(0);
+  expect(out.paired).toEqual({
+    secondTurnAdopted: true,
+    secondMessageAdopted: true,
+    firstTurnAdopted: true,
+    firstMessageAdopted: true,
+    userTwoHasLiveCommand: true,
+    userOneHasLiveCommand: true,
+    sameTurnIds: true,
+    noDuplicateFinals: true,
+  });
 }, 600_000);

@@ -7,6 +7,7 @@ import { ClaudeHarnessRuntime } from './harness-claude.js';
 import { OpenCodeHarnessRuntime } from './harness-opencode.js';
 import { DshHarnessRuntime } from './harness-dsh.js';
 import { ZCodeHarnessRuntime } from './harness-zcode.js';
+import { KimiHarnessRuntime } from './harness-kimi.js';
 import { zcodeStreamEvents } from './harness-zcode-live.js';
 import { harnessInstanceId, openHarnessRuntime } from './harness-runtimes.js';
 import { zcodeHarnessTool } from './harness-zcode-tools.js';
@@ -22,6 +23,7 @@ import {
   type HarnessDelivery, type HarnessEvent, type HarnessLease,
   type HarnessApproval, type HarnessCommand, type HarnessInputAttachment, type HarnessKind, type HarnessQueue, type HarnessQueueItem, type HarnessReceipt,
   type HarnessSettingsSelection, type HarnessSnapshot, type HarnessSync, type HarnessView,
+  type HarnessReadTask,
 } from './harness-protocol.js';
 
 type SavedQueueItem = HarnessQueueItem & { attachments?: HarnessInputAttachment[] };
@@ -97,6 +99,8 @@ export class HarnessController {
   private workspaceSandbox: Record<string, unknown> = {};
   private attaching: { threadId: string; notifications: Notification[] } | null = null;
   private lastWork = Date.now();
+  /** A native history read shares the live Kimi ACP connection; commands wait for it to finish. */
+  private historyRead: Promise<void> | null = null;
 
   constructor(private readonly dataDir: string, nodeKey: string, private readonly roots: string[], private readonly sync: Sync,
     private readonly library = false, private readonly harness: HarnessKind = 'codex', private zcodeSessionModel = false) {
@@ -146,6 +150,7 @@ export class HarnessController {
       this.snapshotNeeded = true;
     }
     if (this.stopped) { await this.close(); return; }
+    if (this.historyRead) await this.historyRead;
     if (this.binding?.sessionId !== lease.sessionId) {
       if (this.app) await this.dropApp();
       const saved = await readJson<Binding>(this.bindingPath);
@@ -1083,10 +1088,44 @@ export class HarnessController {
   }
 
   parkIfIdle() {
-    if (this.stopped || this.work || this.upload || this.events.length || this.approvalAcks.size
+    if (this.stopped || this.work || this.upload || this.events.length || this.approvalAcks.size || this.historyRead
         || this.workspace && this.binding?.queue?.items[0]?.status === 'queued'
         || this.view.turn?.status === 'inProgress' || this.view.approvals.length || Date.now() - this.lastWork < 120_000) return;
     return this.close(Boolean(this.app && this.binding && !this.snapshotNeeded));
+  }
+
+  /**
+   * Read history through the live Kimi ACP connection when this controller owns the requested
+   * native session. Kimi rejects a second `kimi acp` process loading a session that is still held,
+   * so the library fallback only works after this runtime is closed or parked.
+   *
+   * Returns null when the task belongs to another thread/controller. Commands wait for a read in
+   * progress; a read is refused while a turn or another command is running so it never shares the
+   * connection with a prompt or a second `session/load`.
+   */
+  async readActiveHistory(task: Extract<HarnessReadTask, { kind: 'history' }>):
+    Promise<{ view: HarnessView; nextCursor: string | null } | null> {
+    if (this.stopped || this.harness !== 'kimi' || !(this.app instanceof KimiHarnessRuntime) || !this.binding) return null;
+    if (task.harness !== undefined && task.harness !== 'kimi') return null;
+    if (task.threadId !== this.binding.threadId || task.cwd !== this.binding.cwd) return null;
+    if (this.historyRead) throw new CodexRejected('Kimi Code 正在读取历史，请稍后再试');
+    if (this.work || this.view.turn?.status === 'inProgress') {
+      throw new CodexRejected('Kimi Code 正在处理当前轮，请稍后再读取历史');
+    }
+    const app = this.app, binding = this.binding;
+    const reading = (async () => {
+      const page = await app.request('thread/turns/list', {
+        threadId: binding.threadId, cursor: task.cursor, limit: 12,
+      });
+      const { view } = await projectCodexHistory(page.data, binding.cwd, this.roots, false, false, undefined, 'kimi');
+      return { view, nextCursor: text(asObject(page).nextCursor) || null };
+    })();
+    this.historyRead = reading.then(() => undefined, () => undefined);
+    try {
+      return await reading;
+    } finally {
+      this.historyRead = null;
+    }
   }
 
   async close(parked = false) {

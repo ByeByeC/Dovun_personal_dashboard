@@ -448,9 +448,15 @@ export class NodeAgent {
   private async answerHarnessRead(task: HarnessReadTask) {
     this.readingHarnesses.add(task.id);
     try {
-      const reply = this.config.roots.length
+      // A live Kimi runtime owns its native session; a second CLI cannot load it. Reuse the live
+      // connection only when a controller matches this exact thread/cwd, otherwise keep the
+      // library fallback (stored sessions and already closed streams).
+      const active = task.kind === 'history' && task.harness === 'kimi'
+        ? await this.activeKimiHistory(task).catch((error) => ({ error: this.summary(error) || '无法读取 Kimi 对话' }))
+        : null;
+      const reply = active ?? (this.config.roots.length
         ? await readHarnessLibrary(task, this.config.roots, this.config.dataDir).catch((error) => ({ error: this.summary(error) || '无法读取 Codex 对话' }))
-        : { error: '这台电脑当前没有共享目录' };
+        : { error: '这台电脑当前没有共享目录' });
       if (this.stopped) return;
       if ('view' in reply) {
         let view = reply.view;
@@ -460,6 +466,13 @@ export class NodeAgent {
       } else await this.api('/harness-library/' + task.id, reply);
     } catch (error) { this.rememberError(error); }
     finally { this.readingHarnesses.delete(task.id); }
+  }
+  private async activeKimiHistory(task: Extract<HarnessReadTask, { kind: 'history' }>) {
+    for (const controller of this.harnesses.values()) {
+      const page = await controller.readActiveHistory(task);
+      if (page) return page;
+    }
+    return null;
   }
   private readonly readingDirectories = new Set<string>();
   private async answerDirectory(task: DirectoryTask) {

@@ -9,7 +9,7 @@
 - 本轮只新增隔离探针与报告，产品代码零改动；未推送、未合并 PR、未安装或发布。
 - 结论：
   1. **Codex 0.172.0 用实际可用的 `gpt-6.2-sol` 跑通**：SSE 断线重连同一原生 turn、只出现一次终态、重复指令不产生第二个原生 turn；执行器重启后同一 thread 的历史仍只有 1 条终稿、1 条用户回显。
-  2. **Kimi 2.9.0 发现一个可复现的真实产品缺口**：活跃 Kimi 会话被 `KimiHarnessRuntime` 持有时，产品 `/history` 另起 `kimi acp` 进程执行 `session/load`，稳定返回 `HARNESS_READ_UNAVAILABLE`（409，底层 `Internal error`）；关闭 runtime 后同一读取成功。同一 ACP 进程内的 `session/load` 回放正常，`adoptLiveTurnIdentities` 能把 `kimi-turn-1` 正确归并为实时 command id、message ids 与 `clientCommandId`。因此数据层可关联，产品路径被会话占用阻断。已先回主控（`msg_4e2fa0f4c5fe`）并给出最小修复边界。
+  2. **Kimi 2.9.0 的真实产品缺口已被主控授权修复**：修复前活跃 Kimi 会话被 `KimiHarnessRuntime` 持有时，产品 `/history` 另起 `kimi acp` 进程执行 `session/load`，稳定返回 `HARNESS_READ_UNAVAILABLE`（409，底层 `Internal error`）；关闭 runtime 后同一读取成功。修复后活跃会话复用当前 Kimi ACP 连接，`/history` 返回 200 并保留 `adoptLiveTurnIdentities` 的 command id/message id/`clientCommandId` 归并；忙、并发、线程不匹配和关闭状态都有回归。详见 `docs/reports/2026-12-12-item48-kimi-active-history-fix.md`。
   3. **Claude Code 2.1.345**：执行器重启后 `--resume` 同一原生会话，实时快照与 `/history` 都只有 1 条终稿、1 条用户消息，未观察到恢复重复。
   4. 供应商**自然**重复/晚到仍未观察到，也没有可用正式触发条件；本轮不把本地回放或 stub 报成供应商自然事件。
 
@@ -209,7 +209,7 @@ npx vitest run src/real-vendor-claude-recovery.test.ts --reporter=verbose
 
 ## 8. 未完成项与确切缺口
 
-1. **Kimi 活跃会话 `/history` 关联**：真实缺口已复现。缺口不是数据格式，而是读取路径另起 CLI 进程；需主控授权按 §5.3 修产品，或保留为未验证。复现命令见 §5.1，证据 `kimi2/test3.log`。
+1. **Kimi 活跃会话 `/history` 关联**：已由主控授权修复（`msg_3c8fc4fc61c8`）。修复前 409 证据为 `kimi2/test3.log`，修复后真实 200/身份归并与单测见 `2026-12-12-item48-kimi-active-history-fix.md`；剩余的是真实“会话忙”HTTP 路径和供应商自然重复/晚到。
 2. **Kimi 供应商自然重复/晚到**：未观察到，也没有正式触发条件。现有证据只覆盖同进程 `session/load` 回放和关闭后读取成功；不能据此声明供应商会自然重复。缺 vendor 侧触发/真实 trace。
 3. **Codex 供应商自然重复/晚到**：未观察到。Codex app-server 没有暴露重放/延迟帧的正式开关；本轮只验证了正常重连、终态和同 command 幂等。缺 vendor 侧正式触发或真实异常 trace；本地代理注入不能算自然事件。
 4. **Codex 默认模型**：全局配置仍是 `gpt-6.3-astra`，不在 0.172.0 官方目录；本轮用 `gpt-6.2-sol` 的进程级覆盖。若产品要以 `gpt-6.3-astra` 运行，需要更新 CLI/账号提供该模型，或由用户确认把全局默认改到受支持模型；本轮未改。
