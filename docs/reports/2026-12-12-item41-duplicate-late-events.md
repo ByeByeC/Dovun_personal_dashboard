@@ -167,7 +167,8 @@ CODEX_HOME=<tmp> codex exec --skip-git-repo-check --json \
 - 修改测试夹具：`server/test/stub-opencode-service.mjs`（真实服务式 `durable.seq` + 旧终态重发开关）
 - 修改合约测试：`server/src/node-agent/harness-opencode.test.ts`（新增 1 条回归）
 - 新增报告：`docs/reports/2026-12-12-item41-duplicate-late-events.md`（本文件）
-- 提交：本地提交，未推送、未合并；提交 SHA 见 `git log -1`（报告随提交写入）。
+- 提交：产品修复、夹具、合约回归、真实用例与本报告的主体提交为 `ed7bdb3473dff0a27bc3bd8895eb13d3ad8c839f`；本节 SHA 说明单独随后提交，未推送、未合并。
+- 基线：`3d280753e8d7734b2907a38b711878047134c861`。
 - 测试产物（仓库外，保留供复核）：
   - `/tmp/item41-verify-132504/test.log`（真实用例完整输出，含上述 JSON）
   - `/tmp/item41-verify-132504/regression.log`（30 个回归测试）
