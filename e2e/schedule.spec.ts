@@ -318,16 +318,63 @@ test('空白处创建支持输入法和取消，完成后保留且隐藏选择�
   const block = page.locator(`[data-task-id="${rows[0].id}"]`);
   await block.getByLabel('完成任务：输入法创建', { exact: true }).click();
   await expect(block.getByLabel('重开任务：输入法创建')).toBeChecked();
-  // 创建/完成横幅是 8 秒的可撤销提示，手机上横跨整个顶部，压住右上角“更多规划操作”及其菜单前两项；
-  // 指针停在横幅上还会暂停它的收起计时（Sonner 悬停暂停）。等横幅按设计自行收起再打开菜单，
-  // 否则点击会落在横幅上并一直重试，而不是测到“隐藏选择可恢复”本身。
-  await expect(page.locator('[data-sonner-toast]')).toHaveCount(0, { timeout: 15_000 });
   await page.getByRole('button', { name: '更多规划操作', exact: true }).click();
   await page.getByRole('menuitemcheckbox', { name: '显示已完成', exact: true }).click();
   await expect(block).toHaveCount(0);
   await page.reload(); await page.getByRole('button', { name: '更多规划操作', exact: true }).click();
   await expect(page.getByRole('menuitemcheckbox', { name: '显示已完成', exact: true })).toHaveAttribute('aria-checked', 'false');
   await page.getByRole('menuitemcheckbox', { name: '显示已完成', exact: true }).click(); await expect(block).toHaveCount(1);
+});
+
+test('提示条显示时排期页头与菜单仍可点，撤销仍可用', async ({ page, request }) => {
+  const day = today();
+  const phone = () => page.viewportSize()!.width <= 639;
+  await page.goto('/#/plan');
+  await page.getByRole('button', { name: '日', exact: true }).click();
+  await page.getByRole('button', { name: `在${day} 15:00添加任务`, exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: '创建任务', exact: true });
+  await dialog.getByLabel('任务标题').fill('带提示操作');
+  await dialog.getByRole('button', { name: '创建任务', exact: true }).click();
+  await expect(dialog).toHaveCount(0);
+  const block = page.locator('[data-task-id]').filter({ hasText: '带提示操作' });
+  await block.getByLabel('完成任务：带提示操作', { exact: true }).click();
+  const banners = page.locator('[data-sonner-toast]');
+  await expect(banners).toHaveCount(2);
+  // 横幅刚出现时还在入场动画中，先等它停稳，再看真实的命中点。
+  let previousBoxes = '';
+  await expect.poll(async () => {
+    const boxes = await banners.evaluateAll((nodes) => nodes.map((node) => {
+      const rect = node.getBoundingClientRect();
+      return `${rect.x},${rect.y},${rect.width},${rect.height}`;
+    }).join('|'));
+    const settled = boxes.length > 0 && boxes === previousBoxes;
+    previousBoxes = boxes;
+    return settled;
+  }, { message: '提示条位置稳定' }).toBe(true);
+  const coveredByBanner = (selector: string, text?: string) => page.evaluate(([query, label]) => {
+    const nodes = [...document.querySelectorAll(query)];
+    const node = label ? nodes.find((item) => item.textContent === label) : nodes[0];
+    if (!node) return true;
+    const rect = node.getBoundingClientRect();
+    const hit = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2);
+    return Boolean(hit?.closest('[data-sonner-toast]'));
+  }, [selector, text ?? ''] as const);
+  // 页头“更多规划操作”和菜单首项都不能被提示条盖住，然后用真实点击/触摸操作。
+  await expect.poll(() => coveredByBanner('button[aria-label="更多规划操作"]')).toBe(false);
+  const more = page.getByRole('button', { name: '更多规划操作', exact: true });
+  if (phone()) await more.tap(); else await more.click();
+  const showCompleted = page.getByRole('menuitemcheckbox', { name: '显示已完成', exact: true });
+  await expect(showCompleted).toBeVisible();
+  await expect.poll(() => coveredByBanner('[role="menuitemcheckbox"]', '显示已完成')).toBe(false);
+  if (phone()) await showCompleted.tap(); else await showCompleted.click();
+  await expect(block).toHaveCount(0);
+  // 显式撤销仍可用：撤销刚才的完成，任务回到未完成，提示条在场时也能点。
+  await expect(banners).toHaveCount(2);
+  const undo = banners.filter({ hasText: '已完成 1 项任务' }).getByRole('button', { name: '撤销', exact: true });
+  await expect(undo).toBeVisible();
+  if (phone()) await undo.tap(); else await undo.click();
+  await expect.poll(async () => (await (await request.get(`${api}/api/tasks?status=all`)).json()).data
+    .find((row: { title: string }) => row.title === '带提示操作')?.status).toBe('todo');
 });
 
 test('安排任务超过50条可搜索、筛选并打开，窄屏周视图没有页面溢出', async ({ page, request }) => {

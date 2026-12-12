@@ -1,5 +1,6 @@
 "use client"
 
+import { useSyncExternalStore } from "react"
 import {
   CircleCheckIcon,
   InfoIcon,
@@ -9,13 +10,33 @@ import {
 } from "lucide-react"
 import { useTheme } from "next-themes"
 import { Toaster as Sonner, type ToasterProps } from "sonner"
+import { useMediaQuery } from "@/hooks/useMediaQuery.js"
+import { hashRouteHead } from "@/lib/focus-presentation.js"
+
+/** 手机上排期页用底部横幅（见下）；随 hash 路由切换即时生效。 */
+const subscribeToHash = (onChange: () => void) => {
+  window.addEventListener("hashchange", onChange)
+  return () => window.removeEventListener("hashchange", onChange)
+}
+const hashSnapshot = () => window.location.hash
+const hashServerSnapshot = () => ""
 
 const Toaster = ({ ...props }: ToasterProps) => {
   const { theme = "system" } = useTheme()
+  const phone = useMediaQuery("(max-width: 639px)")
+  const hash = useSyncExternalStore(subscribeToHash, hashSnapshot, hashServerSnapshot)
+  // 顶部横幅在手机上占满整行，会压住排期页头的「添加任务 / 更多规划操作」和它们打开的菜单，
+  // 横幅里的「撤销」也正好落在「更多」按钮上。排期页把它放到浮动按钮行上方，页头、菜单和撤销都可点；
+  // 桌面和其余页面保持顶部居中。
+  const planBanner = phone && hashRouteHead(hash) === "plan"
+  const bottomOffset = "var(--dovun-float-clearance, calc(76px + env(safe-area-inset-bottom)))"
 
   return (
     <Sonner
       theme={theme as ToasterProps["theme"]}
+      position={planBanner ? "bottom-center" : "top-center"}
+      offset={{ bottom: bottomOffset }}
+      mobileOffset={{ bottom: bottomOffset }}
       className="toaster group"
       icons={{
         success: <CircleCheckIcon className="size-4" />,
