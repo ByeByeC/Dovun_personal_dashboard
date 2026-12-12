@@ -38,7 +38,7 @@ export function WorktreesPage() {
       <p className="mt-1 text-sm text-muted-foreground">{tr('worktrees.intro')}</p></div>
     {overview.isLoading && <p className="text-sm text-muted-foreground">{tr('worktrees.loading')}</p>}
     {overview.error && <p role="alert" className="text-sm text-destructive">{(overview.error as Error).message}</p>}
-    {overview.data && !overview.data.length && <p className="text-sm text-muted-foreground">{tr('worktrees.empty')}</p>}
+    {overview.data && !overview.data.length && <p className="workspace-sheet workspace-empty">{tr('worktrees.empty')}</p>}
     {overview.data?.map((view) => <NodeSection key={view.node.id} view={view} />)}
   </div>;
 }

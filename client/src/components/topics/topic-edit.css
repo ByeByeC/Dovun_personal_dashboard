@@ -15,7 +15,6 @@
 .topic-edit-label-row > [data-slot="label"] { margin: 0; }
 .topic-edit-hint { font-size: 12px; color: var(--muted-foreground); }
 .topic-edit-error { margin-top: 4px; font-size: 12px; color: var(--destructive); }
-.topic-edit-swatches { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
 .topic-edit-date { display: flex; gap: 6px; }
 .topic-edit-date input { max-width: 200px; }
 
@@ -48,7 +47,6 @@
   .topic-edit-dirty { flex-basis: 100%; margin: 0 0 2px; text-align: center; }
   .topic-edit-dialog input:not([type="checkbox"]) { height: 44px; font-size: 16px; }
   .topic-edit-dialog textarea { font-size: 16px; }
-  .topic-edit-dialog .tag-color-swatch { width: 28px; height: 28px; }
   .topic-edit-date input { max-width: none; flex: 1; }
   .topic-edit-archive { flex-direction: column; align-items: stretch; }
   .topic-edit-archive-button { height: 44px; }

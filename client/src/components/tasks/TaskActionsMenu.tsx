@@ -66,7 +66,7 @@ function containMenuEvent(event: { stopPropagation: () => void }) { event.stopPr
 
 const subTriggerClass = 'rounded-lg focus:bg-[var(--menu-highlight)] data-[state=open]:bg-[var(--menu-highlight)]';
 function SubPanel({ children }: { children: ReactNode }) {
-  return <div className="max-h-80 min-w-44 overflow-y-auto p-1" onClick={containMenuEvent} onPointerDown={containMenuEvent}>{children}</div>;
+  return <div className="max-h-80 min-w-0 overflow-y-auto p-1" onClick={containMenuEvent} onPointerDown={containMenuEvent}>{children}</div>;
 }
 // Long task titles must not widen a submenu past the window; the full text stays in the tooltip.
 function TruncatedLabel({ text }: { text: string }) {
@@ -78,7 +78,7 @@ const dropdownParts: Parts = {
   Separator: () => <DropdownMenuSeparator />,
   Sub: (props) => <DropdownMenuSub>{props.children}</DropdownMenuSub>,
   SubTrigger: (props) => <DropdownMenuSubTrigger className={subTriggerClass}>{props.children}</DropdownMenuSubTrigger>,
-  SubContent: (props) => <DropdownMenuSubContent className="w-auto max-w-[min(20rem,var(--radix-dropdown-menu-content-available-width))] p-0"><SubPanel>{props.children}</SubPanel></DropdownMenuSubContent>,
+  SubContent: (props) => <DropdownMenuSubContent className="w-max p-0"><SubPanel>{props.children}</SubPanel></DropdownMenuSubContent>,
 };
 const contextParts: Parts = {
   Item: (props) => <ContextMenuItem variant={props.variant} disabled={props.disabled} aria-label={props['aria-label']} title={props.title} onSelect={(event) => props.onSelect?.(event)}>{props.children}</ContextMenuItem>,
@@ -86,7 +86,7 @@ const contextParts: Parts = {
   Separator: () => <ContextMenuSeparator />,
   Sub: (props) => <ContextMenuSub>{props.children}</ContextMenuSub>,
   SubTrigger: (props) => <ContextMenuSubTrigger className={subTriggerClass}>{props.children}</ContextMenuSubTrigger>,
-  SubContent: (props) => <ContextMenuSubContent className="w-auto max-w-[min(20rem,var(--radix-context-menu-content-available-width))] p-0"><SubPanel>{props.children}</SubPanel></ContextMenuSubContent>,
+  SubContent: (props) => <ContextMenuSubContent className="w-max p-0"><SubPanel>{props.children}</SubPanel></ContextMenuSubContent>,
 };
 
 function openDialog(setDialog: (kind: DialogKind) => void, kind: Exclude<DialogKind, null>) {

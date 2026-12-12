@@ -357,7 +357,8 @@ label.library-btn {
 .library-task-search { width: 100%; height: 40px; flex: none; }
 .library-task-results { max-height: 240px; margin: 0; overflow: auto; padding: 0; list-style: none; }
 .library-task-option { display: flex; min-height: 44px; align-items: center; gap: 8px; }
-.library-task-option input { width: 32px; height: 32px; flex: none; margin: 0; }
+/* The whole label is tappable; only the mark uses the shared checkbox size. */
+.library-task-option input { width: 16px; height: 16px; flex: none; margin: 0; }
 
 .library-folder-row { display: flex; align-items: center; min-width: 0; }
 .library-folder-row .library-side-button { min-width: 0; flex: 1; }
@@ -395,7 +396,7 @@ label.library-btn {
 .material-picker-row { display: flex; height: 56px; min-height: 56px; align-items: center; gap: 12px; }
 .material-picker-check { display: grid; width: 32px; height: 32px; flex: none; place-items: center; }
 .material-picker-check input { width: 16px; height: 16px; margin: 0; }
-.material-picker-footer { display: flex; height: 56px; flex: none; align-items: center; gap: 12px; }
+.material-picker-footer { display: flex; flex-wrap: wrap; min-height: 56px; flex: none; align-items: center; justify-content: flex-end; gap: 8px; }
 
 .library-progress { height: 4px; overflow: hidden; border-radius: 4px; background: var(--lib-subtle); }
 .library-progress > span { display: block; height: 100%; background: var(--lib-focus); }
@@ -472,7 +473,6 @@ label.library-btn {
   .library-folders .library-folder-row .library-more { opacity: 1; }
   .library-table .library-col-count { width: 72px; }
   .library-table .library-col-actions { width: 56px; }
-  .library-task-option input { width: 44px; height: 44px; }
   .library-preview { position: fixed; inset: 0; z-index: var(--layer-dialog); width: 100%; height: 100%; border-radius: 0; }
   .library-upload-queue { width: calc(100vw - 32px); }
 }
@@ -523,7 +523,6 @@ label.library-btn {
   .library-filter-pop .library-btn,
   .library-filter-pop .library-select { height: 44px; }
   .library-filter-pop .library-filter-chip { height: 36px; }
-  .library-task-option input { width: 44px; height: 44px; }
   .library-upload-queue { width: calc(100vw - 32px); }
   .library-surface.material-picker {
     top: 0 !important;
@@ -534,11 +533,13 @@ label.library-btn {
     max-width: 100vw !important;
     height: 100dvh !important;
     max-height: 100dvh !important;
+    /* DialogContent centers with the individual translate property. */
+    translate: none;
     transform: none !important;
     border-radius: 0 !important;
   }
   .library-surface.material-picker button,
-  .library-surface.material-picker input,
+  .library-surface.material-picker input:not([type="checkbox"]),
   .library-surface.material-picker select,
   .library-surface.material-picker textarea { min-width: 44px; min-height: 44px; }
   .library-surface.material-picker .material-picker-check { width: 44px; height: 44px; }

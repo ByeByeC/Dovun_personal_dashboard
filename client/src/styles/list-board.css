@@ -73,8 +73,18 @@
 @media (max-width: 639px) {
   /* Card menus open as a bottom sheet. Radix positions the wrapper inline, so the overrides need !important. */
   [data-radix-popper-content-wrapper]:has(> .list-board-menu) { position: fixed !important; inset: auto 8px 8px 8px !important; transform: none !important; min-width: 0 !important; }
-  .list-board-menu { width: 100% !important; max-height: 72dvh; border-radius: 18px; }
+  .list-board-menu { width: 100% !important; max-height: min(42rem, calc(100dvh - 24px)); border-radius: 18px; }
   .list-board-menu [role^='menuitem'] { min-height: 44px; }
+
+  /* This sheet fills the screen horizontally. Open its portal back over the
+     sheet instead of measuring the narrow strip outside either edge. */
+  body:has(.list-board-menu) .glass-overlay:is([data-slot='dropdown-menu-sub-content'], [data-slot='context-menu-sub-content']) {
+    --submenu-space: max(9rem, calc(100vw - 144px));
+    translate: calc(-100% - 8px) 0;
+  }
+  body:has(.list-board-menu) .glass-overlay:is([data-slot='dropdown-menu-sub-content'], [data-slot='context-menu-sub-content'])[data-side='left'] {
+    translate: calc(100% + 8px) 0;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {

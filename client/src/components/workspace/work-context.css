@@ -133,7 +133,7 @@
 .ctx-body { font-size: 14px; line-height: 22px; overflow-wrap: anywhere; }
 .ctx-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 
-.work-context .ctx-btn,
+.work-context .ctx-btn { min-height: 36px; }
 .work-context .ctx-field,
 .work-context .ctx-select {
   height: 40px;
@@ -192,6 +192,14 @@
 @container work (max-width: 479px) {
   .work-context-frame { padding: 20px 16px; }
   .ctx-tabs { gap: 0; }
+  .work-context-embed .ctx-tabs {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    flex: 1;
+    height: auto;
+    margin-bottom: 0;
+    gap: 4px;
+  }
   .ctx-tab { flex: 1 1 0; min-width: 0; padding-inline: 2px; text-align: center; }
   .work-context .ctx-btn,
   .work-context .ctx-field,
@@ -283,9 +291,26 @@
 .ctx-sheet-end { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-left: auto; }
 .ctx-sheet-bar .ctx-select { width: auto; min-width: 8rem; }
 .ctx-table-wrap { max-width: 100%; min-width: 0; overflow-x: auto; border: 1px solid var(--ctx-border); border-radius: var(--surface-card-radius); background: var(--ctx-panel); }
-.ctx-table { width: 100%; min-width: 640px; border-collapse: collapse; font-size: 14px; line-height: 22px; }
+.ctx-materials { container: materials / inline-size; }
+.ctx-table { width: 100%; border-collapse: collapse; font-size: 14px; line-height: 22px; }
 .ctx-table th,
 .ctx-table td { padding: 10px 12px; text-align: left; border-bottom: 1px solid var(--ctx-border); vertical-align: middle; }
+.ctx-table th { padding: 4px; background: var(--glass-subtle); }
+.ctx-table td { overflow-wrap: anywhere; }
+.ctx-table th > button { white-space: normal; height: auto; min-height: 32px; }
+@container materials (max-width: 540px) {
+  .ctx-material-views { width: 100%; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px; }
+  .ctx-material-views .ctx-btn { padding-inline: 4px; }
+  .ctx-material-views:has(> :last-child:nth-child(3)) { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .ctx-table { table-layout: fixed; font-size: 13px; line-height: 1.5; }
+  .ctx-table th:nth-child(2) { width: 50px; }
+  .ctx-table th:nth-child(3) { width: 86px; }
+  .ctx-table th:nth-child(4) { width: 56px; }
+  .ctx-table td:nth-child(3) { font-size: 12px; font-variant-numeric: tabular-nums; }
+  .ctx-table th, .ctx-table td { padding: 6px 3px; }
+  .ctx-table th > button { min-width: 44px; min-height: 44px; padding: 0 4px; font-size: 13px; }
+  .ctx-table th:last-child:not(:has(button)) { font-size: 12px; }
+}
 .ctx-table tr[aria-selected="true"] { background: var(--selected); }
 .work-context .ctx-name-link {
   height: auto;
@@ -300,6 +325,24 @@
   text-underline-offset: 3px;
 }
 .work-context .ctx-name-link:hover { background: transparent; }
+@container materials (max-width: 540px) {
+  .work-context .ctx-name-link {
+    max-width: 100%;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    font-size: 13px;
+    font-weight: 500;
+    text-decoration: none;
+    color: var(--link);
+  }
+  /* WebKit does not clamp text directly on a native button. */
+  .ctx-name-link > span {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 3;
+    overflow: hidden;
+  }
+}
 .ctx-preview-body { min-height: 8rem; max-height: min(24rem, 46dvh); overflow: auto; }
 .ctx-preview-frame { height: min(24rem, 46dvh); min-height: 12rem; overflow: hidden; }
 .work-context .ctx-preview-body > div { height: auto; }
@@ -338,7 +381,7 @@
   .ctx-title-row { align-items: center; gap: 2px; }
   .work-context .ctx-head .ctx-title-row h1.ctx-title { flex: none; font-size: 22px; line-height: 1.25; letter-spacing: 0.02em; }
   .ctx-title-sep { margin: 0 2px; font-size: 16px; }
-  .work-context .ctx-list-trigger { height: 44px; padding-inline: 6px; font-size: 15px; line-height: 24px; }
+  .work-context .ctx-list-trigger { flex: 0 1 auto; height: 44px; padding-inline: 6px; font-size: 15px; line-height: 24px; }
   .work-context .ctx-icon-btn,
   .work-context .ctx-icon-btn-sm { width: 44px; height: 44px; }
   .work-context .ctx-head .task-filter-more { width: 44px; height: 44px; }

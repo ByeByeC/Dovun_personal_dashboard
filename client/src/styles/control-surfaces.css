@@ -142,8 +142,16 @@
 }
 
 /* Radix mounts these outside the workspace. Use root tokens for both menus and pickers. */
-.glass-overlay:is([data-slot='dropdown-menu-content'], [data-slot='dropdown-menu-sub-content'], [data-slot='select-content']) {
+.glass-overlay:is([data-slot='dropdown-menu-content'], [data-slot='select-content']) {
   max-width: calc(100vw - 16px);
+}
+.glass-overlay[data-slot='context-menu-content'] { max-width: calc(100vw - 16px); }
+/* A submenu shares the viewport with its parent. Respect the space Radix
+   measures on the open side, including when the parent flips to the left. */
+.glass-overlay:is([data-slot='dropdown-menu-sub-content'], [data-slot='context-menu-sub-content']) {
+  --submenu-space: max(0px, calc(var(--radix-popper-available-width, 100vw) - 6px));
+  min-width: min(11rem, var(--submenu-space));
+  max-width: min(20rem, var(--submenu-space));
 }
 .glass-overlay :is([role^='menuitem'], [data-slot='select-item']) {
   min-height: var(--surface-overlay-height);
@@ -161,6 +169,15 @@
 }
 .glass-overlay [data-slot='select-item-indicator'] { color: var(--link); }
 @media (max-width: 639px), (pointer: coarse) {
+  /* Full actions in page headers, settings and forms share a touch target.
+     Leave dense editor tools, row actions and the composer to their owners. */
+  :is(.dovun-page-header, .workspace-page > header, [data-settings-section], [data-slot='dialog-content'], [data-task-editor], .dovun-task-assistant-footer)
+    .glass-button[data-size='default'],
+  [data-settings-section] .glass-button[data-size='sm'],
+  :is(.workspace-page > header, .dovun-page-header) .glass-button[data-size^='icon'] {
+    min-height: 44px;
+    min-width: 44px;
+  }
   .glass-overlay :is([role^='menuitem'], [data-slot='select-item']),
   .assistant-navigation-sheet .app-sidebar .sidebar-link { min-height: 44px; }
   [data-slot='panel-header'] > button[data-size^='icon'],

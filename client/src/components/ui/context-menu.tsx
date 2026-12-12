@@ -151,7 +151,7 @@ function ContextMenuSubContent({
       <ContextMenuPrimitive.SubContent
         data-slot="context-menu-sub-content"
         className={cn(
-          "glass-overlay z-[var(--layer-popover)] min-w-[8rem] origin-(--radix-context-menu-content-transform-origin) overflow-hidden p-1 text-popover-foreground pointer-events-auto",
+          "glass-overlay z-[var(--layer-popover)] max-h-(--radix-context-menu-content-available-height) min-w-[8rem] origin-(--radix-context-menu-content-transform-origin) overflow-x-hidden overflow-y-auto p-1 text-popover-foreground pointer-events-auto",
           className
         )}
         {...props}

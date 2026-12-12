@@ -174,7 +174,7 @@ export function SkillsPage() {
   const empty = status === 'deleted' ? t('page.emptyDeleted') : q || origin || status !== 'all' ? t('page.emptyFiltered') : t('page.empty');
   return (
     <section className="workspace-page @container mx-auto flex h-full max-w-6xl min-h-[30rem] flex-col gap-4 p-5 sm:p-7" aria-label={t('page.label')}>
-      <header className="flex shrink-0 flex-wrap items-end gap-3">
+      <header className="flex shrink-0 flex-wrap items-start gap-2">
         <div className="min-w-0 flex-1">
           <h1 className="text-2xl font-semibold">{t('page.title')}</h1>
           <p className="mt-2 text-sm text-muted-foreground">{t('page.subtitle')}</p>
@@ -194,7 +194,7 @@ export function SkillsPage() {
       <div className="grid min-h-0 flex-1 grid-cols-[minmax(0,1fr)] grid-rows-[minmax(0,1fr)] gap-5 @3xl:grid-cols-[minmax(240px,320px)_minmax(0,1fr)]">
         <div className={cn('flex min-h-0 min-w-0 flex-col gap-3', selectedId && 'hidden @3xl:flex')}>
           <Input aria-label={t('page.searchLabel')} placeholder={t('page.searchPlaceholder')} value={q} onChange={(event) => setQ(event.target.value)} />
-          {list.error ? <p role="alert" className="text-sm text-destructive">{list.error.message}<Button variant="outline" size="sm" className="ml-3" onClick={() => void list.refetch()}>{t('action.retry')}</Button></p> : list.isLoading ? <p className="text-sm text-muted-foreground">{t('action.loading')}</p> : !skills.length ? <p className="py-8 text-sm text-muted-foreground">{empty}</p> : (
+          {list.error ? <p role="alert" className="text-sm text-destructive">{list.error.message}<Button variant="outline" size="sm" className="ml-3" onClick={() => void list.refetch()}>{t('action.retry')}</Button></p> : list.isLoading ? <p className="text-sm text-muted-foreground">{t('action.loading')}</p> : !skills.length ? <p className="workspace-sheet workspace-empty">{empty}</p> : (
             <Surface as="ul" tone="sheet" aria-label={t('page.listLabel')} className="glass-scrollbar  min-h-0 divide-y divide-[var(--glass-divider)] overflow-y-auto rounded-xl">
               {skills.map((skill) => (
                 <li key={skill.id} data-testid="skill-row" data-skill-name={skill.name} className={cn('flex items-start gap-2 px-3 py-2.5', selectedId === skill.id && 'bg-[color-mix(in_srgb,var(--foreground)_8%,transparent)]')}>

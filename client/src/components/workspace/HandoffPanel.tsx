@@ -151,7 +151,7 @@ function HandoffRunsList({ handoffId, runId, onBack }: { handoffId?: string; run
         ? <p role="alert" className="text-sm text-destructive">{t('handoff.originalUnavailable')}</p>
         : <HandoffCard key={JSON.stringify([handoffId, runId])} handoff={selected.data} initiallyOpen runId={runId} detailKey={detailKey} />}
   </section>;
-  return <>{list.error && <p role="alert">{list.error.message}</p>}{list.isLoading ? <p>{t('handoff.loading')}</p> : list.data?.length ? <Surface tone="sheet" className="workspace-rows">{list.data.map((handoff) => <HandoffCard key={handoff.id} handoff={handoff} />)}</Surface> : !list.error && <p className="py-8 text-sm text-muted-foreground">{t('handoff.empty')} {t('handoff.runsDescription')}</p>}</>;
+  return <>{list.error && <p role="alert">{list.error.message}</p>}{list.isLoading ? <p>{t('handoff.loading')}</p> : list.data?.length ? <Surface tone="sheet" className="workspace-rows">{list.data.map((handoff) => <HandoffCard key={handoff.id} handoff={handoff} />)}</Surface> : !list.error && <p className="workspace-sheet workspace-empty">{t('handoff.empty')} {t('handoff.runsDescription')}</p>}</>;
 }
 function HandoffCard({ handoff: initial, task, initiallyOpen = false, runId, detailKey = ['handoff', initial.id] }: {
   handoff: any; task?: Task; initiallyOpen?: boolean; runId?: string; detailKey?: unknown[];

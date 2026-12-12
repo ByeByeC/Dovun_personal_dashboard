@@ -32,6 +32,14 @@
 .workspace-row:focus-visible, .workspace-row[data-slot]:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; }
 .workspace-rows { display: flex; flex-direction: column; gap: 0; padding: 6px 16px; }
 .workspace-rows > * { margin-block: 0; }
+.workspace-empty {
+  padding: 32px 16px;
+  text-align: center;
+  font-size: var(--control-font-size);
+  line-height: 1.6;
+  color: var(--muted-foreground);
+  overflow-wrap: anywhere;
+}
 /* Secondary containers do not create another raised rim inside the work surface. */
 [data-slot='surface']:is([data-surface='card'], [data-surface='subtle']),
 [data-slot='disclosure']:is([data-surface='card'], [data-surface='subtle']) {

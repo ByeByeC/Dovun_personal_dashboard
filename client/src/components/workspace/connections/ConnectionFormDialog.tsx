@@ -118,7 +118,7 @@ export function ConnectionFormDialog({ mode, topics, archivedTopics, onClose, on
             <div className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-t glass-divider px-5 py-4">
               <p aria-live="polite" className={blocked ? 'text-xs text-warning' : 'text-xs text-muted-foreground'}>{hint}</p>
               <div className="flex gap-2">
-                <Button type="button" variant="ghost" disabled={busy} onClick={onClose}>{t('connections.cancel')}</Button>
+                <Button type="button" variant="outline" disabled={busy} onClick={onClose}>{t('connections.cancel')}</Button>
                 <Button type="submit" disabled={busy || !ready}>{busy ? t('connections.saving') : editing ? t('connections.saveScope') : t('connections.createAndSetup')}</Button>
               </div>
             </div>

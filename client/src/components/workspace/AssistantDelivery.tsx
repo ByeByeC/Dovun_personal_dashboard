@@ -77,7 +77,7 @@ export function PersonalDelegation({ seq, line }: { seq: number; line: string })
   if (query.isPending) return <p role="status">{t('delivery.loading')}</p>;
   if (plan?.record) {
     const { kind, title, content, changeId, issuedAt, planHash } = plan.record;
-    return <Surface tone="subtle" className="mt-2 space-y-2 break-words p-3 text-sm">
+    return <Surface tone="subtle" className="mt-2 space-y-2 rounded-xl break-words p-3 text-sm">
       <p className="font-medium">{title}</p>
       {content && content !== title && <p className="whitespace-pre-wrap">{content}</p>}
       {changeId ? <p role="status">{t('delivery.saved')} · {changeId}</p> :
@@ -88,7 +88,7 @@ export function PersonalDelegation({ seq, line }: { seq: number; line: string })
     </Surface>;
   }
   const chosen = plan?.offers.length === 1 ? plan.offers[0] : plan?.offers.find(o => o.planHash === selected);
-  return <Surface tone="subtle" className="mt-2 space-y-2 break-words p-3 text-sm">
+  return <Surface tone="subtle" className="mt-2 space-y-2 rounded-xl break-words p-3 text-sm">
     {(failed || query.isError) && <p role="alert">{t('delivery.changed')}</p>}
     {plan && !plan.offers.length && <p>{t('delivery.none')}</p>}
     {plan && plan.offers.length > 1 && <p>{t('delivery.choose', { count: plan.total })}</p>}
@@ -115,7 +115,7 @@ function DeliveryContent({ read, item }: { read: ReceiptScope; item: Delivery })
   const send = (e: MouseEvent, action: Action, text?: string) => submit(e, item.id + '/respond',
     { action, text, dispatchId: item.dispatchId, revision: item.revision });
   const result = item.result;
-  return <Surface as="section" tone="subtle" className="mt-2 min-w-0 space-y-2 break-words p-3 text-sm" data-testid="assistant-delivery">
+  return <Surface as="section" tone="subtle" className="mt-2 min-w-0 space-y-2 rounded-xl break-words p-3 text-sm" data-testid="assistant-delivery">
     <div className="flex flex-wrap items-center gap-2" role="status">
       <Badge variant="secondary">{t('delivery.phase.' + item.phase)}</Badge>
       <span>{t('delivery.owner')} · {item.worker.harness} · {item.worker.node}</span>
@@ -126,7 +126,7 @@ function DeliveryContent({ read, item }: { read: ReceiptScope; item: Delivery })
     {item.question ? <p className="font-medium">{item.question.question}</p>
       : result && <p className="whitespace-pre-wrap">{result.text}</p>}
     {item.actions.includes('answer') && <div className="flex flex-wrap gap-2">
-      {item.question?.options.map(option => <Button className="min-h-11 max-w-full whitespace-normal break-all" key={option}
+      {item.question?.options.map(option => <Button className="h-auto min-h-11 max-w-full whitespace-normal break-words [overflow-wrap:anywhere] max-sm:w-full" key={option}
         disabled={busy} variant="outline" onClick={e => void send(e, 'answer', option)}>{t('delivery.decide', { option })}</Button>)}
     </div>}
     {item.actions.includes('followup') && <Textarea value={draft} aria-label={t('delivery.followup')} maxLength={2000}
@@ -138,7 +138,7 @@ function DeliveryContent({ read, item }: { read: ReceiptScope; item: Delivery })
     </div>
     {failed && <p role="alert">{t('delivery.changed')}</p>}
     <Disclosure>
-      <DisclosureTrigger className="min-h-11">{t('delivery.proof')}</DisclosureTrigger>
+      <DisclosureTrigger className="min-h-11 px-2 py-3">{t('delivery.proof')}</DisclosureTrigger>
       <div className="space-y-1 break-all text-xs text-muted-foreground">
         <p>{item.instruction}</p>
         {item.history.map(row => row.proof && <div key={row.commandId} className="space-y-1 border-t py-2">

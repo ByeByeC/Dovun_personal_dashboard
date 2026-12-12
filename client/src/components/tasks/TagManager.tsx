@@ -12,7 +12,7 @@ import type { ActionPrompt } from '@/components/dialogs/ActionDialog.js';
 
 function ColorSwatches({ value, onChange, labelFor }: { value: TagColor; onChange: (color: TagColor) => void; labelFor: (label: string) => string }) {
   const { t } = useTranslation('tasks');
-  return <div className="flex items-center gap-1.5" role="group" aria-label={t('tagManager.colorGroup')}>{tagColors.map((color) => <Button variant="plain" size="bare" key={color.id} type="button" className="tag-color-swatch" data-color={color.id} aria-label={labelFor(color.label)} aria-pressed={value === color.id} onClick={() => onChange(color.id)} />)}</div>;
+  return <div className="tag-palette" role="group" aria-label={t('tagManager.colorGroup')}>{tagColors.map((color) => <Button variant="plain" size="bare" key={color.id} type="button" className="tag-color-swatch" data-color={color.id} aria-label={labelFor(color.label)} aria-pressed={value === color.id} onClick={() => onChange(color.id)} />)}</div>;
 }
 
 export function TagManager({ tags, selected, onSelect, confirm }: { tags: Tag[]; selected: string; onSelect: (id: string) => void; confirm: (prompt: ActionPrompt) => Promise<boolean> }) {
@@ -37,11 +37,11 @@ export function TagManager({ tags, selected, onSelect, confirm }: { tags: Tag[];
     void actions.write(`/api/tags/${tag.id}`, 'PATCH', { color: next }, [tag.id], t('tagManager.colorUpdated')).catch(() => undefined);
   };
   return <div className="mb-5 space-y-3">
-    <form className="flex flex-wrap items-center gap-2" onSubmit={(event) => { event.preventDefault(); void save(); }}>
+    <form className="tag-editor flex flex-wrap items-center gap-2" onSubmit={(event) => { event.preventDefault(); void save(); }}>
       <Input aria-label={editing ? t('tagManager.editingName') : t('tagManager.name')} placeholder={t('tagManager.placeholder')} value={editing?.name ?? name} onChange={(event) => editing ? setEditing({ ...editing, name: event.target.value }) : setName(event.target.value)} />
       <ColorSwatches value={editing?.color ?? color} onChange={(next) => editing ? setEditing({ ...editing, color: next }) : setColor(next)} labelFor={(label) => editing ? t('tagManager.editingColor', { label }) : t('tagManager.newColor', { label })} />
-      <Button disabled={actions.pending || !(editing?.name ?? name).trim()}>{editing ? t('tagManager.save') : t('tagManager.create')}</Button>
       {editing && <Button type="button" variant="outline" onClick={() => setEditing(null)}>{t('shared.cancel')}</Button>}
+      <Button disabled={actions.pending || !(editing?.name ?? name).trim()}>{editing ? t('tagManager.save') : t('tagManager.create')}</Button>
     </form>
     <div className="flex flex-wrap gap-2">{tags.map((tag) => <Surface as="div" tone="subtle" key={tag.id} className="flex items-center gap-0.5 rounded-xl p-1">
       <TagChip asChild data-color={tag.color || 'violet'}><Button variant="plain" size="bare" type="button" className="px-2.5 py-1" aria-pressed={selected === tag.id} onClick={() => onSelect(selected === tag.id ? '' : tag.id)}>#{tag.name}</Button></TagChip>

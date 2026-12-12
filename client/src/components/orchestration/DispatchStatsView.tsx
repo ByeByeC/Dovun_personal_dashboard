@@ -128,7 +128,7 @@ export function DispatchStatsView({ rangeFrom, rangeTo, filterTarget }: { filter
     {stats.isLoading && <p className="text-sm text-muted-foreground">{t('runs.stats.loading')}</p>}
     {stats.isError && <p role="alert" className="text-sm text-destructive">{stats.error.message}</p>}
     {!range && <p className="text-sm text-muted-foreground">{t('runs.statsEmpty')}</p>}
-    {empty && <p className="py-8 text-sm text-muted-foreground">{t('runs.statsEmpty')}</p>}
+    {empty && <p className="workspace-sheet workspace-empty">{t('runs.statsEmpty')}</p>}
     {data && !empty && <>
       <Surface tone="sheet" className="workspace-metrics grid grid-cols-2 p-2 lg:grid-cols-4">
         <Surface as="article" tone="subtle" className="rounded-xl border p-4" data-testid="stats-card-rounds">

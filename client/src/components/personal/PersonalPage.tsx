@@ -302,13 +302,13 @@ function PersonalTimeline({ scope, mobile, openNavigation }: PersonalPageProps) 
           {menu && (
             <ConversationSheet title={t('chatPanel.inputTools')} returnFocus={toolsTrigger} onClose={() => setMenu(false)}>
               <Surface tone="sheet" className="workspace-rows">
-                <Button type="button" variant="row" size="bare" className="workspace-row min-h-11 gap-2" disabled={!line || !v2} onClick={() => choose('facts')}>
+                <Button type="button" variant="row" size="bare" className="workspace-row flex min-h-11 items-center gap-3 px-2 py-2 text-left" disabled={!line || !v2} onClick={() => choose('facts')}>
                   <BookOpen size={17} aria-hidden="true" />{p('facts')}
                 </Button>
-                <Button type="button" variant="row" size="bare" className="workspace-row min-h-11 gap-2" disabled={!line || !v2} onClick={() => choose('device')}>
+                <Button type="button" variant="row" size="bare" className="workspace-row flex min-h-11 items-center gap-3 px-2 py-2 text-left" disabled={!line || !v2} onClick={() => choose('device')}>
                   <Laptop size={17} aria-hidden="true" />{p('device')}
                 </Button>
-                {v2 && <Button type="button" variant="row" size="bare" className="workspace-row min-h-11 gap-2" onClick={() => choose('schedules')}>
+                {v2 && <Button type="button" variant="row" size="bare" className="workspace-row flex min-h-11 items-center gap-3 px-2 py-2 text-left" onClick={() => choose('schedules')}>
                   <CalendarClock size={17} aria-hidden="true" />{t('personal.schedule.title')}
                 </Button>}
               </Surface>
