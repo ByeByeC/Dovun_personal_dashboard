@@ -254,3 +254,17 @@ Environment-blocked evidence: Grok image input is rejected by the adapter before
 capability not probed); DSH plan mode is absent over ACP (`collaborationMode/list` empty); OpenCode
 tool permission is project-owned and rejected as a native setting. No vendor basic/recovery pass is
 treated as the whole matrix; 6.2–6.8 stay unchecked.
+
+## 12. Addendum (2026-12-12): OpenCode concurrency and remaining matrix
+
+On `5432e47`, an isolated OpenCode 2.4.1 service ran two projects concurrently: the ask project
+surfaced/approved a native permission and completed, while only the allow project's prompt response
+was dropped, leaving an `unknown` receipt; the allow prompt was accepted once, a client refresh
+showed the original reply and no prompt was resent. A proxied late replay of a real terminal event
+left `REPLAY_OK`, the same message count, and one accepted command. An old native session created
+before any Dovun row was listed by the project catalog, attached by `native/open` on the same thread
+with its history exactly once, and completed one explicit new send.
+
+This closes the OpenCode concurrency/old-thread gap; the remaining 6.2–6.10 matrix and the 37-red
+impact are itemised in `docs/reports/2026-12-11-item23-targeted-native.md` (Round 14). Stable reds
+remain unchanged and not caused by this work; no full rerun was done.

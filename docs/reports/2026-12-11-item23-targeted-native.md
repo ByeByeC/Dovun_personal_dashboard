@@ -639,3 +639,69 @@ Focused regression after the product fix: `harness-grok` 6/6, `harness-grok-libr
 `harness-dsh` 15/15, `harness-kimi` 7/7, `harness-sessions` 10/10; `npm run build` passed
 (31.32 s), OpenSpec strict validation valid, `git diff --check` clean. OpenCode concurrent/old-shared
 session coverage was not added this round.
+
+## Round 14: OpenCode concurrency, drop isolation, proxy replay and old-thread import
+
+Command (isolated `OPENCODE_DB`, one shared service, loopback proxy):
+
+```sh
+DOVUN_REAL_OPENCODE_CONCURRENCY=1 npx vitest run src/real-vendor-opencode-concurrency.test.ts
+```
+
+```json
+{"concurrent":{"ask":true,"allow":true,"distinct":true,
+ "dropped":{"status":"unknown","view":null},
+ "detail":{"askApproval":"approved","askTurn":"completed","askText":"Output: `CONC_ASK_OK`"}},
+ "reattach":{"recovered":"original reply visible","echoes":1},
+ "replay":{"send":200,"turn":"completed","text":"REPLAY_OK","messages":"3->3","commands":"accepted"},
+ "oldSession":{"sameThread":true,"oldReplyCount":1,"newTurn":"completed","newText":"NEW_AFTER_IMPORT_OK"}}
+```
+
+- Two synthetic projects ran at the same time on one isolated service with distinct native sessions
+  and Dovun session ids. The `ask` project surfaced and approved a native permission and completed
+  `CONC_ASK_OK`; the `allow` project ran without a card. Only the `allow` prompt HTTP response was
+  dropped by the proxy (session-scoped, path matched), so its receipt became `unknown` while the
+  `ask` project continued and completed.
+- The dropped `allow` session accepted its prompt exactly once natively; a client stale-cursor
+  refresh restored the session and showed the original `CONC_ALLOW_OK` reply; the prompt echo stayed
+  at one and no command was resent.
+- **Proxy replay**: a real `session.execution.succeeded` event for a third session was replayed
+  1.2 s late through the same proxy. The final turn/text stayed `REPLAY_OK`, native messages stayed
+  `3->3`, and the command receipt stayed `accepted`; this is proxy replay of a real event, not a
+  vendor natural duplicate.
+- **Old native thread import**: a session was created and completed directly through the isolated
+  native client before any Dovun row. The normal project `native` catalog listed it, `native/open`
+  attached it, the same native thread and the old `OLD_NATIVE_OK` reply appeared exactly once, and
+  one explicit new send completed `NEW_AFTER_IMPORT_OK`.
+- The global `native/index` scan returned no thread for this synthetic node in the probe; the
+  project `native` catalog (`/harness-sessions/native`) and `native/open` worked. No product change
+  was made for this observation; it is recorded as a probe/entry difference.
+
+No product code changed this round. Focused regression `harness-opencode` 11/11; server `tsc` and
+`git diff --check` clean. Temp service/proxy/DB/child state cleaned; `activeSyncBinding` and
+`readSyncBinding` were unbound before and after.
+
+## Current OpenSpec 6.2–6.10 status (after round 14)
+
+| Item | Verified locally | Remaining / classification |
+| --- | --- | --- |
+| 6.2 Codex | dispatch/stream/final, approval, cancel, restart, steer, rerun, compact, approvePlan, fork | old/shared-session variants, permission-policy combinations, duplicate/late native boundaries; local-fillable partly, duplicate contract-only |
+| 6.3 Claude | dispatch/stream/final, approval, cancel, restart, acceptEdits, local unsupported rejection, missing-history failure | duplicate/late, combined restart fence, wider permission matrix; contract/local |
+| 6.4 ZCode | dispatch/stream/final, cancel, restart, draft, catalog limits, occupancy/release, live attach, 2-page history, local 409s | guarded approval trigger not reproduced (trigger gap); plan mode explicitly unsupported over ACP |
+| 6.5 OpenCode | dispatch/stream/final, project ask/allow, SSE reconnect, unknown + recovery, concurrent projects/drop/reattach, proxy replay, old-thread import | wider rule matrix and more than two concurrent sessions; local-fillable |
+| 6.6 Grok | dispatch/stream/final, cancel, restart, auto-mode native reopen (same thread), image local rejection | approval trigger not reproduced; duplicate/late contract-only; advanced query/propagation fixed |
+| 6.7 DSH | dispatch/stream/final, cancel, restart, bridge presets, occupancy/release, bridge cleanup, no-bridge fallback, accepted-then-unknown + recovery | plan mode explicitly unsupported over ACP; duplicate/late contract-only |
+| 6.8 Kimi | dispatch/stream/final, approval, cancel, restart, capabilities, image prompt, fork, occupancy/release, disconnect + recovery | duplicate/late contract-only |
+| 6.9 | full `test:all` on 3e25ef9 (43 failures classified), affected Harness/orchestration E2E green | 37 stable reds remain; not all green |
+| 6.10 | build, OpenSpec strict, i18n, controls, migration evidence | full real matrix not complete; keep unchecked |
+
+## 37 baseline reds: impact
+
+- 22 message-presentation reds (`assistant-html-blocks` 20, `assistant-process` 2) fail with the
+  recorded `连接中断`/expanded-history assertions on `8baaaeb`; they are outside the changed Harness
+  lease/restore surface and are locally reproducible, not environment-only.
+- 15 stable reds (11 mobile document/library/glass/app/learning/knowledge, 4 WebKit composer) are
+  test/product label or focus drift; locally reproducible, unrelated to item 23.
+- The six monolithic flakes (`ai-repair`, `conversation-visual-unification`, mobile
+  `global-assistant`) pass individually on a fresh DB; not product reds.
+- No new stable red was introduced by the item 23 changes; the suite is still not all green.

@@ -183,3 +183,11 @@ DOVUN_REAL_VENDORS=1 ../node_modules/.bin/vitest run src/real-vendor-node-proces
 - Grok 默认权限下 shell printf、文件写和新的项目外合成写均未出现审批卡；ZCode guarded configure 接受（revision 3086950890），项目外合成写也未出现审批卡，均记触发缺口，未伪造卡片或扩权。
 - 重复/晚到无可控原生边界，仅引用 `harness-grok` 6/6、`harness-dsh` 15/15、`harness-kimi` 7/7 合约证据，标注未做原生验证。
 - 聚焦回归：`harness-grok` 6/6、`harness-grok-library` 4/4、`harness-dsh` 15/15、`harness-kimi` 7/7、`harness-sessions` 10/10；`npm run build` 31.32 s，OpenSpec 严格校验和 `git diff --check` 通过。OpenCode 并发/旧共享未补。
+
+
+## OpenCode 并发、断线隔离与旧会话导入（2026-12-12 第十一轮）
+
+- 隔离 OpenCode 2.4.1 单服务、两合成项目并发：ask 项目审批通过并完成 `CONC_ASK_OK`；仅 allow 项目的 prompt 响应被代理按 session 丢弃，回执 `unknown`，另一项目不受影响；allow 原生只接收一次，客户端刷新后原回复 `CONC_ALLOW_OK` 可见且无重发。
+- 代理对真实 `session.execution.succeeded` 事件做 1.2 s 迟到重放：终态 `REPLAY_OK`、消息数 3→3、命令一次 accepted，未新增结果；标注为代理重放而非供应商自然重复。
+- 旧会话：先由隔离原生客户端创建并完成 `OLD_NATIVE_OK`，再经正常项目 `native` catalog 与 `native/open` 导入，同一 native thread、旧回复仅一次，新发送完成 `NEW_AFTER_IMPORT_OK`。全局 `native/index` 在该合成节点未列出，记录为入口差异，未改产品。
+- 聚焦 `harness-opencode` 11/11；`tsc`、`git diff --check` 通过；未改产品代码、未跑构建。6.2–6.10 状态与 37 条基线红影响已整理进 targeted-native Round 14。
