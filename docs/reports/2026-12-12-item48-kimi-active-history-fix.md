@@ -5,6 +5,7 @@
 - 授权：主控 `msg_3c8fc4fc61c8` 授权修复工作项 48 实测确认的 Kimi 活跃会话 `/history` 409；只改 Kimi 历史读取必要路径、聚焦回归和报告。
 - 工作区：`/Users/byc/orca/workspaces/work-with-agent/dovun-native-events`，分支 `verify/dovun-item48-20261212`。
 - 基线：`d24d090`（工作项 48 前一轮报告提交；产品代码在 `1fb3b8c` 前为 `9d45b32`）。
+- 修复提交：`209ad63`（产品、测试、本报告主体）；本节 SHA 说明单独随后提交。
 - 结论：修复后，Kimi 2.9.0 合成会话在 runtime 仍持有原生会话时，实际 `POST /history` 返回 200，历史 turn/message 身份归并到实时 command id，终稿不重复；关闭 runtime 后原有 `readKimiTurns` 仍可读。会话忙、并发读取、线程不匹配和关闭状态都有确定性回归。
 - 未推送、未合并 PR、未安装或发布；未改登录、权限、全局配置；未触碰 #49 工作区或端口。
 
@@ -186,7 +187,7 @@ git diff --check                           # exit 0
 ```sh
 cd /Users/byc/orca/workspaces/work-with-agent/dovun-native-events
 git rev-parse --abbrev-ref HEAD   # verify/dovun-item48-20261212
-git rev-parse HEAD                # 本修复提交（SHA 见提交回执）
+git rev-parse HEAD                # 209ad63 之后的报告微调提交
 git log --oneline -3
 
 cd server
