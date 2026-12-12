@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { deliveryReceipt, sourceRevision, validateDeliveryReceipt, verifyDeliveryReceipt } from './delivery-receipt.mjs';
 import { attachmentCheckId, prGateKind, runPrGate, verifyPrGate } from './pr-gate.mjs';
 import { macosCheckId, runMacosReleaseGate, verifyMacosReleaseGate } from './macos-release-gate.mjs';
+import { assertPortFree, waitForPortFree } from '../desktop-packaged-smoke.mjs';
 import { verifyWebReleaseGate, webCheckIds, webGateKind } from './web-release-gate.mjs';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
@@ -119,6 +120,46 @@ test('Web fixture accepts only a complete receipt for the current revision', asy
   value.checks = value.checks.filter(check => check.id !== 'public-revision-assets');
   await writeFile(receipt, JSON.stringify(value));
   await assert.rejects(verifyWebReleaseGate({ cwd: root, input: receipt }), /did not run/);
+});
+
+test('packaged smoke waits through a transient port release without real sleeps', async () => {
+  let probes = 0;
+  const sleeps = [];
+  await waitForPortFree({
+    probe: async () => ++probes >= 3,
+    attempts: 5,
+    sleep: async milliseconds => sleeps.push(milliseconds),
+  });
+  assert.equal(probes, 3);
+  assert.deepEqual(sleeps, [50, 50]);
+});
+
+test('packaged smoke fails after bounded attempts when the port stays occupied', async () => {
+  let probes = 0;
+  const sleeps = [];
+  await assert.rejects(waitForPortFree({
+    probe: async () => { probes += 1; return false; },
+    attempts: 3,
+    sleep: async milliseconds => sleeps.push(milliseconds),
+  }), /did not become free after 3 attempts/);
+  assert.equal(probes, 3);
+  assert.deepEqual(sleeps, [50, 50]);
+});
+
+test('packaged smoke refuses the first occupied port instead of continuing', async () => {
+  let probes = 0;
+  await assert.rejects(assertPortFree({
+    probe: async () => { probes += 1; return false; },
+  }), /unused isolated port/);
+  assert.equal(probes, 1);
+});
+
+test('packaged smoke surfaces a non-conflict probe error without retrying', async () => {
+  let probes = 0;
+  await assert.rejects(assertPortFree({
+    probe: async () => { probes += 1; throw new Error('EACCES'); },
+  }), /EACCES/);
+  assert.equal(probes, 1);
 });
 
 test('Web fixture rejects a missing receipt and a different commit', async t => {
