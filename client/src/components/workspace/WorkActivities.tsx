@@ -212,8 +212,9 @@ export function WorkActivities({ feed, activityId, onSelect, onOpenTask }: Activ
     }
   } else {
     content = <>
-      <DeliveryInbox key={read.scope + read.generation} />
-      {rows.length === 0 ? <p className="py-6 text-sm text-muted-foreground">{t('workActivities.empty')}</p> :
+      <DeliveryInbox key={read.scope + read.generation} empty={rows.length === 0
+        ? <p className="py-6 text-sm text-muted-foreground">{t('workActivities.empty')}</p> : null} />
+      {rows.length > 0 &&
         <Surface as="ul" tone="sheet" className="workspace-rows divide-y">
           {rows.map((row) => <li key={row.id}>
             <Button ref={lastSelected.current === row.id ? selectedRow : undefined}

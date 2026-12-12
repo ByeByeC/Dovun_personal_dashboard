@@ -171,7 +171,7 @@ export function AssistantDelivery({ id, requestId, fallback, decisionOnly }: { d
   return <DeliveryContent key={item.revision} item={item} read={read} />;
 }
 
-export function DeliveryInbox() {
+export function DeliveryInbox({ empty }: { empty: ReactNode }) {
   const read = useRead();
   const { t } = useTranslation('chat');
   const { query: route, setQuery } = useHashRoute();
@@ -182,7 +182,10 @@ export function DeliveryInbox() {
   const query = useDeliveryRead<{ items: Summary[]; nextCursor: string | null }>(read,
     'inbox/deliveries' + (cursor ? '?cursor=' + encodeURIComponent(cursor) : ''), 6000);
   const page = query.data;
-  if (!page || !page.items.length && !cursor && !selected) return null;
+  if (!local(read)) return <>{empty}</>;
+  if (query.isError) return <Button variant="outline" className="min-h-11" onClick={() => void query.refetch()}>{t('delivery.refresh')}</Button>;
+  if (!page) return null;
+  if (!page.items.length && !cursor && !selected) return <>{empty}</>;
   return <section className="space-y-2" aria-label={t('delivery.title')}>
     <h3 className="text-sm font-medium">{t('delivery.title')}</h3>
     {selected && !page.items.some(row => row.id === selected) && <AssistantDelivery id={selected} />}
