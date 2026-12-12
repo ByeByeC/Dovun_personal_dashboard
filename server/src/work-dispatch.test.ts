@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { prisma } from './infrastructure/prisma.js';
 import { ownerActor } from './application/security.js';
-import { HARNESS_FEATURE } from './node-agent/harness-protocol.js';
+import { HARNESS_FEATURE, HARNESS_WORKSPACE_FEATURE } from './node-agent/harness-protocol.js';
 import { syncHarness, dropHarnessCacheForTest, queueHarnessCommand, createHarnessSession, leaseHarness } from './application/harness-sessions.js';
 import {
   authorizeWorkDispatchPlan, createWorkDispatchPlan, readWorkDispatchPlan, hasExplicitDispatchIntent, processWorkDispatch, runWorkDispatchOnce, startWorkDispatch,
@@ -10,6 +10,7 @@ import {
 import { dispatchCommandIds, dispatchRequestId } from './application/work-dispatch-ids.js';
 import { readWorkReceipt, attachWorkAttempt, reserveWorkAttempt, createWorkRequest } from './application/work-requests.js';
 import { recordWorkAttemptEvidence } from './application/work-attempt-evidence.js';
+import { initialToolGroups, toolsForGroups } from './agent/tool-loading.js';
 import { executeBuiltinTool } from './agent/builtin-tools.js';
 
 const now = () => new Date().toISOString();
@@ -44,6 +45,17 @@ async function saveRun(src: Awaited<ReturnType<typeof source>>, context: unknown
     contextJson: JSON.stringify(context), modelMessagesJson: '[]', cursorJson: '{}',
     state: 'completed', createdAt: now(), updatedAt: now(),
   } });
+}
+
+async function dispatchTool(content: string, args = {}) {
+  const src = await source(content);
+  const assistantMessageId = `wd-assistant-${randomUUID()}`;
+  messageIds.push(assistantMessageId);
+  await prisma.message.create({ data: { id: assistantMessageId, conversationId: src.conversationId, role: 'assistant', content: '', createdAt: now() } });
+  const saved = await saveRun(src);
+  const run = { id: saved.id, leaseToken: 'lease', conversationId: src.conversationId, assistantMessageId, sourceUserMessageId: src.messageId };
+  const result = await executeBuiltinTool({ name: 'dispatch_harness', args, context: workContext, run, toolCallId: 'call-propose' });
+  return { result, run };
 }
 
 async function propose(src: Awaited<ReturnType<typeof source>>, runId: string, extra = {}) {
@@ -747,22 +759,10 @@ describe('direct work dispatch outbox', () => {
   });
 
   it('enters only through the work assistant owner tool and never creates a task or activity', async () => {
-    const src = await source();
     await target();
-    const assistantMessageId = `wd-assistant-${randomUUID()}`;
-    messageIds.push(assistantMessageId);
-    await prisma.message.create({ data: { id: assistantMessageId, conversationId: src.conversationId, role: 'assistant', content: '', createdAt: now() } });
-    const context = {
-      schemaVersion: 2 as const, page: 'chat', scope: { kind: 'inbox' as const }, taskId: null, materialId: null,
-      selectedTaskIds: [], taskFilter: null, timeZone: 'Asia/Shanghai', referencedApprovalId: null,
-      identityId: 'work' as const, timeZoneSource: 'default' as const,
-    };
-    const saved = await saveRun(src, context);
-    const run = { id: saved.id, leaseToken: 'lease', conversationId: src.conversationId, assistantMessageId, sourceUserMessageId: src.messageId };
     const beforeTasks = await prisma.task.count();
-    const result = await executeBuiltinTool({
-      name: 'dispatch_harness', args: { harness: 'codex' }, context, run, toolCallId: 'call-dispatch',
-    });
+    const { result, run } = await dispatchTool('请把这件事交给本机的 Harness 执行', { harness: 'codex' });
+    const { assistantMessageId, conversationId } = run;
     expect(result.success).toBe(true);
     expect(result.part).toMatchObject({ type: 'harness_dispatch', planId: expect.any(String) });
     expect((result.data as { status?: string }).status).toBe('pending_authorization');
@@ -772,39 +772,92 @@ describe('direct work dispatch outbox', () => {
     expect(await prisma.workActivityReview.count()).toBe(0);
     expect(await prisma.workRequest.count()).toBe(0);
     const planId = (result.part as { planId: string }).planId;
-    const dto = await readWorkDispatchPlan(ownerActor, planId, src.conversationId);
-    const authorized = await authorizeWorkDispatchPlan(ownerActor, planId, { conversationId: src.conversationId, planHash: dto.planHash });
+    const dto = await readWorkDispatchPlan(ownerActor, planId, conversationId);
+    const authorized = await authorizeWorkDispatchPlan(ownerActor, planId, { conversationId, planHash: dto.planHash });
     expect(authorized.workRequestId).toBeTruthy();
     expect(await prisma.workRequest.count()).toBe(1);
     expect(await prisma.harnessDispatch.count()).toBe(1);
     expect((await prisma.harnessDispatch.findFirstOrThrow({ where: { workRequestId: authorized.workRequestId! } })).authorizedAt).toBeTruthy();
   });
 
-  it('proposes a discussion turn without creating or sending, and keeps study out', async () => {
-    const discussed = await source('我们聊聊怎么交给 Harness 执行比较好');
-    await target();
-    const assistantMessageId = `wd-assistant-${randomUUID()}`;
-    messageIds.push(assistantMessageId);
-    await prisma.message.create({ data: { id: assistantMessageId, conversationId: discussed.conversationId, role: 'assistant', content: '', createdAt: now() } });
-    const context = {
-      schemaVersion: 2 as const, page: 'chat', scope: { kind: 'inbox' as const }, taskId: null, materialId: null,
-      selectedTaskIds: [], taskFilter: null, timeZone: 'Asia/Shanghai', referencedApprovalId: null,
-      identityId: 'work' as const, timeZoneSource: 'default' as const,
-    };
-    const saved = await saveRun(discussed, context);
-    const run = { id: saved.id, leaseToken: 'lease', conversationId: discussed.conversationId, assistantMessageId, sourceUserMessageId: discussed.messageId };
-    const proposed = await executeBuiltinTool({ name: 'dispatch_harness', args: {}, context, run, toolCallId: 'call-propose' });
-    expect(proposed).toMatchObject({ success: true, part: { type: 'harness_dispatch', planId: expect.any(String) } });
+  it.each(['在 Wwa 项目里用 codex 跑，让 codex 梳理最近的记忆', '“在 Wwa 项目里用 codex 跑，让 codex 梳理最近的记忆”',
+    '"让 Codex 在 Wwa 项目里梳理最近的记忆"', '请派发给 Codex 梳理最近的记忆', 'Codex 帮我跑测试',
+  ])('offers dispatch and stores only a preview in the original chat for %s', async content => {
+    const groups = initialToolGroups(content, 'plan');
+    expect(toolsForGroups(groups).map(t => t.function.name)).toContain('dispatch_harness');
+    expect(toolsForGroups(groups, false, 'study').map(t => t.function.name)).not.toContain('dispatch_harness');
+    const where = await target();
+    await prisma.project.update({ where: { id: where.projectId }, data: { name: 'Wwa' } });
+    await prisma.agentNode.update({ where: { id: where.nodeId }, data: { capabilitiesJson: JSON.stringify({
+      harnessSessions: HARNESS_FEATURE, harnessWorkspace: HARNESS_WORKSPACE_FEATURE, harnessKinds: ['codex', 'claude'],
+    }) } });
+    const { result, run } = await dispatchTool(content);
+    expect(result).toMatchObject({ success: true, part: { type: 'harness_dispatch', conversationId: run.conversationId, instruction: content } });
+    const plan = await readWorkDispatchPlan(ownerActor, (result.part as { planId: string }).planId, run.conversationId);
+    expect(plan.preview).toMatchObject({ target: { locationId: where.locationId, harness: 'codex' }, sendText: content });
     expect(await prisma.workRequest.count()).toBe(0);
     expect(await prisma.harnessDispatch.count()).toBe(0);
     expect(await prisma.harnessSession.count()).toBe(0);
     expect(await prisma.harnessCommand.count()).toBe(0);
+  });
 
+  it('does not let model choices resolve ambiguity and accepts an explicit selection from the reply', async () => {
+    const first = await target({ name: 'Mac', path: '/tmp/one' });
+    await target({ name: 'Mac', path: '/tmp/two' });
+    const { result } = await dispatchTool('请让 Codex 梳理记忆，参考“在 /tmp/one 执行”', {
+      nodeId: first.nodeId, locationId: first.locationId, harness: 'codex',
+    });
+    expect(result).toMatchObject({ code: 'TARGET_REQUIRED', data: { status: 'needs_target', reason: 'ambiguous' } });
+    expect(result.error).toContain('电脑');
+    const choices = (result.data as { candidates: Array<{ nodeName: string; path: string; selection: string }> }).candidates;
+    expect(choices.map(c => c.path).sort()).toEqual(['/tmp/one', '/tmp/two']);
+    expect(await prisma.harnessDispatchPlan.count()).toBe(0);
+    const chosen = choices.find(c => c.path === '/tmp/one')!;
+    expect(chosen.nodeName).toBe('Mac');
+    expect((await dispatchTool(chosen.selection)).result.code).toBe('DISPATCH_INTENT_REQUIRED');
+    expect((await dispatchTool(chosen.selection + '梳理记忆')).result).toMatchObject({
+      success: true, data: { target: { nodeId: first.nodeId, locationId: first.locationId, harness: 'codex' } },
+    });
+  });
+
+  it('distinguishes unavailable targets and inconsistent model arguments without guessing', async () => {
+    const instruction = '用 Codex 跑测试';
+    const empty = (await dispatchTool(instruction)).result;
+    expect(empty).toMatchObject({ code: 'TARGET_REQUIRED', data: { reason: 'unavailable', candidates: [] } });
+    expect(empty.error).toContain('在线');
+    const where = await target({ name: 'Right Mac' });
+    for (const args of [{ nodeId: 'wrong' }, { locationId: 'wrong' }, { harness: 'claude' }]) {
+      expect((await dispatchTool(instruction, args)).result).toMatchObject({
+        code: 'TARGET_REQUIRED', data: { reason: 'mismatch', candidates: [{ locationId: where.locationId }] },
+      });
+    }
+    for (const args of [{ nodeId: 3 }, { locationId: false }, { harness: 'fake' }, { sessionId: [] }]) {
+      expect((await dispatchTool(instruction, args)).result.code).toBe('INVALID_TOOL_ARGUMENTS');
+    }
+    for (const text of ['在 Wwa 项目里用 Codex 跑测试', '在 /tmp/wrong 用 Codex 跑测试',
+      '请在电脑 Wrong Mac 上用 Codex 跑测试', '请用 Codex 在 Wrong Mac 的 /tmp/work-dispatch-project 执行', '请用 Codex 在 Right Mac 的 /tmp/missing 执行',
+      '请在电脑 wrong 的位置 ' + where.locationId + ' 用 codex 跑，整理记忆', '请用 Claude 执行测试']) {
+      expect((await dispatchTool(text)).result).toMatchObject({ code: 'TARGET_REQUIRED', data: { reason: 'unavailable' } });
+    }
+    expect(await prisma.harnessDispatchPlan.count()).toBe(0);
+    expect((await dispatchTool('请用 Codex 在 Right Mac 的 /tmp/work-dispatch-project 执行')).result.success).toBe(true);
+  });
+
+  it('blocks discussion, quoted or historical instructions and model-authored intent even with one target', async () => {
+    const where = await target();
+    for (const text of ['我们聊聊怎么交给 Harness 执行比较好', '他刚才说“请交给 Codex 执行”', '“同事说请交给 Codex 执行”',
+      '“Codex 跑完测试了”', '“在 Wwa 项目里用 Codex 跑了测试”', '“用 Codex 执行失败了”', '“把这句话抄下来：派发给 Codex 执行”', '“请问如何交给 Codex 执行？”', '“不要派发给 Codex”', '他说请交给 Codex 执行',
+      '下面是例子：请用 Codex 跑测试', '  > 让 Codex 跑测试', '`请用 Codex 跑测试`', '```\n请用 Codex 跑测试\n```', '确认']) {
+      expect(initialToolGroups(text, 'plan'), text).not.toContain('dispatch');
+      const { result } = await dispatchTool(text, { nodeId: where.nodeId, locationId: where.locationId, harness: 'codex', scope: '请用 Codex 跑测试' });
+      expect(result, text).toMatchObject({ success: false, code: 'DISPATCH_INTENT_REQUIRED' });
+    }
+    const { run } = await dispatchTool('确认');
     const study = await executeBuiltinTool({
-      name: 'dispatch_harness', args: {}, context: { ...context, identityId: 'study' }, run, toolCallId: 'call-study',
+      name: 'dispatch_harness', args: {}, context: { ...workContext, identityId: 'study' }, run, toolCallId: 'call-study',
     });
     expect(study.code).toBe('CAPABILITY_UNAVAILABLE');
+    expect(await prisma.harnessDispatchPlan.count()).toBe(0);
     expect(await prisma.workRequest.count()).toBe(0);
-    expect(await prisma.harnessDispatchPlan.count()).toBe(1);
   });
 });

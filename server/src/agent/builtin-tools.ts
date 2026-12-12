@@ -430,10 +430,7 @@ export async function executeBuiltinTool(input: {
       const result = await createWorkDispatchPlan(ownerActor, {
         conversationId: input.run.conversationId,
         messageId: input.run.sourceUserMessageId,
-        ...(typeof args.nodeId === 'string' ? { nodeId: args.nodeId } : {}),
-        ...(typeof args.locationId === 'string' ? { locationId: args.locationId } : {}),
-        ...(typeof args.harness === 'string' ? { harness: args.harness } : {}),
-        ...(typeof args.sessionId === 'string' ? { sessionId: args.sessionId } : {}),
+        nodeId: args.nodeId, locationId: args.locationId, harness: args.harness, sessionId: args.sessionId,
         ...(typeof args.scope === 'string' ? { scope: args.scope } : {}),
         ...(typeof args.acceptance === 'string' ? { acceptance: args.acceptance } : {}),
         ...(Array.isArray(args.materialIds) ? { materialIds: args.materialIds.filter((item): item is string => typeof item === 'string') } : {}),
@@ -441,7 +438,15 @@ export async function executeBuiltinTool(input: {
         ...(Array.isArray(args.attachmentIds) ? { attachmentIds: args.attachmentIds.filter((item): item is string => typeof item === 'string') } : {}),
       }, { runId: input.run.id });
       if ('needsTarget' in result) {
-        return { success: false, code: 'TARGET_REQUIRED', error: result.reason, data: { status: 'needs_target', candidates: result.needsTarget } };
+        return {
+          success: false, code: 'TARGET_REQUIRED',
+          error: result.reason === 'mismatch'
+            ? '工具参数与原消息不一致。请核对候选的电脑、路径和 Harness，确认无误后用该项的选择前缀接上工作内容重新发送。'
+            : result.reason === 'ambiguous'
+              ? '有多个目标。请按电脑、完整路径和 Harness 选一项，用该项的选择前缀接上工作内容重新发送。'
+              : '没有匹配的目标。请核对电脑是否在线、项目路径是否已验证或文件夹已登记、Harness 是否可用。有候选时请明确选择一项并附上工作内容。',
+          data: { status: 'needs_target', reason: result.reason, candidates: result.needsTarget, total: result.total },
+        };
       }
       const part = {
         schemaVersion: 1, type: 'harness_dispatch',

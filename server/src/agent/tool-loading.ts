@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { hasExplicitDispatchIntent } from '../application/dispatch-intent.js';
 import { builtinToolDefinitions, behaviorPromptFor, capabilityManifest, proposeChangesParameters } from './capabilities.js';
 import { getAssistantIdentity, type AssistantIdentityId } from './identities.js';
 import type { ModelToolDefinition } from '../agent.js';
@@ -65,7 +66,7 @@ export function initialToolGroups(text: string, page: string, identityId: Assist
   if (/library|material|资料|材料|文档|附件/i.test(`${page} ${text}`)) selected.add('library');
   if (/memory|knowledge|记忆|上下文|简报/i.test(`${page} ${text}`)) selected.add('memory');
   if (/orchestrat|worktree|编排|执行端|派发/i.test(`${page} ${text}`)) selected.add('orchestration');
-  if (/(交给|派给).{0,24}(电脑|本机|harness|codex|claude|zcode|opencode|grok|dsh|kimi)|(harness|codex|claude|zcode|opencode|grok|dsh|kimi|执行端).{0,24}(执行|跑|做|处理)/i.test(text)) selected.add('dispatch');
+  if (identityId === 'work' && hasExplicitDispatchIntent(text)) selected.add('dispatch');
   if (/外部|联网|网页搜索|external/i.test(text)) selected.add('external');
   if (/svg|html|mermaid|富媒体|图表|可视化|画图|绘图|图片|流程图|结构图|时序图|柱状图|饼图|折线图|widget|diagram|chart/i.test(text)) selected.add('media');
   if (/创建|新建|修改|更新|删除|安排|设为|标记|完成任务|归档|记住|待确认|提议|create|update|delete|schedule|rename|remember/i.test(text)) {

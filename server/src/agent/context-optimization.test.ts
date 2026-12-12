@@ -126,6 +126,29 @@ describe('context optimization contracts', () => {
     expect(contextTotals([row]).actualInputTokens).toBeNull();
   });
 
+  it('loads dispatch only for the next round and never takes the instruction from history', async () => {
+    const conversation = await prisma.conversation.create({ data: { identityId: 'work', createdAt: now(), updatedAt: now() } });
+    await prisma.message.create({ data: {
+      conversationId: conversation.id, role: 'user', content: '请用 Codex 跑测试', createdAt: now(),
+    } });
+    const offered: boolean[] = [];
+    const agent = agentWith(async function* (_messages, _signal, _includeTools, tools) {
+      offered.push(tools!.some(t => t.function.name === 'dispatch_harness'));
+      if (offered.length === 1) {
+        yield { toolCalls: [tool('load', 'load_tools', { groups: ['dispatch'] }), tool('early', 'dispatch_harness')] };
+      } else if (offered.length === 2) {
+        yield { toolCalls: [tool('later', 'dispatch_harness', { harness: 'codex' })] };
+      } else yield { text: '请明确本次交代。' };
+    });
+    const { events } = await agent.chat({ conversationId: conversation.id, message: '能连接我电脑吗' });
+    expect(offered.slice(0, 2)).toEqual([false, true]);
+    expect(events.find(e => e.type === 'tool_result' && e.toolCallId === 'early')?.result).toMatchObject({
+      code: 'TOOL_NOT_LOADED', error: expect.stringContaining('load_tools({"groups":["dispatch"]})'),
+    });
+    expect(events.find(e => e.type === 'tool_result' && e.toolCallId === 'later')?.result?.code).toBe('DISPATCH_INTENT_REQUIRED');
+    expect(await prisma.harnessDispatchPlan.count({ where: { conversationId: conversation.id } })).toBe(0);
+  });
+
   it('does not execute a newly loaded family in the same parallel batch', async () => {
     let round = 0;
     const agent = agentWith(async function* () {

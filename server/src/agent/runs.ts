@@ -731,7 +731,12 @@ async function toolTurn(runId: string, token: string, contextService: ContextSer
       }
     }
     else if (!offered.has(call.function.name) && !isBuiltinTool(call.function.name)) result = CAPABILITY_UNAVAILABLE;
-    else if (!offered.has(call.function.name)) result = { success: false, code: 'TOOL_NOT_LOADED', error: '本轮未加载此工具。先用 load_tools 加载对应组，下一轮再调用；本次未执行。' };
+    else if (!offered.has(call.function.name)) result = {
+      success: false, code: 'TOOL_NOT_LOADED',
+      error: identityId === 'work' && call.function.name === 'dispatch_harness'
+        ? '本轮未加载派发工具，未执行。仅在当前用户明确交办时先单独调用 load_tools({"groups":["dispatch"]})，下一轮再调用 dispatch_harness。'
+        : '本轮未加载此工具。先用 load_tools 加载对应组，下一轮再调用；本次未执行。',
+    };
     else if (call.function.name === 'load_tools') {
       const requested = loadToolsInput.safeParse(args);
       if (!requested.success) result = { success: false, code: 'INVALID_TOOL_ARGUMENTS', error: '请指定有效的能力组' };

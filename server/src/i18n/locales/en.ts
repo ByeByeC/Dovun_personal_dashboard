@@ -2,6 +2,11 @@
 // (template literals use positional {0} placeholders); see scripts/server-messages.mjs.
 // Keep this object JSON-compatible: `npm run i18n:check` parses it and checks it against the sources.
 export const en: Record<string, string> = {
+  "目标参数格式无效。请核对电脑、完整路径和 Harness，只使用用户明确选择的电脑和位置编号，不要用名称或路径代替编号。": "Invalid target arguments. Check the computer, full path, and Harness. Use only computer and location IDs selected by the user. Names and paths cannot replace IDs.",
+  "请在当前消息明确交代要交给哪个 Harness 执行什么工作。引用、讨论或仅回复确认不会生成方案。": "Say what you want the Harness to do in this message. Quotes, discussion, or a confirmation alone will not create a plan.",
+  "工具参数与原消息不一致。请核对候选的电脑、路径和 Harness，确认无误后用该项的选择前缀接上工作内容重新发送。": "The tool arguments conflict with the original message. Check the computer, path, and Harness, then send the selected prefix followed by the work to do.",
+  "有多个目标。请按电脑、完整路径和 Harness 选一项，用该项的选择前缀接上工作内容重新发送。": "Multiple targets match. Choose by computer, full path, and Harness, then send the selected prefix followed by the work to do.",
+  "没有匹配的目标。请核对电脑是否在线、项目路径是否已验证或文件夹已登记、Harness 是否可用。有候选时请明确选择一项并附上工作内容。": "No target matches. Check that the computer is online, the project path is verified or folder registered, and the Harness is available. If options are listed, choose one and include the work to do.",
   "原工作助手请求已不可用": "The original work assistant request is unavailable",
   "原工作助手请求的范围无法核对": "The scope of the original work assistant request could not be verified",
   "原清单已归档": "The original list has been archived",
@@ -347,6 +352,7 @@ export const en: Record<string, string> = {
   "生成题目超出选定知识点、题型或难度": "The generated questions exceed the selected knowledge scope, question types, or difficulty.",
   "生成题目存在重复题干": "The generated set contains duplicate questions.",
   "练习引用需要完整的会话、题目和作答标识": "A practice reference requires the session, question item, and attempt identifiers.",
+  "本轮未加载派发工具，未执行。仅在当前用户明确交办时先单独调用 load_tools({\"groups\":[\"dispatch\"]})，下一轮再调用 dispatch_harness。": "The dispatch tool was not loaded. Nothing was executed. Only for an explicit request in this user turn, call load_tools({\"groups\":[\"dispatch\"]}) separately, then call dispatch_harness in the next round.",
   "本轮未加载此工具。先用 load_tools 加载对应组，下一轮再调用；本次未执行。": "This tool was not loaded for this call. Load its group with load_tools, then call it on the next turn. Nothing was executed.",
   "请指定有效的能力组": "Specify valid capability groups.",
   "原文读取参数无效": "Invalid original-message read parameters.",

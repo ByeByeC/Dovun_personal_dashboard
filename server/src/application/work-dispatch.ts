@@ -12,6 +12,7 @@ import {
   createWorkRequest, readWorkReceipt, assertWorkDispatchBoundary, attachWorkAttempt, reserveWorkAttempt,
   persistFrozenWorkRequest, resolveTarget, workDispatchText, type FrozenBrief,
 } from './work-requests.js';
+import { dispatchIntentText, hasExplicitDispatchIntent } from './dispatch-intent.js';
 import { dispatchSources } from './work-dispatch-sources.js';
 import { HARNESS_TEXT_LIMIT, harnessKind, harnessNames, type HarnessKind } from '../node-agent/harness-protocol.js';
 import { isServerMode } from './desktop-paths.js';
@@ -68,39 +69,7 @@ export type DispatchTargetResult = { target: DispatchTarget } | { needsTarget: D
 const now = () => new Date().toISOString();
 const waitIso = (ms: number) => new Date(Date.now() + ms).toISOString();
 
-/**
- * A deterministic, conservative reading of the saved user turn. The model's own text is never
- * treated as authorization; only an explicit imperative in the user's message is. Quoted code,
- * blockquotes and quoted spans are reference data, so they are removed before matching.
- */
-export function dispatchIntentText(value: string) {
-  return value
-    .replace(/```[\s\S]*?```/g, '')
-    .replace(/`[^`]*`/g, '')
-    .replace(/^>.*$/gm, '')
-    .replace(/["“][^"”]{0,1000}["”]/g, ' ')
-    .trim();
-}
-
-export function hasExplicitDispatchIntent(value: string) {
-  const text = dispatchIntentText(value).toLowerCase();
-  if (!text) return false;
-  if (/(不要|不用|别|先不|暂不|不需要)/.test(text)) return false;
-  if (/(请确认|确认是否|要不要|需不需要)/.test(text)) return false;
-  if (/(聊聊|讨论|怎么|如何|是否|能不能|可不可以|该不该|想知道|问问|介绍一下)/.test(text)
-    && !/(请|帮我|直接|现在就|立刻|马上|给我|把这件事|把这个)/.test(text)) return false;
-  const target = '(harness|codex|claude|zcode|opencode|grok|dsh|kimi|电脑|本机|执行端|机器)';
-  const verb = '(执行|跑|做|处理|完成|开工|干)';
-  const patterns = [
-    new RegExp(`(交给|派给|发给|发到|放到).{0,24}${target}`, 'i'),
-    new RegExp(`(交给|派给|发给|发到|放到|用|让|在|到).{0,24}${target}.{0,24}${verb}`, 'i'),
-    new RegExp(`${target}.{0,24}${verb}`, 'i'),
-  ];
-  if (!patterns.some((pattern) => pattern.test(text))) return false;
-  const question = /[?？]\s*$/.test(text) || /(吗|么)[。.!！]?\s*$/.test(text);
-  if (question && !/(请|帮我|直接|现在就|立刻|马上|给我)/.test(text)) return false;
-  return true;
-}
+export { dispatchIntentText, hasExplicitDispatchIntent } from './dispatch-intent.js';
 
 function targetView(target: DispatchTarget) {
   return { ...target, label: `${target.nodeName} · ${target.projectName}` };
@@ -591,6 +560,21 @@ function namedValue(text: string, value: string) {
   return new RegExp(`(^|[^a-z0-9_./-])${escaped}(?=$|[^a-z0-9_./-])`, 'i').test(text);
 }
 
+// An explicit but unknown selector must not fall back to the sole online project.
+// Keep the exact ID pair in a suggested selection independent of display names.
+function explicitTargetFilter(text: string) {
+  const selection = /在电脑\s+(\S+)\s+的位置\s+(\S+)\s+用\s+(\S+)\s+跑/.exec(text);
+  const device = /在电脑\s+([^，。\n]{1,200}?)上(?:用|让|执行|跑|\s|，)/.exec(text)?.[1]?.trim()
+    ?? /(?<!现)在(?!电脑上)(?:电脑\s+)?([^，。\n]{1,200}?)\s*(?:电脑上|的\s*(?=位置\s|\/|[a-z]:[\\/]))/i.exec(text)?.[1]?.trim();
+  const project = /(?<!现)在\s*([^，。\n]{1,200}?)项目(?:里|中|内|下|\s|，|用|让)/.exec(text)?.[1]?.trim();
+  const path = /(?:在|的)\s*((?:[a-z]:[\\/]|\/)[^，。\n]{1,1024}?)(?=用|执行|跑|里|中|[，。]|$)/i.exec(text)?.[1]?.trim();
+  return (candidate: DispatchTarget) =>
+    (!selection || (candidate.nodeId === selection[1] && candidate.locationId === selection[2] && candidate.harness === selection[3].toLowerCase()))
+    && (!device || candidate.nodeId === device || candidate.nodeName.toLowerCase() === device.toLowerCase())
+    && (!project || candidate.projectName.toLowerCase() === project.toLowerCase())
+    && (!path || candidate.path === path);
+}
+
 async function buildDispatchPlan(
   tx: PlanDb, actor: Actor, proposal: PlanProposal, runId: string, workspaceId: string, capturedAt: string,
 ) {
@@ -601,6 +585,7 @@ async function buildDispatchPlan(
   if ((wantsContinuation || sessionId) && (!sessionId || !wantsContinuation || !namedValue(text, sessionId))) {
     throw new DomainError('HARNESS_SESSION_NOT_SELECTED', '续接原会话必须由用户在原消息明确选择', 409);
   }
+  if (!hasExplicitDispatchIntent(saved.instruction)) return { kind: 'needs_intent' as const };
   const session = sessionId ? await tx.harnessSession.findUnique({ where: { id: sessionId } }) : null;
   if (sessionId && (!session || !session.threadId || !session.cwd || session.archivedAt || session.status !== 'ready' || session.activeNodeId !== session.nodeId)) {
     throw new DomainError('HARNESS_SESSION_RETIRED', '选择的会话没有可核对的原生线程或已不可用', 409);
@@ -609,11 +594,13 @@ async function buildDispatchPlan(
   const namesNode = (candidate: DispatchTarget) => namedValue(text, candidate.nodeId) || namedValue(text, candidate.nodeName);
   const namesLocation = (candidate: DispatchTarget) => namedValue(text, candidate.locationId)
     || namedValue(text, candidate.path) || namedValue(text, candidate.projectName);
+  const matchesSelection = explicitTargetFilter(text);
   const namedNodes = candidates.some(namesNode);
   const namedLocations = candidates.some(namesLocation);
   const namedHarnesses = harnessKind.options.filter(kind => namedValue(text, kind) || namedValue(text, harnessNames[kind]));
   const targets = candidates.filter(candidate =>
-    (!namedHarnesses.length || namedHarnesses.includes(candidate.harness))
+    matchesSelection(candidate)
+    && (!namedHarnesses.length || namedHarnesses.includes(candidate.harness))
     && (!namedNodes || namesNode(candidate))
     && (!namedLocations || namesLocation(candidate)));
   const bound = saved.sourceBinding?.projectId;
@@ -625,7 +612,13 @@ async function buildDispatchPlan(
   const choice = eligible.length === 1 ? eligible[0] : undefined;
   if (!choice || (proposal.nodeId && proposal.nodeId !== choice.nodeId)
     || (proposal.locationId && proposal.locationId !== choice.locationId) || (proposal.harness && proposal.harness !== choice.harness)) {
-    return { kind: 'needs_target' as const, needsTarget: (eligible.length ? eligible : targets).slice(0, 12).map(targetView), reason: '请在原消息明确选择电脑、项目位置和 Harness' };
+    const reason = choice ? 'mismatch' : eligible.length ? 'ambiguous' : 'unavailable';
+    const options = eligible.length || session ? eligible : targets;
+    const needsTarget = options.slice(0, 12).map(candidate => ({
+      ...targetView(candidate),
+      selection: `请在电脑 ${candidate.nodeId} 的位置 ${candidate.locationId} 用 ${candidate.harness} 跑，`,
+    }));
+    return { kind: 'needs_target' as const, needsTarget, reason, total: options.length };
   }
   const target = await resolveTarget(tx, choice, capturedAt);
   if (session && session.cwd !== target.snapshot.path) {
@@ -661,13 +654,23 @@ export async function createWorkDispatchPlan(actor: Actor, raw: unknown, authori
   const effectiveScope = scope ?? (isServerMode() ? { workspaceId: await existingPlanWorkspace(), source: 'hub-owner' as const } : undefined);
   await assertPlanScope(actor, effectiveScope);
   assertNoSecretDispatchInput(raw);
-  const proposal = planProposal.parse(raw);
+  const parsed = planProposal.safeParse(raw);
+  if (!parsed.success) {
+    if (parsed.error.issues.some(issue => ['nodeId', 'locationId', 'harness', 'sessionId'].includes(String(issue.path[0])))) {
+      throw new DomainError('INVALID_TOOL_ARGUMENTS', '目标参数格式无效。请核对电脑、完整路径和 Harness，只使用用户明确选择的电脑和位置编号，不要用名称或路径代替编号。', 400);
+    }
+    throw parsed.error;
+  }
+  const proposal = parsed.data;
   return writeDispatchPlan(actor, effectiveScope, async tx => {
     const { workspaceId } = await tx.syncWorkspace.findUniqueOrThrow({ where: { id: 'workspace' } });
     if (effectiveScope) assertWorkWorkspace(effectiveScope.workspaceId, workspaceId);
     const createdAt = now();
     const built = await buildDispatchPlan(tx, actor, proposal, authority.runId, workspaceId, createdAt);
-    if (built.kind === 'needs_target') return { needsTarget: built.needsTarget, reason: built.reason };
+    if (built.kind === 'needs_intent') {
+      throw new DomainError('DISPATCH_INTENT_REQUIRED', '请在当前消息明确交代要交给哪个 Harness 执行什么工作。引用、讨论或仅回复确认不会生成方案。', 409);
+    }
+    if (built.kind === 'needs_target') return { needsTarget: built.needsTarget, reason: built.reason, total: built.total };
     const planHash = commandDigest(built.proof);
     const expiresAt = waitIso(10 * 60_000);
     const plan = await tx.harnessDispatchPlan.create({ data: {
@@ -718,7 +721,7 @@ function frozenDispatchProof(plan: HarnessDispatchPlan) {
 async function rebuildDispatchPlan(tx: PlanDb, actor: Actor, plan: HarnessDispatchPlan) {
   const { proposal, runId } = frozenDispatchProof(plan);
   const rebuilt = await buildDispatchPlan(tx, actor, proposal, runId, plan.workspaceId, plan.createdAt);
-  if (rebuilt.kind === 'needs_target' || commandDigest(rebuilt.proof) !== plan.planHash
+  if (rebuilt.kind !== 'resolved' || commandDigest(rebuilt.proof) !== plan.planHash
     || rebuilt.proof.operationId !== plan.operationId || proposal.conversationId !== plan.conversationId
     || proposal.messageId !== plan.sourceMessageId) {
     throw new DomainError('DISPATCH_PLAN_CHANGED', '方案的来源、附件、目标或原会话已变化，请重新提议', 409);
