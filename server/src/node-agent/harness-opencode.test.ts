@@ -333,3 +333,21 @@ it('delivers a repeated command id only once and converts paged history at turn 
   expect(users).toHaveLength(3);
   expect(users.filter((message) => message.id === 'msg_cmd-replay')).toHaveLength(1);
 });
+
+it('ignores a replayed older terminal frame so it cannot end the newer turn', async () => {
+  await startService({ HARNESS_TEST_OPENCODE_STALE_TERMINAL: '1' });
+  const app = runtime();
+  const threadId = await started(app);
+  await app.request('turn/start', { threadId, clientUserMessageId: 'stale-first', input: [{ type: 'text', text: 'first' }] });
+  await until(() => methods('turn/completed').some((entry) => (entry.params.turn as Record<string, unknown> | undefined)?.id === 'stale-first'));
+  await app.request('turn/start', { threadId, clientUserMessageId: 'stale-second', input: [{ type: 'text', text: 'second' }] });
+  // The stub re-emitted the first turn's exact terminal frame right after this turn started.
+  await until(() => methods('turn/completed').some((entry) => (entry.params.turn as Record<string, unknown> | undefined)?.id === 'stale-second'));
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  const completions = methods('turn/completed').map((entry) => entry.params.turn as Record<string, unknown>);
+  expect(completions.filter((turn) => turn.id === 'stale-second')).toEqual([{ id: 'stale-second', status: 'completed' }]);
+  const answers = methods('item/completed').map(itemOf)
+    .filter((item) => item?.type === 'agentMessage' && item.text === 'OpenCode stub 记得 second');
+  expect(answers).toHaveLength(1);
+  await app.close();
+});
