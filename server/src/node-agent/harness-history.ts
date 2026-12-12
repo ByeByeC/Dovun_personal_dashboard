@@ -35,6 +35,65 @@ export function codexMessage(item: Record<string, unknown>, turnId: string, stre
   return null;
 }
 
+const settled = new Set(['completed', 'interrupted']);
+
+function turnMessages(view: HarnessView, turnId: string) {
+  return view.messages.filter((message) => message.turnId === turnId);
+}
+
+/**
+ * Adopt the live turn id for the newest native history turns that the live snapshot already rendered.
+ *
+ * Some adapters (Kimi Code) replay native history under synthetic ids, while the same turn sent by Dovun
+ * keeps the command id in the live snapshot. Within one runtime the prompts are serialized and the native
+ * store appends exactly one turn per prompt, so the tail of the native page corresponds one-to-one to the
+ * tail of the live turns that carry a client command id. The pairing is only accepted when both turns
+ * settled with the same status and every message keeps its role and user text; identical text in different
+ * turns therefore stays two turns, and a native turn written elsewhere is left alone.
+ */
+export function adoptLiveTurnIdentities(history: HarnessView, live: HarnessView): HarnessView {
+  const liveTurns = new Map((live.turns ?? []).map((turn) => [turn.id, turn]));
+  const liveIds = [...liveTurns.values()].flatMap((turn) =>
+    turnMessages(live, turn.id).some((message) => message.role === 'user' && message.clientCommandId) ? [turn.id] : []);
+  const historyTurns = history.turns ?? [];
+  const pairs = new Map<string, string>();
+  const messageIds = new Map<string, string>();
+  for (let offset = 1; offset <= liveIds.length && offset <= historyTurns.length; offset++) {
+    const liveTurn = liveTurns.get(liveIds[liveIds.length - offset])!;
+    const historyTurn = historyTurns[historyTurns.length - offset];
+    if (historyTurn.id === liveTurn.id || pairs.has(historyTurn.id)) continue;
+    if (!settled.has(liveTurn.status) || historyTurn.status !== liveTurn.status) continue;
+    const liveMessages = turnMessages(live, liveTurn.id);
+    const historyMessages = turnMessages(history, historyTurn.id);
+    if (!liveMessages.length || liveMessages.length !== historyMessages.length) continue;
+    const sameShape = liveMessages.every((message, index) => message.role === historyMessages[index].role
+      && (message.role !== 'user' || message.text === historyMessages[index].text));
+    if (!sameShape) continue;
+    pairs.set(historyTurn.id, liveTurn.id);
+    liveMessages.forEach((message, index) => messageIds.set(historyMessages[index].id, message.id));
+  }
+  if (!pairs.size) return history;
+  const turnId = (id: string) => pairs.get(id) ?? id;
+  const liveMessage = new Map(live.messages.map((message) => [message.id, message]));
+  const messages = history.messages.map((message) => {
+    if (!pairs.has(message.turnId)) return message;
+    const id = messageIds.get(message.id) ?? message.id;
+    const origin = liveMessage.get(id)?.clientCommandId;
+    return { ...message, id, turnId: turnId(message.turnId),
+      ...(message.role === 'user' && !message.clientCommandId && origin ? { clientCommandId: origin } : {}) };
+  });
+  const tools = history.tools?.map((tool) => pairs.has(tool.turnId) ? { ...tool, turnId: turnId(tool.turnId) } : tool);
+  return {
+    ...history,
+    messages,
+    ...(tools ? { tools } : {}),
+    ...(history.turns ? { turns: history.turns.map((turn) => pairs.has(turn.id) ? { ...turn, id: turnId(turn.id) } : turn) } : {}),
+    ...(history.plan && pairs.has(history.plan.turnId) ? { plan: { ...history.plan, turnId: turnId(history.plan.turnId) } } : {}),
+    ...(history.artifacts ? { artifacts: history.artifacts.map((artifact) => pairs.has(artifact.turnId)
+      ? { ...artifact, turnId: turnId(artifact.turnId), messageId: messageIds.get(artifact.messageId) ?? artifact.messageId } : artifact) } : {}),
+  };
+}
+
 export function codexTurn(value: Record<string, unknown>, harness: HarnessKind = 'codex'): HarnessTurn | null {
   const id = codexText(value.id);
   if (!id) return null;

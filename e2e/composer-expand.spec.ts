@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { test, expect } from './fixtures.js';
 import { e2eDatabase, resetE2eDatabase } from './database.js';
 const api = process.env.E2E_API_URL ?? 'http://127.0.0.1:3015';
+const mockPort = process.env.E2E_MOCK_PORT ?? '4010';
 
 // 行为基准：单行 ≈ 28px（20px 行高 + 8px 上下内边距），展开 4 行 ≈ 88px，8 行封顶 ≈ 168px。
 const COLLAPSED_MAX = 34;
@@ -12,7 +13,7 @@ const EXPANDED_MAX = 174;
 test.beforeEach(async ({ page, request }) => {
   await page.setViewportSize({ width: 1280, height: 900 });
   await resetE2eDatabase();
-  expect((await request.patch(`${api}/api/settings`, { data: { baseUrl: 'http://127.0.0.1:4010/v1', model: 'mock-model', apiKey: 'e2e-key' } })).ok()).toBe(true);
+  expect((await request.patch(`${api}/api/settings`, { data: { baseUrl: `http://127.0.0.1:${mockPort}/v1`, model: 'mock-model', apiKey: 'e2e-key' } })).ok()).toBe(true);
   await page.addInitScript(() => { localStorage.setItem('dovun.theme', 'light'); (window as any).__REACT_GRAB_DISABLED__ = true; });
 });
 test.afterAll(() => e2eDatabase.$disconnect());

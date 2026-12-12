@@ -160,8 +160,10 @@ export function kimiHistoryTurns(updates: Frame[], sessionId: string) {
     if (kind === 'user_message_chunk') {
       const body = text((update.content as Frame)?.text);
       if (!body.trim() || /^\s*<system-reminder>[\s\S]*<\/system-reminder>\s*$/.test(body)) continue;
+      // The previous turn's last answer is still buffered in `run`; commit it before deciding whether this
+      // user chunk starts a new turn, otherwise two native turns replay as one.
+      closeRun(true);
       if (!current || current.items.some((item) => item.type !== 'userMessage')) {
-        closeRun(true);
         const id = `kimi-turn-${turns.length + 1}`;
         current = { id, status: 'interrupted', items: [{ id: `${id}:user`, type: 'userMessage', content: [] }] };
         turns.push(current);
