@@ -1,4 +1,10 @@
-## ADDED Requirements
+# harness-conversation Specification
+
+## Purpose
+
+用户从桌面或手机接手直接 Harness 会话时，可以确认原生线程及当前进展，按轮核对证据，并在已有权限内决定如何继续。
+
+## Requirements
 
 ### Requirement: 多会话接手
 直接会话 MUST 让桌面和手机查看当前轮进度、审批与变更，并能切换到其它最近的活动会话。
