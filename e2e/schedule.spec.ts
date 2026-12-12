@@ -27,6 +27,60 @@ async function openDetails(page: Page, title: string) {
   await page.getByRole('button', { name: `打开任务：${title}`, exact: true }).click();
   await page.getByRole('button', { name: '安排时间', exact: true }).click();
 }
+/** 手机排期页：在时间格创建一条任务并完成，得到两条可撤销横幅。 */
+async function createAndComplete(page: Page, title: string) {
+  const day = today();
+  await page.getByRole('button', { name: `在${day} 15:00添加任务`, exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: '创建任务', exact: true });
+  await dialog.getByLabel('任务标题').fill(title);
+  await dialog.getByRole('button', { name: '创建任务', exact: true }).click();
+  await expect(dialog).toHaveCount(0);
+  await page.locator('[data-task-id]').filter({ hasText: title })
+    .getByLabel(`完成任务：${title}`, { exact: true }).click();
+  await expect(page.locator('[data-sonner-toast]')).toHaveCount(2);
+}
+/** 通过真实的待安排托盘把任务放进暂存栏，返回暂存栏可见的拖行。 */
+async function stageTasks(page: Page, titles: string[]) {
+  await page.getByTestId('compact-tray-entry').click();
+  const tray = page.getByRole('dialog', { name: '待安排', exact: true });
+  await expect(tray).toBeVisible();
+  for (const title of titles) await tray.getByRole('button', { name: `安排：${title}`, exact: true }).click();
+  await tray.getByRole('button', { name: '关闭面板', exact: true }).click();
+  await expect(page.getByTestId('staging-dock')).toBeVisible();
+}
+/** 横幅与目标区域（暂存栏 / 抽屉）在几何上完全分开。 */
+function bannersClearOf(page: Page, selector: string) {
+  return page.evaluate((query) => {
+    const target = document.querySelector(query);
+    if (!target) return false;
+    const rect = target.getBoundingClientRect();
+    return [...document.querySelectorAll('[data-sonner-toast]')].every((node) => {
+      const toast = node.getBoundingClientRect();
+      return toast.bottom <= rect.top + 0.5 || toast.top >= rect.bottom - 0.5;
+    });
+  }, selector);
+}
+async function centerHitsBanner(page: Page, locator: Locator) {
+  const box = await locator.boundingBox();
+  if (!box) throw new Error('Missing control geometry');
+  return page.evaluate(([x, y]) => Boolean(document.elementFromPoint(x, y)?.closest('[data-sonner-toast]')), [box.x + box.width / 2, box.y + box.height / 2] as const);
+}
+/** 用 Chromium 原生触摸事件从暂存行拖到时间格，验证横幅在场时仍能起手拖动。 */
+async function touchDragStagedRow(page: Page, from: { x: number; y: number }, to: { x: number; y: number }) {
+  const cdp = await page.context().newCDPSession(page);
+  const send = (type: 'touchStart' | 'touchMove' | 'touchEnd' | 'touchCancel', point?: { x: number; y: number }) =>
+    cdp.send('Input.dispatchTouchEvent', { type, touchPoints: point ? [{ ...point, id: 1 }] : [] });
+  try {
+    await send('touchStart', from);
+    await expect(page.getByTestId('plan-drag-overlay')).toBeVisible();
+    await send('touchMove', to);
+    await expect(page.locator('[data-drop-id][data-over]')).toHaveCount(1);
+  } finally {
+    await send('touchCancel').catch(() => undefined);
+    await cdp.detach();
+  }
+  await expect(page.getByTestId('plan-drag-overlay')).toBeHidden();
+}
 
 // Selected dates now use a solid brand fill in both themes; verify readability,
 // rather than the previous light/dark inversion of black and white.
@@ -324,6 +378,182 @@ test('空白处创建支持输入法和取消，完成后保留且隐藏选择�
   await page.reload(); await page.getByRole('button', { name: '更多规划操作', exact: true }).click();
   await expect(page.getByRole('menuitemcheckbox', { name: '显示已完成', exact: true })).toHaveAttribute('aria-checked', 'false');
   await page.getByRole('menuitemcheckbox', { name: '显示已完成', exact: true }).click(); await expect(block).toHaveCount(1);
+});
+
+test('提示条显示时排期页头与菜单仍可点，撤销仍可用', async ({ page, request }) => {
+  const day = today();
+  const phone = () => page.viewportSize()!.width <= 639;
+  await page.goto('/#/plan');
+  await page.getByRole('button', { name: '日', exact: true }).click();
+  await page.getByRole('button', { name: `在${day} 15:00添加任务`, exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: '创建任务', exact: true });
+  await dialog.getByLabel('任务标题').fill('带提示操作');
+  await dialog.getByRole('button', { name: '创建任务', exact: true }).click();
+  await expect(dialog).toHaveCount(0);
+  const block = page.locator('[data-task-id]').filter({ hasText: '带提示操作' });
+  await block.getByLabel('完成任务：带提示操作', { exact: true }).click();
+  const banners = page.locator('[data-sonner-toast]');
+  await expect(banners).toHaveCount(2);
+  // 横幅刚出现时还在入场动画中，先等它停稳，再看真实的命中点。
+  let previousBoxes = '';
+  await expect.poll(async () => {
+    const boxes = await banners.evaluateAll((nodes) => nodes.map((node) => {
+      const rect = node.getBoundingClientRect();
+      return `${rect.x},${rect.y},${rect.width},${rect.height}`;
+    }).join('|'));
+    const settled = boxes.length > 0 && boxes === previousBoxes;
+    previousBoxes = boxes;
+    return settled;
+  }, { message: '提示条位置稳定' }).toBe(true);
+  const coveredByBanner = (selector: string, text?: string) => page.evaluate(([query, label]) => {
+    const nodes = [...document.querySelectorAll(query)];
+    const node = label ? nodes.find((item) => item.textContent === label) : nodes[0];
+    if (!node) return true;
+    const rect = node.getBoundingClientRect();
+    const hit = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2);
+    return Boolean(hit?.closest('[data-sonner-toast]'));
+  }, [selector, text ?? ''] as const);
+  // 页头“更多规划操作”和菜单首项都不能被提示条盖住，然后用真实点击/触摸操作。
+  await expect.poll(() => coveredByBanner('button[aria-label="更多规划操作"]')).toBe(false);
+  const more = page.getByRole('button', { name: '更多规划操作', exact: true });
+  if (phone()) await more.tap(); else await more.click();
+  const showCompleted = page.getByRole('menuitemcheckbox', { name: '显示已完成', exact: true });
+  await expect(showCompleted).toBeVisible();
+  await expect.poll(() => coveredByBanner('[role="menuitemcheckbox"]', '显示已完成')).toBe(false);
+  if (phone()) await showCompleted.tap(); else await showCompleted.click();
+  await expect(block).toHaveCount(0);
+  // 显式撤销仍可用：撤销刚才的完成，任务回到未完成，提示条在场时也能点。
+  await expect(banners).toHaveCount(2);
+  const undo = banners.filter({ hasText: '已完成 1 项任务' }).getByRole('button', { name: '撤销', exact: true });
+  await expect(undo).toBeVisible();
+  if (phone()) await undo.tap(); else await undo.click();
+  await expect.poll(async () => (await (await request.get(`${api}/api/tasks?status=all`)).json()).data
+    .find((row: { title: string }) => row.title === '带提示操作')?.status).toBe('todo');
+});
+
+test('提示条显示时暂存栏最后一行仍能拖动，栏头仍可展开', async ({ page, request }, testInfo) => {
+  test.skip(testInfo.project.name !== 'mobile', '暂存栏和底部抽屉只在手机视口出现');
+  const titles = ['暂存甲', '暂存乙', '暂存丙'];
+  for (const title of titles) expect((await request.post(`${api}/api/tasks`, { data: { title } })).ok()).toBe(true);
+  await page.goto('/#/plan');
+  await page.getByRole('button', { name: '日', exact: true }).click();
+  await expect(page.getByTestId('timeline-scroll')).toBeVisible();
+  await stageTasks(page, titles);
+  const dock = page.getByTestId('staging-dock');
+  const rows = dock.getByTestId('staged-drag');
+  await expect(rows).toHaveCount(3);
+  await createAndComplete(page, '提示条拖动验收');
+  await expect.poll(() => bannersClearOf(page, '[data-testid="staging-dock"]'), { message: '横幅应整体让开暂存栏' }).toBe(true);
+  const last = rows.last();
+  await expect.poll(() => centerHitsBanner(page, last), { message: '暂存栏最后一行中心不应命中横幅' }).toBe(false);
+
+  // 从最后一行起手，用真实触摸事件拖到当前可见的时间格；拖到一半取消，暂存保持不变。
+  await page.locator('main.app-main').evaluate((el) => { el.scrollTop = 0; });
+  await page.getByTestId('timeline-scroll').evaluate((el) => { el.scrollTop = el.scrollHeight; });
+  const rowBox = await last.boundingBox();
+  if (!rowBox) throw new Error('暂存行没有几何');
+  const target = await page.evaluate(() => {
+    const scroll = document.querySelector('[data-testid="timeline-scroll"]')!.getBoundingClientRect();
+    const dock = document.querySelector('[data-testid="staging-dock"]')!.getBoundingClientRect();
+    const floor = Math.min(scroll.bottom, dock.top) - 8;
+    for (const slot of document.querySelectorAll<HTMLElement>('[data-drop-id^="slot:"]')) {
+      const rect = slot.getBoundingClientRect();
+      if (rect.height < 8 || rect.top < Math.max(scroll.top, 80) + 4 || rect.bottom > floor) continue;
+      const point = { x: rect.left + rect.width / 2, y: rect.top + rect.height / 4 };
+      const hit = document.elementFromPoint(point.x, point.y);
+      if (hit?.closest('[data-drop-id^="slot:"]') === slot) return point;
+    }
+    return null;
+  });
+  if (!target) throw new Error('当前视口没有可拖入的时间格');
+  await touchDragStagedRow(page, { x: rowBox.x + rowBox.width / 2, y: rowBox.y + rowBox.height / 2 }, target);
+  await expect(rows).toHaveCount(3);
+
+  // 暂存栏栏头的展开按钮和随后打开的托盘关闭按钮都不能被横幅盖住。
+  const expand = dock.getByRole('button', { name: /^展开暂存区/ });
+  await expect.poll(() => centerHitsBanner(page, expand), { message: '展开暂存区中心不应命中横幅' }).toBe(false);
+  await expand.tap();
+  const tray = page.getByRole('dialog', { name: '待安排', exact: true });
+  await expect(tray).toBeVisible();
+  const close = tray.getByRole('button', { name: '关闭面板', exact: true });
+  if (await page.locator('[data-sonner-toast]').count()) {
+    await expect.poll(() => centerHitsBanner(page, close), { message: '托盘关闭按钮中心不应命中横幅' }).toBe(false);
+  }
+  await close.tap();
+  await expect(tray).toBeHidden();
+});
+
+test('提示条显示时助手输入与发送不被盖住', async ({ page }, testInfo) => {
+  test.skip(testInfo.project.name !== 'mobile', '助手底部抽屉只在手机视口出现');
+  await page.goto('/#/plan');
+  await page.getByRole('button', { name: '日', exact: true }).click();
+  await createAndComplete(page, '提示条助手验收');
+  await page.getByRole('button', { name: '打开 AI 助手', exact: true }).tap();
+  const sheet = page.locator('aside.dovun-mobile-sheet[data-chat]');
+  await expect(sheet).toBeVisible();
+  await expect.poll(() => bannersClearOf(page, 'aside.dovun-mobile-sheet[data-chat]'), { message: '横幅应整体让开助手抽屉' }).toBe(true);
+  const input = sheet.getByRole('textbox', { name: '向 AI 提问' });
+  const send = sheet.getByRole('button', { name: '发送', exact: true });
+  await expect.poll(() => centerHitsBanner(page, input), { message: '助手输入框中心不应命中横幅' }).toBe(false);
+  await expect.poll(() => centerHitsBanner(page, send), { message: '助手发送按钮中心不应命中横幅' }).toBe(false);
+  await input.tap();
+  await expect(input).toBeFocused();
+  await input.fill('提示条在场时仍可输入');
+  await expect(input).toHaveValue('提示条在场时仍可输入');
+  await expect.poll(() => centerHitsBanner(page, send), { message: '助手发送按钮中心不应命中横幅' }).toBe(false);
+});
+
+test('提示条显示时任务详情底部控件仍可点', async ({ page }, testInfo) => {
+  test.skip(testInfo.project.name !== 'mobile', '任务详情底部抽屉只在手机视口出现');
+  await page.goto('/#/plan');
+  await page.getByRole('button', { name: '日', exact: true }).click();
+  await createAndComplete(page, '提示条详情验收');
+  await page.getByRole('button', { name: '打开任务：提示条详情验收', exact: true }).tap();
+  const sheet = page.locator('.dovun-mobile-task-rail');
+  await expect(sheet).toBeVisible();
+  await expect.poll(() => bannersClearOf(page, '.dovun-mobile-task-rail'), { message: '横幅应整体让开任务详情抽屉' }).toBe(true);
+  const panel = sheet.locator('[id^="detail-panel-"][role="tabpanel"]');
+  await panel.evaluate((node) => { node.scrollTop = node.scrollHeight; });
+  const subtask = sheet.getByLabel('子任务名称', { exact: true });
+  await expect(subtask).toBeVisible();
+  const box = await subtask.boundingBox();
+  if (!box) throw new Error('子任务输入框没有几何');
+  expect(box.y + box.height / 2).toBeGreaterThan(600);
+  await expect.poll(() => centerHitsBanner(page, subtask), { message: '详情底部子任务输入框中心不应命中横幅' }).toBe(false);
+  await subtask.tap();
+  await expect(subtask).toBeFocused();
+});
+
+test('窄屏 375×667 下提示条仍让开暂存栏和页头', async ({ page, request }, testInfo) => {
+  test.skip(testInfo.project.name !== 'mobile', '手机暂存栏只在手机视口出现');
+  await page.setViewportSize({ width: 375, height: 667 });
+  const titles = ['窄屏甲', '窄屏乙', '窄屏丙'];
+  for (const title of titles) expect((await request.post(`${api}/api/tasks`, { data: { title } })).ok()).toBe(true);
+  await page.goto('/#/plan');
+  await page.getByRole('button', { name: '日', exact: true }).click();
+  await expect(page.getByTestId('timeline-scroll')).toBeVisible();
+  await stageTasks(page, titles);
+  await createAndComplete(page, '窄屏提示条验收');
+  await expect.poll(() => bannersClearOf(page, '[data-testid="staging-dock"]'), { message: '窄屏横幅应让开暂存栏' }).toBe(true);
+  const more = page.getByRole('button', { name: '更多规划操作', exact: true });
+  await expect.poll(() => centerHitsBanner(page, more), { message: '窄屏页头菜单中心不应命中横幅' }).toBe(false);
+  const last = page.getByTestId('staging-dock').getByTestId('staged-drag').last();
+  await expect.poll(() => centerHitsBanner(page, last), { message: '窄屏暂存栏最后一行不应命中横幅' }).toBe(false);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(375);
+});
+
+test('桌面提示条仍在顶部居中，不挡页头菜单', async ({ page }, testInfo) => {
+  test.skip(testInfo.project.name !== 'chromium', '桌面浏览器宽度');
+  await page.goto('/#/plan');
+  await page.getByRole('button', { name: '日', exact: true }).click();
+  await createAndComplete(page, '桌面提示条验收');
+  const toaster = page.locator('[data-sonner-toaster]');
+  await expect(toaster).toHaveAttribute('data-y-position', 'top');
+  const more = page.getByRole('button', { name: '更多规划操作', exact: true });
+  await expect.poll(() => centerHitsBanner(page, more), { message: '桌面页头菜单中心不应命中横幅' }).toBe(false);
+  const banner = (await page.locator('[data-sonner-toast]').first().boundingBox())!;
+  const header = (await more.boundingBox())!;
+  expect(banner.x + banner.width <= header.x || banner.x >= header.x + header.width).toBe(true);
 });
 
 test('安排任务超过50条可搜索、筛选并打开，窄屏周视图没有页面溢出', async ({ page, request }) => {

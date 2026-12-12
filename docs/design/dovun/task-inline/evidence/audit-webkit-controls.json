@@ -5,7 +5,7 @@
       "theme": "light",
       "width": 1586,
       "rowHeight": 48,
-      "titleWidth": 567.953125,
+      "titleWidth": 381.953125,
       "sameLine": true,
       "overflow": false,
       "rowOverflow": false
@@ -15,7 +15,7 @@
       "theme": "light",
       "width": 1280,
       "rowHeight": 48,
-      "titleWidth": 457.953125,
+      "titleWidth": 397.796875,
       "sameLine": true,
       "overflow": false,
       "rowOverflow": false
@@ -25,7 +25,7 @@
       "theme": "light",
       "width": 1024,
       "rowHeight": 48,
-      "titleWidth": 419.953125,
+      "titleWidth": 390.234375,
       "sameLine": true,
       "overflow": false,
       "rowOverflow": false
@@ -35,7 +35,7 @@
       "theme": "light",
       "width": 578,
       "rowHeight": 48,
-      "titleWidth": 161.078125,
+      "titleWidth": 167.40625,
       "sameLine": true,
       "overflow": false,
       "rowOverflow": false
@@ -45,7 +45,7 @@
       "theme": "light",
       "width": 390,
       "rowHeight": 48,
-      "titleWidth": 75.53125,
+      "titleWidth": 82.796875,
       "sameLine": true,
       "overflow": false,
       "rowOverflow": false
@@ -55,7 +55,7 @@
       "theme": "light",
       "width": 320,
       "rowHeight": 48,
-      "titleWidth": 63.703125,
+      "titleWidth": 65.46875,
       "sameLine": true,
       "overflow": false,
       "rowOverflow": false
@@ -65,7 +65,7 @@
       "theme": "dark",
       "width": 1586,
       "rowHeight": 48,
-      "titleWidth": 567.953125,
+      "titleWidth": 381.953125,
       "sameLine": true,
       "overflow": false,
       "rowOverflow": false
@@ -75,7 +75,7 @@
       "theme": "dark",
       "width": 1280,
       "rowHeight": 48,
-      "titleWidth": 457.953125,
+      "titleWidth": 397.796875,
       "sameLine": true,
       "overflow": false,
       "rowOverflow": false
@@ -85,7 +85,7 @@
       "theme": "dark",
       "width": 1024,
       "rowHeight": 48,
-      "titleWidth": 419.953125,
+      "titleWidth": 390.234375,
       "sameLine": true,
       "overflow": false,
       "rowOverflow": false
@@ -95,7 +95,7 @@
       "theme": "dark",
       "width": 578,
       "rowHeight": 48,
-      "titleWidth": 161.078125,
+      "titleWidth": 167.40625,
       "sameLine": true,
       "overflow": false,
       "rowOverflow": false
@@ -105,7 +105,7 @@
       "theme": "dark",
       "width": 390,
       "rowHeight": 48,
-      "titleWidth": 75.53125,
+      "titleWidth": 82.796875,
       "sameLine": true,
       "overflow": false,
       "rowOverflow": false
@@ -115,7 +115,7 @@
       "theme": "dark",
       "width": 320,
       "rowHeight": 48,
-      "titleWidth": 63.703125,
+      "titleWidth": 65.46875,
       "sameLine": true,
       "overflow": false,
       "rowOverflow": false
@@ -125,7 +125,7 @@
       "theme": "light",
       "width": 1586,
       "rowHeight": 48,
-      "titleWidth": 554.5625,
+      "titleWidth": 368.5625,
       "sameLine": true,
       "overflow": false,
       "rowOverflow": false
@@ -135,7 +135,7 @@
       "theme": "light",
       "width": 1280,
       "rowHeight": 48,
-      "titleWidth": 444.5625,
+      "titleWidth": 384.40625,
       "sameLine": true,
       "overflow": false,
       "rowOverflow": false
@@ -145,7 +145,7 @@
       "theme": "light",
       "width": 1024,
       "rowHeight": 48,
-      "titleWidth": 406.5625,
+      "titleWidth": 376.84375,
       "sameLine": true,
       "overflow": false,
       "rowOverflow": false
@@ -155,7 +155,7 @@
       "theme": "light",
       "width": 578,
       "rowHeight": 48,
-      "titleWidth": 147.6875,
+      "titleWidth": 154.015625,
       "sameLine": true,
       "overflow": false,
       "rowOverflow": false
@@ -165,7 +165,7 @@
       "theme": "light",
       "width": 390,
       "rowHeight": 48,
-      "titleWidth": 78.234375,
+      "titleWidth": 85.5,
       "sameLine": true,
       "overflow": false,
       "rowOverflow": false
@@ -175,7 +175,7 @@
       "theme": "light",
       "width": 320,
       "rowHeight": 48,
-      "titleWidth": 63.703125,
+      "titleWidth": 65.46875,
       "sameLine": true,
       "overflow": false,
       "rowOverflow": false
@@ -185,7 +185,7 @@
       "theme": "dark",
       "width": 1586,
       "rowHeight": 48,
-      "titleWidth": 554.5625,
+      "titleWidth": 368.5625,
       "sameLine": true,
       "overflow": false,
       "rowOverflow": false
@@ -195,7 +195,7 @@
       "theme": "dark",
       "width": 1280,
       "rowHeight": 48,
-      "titleWidth": 444.5625,
+      "titleWidth": 384.40625,
       "sameLine": true,
       "overflow": false,
       "rowOverflow": false
@@ -205,7 +205,7 @@
       "theme": "dark",
       "width": 1024,
       "rowHeight": 48,
-      "titleWidth": 406.5625,
+      "titleWidth": 376.84375,
       "sameLine": true,
       "overflow": false,
       "rowOverflow": false
@@ -215,7 +215,7 @@
       "theme": "dark",
       "width": 578,
       "rowHeight": 48,
-      "titleWidth": 147.6875,
+      "titleWidth": 154.015625,
       "sameLine": true,
       "overflow": false,
       "rowOverflow": false
@@ -225,7 +225,7 @@
       "theme": "dark",
       "width": 390,
       "rowHeight": 48,
-      "titleWidth": 78.234375,
+      "titleWidth": 85.5,
       "sameLine": true,
       "overflow": false,
       "rowOverflow": false
@@ -235,19 +235,14 @@
       "theme": "dark",
       "width": 320,
       "rowHeight": 48,
-      "titleWidth": 63.703125,
+      "titleWidth": 65.46875,
       "sameLine": true,
       "overflow": false,
       "rowOverflow": false
     }
   ],
   "errors": [],
-  "browserNotifications": [
-    {
-      "phase": "detail",
-      "message": "ResizeObserver loop completed with undelivered notifications."
-    }
-  ],
+  "browserNotifications": [],
   "tagPopover": true,
   "fullTitle": true
 }

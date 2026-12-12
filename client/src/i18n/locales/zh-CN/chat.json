@@ -214,6 +214,8 @@
     "parseEventFailed": "无法解析聊天事件",
     "webSearchToggleFailed": "联网搜索开关保存失败，请重试",
     "workspaceChanged": "工作区已切换，这次请求仍保留在原工作区。",
+    "draftTabOnly": "这份草稿留在当前标签页。另一窗口的草稿仍保留。",
+    "draftApprovalUnavailable": "审批引用已失效，请从原会话重新选择。",
     "draftStorageFailed": "本机草稿保存失败。请保留页面，离开前复制输入内容；保存恢复前暂不能切换助手。",
     "draftReferencesIncomplete": "草稿恢复不完整，原始记录已保留在本机。请核对输入内容与引用，补齐后再发送。"
   },
@@ -223,6 +225,9 @@
     "waitingConfirm": "等待确认",
     "promptReady": "已整理提示词",
     "waitingCleanup": "等待你确认删除",
+    "dispatchNeedsTarget": "等待选择目标",
+    "dispatchProposal": "已提出派发方案，等待确认",
+    "dispatchStarted": "已提交给 Harness",
     "orchestration": {
       "attention": "需要关注的编排",
       "list": "编排轮次",
@@ -350,7 +355,7 @@
     "webSearchEnabled": "已开启",
     "webSearchDisabled": "已关闭",
     "webSearchUnavailable": "未配置联网搜索服务，请在设置里配置 DeepSeek 密钥",
-    "legacyPendingHint": "本机仍保留旧版未确认发送，但记录没有工作区标识。它未被归入当前工作区，也未自动重放；再次发送前请到原对话核对结果。",
+    "legacyPendingHint": "本机仍保留旧版未确认发送。打开原助手的原会话后，应用会尝试核对可识别的记录。再次发送前，请先查看原会话的结果。",
     "studyGreeting": "讲解、练习和复习都从这里开始，确认后保存到学习档案。",
     "studyWelcomeTitle": "想学什么？",
     "openNavigation": "打开工作区导航",
@@ -439,6 +444,59 @@
       "local_execution": "需要具备本机执行能力的 AI",
       "external_application": "需要能操作外部应用的 AI",
       "other": "需要其他工具能力的 AI"
+    }
+  },
+  "harnessDispatch": {
+    "title": "Harness 派发记录",
+    "target": "目标：{{target}}",
+    "targetPending": "等待选择目标",
+    "instruction": "交代：{{instruction}}",
+    "command": "原命令：{{command}}",
+    "updated": "更新于 {{at}}",
+    "openSession": "打开 Harness 会话",
+    "sessionUnavailable": "暂时无法打开原 Harness 会话。",
+    "loading": "正在读取回执…",
+    "loadFailed": "暂时读不到回执；这张卡不会自动重发。",
+    "planLoadFailed": "暂时读不到派发方案。",
+    "authorize": "交给 Harness",
+    "authorizing": "正在确认…",
+    "authorizeFailed": "这次派发没有确认成功。",
+    "checking": "正在核对授权结果",
+    "checkReceipt": "核对原回执",
+    "details": "查看完整派发详情",
+    "sourceMessage": "来源原消息：{{id}} · {{scope}}",
+    "sourceTask": "来源任务：{{id}}",
+    "sourceTopic": "清单 {{id}}",
+    "sourceScope": {
+      "all": "全部",
+      "inbox": "收集箱",
+      "cleared": "已清除参考范围"
+    },
+    "detailsTarget": "{{computer}} · {{project}} · {{harness}}",
+    "directory": "工作目录：{{path}}",
+    "resumeSession": "续接原会话：{{id}}",
+    "nativeThread": "原生线程：{{id}}",
+    "newSession": "新建 Harness 会话",
+    "fullInstruction": "将发送给 Harness 的完整内容",
+    "selectedAttachments": "选中的附件",
+    "frozenRevision": "{{label}} · 冻结版本 {{revision}}",
+    "detailsUnavailable": "暂时无法核实原消息与派发详情。请加载原消息后查看。",
+    "plan": {
+      "pending": "等待你确认",
+      "used": "已记录授权",
+      "expired": "方案已过期",
+      "unverified": "暂时无法核实原授权回执"
+    },
+    "status": {
+      "received": "已保存，尚未关联执行",
+      "waiting_device": "等待电脑",
+      "accepted": "Harness 已受理",
+      "running": "执行中",
+      "completed": "执行完成（未验收）",
+      "failed": "执行失败",
+      "interrupted": "已中断",
+      "expired": "送达前已过期",
+      "unknown": "结果未知，请核对原命令"
     }
   },
   "messageBlocks": {

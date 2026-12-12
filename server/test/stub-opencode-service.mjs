@@ -18,11 +18,17 @@ const subscribers = new Set();
 const waiting = new Map(); // permission id -> resolve(decision)
 const pendingPermissions = new Map();
 const approvedProjects = new Set();
+let durableSeq = 0;
+const lastTerminal = new Map(); // session id -> the exact terminal frame it last emitted
 let dropPromptResponse = process.env.HARNESS_TEST_OPENCODE_DROP === '1';
 
 const emit = (event) => {
+  // OpenCode 2 stamps state-changing frames with a per-session durable sequence. The runtime
+  // uses it to reject replayed or late copies, so the stub mirrors that ordering.
+  if (!event.durable && event.data?.sessionID) event.durable = { aggregateID: event.data.sessionID, seq: ++durableSeq, version: 1 };
   const frame = `data: ${JSON.stringify({ id: 'evt_' + randomUUID(), ...event })}\n\n`;
   for (const subscriber of subscribers) subscriber.write(frame);
+  return event;
 };
 
 const message = (id, type, extra = {}) => ({ id, type, time: { created: Date.now() }, ...extra });
@@ -38,6 +44,8 @@ async function run(sessionId, text) {
     save(data);
   }
   emit({ type: 'session.execution.started', data: { sessionID: sessionId } });
+  // Regression fixture: the exact earlier terminal frame is delivered again during this turn.
+  if (process.env.HARNESS_TEST_OPENCODE_STALE_TERMINAL === '1' && lastTerminal.has(sessionId)) emit(lastTerminal.get(sessionId));
   if (text === '模拟 OpenCode 执行失败') {
     // Let turn/start bind the original prompt before delivering the terminal event.
     await new Promise((resolve) => setTimeout(resolve, 150));
@@ -48,7 +56,7 @@ async function run(sessionId, text) {
     row.time.updated = row.time.idle = Date.now();
     row.messages.push(message('msg_idle_' + randomUUID().slice(0, 8), 'idle', { outcome: 'failed' }));
     save(data);
-    emit({ type: 'session.execution.failed', data: { sessionID: sessionId } });
+    lastTerminal.set(sessionId, emit({ type: 'session.execution.failed', data: { sessionID: sessionId } }));
     return;
   }
   const native = read().sessions.find((row) => row.id === sessionId);
@@ -119,7 +127,7 @@ async function run(sessionId, text) {
     row.title = 'Stub 对话';
     save(data);
   }
-  emit({ type: 'session.execution.succeeded', data: { sessionID: sessionId } });
+  lastTerminal.set(sessionId, emit({ type: 'session.execution.succeeded', data: { sessionID: sessionId } }));
 }
 
 const server = createServer(async (request, response) => {
@@ -221,7 +229,7 @@ const server = createServer(async (request, response) => {
         current.messages.push(message('msg_idle_' + randomUUID().slice(0, 8), 'idle', { outcome: 'interrupted' }));
         save(data);
       }
-      emit({ type: 'session.execution.interrupted', data: { sessionID: row.id, reason: 'user' } });
+      lastTerminal.set(row.id, emit({ type: 'session.execution.interrupted', data: { sessionID: row.id, reason: 'user' } }));
       for (const [id, pending] of pendingPermissions) {
         if (pending.sessionID !== row.id) continue;
         waiting.get(id)?.('reject');

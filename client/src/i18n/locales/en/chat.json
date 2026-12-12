@@ -217,6 +217,8 @@
     "parseEventFailed": "Couldn't parse the chat event",
     "webSearchToggleFailed": "Failed to save the web search toggle. Please retry.",
     "workspaceChanged": "The workspace changed. This request remains saved in its original workspace.",
+    "draftTabOnly": "This draft is saved in the current tab. Drafts in other windows are preserved.",
+    "draftApprovalUnavailable": "This approval is no longer available. Select it again in the original conversation.",
     "draftStorageFailed": "Device storage could not save this draft. Keep this page open and copy your text before leaving. Switching assistants is blocked until the draft can be saved.",
     "draftReferencesIncomplete": "This draft was only partially restored; its original record remains on this device. Check the text and reattach any missing references before sending."
   },
@@ -226,6 +228,9 @@
     "waitingConfirm": "Waiting for confirmation",
     "promptReady": "Prompt ready",
     "waitingCleanup": "Waiting for you to confirm deletion",
+    "dispatchNeedsTarget": "Waiting for a target",
+    "dispatchProposal": "Dispatch proposed · waiting for confirmation",
+    "dispatchStarted": "Submitted to Harness",
     "orchestration": {
       "attention": "Orchestrations that need attention",
       "list": "Orchestration rounds",
@@ -361,7 +366,7 @@
     "webSearchEnabled": "On",
     "webSearchDisabled": "Off",
     "webSearchUnavailable": "Web search is not configured. Add a DeepSeek key in Settings.",
-    "legacyPendingHint": "An older unconfirmed send remains preserved on this device without a workspace identity. It has not been assigned to this workspace or replayed. Check the original conversation before sending again.",
+    "legacyPendingHint": "An older unconfirmed send remains on this device. Open its original conversation with the original assistant to check whether it can be recovered. Check the conversation before sending again.",
     "studyGreeting": "Learn, practice and review here. Confirm changes to keep them in your learning archive.",
     "studyWelcomeTitle": "What would you like to learn?",
     "openNavigation": "Open workspace navigation",
@@ -453,6 +458,59 @@
       "local_execution": "An AI that can run things on this device",
       "external_application": "An AI that can use external apps",
       "other": "An AI with other tool capabilities"
+    }
+  },
+  "harnessDispatch": {
+    "title": "Harness dispatch record",
+    "target": "Target: {{target}}",
+    "targetPending": "Waiting for a target",
+    "instruction": "Brief: {{instruction}}",
+    "command": "Original command: {{command}}",
+    "updated": "Updated {{at}}",
+    "openSession": "Open the Harness session",
+    "sessionUnavailable": "The original Harness session could not be opened.",
+    "loading": "Reading the receipt…",
+    "loadFailed": "The receipt could not be read. This card does not resend.",
+    "planLoadFailed": "The dispatch plan is unavailable.",
+    "authorize": "Hand off to Harness",
+    "authorizing": "Confirming…",
+    "authorizeFailed": "The dispatch could not be confirmed.",
+    "checking": "Checking the result of the authorization",
+    "checkReceipt": "Check the original receipt",
+    "details": "View full dispatch details",
+    "sourceMessage": "Original message: {{id}} · {{scope}}",
+    "sourceTask": "Source task: {{id}}",
+    "sourceTopic": "List {{id}}",
+    "sourceScope": {
+      "all": "All",
+      "inbox": "Inbox",
+      "cleared": "Reference scope cleared"
+    },
+    "detailsTarget": "{{computer}} · {{project}} · {{harness}}",
+    "directory": "Working directory: {{path}}",
+    "resumeSession": "Resume the original session: {{id}}",
+    "nativeThread": "Native thread: {{id}}",
+    "newSession": "Open a new Harness session",
+    "fullInstruction": "Full text that will be sent to Harness",
+    "selectedAttachments": "Selected attachments",
+    "frozenRevision": "{{label}} · frozen revision {{revision}}",
+    "detailsUnavailable": "The original message and dispatch details could not be verified. Load the original message to review them.",
+    "plan": {
+      "pending": "Waiting for your confirmation",
+      "used": "Authorization recorded",
+      "expired": "Plan expired",
+      "unverified": "The original authorization receipt is unavailable"
+    },
+    "status": {
+      "received": "Saved, not linked yet",
+      "waiting_device": "Waiting for the computer",
+      "accepted": "Harness accepted",
+      "running": "Running",
+      "completed": "Finished (not reviewed)",
+      "failed": "Failed",
+      "interrupted": "Interrupted",
+      "expired": "Expired before delivery",
+      "unknown": "Result unknown · check the original command"
     }
   },
   "messageBlocks": {

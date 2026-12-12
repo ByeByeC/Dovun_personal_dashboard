@@ -29,6 +29,12 @@ export type CommandHandler = {
   inputSchema?: Record<string, unknown>;
   description?: string;
 };
+type InternalCommand = {
+  kind: string;
+  scope: string;
+  handler: CommandHandler;
+  authorize(tx: Db, actor: Actor): Promise<void>;
+};
 const handlers = new Map<string, CommandHandler>();
 let evidenceValidator: ((tx: Db, actor: Actor, refs: Evidence[]) => Promise<unknown>) | undefined;
 export function registerEvidenceValidator(validate: NonNullable<typeof evidenceValidator>) { evidenceValidator = validate; }
@@ -49,7 +55,7 @@ const commandSchema = z.object({ kind: z.string().min(1), targetId: z.string().m
 // against that proposal's persisted commands. New submissions cannot choose IDs.
 const editedCommandSchema = commandSchema.extend({ entityId: z.string().min(1).optional() });
 const submitSchema = z.object({ requestId: z.string().min(1).max(200), commands: z.array(commandSchema).min(1).max(50), previewToken: z.string().optional() });
-type PreviewTicket = { actorId: string; scopeRevision: number; requestHash: string; commands: Command[]; readHash: string; expiresAt: number };
+type PreviewTicket = { actorId: string; scopeRevision: number; requestHash: string; commands: Command[]; readHash: string; expiresAt: number; internalScope?: string };
 const previews = new Map<string, PreviewTicket>();
 let commandQueue = Promise.resolve();
 /** SQLite has one writer. Queue local commands so concurrent retries read the first
@@ -134,9 +140,9 @@ export function normalizeCommands(commands: z.infer<typeof editedCommandSchema>[
   }
   return ordered;
 }
-function requireHandler(command: Command) {
+function requireHandler(command: Command, internal?: InternalCommand) {
   assertDocumentCommandWritable(command.kind);
-  const handler = handlers.get(command.kind);
+  const handler = internal ? (command.kind === internal.kind ? internal.handler : undefined) : handlers.get(command.kind);
   if (!handler) throw new DomainError('UNKNOWN_COMMAND', `不支持的命令: ${command.kind}`, 400);
   return handler;
 }
@@ -196,6 +202,13 @@ export async function executeInTransaction(tx: Db, actor: Actor, command: Comman
     await evidenceValidator(tx, actor, command.evidence);
   }
   return handler.execute(tx, actor, command, { source: actor.kind === 'user' ? 'user' : 'agent', ...context, actor, db: tx, entityId: command.entityId });
+}
+
+export function inspectCommandInTransaction(tx: Db, actor: Actor, command: Command) {
+  const handler = requireHandler(command);
+  assertSkillAvailable(actor, command);
+  if (handler.ownerOnly) assertOwnerOrLearningSkill(actor, command.kind);
+  return handler.inspect(tx, actor, command);
 }
 
 // Workspace inspections capture dependency versions and complete relation scopes.
@@ -353,7 +366,7 @@ async function commandForBatch(tx: Db, command: Command, batch?: BatchRevisionMo
   if (!row) throw new DomainError('NOT_FOUND', '任务不存在', 404);
   return { ...command, expectedRevision: row.revision };
 }
-async function executeBatch(tx: Db, actor: Actor, commands: Command[], proposalId?: string, audit: Pick<MutationContext, 'conversationId' | 'approvalId'> = {}, batch?: BatchRevisionMode, attribution?: CommandAttribution) {
+async function executeBatch(tx: Db, actor: Actor, commands: Command[], proposalId?: string, audit: Pick<MutationContext, 'conversationId' | 'approvalId'> = {}, batch?: BatchRevisionMode, attribution?: CommandAttribution, internal?: InternalCommand) {
   if (batch?.revisionMode === 'batch-base-v1') await assertBatchBase(tx, actor, batch.baseTaskRevisions);
   const changes: ChangeRecord[] = [];
   const results: unknown[] = [];
@@ -362,7 +375,7 @@ async function executeBatch(tx: Db, actor: Actor, commands: Command[], proposalI
   for (const command of commands) {
     const effective = await commandForBatch(tx, command, batch);
     assertSkillAvailable(actor, effective);
-    results.push(await requireHandler(effective).execute(tx, actor, effective, { ...audit, source, actor: recordedActor, approvedByActorId: attribution?.approvedByActorId, db: tx, proposalId, entityId: effective.entityId, auditRecords: changes }));
+    results.push(await requireHandler(effective, internal).execute(tx, actor, effective, { ...audit, source, actor: recordedActor, approvedByActorId: attribution?.approvedByActorId, db: tx, proposalId, entityId: effective.entityId, auditRecords: changes }));
   }
   let changeId = changes[0]?.id;
   if (changes.length > 1) {
@@ -385,7 +398,7 @@ async function executeBatch(tx: Db, actor: Actor, commands: Command[], proposalI
   return { results: normalizedResults, changeId, meta: { changeId, affectedTaskIds } };
 }
 
-async function inspectBatch(tx: Db, actor: Actor, commands: Command[], batch?: BatchRevisionMode, auditRecords?: ChangeRecord[], recordActor?: Actor) {
+async function inspectBatch(tx: Db, actor: Actor, commands: Command[], batch?: BatchRevisionMode, auditRecords?: ChangeRecord[], recordActor?: Actor, internal?: InternalCommand) {
   const inspections: Inspection[] = [];
   const previewRecords = auditRecords ?? [];
   const generatedCompletionTimes = new Map<string, string>();
@@ -401,7 +414,7 @@ async function inspectBatch(tx: Db, actor: Actor, commands: Command[], batch?: B
   try {
     for (const [index, command] of commands.entries()) {
       const effective = await commandForBatch(tx, command, batch);
-      const handler = requireHandler(effective);
+      const handler = requireHandler(effective, internal);
       assertSkillAvailable(actor, effective);
       if (handler.ownerOnly) assertOwnerOrLearningSkill(actor, effective.kind);
       const inspected = await handler.inspect(tx, actor, effective);
@@ -536,36 +549,63 @@ export function isMemoryOnlyProposal(commands: string): boolean {
   return rows.every((row) => row.kind.startsWith('memory.') || (row.kind === 'material.create' && row.input?.kind === 'thread' && typeof row.entityId === 'string' && cited.has(row.entityId)));
 }
 export class CommandService {
+  // A server-only composition can reuse preview/approval without registering a
+  // command with the public command service or sharing its replay records.
+  constructor(private readonly internal?: InternalCommand) {}
+
+  private receiptKey(actor: Actor, requestId: string, action: 'submit' | 'approve' = 'submit') {
+    return { actorId: actor.id, requestId: this.internal ? digest([this.internal.scope, action, requestId]) : requestId };
+  }
+  private assertInternalScope(scope: unknown) {
+    if (scope !== this.internal?.scope) throw new DomainError('COMMAND_SCOPE_DENIED', '操作范围与预览或审批不一致', 403);
+  }
+  private async authorizeProposal(tx: Db, actor: Actor, stored: { actor: Actor; internalScope?: string }) {
+    this.assertInternalScope(stored.internalScope);
+    if (this.internal) {
+      await this.internal.authorize(tx, actor);
+      if (actor.id !== stored.actor.id) throw new DomainError('COMMAND_SCOPE_DENIED', '操作范围与预览或审批不一致', 403);
+    }
+  }
+  async hasSubmission(tx: Db, actor: Actor, requestId: string) {
+    const row = await tx.requestReceipt.findUnique({ where: { actorId_requestId: this.receiptKey(actor, requestId) } });
+    return !!row && JSON.parse(row.response).internalScope === this.internal?.scope;
+  }
   async preview(actor: Actor, value: unknown) {
     const { commands: raw } = z.object({ commands: z.array(commandSchema).min(1).max(50) }).parse(value);
     const commands = normalizeCommands(raw);
     return commandTransaction(async (tx) => {
+      await this.internal?.authorize(tx, actor);
       const current = await freshActor(tx, actor);
-      const inspections = await inspectBatch(tx, current, commands);
+      const inspections = await inspectBatch(tx, current, commands, undefined, undefined, undefined, this.internal);
       for (const [key, ticket] of previews) if (ticket.expiresAt < Date.now()) previews.delete(key);
       if (previews.size > 1000) previews.delete(previews.keys().next().value!);
       const previewToken = randomUUID();
-      previews.set(previewToken, { actorId: current.id, scopeRevision: current.revision, requestHash: digest(raw), commands, readHash: digest(inspections.map((item) => item.preconditions)), expiresAt: Date.now() + 10 * 60_000 });
-      return { commands, preview: inspections.map((inspection) => inspection.preview), previewToken, requiresConfirmation: needsPreview(commands, inspections) };
+      previews.set(previewToken, { actorId: current.id, scopeRevision: current.revision, requestHash: digest(raw), commands, readHash: digest(inspections.map((item) => item.preconditions)), expiresAt: Date.now() + 10 * 60_000, internalScope: this.internal?.scope });
+      return { commands, preview: inspections.map((inspection) => inspection.preview), previewToken, requiresConfirmation: !!this.internal || needsPreview(commands, inspections) };
     });
   }
   async submit(actor: Actor, value: unknown, options: { forceProposal?: boolean; audit?: Pick<MutationContext, 'conversationId' | 'approvalId'>; beforePersist?: (tx: Db, commands: Command[]) => Promise<{ reuseProposalId?: string } | void>; afterProposal?: (tx: Db, proposalId: string, commands: Command[]) => Promise<void> } = {}): Promise<any> {
     const input = submitSchema.parse(value);
     const requestHash = digest(input.commands);
     const response = await commandTransaction(async (tx) => {
+      await this.internal?.authorize(tx, actor);
       const current = await freshActor(tx, actor);
-      const receipt = await tx.requestReceipt.findUnique({ where: { actorId_requestId: { actorId: current.id, requestId: input.requestId } } });
+      const key = this.receiptKey(current, input.requestId);
+      const receipt = await tx.requestReceipt.findUnique({ where: { actorId_requestId: key } });
       if (receipt) {
-        if (receipt.requestHash !== requestHash) throw new DomainError('IDEMPOTENCY_CONFLICT', '相同请求标识不能提交不同内容');
         const saved = JSON.parse(receipt.response);
+        this.assertInternalScope(saved.internalScope);
+        if (receipt.requestHash !== requestHash) throw new DomainError('IDEMPOTENCY_CONFLICT', '相同请求标识不能提交不同内容');
         if (saved.scopeRevision !== current.revision) throw new DomainError('SCOPE_CHANGED', '连接授权已变化，不能重放旧结果', 403);
         await assertPayloadVisible(tx, current, saved.result);
         return saved.result;
       }
       const ticket = input.previewToken ? previews.get(input.previewToken) : undefined;
       if (input.previewToken && (!ticket || ticket.expiresAt < Date.now() || ticket.actorId !== current.id || ticket.scopeRevision !== current.revision || ticket.requestHash !== requestHash)) throw new DomainError('PREVIEW_EXPIRED', '预览已过期或提交内容已变化，请重新预览');
+      if (ticket) this.assertInternalScope(ticket.internalScope);
+      if (this.internal && !ticket) throw new DomainError('PREVIEW_REQUIRED', '此操作会同时影响关联任务，需要先确认完整变更预览', 428);
       const commands = ticket?.commands ?? normalizeCommands(input.commands);
-      const inspections = await inspectBatch(tx, current, commands);
+      const inspections = await inspectBatch(tx, current, commands, undefined, undefined, undefined, this.internal);
       if (ticket && ticket.readHash !== digest(inspections.map((item) => item.preconditions))) throw new DomainError('VERSION_CONFLICT', '预览后对象或完整关系集合发生了变化，请重新预览');
       if (current.kind === 'user' && !ticket && needsPreview(commands, inspections)) throw Object.assign(new DomainError('PREVIEW_REQUIRED', '此操作会同时影响关联任务，需要先确认完整变更预览', 428), { details: { commands: input.commands } });
       let result: any;
@@ -577,14 +617,14 @@ export class CommandService {
         const proposal = await tx.proposal.findUnique({ where: { id: hooked.reuseProposalId } });
         if (!proposal) throw new DomainError('NOT_FOUND', '可复用的提议不存在', 404);
         result = { status: 'pending_approval', requestId: input.requestId, proposalId: proposal.id, proposalRevision: proposal.revision, preview: JSON.parse(proposal.preview), reused: true };
-      } else if (!options.forceProposal && !connectionCascade && canApply(current, commands)) result = { status: 'applied', requestId: input.requestId, ...await executeBatch(tx, current, commands, undefined, options.audit) };
+      } else if (!options.forceProposal && !connectionCascade && canApply(current, commands)) result = { status: 'applied', requestId: input.requestId, ...await executeBatch(tx, current, commands, undefined, options.audit, undefined, undefined, this.internal) };
       else {
         const timestamp = now();
-        const proposal = await tx.proposal.create({ data: { actorId: current.id, connectionId: current.connectionId, commands: JSON.stringify(commands), preconditions: JSON.stringify({ actor: current, audit: options.audit, inspections: inspections.map((item) => item.preconditions) }), preview: JSON.stringify(inspections.map((item) => item.preview)), createdAt: timestamp, updatedAt: timestamp } });
+        const proposal = await tx.proposal.create({ data: { actorId: current.id, connectionId: current.connectionId, commands: JSON.stringify(commands), preconditions: JSON.stringify({ actor: current, audit: options.audit, inspections: inspections.map((item) => item.preconditions), internalScope: this.internal?.scope }), preview: JSON.stringify(inspections.map((item) => item.preview)), createdAt: timestamp, updatedAt: timestamp } });
         if (options.afterProposal) await options.afterProposal(tx, proposal.id, commands);
         result = { status: 'pending_approval', requestId: input.requestId, proposalId: proposal.id, proposalRevision: proposal.revision, preview: JSON.parse(proposal.preview) };
       }
-      await tx.requestReceipt.create({ data: { actorId: current.id, requestId: input.requestId, requestHash, response: JSON.stringify({ result, scopeRevision: current.revision }), createdAt: now() } });
+      await tx.requestReceipt.create({ data: { ...key, requestHash, response: JSON.stringify({ result, scopeRevision: current.revision, internalScope: this.internal?.scope }), createdAt: now() } });
       return result;
     });
     publishWorkspaceChange({ kind: response.status, proposalId: response.proposalId, ...response.meta, ...(options.audit?.conversationId ? { conversationId: options.audit.conversationId } : {}), syncSeq: await currentSyncSeq() });
@@ -677,6 +717,7 @@ export class CommandService {
       const row = await tx.proposal.findUnique({ where: { id } });
       if (!row || row.status !== 'pending' || row.revision !== input.expectedRevision) throw new DomainError('VERSION_CONFLICT', '提议已变化');
       const stored = JSON.parse(row.preconditions);
+      if (stored.internalScope || this.internal) throw new DomainError('COMMAND_SCOPE_DENIED', '操作范围与预览或审批不一致', 403);
       if (stored.revisionMode === 'batch-base-v1') throw new DomainError('INVALID_BATCH', '整组任务修改请在聊天里替换整组提议', 400);
       const initiator = await freshActor(tx, stored.actor);
       const commands = normalizeCommands(input.commands, JSON.parse(row.commands) as Command[]);
@@ -689,6 +730,7 @@ export class CommandService {
     assertOwner(actor);
     const input = z.object({ expectedRevision: z.number().int().min(1), requestId: z.string().min(1) }).parse(value);
     const existing = await prisma.proposal.findUnique({ where: { id } });
+    if (existing) this.assertInternalScope(JSON.parse(existing.preconditions).internalScope);
     if (existing?.preview) {
       try {
         const preview = JSON.parse(existing.preview) as { previewHash?: unknown; entities?: unknown };
@@ -708,20 +750,30 @@ export class CommandService {
     const requestHash = digest({ proposalId: id, ...input });
     let conversationId: string | undefined;
     const result = await commandTransaction(async (tx) => {
-      const receipt = await tx.requestReceipt.findUnique({ where: { actorId_requestId: { actorId: actor.id, requestId: input.requestId } } });
-      if (receipt) { if (receipt.requestHash !== requestHash) throw new DomainError('IDEMPOTENCY_CONFLICT', '请求标识已用于其他内容'); return JSON.parse(receipt.response).result; }
+      await this.internal?.authorize(tx, actor);
+      const key = this.receiptKey(actor, input.requestId, 'approve');
+      const receipt = await tx.requestReceipt.findUnique({ where: { actorId_requestId: key } });
+      if (receipt) {
+        const saved = JSON.parse(receipt.response);
+        this.assertInternalScope(saved.internalScope);
+        if (receipt.requestHash !== requestHash) throw new DomainError('IDEMPOTENCY_CONFLICT', '请求标识已用于其他内容');
+        if (this.internal && saved.scopeRevision !== actor.revision) throw new DomainError('SCOPE_CHANGED', '原连接授权已变化，请重新预览');
+        return saved.result;
+      }
       const row = await tx.proposal.findUnique({ where: { id } });
       if (!row || row.status !== 'pending' || row.revision !== input.expectedRevision) throw new DomainError('VERSION_CONFLICT', '提议已处理或发生变化');
       const stored = JSON.parse(row.preconditions);
+      await this.authorizeProposal(tx, actor, stored);
       if (typeof stored.audit?.conversationId === 'string') conversationId = stored.audit.conversationId;
-      const initiator = await freshActor(tx, stored.actor);
+      const initiator = this.internal ? actor : await freshActor(tx, stored.actor);
       if (initiator.revision !== stored.actor.revision) throw new DomainError('SCOPE_CHANGED', '原连接授权已变化，请重新预览');
       const commands: Command[] = JSON.parse(row.commands);
-      const inspected = await inspectBatch(tx, initiator, commands);
+      const inspected = await inspectBatch(tx, initiator, commands, undefined, undefined, undefined, this.internal);
       if (canonical(inspected.map((item) => item.preconditions)) !== canonical(stored.inspections)) throw new DomainError('VERSION_CONFLICT', '提议中的对象或关系已变化，请重新预览');
-      const result = { status: 'applied', requestId: input.requestId, proposalId: id, ...await executeBatch(tx, initiator, commands, id, stored.audit) };
+      const attribution: CommandAttribution | undefined = this.internal ? { source: 'user', actor, approvedByActorId: actor.id } : undefined;
+      const result = { status: 'applied', requestId: input.requestId, proposalId: id, ...await executeBatch(tx, initiator, commands, id, stored.audit, undefined, attribution, this.internal) };
       await tx.proposal.update({ where: { id }, data: { status: 'executed', revision: { increment: 1 }, result: JSON.stringify(result), updatedAt: now() } });
-      await tx.requestReceipt.create({ data: { actorId: actor.id, requestId: input.requestId, requestHash, response: JSON.stringify({ result, scopeRevision: actor.revision }), createdAt: now() } });
+      await tx.requestReceipt.create({ data: { ...key, requestHash, response: JSON.stringify({ result, scopeRevision: actor.revision, internalScope: this.internal?.scope }), createdAt: now() } });
       return result;
     });
     publishWorkspaceChange({ kind: 'applied', proposalId: id, ...result.meta, ...(conversationId ? { conversationId } : {}), syncSeq: await currentSyncSeq() });
@@ -731,6 +783,7 @@ export class CommandService {
     assertOwner(actor);
     const input = z.object({ expectedRevision: z.number().int().min(1), reason: z.string().trim().max(1000).optional() }).parse(value);
     const existing = await prisma.proposal.findUnique({ where: { id } });
+    if (existing) this.assertInternalScope(JSON.parse(existing.preconditions).internalScope);
     const batch = existing ? batchPreconditions(existing.preconditions) : null;
     if (existing && batch) {
       if (existing.status === 'pending' && existing.revision !== input.expectedRevision) throw new DomainError('VERSION_CONFLICT', '提议已处理或发生变化');
@@ -739,7 +792,12 @@ export class CommandService {
       if (response.result.success || response.result.code !== 'USER_REJECTED') throw new DomainError('VERSION_CONFLICT', '提议已处理或发生变化');
       return this.get(actor, id);
     }
-    const result = await prisma.proposal.updateMany({ where: { id, status: 'pending', revision: input.expectedRevision }, data: { status: 'rejected', revision: { increment: 1 }, result: JSON.stringify({ status: 'rejected', reason: input.reason || null, rejectedAt: now() }), updatedAt: now() } });
+    const result = await commandTransaction(async (tx) => {
+      const row = await tx.proposal.findUnique({ where: { id } });
+      if (!row) throw new DomainError('VERSION_CONFLICT', '提议已处理或发生变化');
+      await this.authorizeProposal(tx, actor, JSON.parse(row.preconditions));
+      return tx.proposal.updateMany({ where: { id, status: 'pending', revision: input.expectedRevision }, data: { status: 'rejected', revision: { increment: 1 }, result: JSON.stringify({ status: 'rejected', reason: input.reason || null, rejectedAt: now() }), updatedAt: now() } });
+    });
     if (!result.count) throw new DomainError('VERSION_CONFLICT', '提议已处理或发生变化');
     publishWorkspaceChange({ kind: 'proposal', proposalId: id });
     return this.get(actor, id);

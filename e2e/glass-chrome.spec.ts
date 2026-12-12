@@ -76,7 +76,8 @@ test('mobile navigation drawer is frosted glass over a progressive blur', async 
     const veil = document.querySelector<HTMLElement>('.assistant-navigation-veil')!.getBoundingClientRect();
     return { sheetBlur: sheet.backdropFilter || sheet.getPropertyValue('-webkit-backdrop-filter'), backdropFilter: backdrop.backdropFilter, backdropOpacity: backdrop.opacity, layers, veilLeft: veil.left };
   });
-  expect(styles.sheetBlur).toContain('blur(15px)');
+  // The approved drawer token is a deeper 26px blur with a 1.6 saturation lift.
+  expect(styles.sheetBlur).toContain('blur(26px) saturate(1.6)');
   // The overlay itself must stay a plain hit target so the layers inside can sample the page.
   expect(styles.backdropFilter).toBe('none');
   expect(styles.backdropOpacity).toBe('1');

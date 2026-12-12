@@ -1,7 +1,10 @@
-import { PrismaClient } from '@prisma/client';
+import { PrismaClient, type Prisma } from '@prisma/client';
 import { createHash } from 'node:crypto';
 
 export const e2eDatabase = new PrismaClient({ datasourceUrl: process.env.E2E_DATABASE_URL ?? 'file:../../e2e/.data/agent-studio-e2e.db' });
+
+// The reset uses the no-filter call shared by delegates with different model-specific filters.
+type ResetDelegate = { deleteMany(): Prisma.PrismaPromise<Prisma.BatchPayload> };
 
 // After heavy specs the API can hold the SQLite write lock for a while (indexing large documents);
 // retry instead of failing the next spec on a socket timeout.
@@ -21,7 +24,8 @@ async function resetOnce() {
   // together so a tick cannot create a receipt between table deletions.
   await e2eDatabase.$transaction(async tx => {
     for (const model of ['personalRuntimeRun', 'personalInbox', 'personalRuntimeTask', 'personalSchedule', 'personalRuntimeAuthority', 'personalTerm', 'personalDeviceRead', 'personalProjectDirectory', 'personalTopicState', 'personalFactAccess', 'personalTurn', 'personalTimeline'] as const) {
-      await tx[model].deleteMany();
+      const delegate: ResetDelegate = tx[model];
+      await delegate.deleteMany();
     }
   });
   await e2eDatabase.resourceReference.deleteMany();
@@ -33,7 +37,10 @@ async function resetOnce() {
   await e2eDatabase.learningNode.updateMany({ data: { parentId: null } });
   await e2eDatabase.learningNode.deleteMany();
   await e2eDatabase.learningMap.deleteMany();
-  for (const name of ['worktreeCleanup', 'orchestrationEvent', 'nodeJob', 'orchestrationStep', 'orchestration', 'projectBinding', 'projectLocation', 'project', 'agentNode', 'memorySuggestionKey', 'autoMemoryJob', 'autoMemorySource', 'autoMemoryTurn', 'autoMemoryScope', 'librarySearchPosting', 'librarySearchNormMap', 'librarySearchDocument', 'materialChunk', 'materialExtraction', 'materialTag', 'materialTaskLink', 'libraryAnswer', 'libraryUpload', 'codeApplication', 'handoffReview', 'artifact', 'runEvent', 'run', 'handoff', 'reviewBatch', 'reviewRule', 'organizationRequest', 'workingBrief', 'graphLink', 'entity', 'memoryVersion', 'memory', 'materialVersion', 'material', 'requestReceipt', 'proposal', 'connection'] as const) await e2eDatabase[name].deleteMany();
+  for (const model of ['worktreeCleanup', 'orchestrationEvent', 'nodeJob', 'orchestrationStep', 'orchestration', 'projectBinding', 'projectLocation', 'project', 'agentNode', 'memorySuggestionKey', 'autoMemoryJob', 'autoMemorySource', 'autoMemoryTurn', 'autoMemoryScope', 'librarySearchPosting', 'librarySearchNormMap', 'librarySearchDocument', 'materialChunk', 'materialExtraction', 'materialTag', 'materialTaskLink', 'libraryAnswer', 'libraryUpload', 'codeApplication', 'handoffReview', 'artifact', 'runEvent', 'run', 'handoff', 'reviewBatch', 'reviewRule', 'organizationRequest', 'workingBrief', 'graphLink', 'entity', 'memoryVersion', 'memory', 'materialVersion', 'material', 'requestReceipt', 'proposal', 'connection'] as const) {
+    const delegate: ResetDelegate = e2eDatabase[model];
+    await delegate.deleteMany();
+  }
   const folders = await e2eDatabase.libraryFolder.findMany({ select: { id: true, parentId: true } });
   const pending = new Map(folders.map((folder) => [folder.id, folder.parentId]));
   while (pending.size) {

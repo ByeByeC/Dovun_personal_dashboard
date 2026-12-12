@@ -728,9 +728,27 @@ test('opens Kimi Code history, approves a native tool, and continues on a phone'
     await expect(settings.getByRole('radio', { name: 'K2.8 Preview', exact: true })).toBeChecked();
     await expect(settings.getByRole('radio', { name: /^自动审批/ })).toBeChecked();
     await phone.keyboard.press('Escape');
-    await phone.reload();
+    // Reload after the turn was persisted natively: the live snapshot and the native replay must keep one
+    // identity per turn. Wait for the native history page itself instead of sampling before it merges.
+    const historyPath = apiUrl + '/' + id + '/history';
+    const [historyResponse] = await Promise.all([
+      phone.waitForResponse((response) => new URL(response.url()).pathname === historyPath
+        && response.request().method() === 'POST' && response.ok()),
+      phone.reload(),
+    ]);
+    const history: HarnessHistoryPage = (await historyResponse.json()).data;
     await expect(chat.locator('header [role=status]')).toHaveText('已连接', { timeout: 15_000 });
-    await expect(chat.getByText('Kimi stub 记得 从手机接着聊', { exact: true })).toHaveCount(1);
+    const answer = 'Kimi stub 记得 从手机接着聊';
+    const commandId = history.view.messages.filter((message) => message.role === 'user').at(-1)?.clientCommandId;
+    expect(commandId).toBeTruthy();
+    expect(history.view.turns?.at(-1)?.id).toBe(commandId);
+    expect(history.view.messages.at(-1)).toMatchObject({ turnId: commandId, text: answer, phase: 'final_answer' });
+    const live = await data<{ snapshot?: HarnessSnapshot }>(await request.get(apiUrl + '/' + id + '?timeline=1'));
+    expect(live.snapshot?.view.messages.at(-1)).toMatchObject({ turnId: commandId, text: answer });
+    await expect(chat.getByText(answer, { exact: true })).toHaveCount(1);
+    // The duplicate used to appear when the native page merged in (~0.4s). Keep watching after it settles.
+    await phone.waitForTimeout(1_000);
+    await expect(chat.getByText(answer, { exact: true })).toHaveCount(1);
     await expect(chat.getByRole('button', { name: '会话设置' })).toContainText('K2.8 Preview');
     await phone.goto(listUrl + '&harness=kimi');
     await phone.getByRole('button', { name: '新建会话', exact: true }).tap();

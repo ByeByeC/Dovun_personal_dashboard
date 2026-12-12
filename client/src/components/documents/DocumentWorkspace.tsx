@@ -153,6 +153,9 @@ function DocumentPane({ scopeKey, target, viewId, onOpenTask }: { scopeKey: stri
 
 function SessionSurface(props: { scopeKey: string; target: OpenDocumentTab; viewId: string; resource?: ResourceDocument; session: DocumentSession; onOpenTask: (id: string) => void | Promise<void> }) {
   const snapshot = useSyncExternalStore(props.session.subscribe, props.session.getSnapshot, props.session.getSnapshot);
+  // Switching away and back (or reopening a tab) must resume an attachment that is still
+  // waiting locally; runUpload skips completed/removed uploads and one in-flight attempt.
+  useEffect(() => { void props.session.resumeUploads(); }, [props.session]);
   return <DocumentSurface {...props} snapshot={snapshot} />;
 }
 

@@ -46,14 +46,39 @@ const storeSuggestions = (adjustments: RecallAdjustment[]) =>
   store.openDocument<{ schemaVersion: 1; adjustments: RecallAdjustment[] }>('adjustments.json', { schemaVersion: 1, adjustments: [] })!.write({ schemaVersion: 1, adjustments });
 
 // Prisma 的查询事件没有取消订阅：一个常驻监听转发给当前这次调用。
+// Prisma 的查询事件可能晚于调用返回。窗口前后各用一条哨兵查询划界，收到哨兵事件时，
+// 同一连接上更早的读取事件已经送达。
 let memoryQueries: string[] | null = null;
+let markerId = 0;
+let observeMarker: ((query: string) => void) | null = null;
+
+async function settleQueryLog() {
+  const marker = `"memory-query-log-marker-${++markerId}"`;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const arrived = new Promise<void>((resolve, reject) => {
+    observeMarker = (query) => { if (query.includes(marker)) resolve(); };
+    timer = setTimeout(() => reject(new Error(`Prisma did not emit query log marker ${marker} within 2 seconds`)), 2_000);
+  });
+  try {
+    await Promise.all([arrived, db.$queryRawUnsafe(`SELECT 1 AS ${marker}`)]);
+  } finally {
+    clearTimeout(timer);
+    observeMarker = null;
+  }
+}
+
 async function withMemoryReads(run: () => Promise<unknown>) {
-  memoryQueries = [];
-  let error: unknown;
-  try { await run(); } catch (caught) { error = caught; }
-  const reads = memoryQueries;
-  memoryQueries = null;
-  return { reads, error };
+  await settleQueryLog();
+  const reads: string[] = [];
+  memoryQueries = reads;
+  try {
+    let error: unknown;
+    try { await run(); } catch (caught) { error = caught; }
+    await settleQueryLog();
+    return { reads, error };
+  } finally {
+    memoryQueries = null;
+  }
 }
 
 /** Runs the real selection for `question`, then the shadow comparison beside it. */
@@ -90,7 +115,10 @@ beforeAll(async () => {
   store = await import('./store.js');
   policy = await import('./policy.js');
   db = (await import('../infrastructure/prisma.js')).personalStore;
-  db.$on('query', (event: { query: string }) => { if (memoryQueries && /(?:FROM|JOIN)\s+(?:`[^`]+`\.)?`?Memory`?\b/.test(event.query)) memoryQueries.push(event.query); });
+  db.$on('query', (event: { query: string }) => {
+    observeMarker?.(event.query);
+    if (memoryQueries && /(?:FROM|JOIN)\s+(?:`[^`]+`\.)?`?Memory`?\b/.test(event.query)) memoryQueries.push(event.query);
+  });
 }, 180_000);
 
 beforeEach(seed);
@@ -144,6 +172,13 @@ describe('影子评测', () => {
     // All three targets were readable, so all three candidates were really selected (a filler target is simply not found by the words).
     expect(shadow.readShadowRecords('run-1').map((record) => [record.adjustmentId, record.reason])).toEqual([['one', null], ['two', null], ['three', null]]);
     expect(reads).toHaveLength(5);
+    // 时序：先核对一次目标，再逐个候选选择，落盘前再核对一次。
+    expect(reads[0]).toMatch(/^SELECT `main`\.`Memory`\.`id` FROM `main`\.`Memory`/);
+    expect(reads[4]).toMatch(/^SELECT `main`\.`Memory`\.`id` FROM `main`\.`Memory`/);
+    expect(reads.slice(1, 4).every((read) => read.includes('`main`.`Memory`.`content`'))).toBe(true);
+    // 前一次带上三个目标，后一次把候选额外带回的条目也放进同一条 IN。
+    expect(reads[0]).toContain('`main`.`Memory`.`id` IN (?,?,?)');
+    expect(reads[4]).toContain('`main`.`Memory`.`id` IN (?,?,?,?)');
   });
 
   it('被同类问题触发时旁路再选一次：基线未命中、候选命中，实际用的那份选择不变', async () => {

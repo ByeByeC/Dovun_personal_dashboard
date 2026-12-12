@@ -20,9 +20,10 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, ApiError, statuses, type Status, type Tag, type Task, type TaskPriority, type Topic, type TrashTask, type View } from './lib/api.js';
 import { queryKeys, type TaskDraft } from './lib/todo.js';
 import { useChat } from './hooks/useChat.js';
-import { useEditorRuntime } from './lib/task-editor-runtime.js';
+import { EditorRuntime, isEditorRuntimeActive, useEditorRuntime } from './lib/task-editor-runtime.js';
+import { workspaceReadBoundary } from './lib/workspace-read-boundary.js';
 import { createChatStorage } from './lib/chat-storage.js';
-import { useHashRoute } from './hooks/useHashRoute.js';
+import { parseHash, useHashRoute, type HashGuard } from './hooks/useHashRoute.js';
 import { useMediaQuery } from './hooks/useMediaQuery.js';
 import { useMobileNavigationGesture } from './hooks/useMobileNavigationGesture.js';
 import { useScrollChrome } from './hooks/useScrollChrome.js';
@@ -34,6 +35,7 @@ import { useWorkspaceEvents } from './hooks/useWorkspaceEvents.js';
 import { consumePendingPushOpen, openOrchestrationFromPush, PUSH_OPEN_MESSAGE } from './lib/push-open.js';
 import { navigationItems } from './lib/navigation-items.js';
 import { lastHarnessSession, type HarnessSessionTarget } from './lib/harness-navigation.js';
+import { VerifiedHarnessNavigation, type VerifyHarnessTarget } from './lib/verified-harness-navigation.js';
 import { ConnectionsPage } from './components/workspace/ConnectionsPage.js';
 import { ProposalsPage } from './components/workspace/ProposalsPage.js';
 import { KnowledgePage } from './components/workspace/KnowledgePage.js';
@@ -55,6 +57,10 @@ import { BodyText } from './components/shared/BodyText.js';
 import { BoardColumn, TaskCard } from './components/board/BoardColumn.js';
 import { QuadrantBoard } from './components/board/QuadrantBoard.js';
 import { ChatPanel } from './components/chat/ChatPanel.js';
+import type { ChatPositionHandle } from './components/chat/MessageList.js';
+import { chatEntryMatches, chatReturnAt, hasChatHistoryState, isPlanView, ownsChatReturn, pushChatHistory, readChatHistory, replaceChatHistory, routePosition, type ChatReturn, type ChatReturnOwner, type JourneyTaskPanel, type PlanView } from './lib/chat-return.js';
+import { readChatTab } from './lib/chat-drafts.js';
+import { chatSourceEvent, type ChatSourceRequest, type ChatSourceResult } from './lib/chat-source-navigation.js';
 import { SettingsView } from './components/settings/SettingsView.js';
 import type { SettingsCategory } from './components/settings/settings-categories.js';
 import { TrashPage } from './components/trash/TrashPage.js';
@@ -71,7 +77,7 @@ import { withSortOrder } from './components/tasks/task-order.js';
 import { TagManager } from './components/tasks/TagManager.js';
 import { MorePage } from './components/layout/MorePage.js';
 import { Sidebar } from './components/layout/Sidebar.js';
-import { PlanPage } from './components/plan/PlanPage.js';
+import { PlanPage, readPlanMode } from './components/plan/PlanPage.js';
 import { FocusPage } from './components/focus/FocusPage.js';
 import { StatsPage } from './components/stats/StatsPage.js';
 import { LearningMapPage } from './components/learning/LearningMapPage.js';
@@ -86,6 +92,7 @@ import { BackButton } from '@/components/ui/nav-buttons.js';
 
 const emptyFilters: TaskFilters = { q: '', status: 'all', topic: 'all', dueFrom: '', dueTo: '', tag: '' };
 
+type AssistantOrigin = { route: View; hash: string; context?: ChatContextV3; plan?: PlanView | null; scroll?: number; panel?: JourneyTaskPanel; knowledgeSection: ReturnType<typeof useHashRoute>['knowledgeSection']; knowledgeTopicId: string | null; knowledgeTopicExplicit: boolean; settingsCategory: SettingsCategory | null };
 // This TypeScript lib.dom has no moveBefore. Keep the augmentation local.
 type MoveBeforeParent = ParentNode & { moveBefore?(node: Node, child: Node | null): void };
 
@@ -167,7 +174,9 @@ function ScopedApp({scope}:{scope:string|undefined}) {
     window.addEventListener('resize', update);
     return () => { viewport?.removeEventListener('resize', update); window.removeEventListener('resize', update); document.documentElement.style.removeProperty('--assistant-viewport-height'); };
   }, []);
-  const { route, query: routeQuery, setQuery, knowledgeSection: liveKnowledgeSection, knowledgeTopicId: liveKnowledgeTopicId, knowledgeTopicExplicit: liveKnowledgeTopicExplicit, settingsCategory: liveSettingsCategory, navigate, openHarnessSessions, openKnowledge, openSettings } = useHashRoute();
+  const routeGuard = useRef<HashGuard>(() => undefined);
+  const approvedRoute = useRef(false);
+  const { route, locationHash, chatEntry, query: routeQuery, setQuery, knowledgeSection: liveKnowledgeSection, knowledgeTopicId: liveKnowledgeTopicId, knowledgeTopicExplicit: liveKnowledgeTopicExplicit, settingsCategory: liveSettingsCategory, navigate, openHarnessSessions, openKnowledge, openSettings } = useHashRoute(routeGuard);
   const isDesktop = useMediaQuery('(min-width: 1024px)');
   const mobileHarnessDetail = !isDesktop && route === 'runs' && routeQuery.tab === 'sessions' && Boolean(routeQuery.sessionId);
   const wide = useMediaQuery('(min-width: 1280px)');
@@ -179,12 +188,25 @@ function ScopedApp({scope}:{scope:string|undefined}) {
   const [sourceView, setSourceView] = useState<{ title: string; content: string; kind: string; id: string; topicId?: string | null; revision?: number } | null>(null);
   const [selectedTopicId, setSelectedTopicId] = useState(() => localStorage.getItem('dovun.selectedTopic') ?? '');
   const [chatOpen, setChatOpen] = useState(false);
+  const chatOpenNow = useRef(chatOpen);
+  chatOpenNow.current = chatOpen;
   const readingBridge = useRef<ReadingBridge | null>(null);
   const [readingDiscussing, setReadingDiscussing] = useState(false);
-  const [assistantIdentity, setAssistantIdentity] = useState<'work' | 'study'>(() => (chatStorage.get('assistantIdentity') === 'study' ? 'study' : 'work'));
+  const [assistantIdentity, setAssistantIdentity] = useState<'work' | 'study'>(() => ((readChatTab(scope, 'identity') ?? chatStorage.get('assistantIdentity')) === 'study' ? 'study' : 'work'));
   const [focusOpen, setFocusOpen] = useState(false);
   const [focusOrigin, setFocusOrigin] = useState<{ hash: string } | null>(null);
-  const [assistantOrigin, setAssistantOrigin] = useState<{ route: View; hash: string; context: ChatContextV3; knowledgeSection: ReturnType<typeof useHashRoute>['knowledgeSection']; knowledgeTopicId: string | null; knowledgeTopicExplicit: boolean; settingsCategory: SettingsCategory | null } | null>(null);
+  const [assistantOrigin, setAssistantOrigin] = useState<AssistantOrigin | null>(null);
+  const appliedChatEntry = useRef('');
+  const explicitBack = useRef('');
+  const recoveringHistory = useRef(hasChatHistoryState(window.history.state));
+  const chatPosition = useRef<ChatPositionHandle>(null);
+  const pendingChatReturn = useRef<ChatReturn | null>(null);
+  const restoreMainScroll = useRef<number | null>(null);
+  const pendingSource = useRef<ChatSourceRequest | null>(null);
+  const cancelSourceTransition = useRef<(() => void) | undefined>(undefined);
+  const sourceAnchor = useRef<{ hash: string; position?: number; visit: string; taskId: string; generation: number; revealed?: boolean } | null>(null);
+  const [sourceFocus, setSourceFocus] = useState<{ request: ChatSourceRequest; visit: string; hash: string } | null>(null);
+  const restoredTaskView = useRef<{ page: View; topicId: string } | null>(null);
   const [assistantPageSlot, setAssistantPageSlot] = useState<HTMLDivElement | null>(null);
   const isAssistantPage = route === 'chat';
   const [drawerSide, setDrawerSide] = useState<'left' | 'right' | null>(null);
@@ -230,6 +252,8 @@ function ScopedApp({scope}:{scope:string|undefined}) {
   const [prompt, setPrompt] = useState<(ActionPrompt & { resolve: (value: boolean) => void }) | null>(null);
   const topicSaveLock = useRef(false);
   const detailRef = useRef<TaskDetailHandle>(null);
+  const taskPanelJourney = useRef<() => JourneyTaskPanel>(null);
+  const planJourney = useRef<() => PlanView>(null);
   const [detailSlot, setDetailSlot] = useState<HTMLDivElement | null>(null);
   const [detailDirty, setDetailDirty] = useState(false);
   const captureRef = useRef<QuickCaptureHandle>(null);
@@ -242,7 +266,11 @@ function ScopedApp({scope}:{scope:string|undefined}) {
     if (page !== 'reading') { setReadingDiscussing(false); return; }
     if (!chatOpen) readingBridge.current?.continueReading();
   }, [page, chatOpen, readingDiscussing]);
-  useEffect(() => { setFilters(emptyFilters); setCaptureDialogOpen(false); setLayout('list'); setSortMode('manual'); setShowCompleted(false); }, [page, selectedTopicId]);
+  useEffect(() => {
+    if (restoredTaskView.current?.page === page && restoredTaskView.current.topicId === selectedTopicId) return;
+    restoredTaskView.current = null;
+    setFilters(emptyFilters); setCaptureDialogOpen(false); setLayout('list'); setSortMode('manual'); setShowCompleted(false);
+  }, [page, selectedTopicId]);
   useEffect(() => { if (selectedTopicId) localStorage.setItem('dovun.selectedTopic', selectedTopicId); }, [selectedTopicId]);
   const confirm = (value: ActionPrompt) => new Promise<boolean>((resolve) => setPrompt({ ...value, resolve }));
   const actions = useTodoActions();
@@ -309,9 +337,93 @@ function ScopedApp({scope}:{scope:string|undefined}) {
     ...(sourceView ? { page: sourceView.kind === 'help' ? sourceView.id : sourceView.kind === 'memory' ? 'knowledge' : 'chat', label: sourceView.title, section: sourceView.kind, scope: sourceView.kind === 'memory' ? sourceView.topicId ? { kind: 'topic' as const, topicId: sourceView.topicId } : { kind: 'inbox' as const } : { kind: 'all' as const }, taskId: null, taskRevision: null, taskFilter: null, materialId: null, materialRevision: null, selectedMaterialIds: [], selectedTaskIds: [], pageState: { selectedId: sourceView.id, ...(sourceView.revision ? { selectedRevision: sourceView.revision } : {}) } } : {}),
   };
   const assistantContext: ChatContextV3 = isAssistantPage
-    ? assistantOrigin?.context ?? { ...buildChatContext({ page: 'chat', topicId: '', taskId: '', today }), schemaVersion: 3, label: t('shell.assistant'), section: null, mode: 'follow', taskRevision: null, materialRevision: null, selectedMaterialIds: [], pageState: {}, attachments: [] }
+    ? assistantOrigin?.context ?? (assistantOrigin ? pageContext : { ...buildChatContext({ page: 'chat', topicId: '', taskId: '', today }), schemaVersion: 3, label: t('shell.assistant'), section: null, mode: 'follow', taskRevision: null, materialRevision: null, selectedMaterialIds: [], pageState: {}, attachments: [] })
     : pageContext;
-  const chat = useChat({ pageContext: assistantContext, selectedTopicId: assistantContext.scope.kind === 'topic' ? assistantContext.scope.topicId : '', taskId, view: isAssistantPage ? 'chat' : page, identityId: assistantIdentity, historyEnabled: route !== 'personal', contextPreviewEnabled: route !== 'personal' && (chatOpen || isAssistantPage), onIdentityResolved: (identity) => { setAssistantIdentity(identity); }, onError: (message) => { if (message) toast.error(message); } });
+  const chat = useChat({ pageContext: assistantContext, selectedTopicId: assistantContext.scope.kind === 'topic' ? assistantContext.scope.topicId : '', taskId, view: isAssistantPage ? 'chat' : page, identityId: assistantIdentity, historyEnabled: route !== 'personal', suppressPendingReplay: recoveringHistory.current, contextPreviewEnabled: route !== 'personal' && (chatOpen || isAssistantPage), onIdentityResolved: (identity) => { setAssistantIdentity(identity); }, onError: (message) => { if (message) toast.error(message); } });
+  const chatOwner: ChatReturnOwner = { scope, identity: assistantIdentity, conversationId: chat.conversationId, visit: chat.conversationVisit };
+  const liveChatOwner = useRef(chatOwner);
+  liveChatOwner.current = chatOwner;
+  const validEntry = chatEntry && chat.identityReady && chatEntryMatches(chatEntry, route, locationHash, chatOwner)
+    && !readChatTab(scope, `invalid-return:${chatEntry.record.id}`) ? chatEntry : null;
+  const activeChatReturn = validEntry?.phase === 'destination' ? validEntry.record : null;
+  const publishHistory = () => window.dispatchEvent(new Event('hashchange'));
+  const discardChatReturn = () => {
+    const entry = readChatHistory(window.history.state);
+    if (!entry) return;
+    try { if (scope) sessionStorage.setItem(`dovun.chat:${JSON.stringify([scope, `invalid-return:${entry.record.id}`])}`, '1'); }
+    catch { /* The current entry can still be removed. */ }
+    replaceChatHistory(window.history, null);
+    publishHistory();
+  };
+  const rememberChat = (destination: ChatReturn['destination'], destinationRoute: View, destinationTaskId = '') => {
+    if (!(isAssistantPage || chatOpen) || !chat.identityReady || !scope) return null;
+    const planState = pageContexts.get('plan')?.value.pageState;
+    const plan = page === 'plan' ? assistantOrigin?.plan ?? planJourney.current?.() ?? (planState && { anchor: planState.anchor, mode: planState.layout }) : null;
+    const panel = assistantOrigin?.panel ?? taskPanelJourney.current?.();
+    const hash = window.location.hash;
+    return {
+      id: crypto.randomUUID(), owner: chatOwner, hash, route, main: previousMain.current, taskId,
+      expandedFrom: assistantOrigin ? { route: assistantOrigin.route, hash: assistantOrigin.hash } : null,
+      position: chatPosition.current?.read() ?? null,
+      taskView: { selectedTopicId, selectedTag, filters, layout, sortMode, showCompleted },
+      sourcePlan: isPlanView(plan) ? plan : null, sourceScroll: assistantOrigin?.scroll ?? Math.max(0, mainRef.current?.scrollTop ?? 0),
+      ...(panel?.taskId === taskId && taskId ? { sourceTaskPanel: panel } : {}), sourceSnap: sheetSnap, destination, destinationRoute, destinationTaskId,
+      destinationHash: destinationRoute === route ? hash
+        : assistantOrigin?.route === destinationRoute && assistantOrigin.hash ? assistantOrigin.hash : `#/${destinationRoute}`,
+      destinationPlan: destinationRoute === 'plan' ? isPlanView(plan) ? plan : { anchor: today, mode: readPlanMode() } : null,
+    } satisfies ChatReturn;
+  };
+  const goFromChat = (record: ChatReturn) => {
+    if (!ownsChatReturn(record.owner, liveChatOwner.current) || window.location.hash !== record.hash) return;
+    pushChatHistory(window.history, window.location.pathname + window.location.search, record);
+    publishHistory();
+  };
+  useLayoutEffect(() => {
+    if (chatEntry && scope && (chatEntry.record.owner.scope !== scope || chat.identityReady && !validEntry)) {
+      replaceChatHistory(window.history, null);
+      publishHistory();
+      return;
+    }
+    if (!chatEntry && hasChatHistoryState(window.history.state)) {
+      replaceChatHistory(window.history, null);
+      return;
+    }
+    if (!validEntry) { appliedChatEntry.current = ''; return; }
+    const { record, phase } = validEntry;
+    const applied = `${record.id}:${phase}:${phase === 'source' ? record.taskId : record.destinationTaskId}`;
+    if (appliedChatEntry.current === applied) return;
+    appliedChatEntry.current = applied;
+    setSourceView(null);
+    setFocusOpen(false);
+    setDetailDirty(false);
+    if (phase === 'destination') {
+      pendingChatReturn.current = null;
+      setAssistantOrigin(null);
+      setTaskId(record.destinationTaskId);
+      setChatOpen(false);
+    } else {
+      pendingChatReturn.current = record;
+      restoreMainScroll.current = record.sourceScroll ?? null;
+      previousMain.current = record.main;
+      if (record.expandedFrom) {
+        const [path, query] = record.expandedFrom.hash.replace(/^#\/?/, '').split('?');
+        const parsed = parseHash(path, new URLSearchParams(query));
+        setAssistantOrigin({ ...parsed, ...record.expandedFrom, plan: record.sourcePlan, scroll: record.sourceScroll, panel: record.sourceTaskPanel });
+      } else setAssistantOrigin(null);
+      setTaskId(record.taskId);
+      setChatOpen(record.route !== 'chat');
+    }
+    if (phase === 'source' || record.destination === 'task') {
+      const { taskView } = record;
+      restoredTaskView.current = { page: phase === 'source' && (record.route === 'chat' || workspaceView) ? record.main : page, topicId: taskView.selectedTopicId };
+      setSelectedTopicId(taskView.selectedTopicId);
+      setSelectedTag(taskView.selectedTag);
+      setFilters(taskView.filters);
+      setLayout(taskView.layout);
+      setSortMode(taskView.sortMode);
+      setShowCompleted(taskView.showCompleted);
+    }
+  });
   // Keep each identity's current conversation and composer in this authenticated session.
   const switchAssistantIdentity = (identity: string) => {
     const next = identity === 'study' ? 'study' : 'work';
@@ -339,42 +451,164 @@ function ScopedApp({scope}:{scope:string|undefined}) {
     if (!slot || !slot.isConnected) return;
     relocateHost(slot, assistantHost);
   }, [assistantSlot, workspaceAssistantSlot, workspaceView, assistantHost, isAssistantPage, assistantPageSlot]);
-  const transitionFromDetail = (action: () => void) => {
-    if (taskId && detailRef.current) detailRef.current.requestTransition(action);
-    else action();
+  const takeApprovedRoute = (action: () => void) => {
+    const previous = approvedRoute.current;
+    approvedRoute.current = true;
+    try { action(); } finally { approvedRoute.current = previous; }
+  };
+  const transitionFromDetail = (action: () => void, onCancel?: () => void) => {
+    const proceed = () => takeApprovedRoute(action);
+    if (taskId && detailRef.current) return detailRef.current.requestTransition(proceed, onCancel);
+    proceed();
+  };
+  const withNavigationPermission = <T,>(signal: AbortSignal, run: (current: () => boolean, commit: (action: () => void) => Promise<boolean>) => T | Promise<T>) => {
+    const hash = window.location.hash;
+    const visit = liveChatOwner.current.visit;
+    const position = routePosition(window.history.state);
+    const editor = detailRef.current;
+    let finished = false;
+    const current = () => !finished && !signal.aborted && Boolean(scope && isEditorRuntimeActive(scope))
+      && window.location.hash === hash && routePosition(window.history.state) === position
+      && taskIdRef.current === taskId && detailRef.current === editor && liveChatOwner.current.visit === visit;
+    return new Promise<T | 'cancelled'>((resolve, reject) => {
+      if (!current()) { resolve('cancelled'); return; }
+      let cancelTransition: (() => void) | undefined;
+      const detach = () => {
+        signal.removeEventListener('abort', abort);
+        window.removeEventListener('popstate', moved);
+        window.removeEventListener('hashchange', moved);
+      };
+      const finish = (result: T | 'cancelled') => { finished = true; detach(); resolve(result); };
+      const abort = () => { finish('cancelled'); cancelTransition?.(); };
+      const moved = () => { if (!current()) abort(); };
+      const commit = (action: () => void) => new Promise<boolean>((complete, fail) => {
+        if (!current()) { complete(false); return; }
+        cancelTransition = transitionFromDetail(() => {
+          if (!current()) { complete(false); return; }
+          detach();
+          try { action(); complete(true); } catch (error) { fail(error); }
+        }, () => complete(false));
+      });
+      signal.addEventListener('abort', abort, { once: true });
+      window.addEventListener('hashchange', moved);
+      window.addEventListener('popstate', moved);
+      // Resolve read-only targets before asking the editor to leave. The
+      // guard sees any edits the user made while those reads were in flight.
+      void Promise.resolve().then(() => current() ? run(current, commit) : 'cancelled' as const).then(finish, error => {
+        finished = true;
+        detach();
+        reject(error);
+      });
+    });
+  };
+  const restoreChat = (source: ChatReturn) => {
+    const entry = readChatHistory(window.history.state);
+    if (entry?.phase !== 'destination' || entry.record.id !== source.id || EditorRuntime.current()?.scopeKey !== scope
+      || !ownsChatReturn(source.owner, liveChatOwner.current)) return;
+    if (entry.record.destination === 'plan' && planJourney.current) {
+      replaceChatHistory(window.history, { ...entry, record: { ...entry.record, destinationPlan: planJourney.current() } });
+    }
+    explicitBack.current = source.id;
+    window.history.back();
+  };
+  const returnToChat = () => {
+    if (activeChatReturn) transitionFromDetail(() => restoreChat(activeChatReturn));
+  };
+  routeGuard.current = (previous, next) => {
+    const from = previous.chatEntry;
+    const to = next.chatEntry;
+    const requestedBack = from?.phase === 'destination' && to?.phase === 'source'
+      && from.record.id === to.record.id && explicitBack.current === from.record.id;
+    explicitBack.current = '';
+    if (requestedBack || approvedRoute.current || !taskId || !detailRef.current) return;
+    return (continueRoute) => transitionFromDetail(() => {
+      const restored = to && chatEntryMatches(to, next.view, next.hash, liveChatOwner.current);
+      if (!restored && previous.view !== next.view && previous.view !== 'chat' && next.view !== 'chat') {
+        setTaskId('');
+        setSourceView(null);
+      }
+      continueRoute();
+    });
   };
   const navigateSafely = (view: View) => {
     transitionFromDetail(() => {
-    setAssistantOrigin(null);
-    if (view === 'chat') setChatOpen(false);
-    if (view === 'focus') {
-      const origin = focusOriginFromNavigation(window.location.hash);
-      if (origin) setFocusOrigin(origin);
-      setFocusOpen(false);
-    }
-    setSourceView(null);
-    setTaskId('');
-    if (view === 'knowledge') { openKnowledge('brief', selectedTopicId); return; }
-    navigate(view);
-  });
+      if (view === 'plan' && activeChatReturn?.destination === 'task' && activeChatReturn.destinationTaskId === taskId) {
+        // A task-to-plan detour still has the same origin and adjacent Back entry.
+        const record: ChatReturn = {
+          ...activeChatReturn, destination: 'plan', destinationRoute: 'plan', destinationHash: '#/plan', destinationTaskId: '',
+          destinationPlan: activeChatReturn.destinationPlan ?? { anchor: today, mode: readPlanMode() },
+        };
+        appliedChatEntry.current = '';
+        replaceChatHistory(window.history, { phase: 'destination', record }, window.location.pathname + window.location.search + record.destinationHash);
+        publishHistory();
+        return;
+      }
+      const planReturn = view === 'plan' ? rememberChat('plan', 'plan') : null;
+      if (planReturn) { goFromChat(planReturn); return; }
+      if (view === 'chat') setChatOpen(false);
+      setAssistantOrigin(null);
+      if (view === 'focus') {
+        const origin = focusOriginFromNavigation(window.location.hash);
+        if (origin) setFocusOrigin(origin);
+        setFocusOpen(false);
+      }
+      setSourceView(null);
+      setTaskId('');
+      if (view === 'knowledge') { openKnowledge('brief', selectedTopicId); return; }
+      navigate(view);
+    });
   };
-  const openHarnessSafely = (target?: HarnessSessionTarget) => transitionFromDetail(() => {
+  const showHarness = (target?: HarnessSessionTarget) => {
     setAssistantOrigin(null);
     setSourceView(null);
     setTaskId('');
     openHarnessSessions(target);
+  };
+  const openHarnessSafely = (target?: HarnessSessionTarget) => transitionFromDetail(() => showHarness(target));
+  const openVerifiedHarness = (verify: VerifyHarnessTarget, signal: AbortSignal) => withNavigationPermission(signal, async (current, commit) => {
+    const target = await verify(current);
+    if (!current()) return 'cancelled' as const;
+    if (!target) return 'unavailable' as const;
+    return await commit(() => {
+      setChatOpen(false);
+      showHarness(target);
+    }) ? 'opened' as const : 'cancelled' as const;
   });
   const selectTopic = (id: string) => transitionFromDetail(() => { setSourceView(null); setTaskId(''); setSelectedTopicId(id); navigate('board'); });
+  const showTask = (id: string) => {
+    if (activeChatReturn?.destination === 'plan') setPlanTask(id);
+    if (activeChatReturn?.destination === 'task' && activeChatReturn.destinationTaskId !== id) discardChatReturn();
+    setSourceView(null); setTaskId(id); setFocusOpen(false); setChatOpen(false);
+  };
   const openTask = (id: string) => {
     if (id === taskId) { setFocusOpen(false); setChatOpen(false); return; }
-    transitionFromDetail(() => { setSourceView(null); setTaskId(id); setFocusOpen(false); setChatOpen(false); });
+    transitionFromDetail(() => showTask(id));
+  };
+  const openActivityTask = (id: string, signal: AbortSignal) => withNavigationPermission(signal, async (_current, commit) =>
+    await commit(() => showTask(id)) ? 'opened' as const : 'cancelled' as const);
+  const openTaskFromChat = (id: string) => {
+    if (EditorRuntime.current()?.scopeKey !== scope || !ownsChatReturn(chatOwner, liveChatOwner.current)) return;
+    const leavePage = Boolean(workspaceView || isAssistantPage);
+    const destinationRoute = leavePage ? previousMain.current : route;
+    const record = rememberChat('task', destinationRoute, id);
+    if (record) { goFromChat(record); return; }
+    if (activeChatReturn?.destination === 'task' && activeChatReturn.destinationTaskId !== id) discardChatReturn();
+    setSourceView(null);
+    setTaskId(id);
+    setFocusOpen(false);
+    setChatOpen(false);
+    if (leavePage) { setAssistantOrigin(null); navigate(destinationRoute); }
   };
   const openLinkedTask = async (id: string) => {
     if (id === taskId) { setFocusOpen(false); setChatOpen(false); return; }
-    if (taskId && detailRef.current) {
-      const saved = await detailRef.current.ensureSaved();
-      if (!saved) return;
+    const editor = detailRef.current;
+    const hash = window.location.hash;
+    if (taskId && editor) {
+      const saved = await editor.ensureSaved();
+      if (!saved || detailRef.current !== editor || window.location.hash !== hash) return;
     }
+    if (activeChatReturn?.destination === 'plan') setPlanTask(id);
+    if (activeChatReturn?.destination === 'task' && activeChatReturn.destinationTaskId !== id) discardChatReturn();
     setSourceView(null);
     setTaskId(id);
     setFocusOpen(false);
@@ -386,6 +620,9 @@ function ScopedApp({scope}:{scope:string|undefined}) {
     requestAnimationFrame(() => window.dispatchEvent(new Event('dovun-focus-assistant')));
   };
   const openContextAssistant = () => {
+    if (activeChatReturn && (activeChatReturn.destination === 'plan' || activeChatReturn.destinationTaskId === taskId)) {
+      returnToChat(); return;
+    }
     if (route === 'personal') { navigateSafely('chat'); return; }
     if (hashRouteHead(window.location.hash) === 'learning' && !askLearningAssistant()) return;
     openChat();
@@ -395,9 +632,13 @@ function ScopedApp({scope}:{scope:string|undefined}) {
   const openHarnessRef = useRef(openHarnessSafely);
   openHarnessRef.current = openHarnessSafely;
   const expandAssistant = () => {
-    rememberAssistantTransition(assistantHost);
-    setAssistantOrigin({ route, hash: window.location.hash, context: structuredClone(pageContext), knowledgeSection, knowledgeTopicId, knowledgeTopicExplicit, settingsCategory });
-    navigate('chat');
+    transitionFromDetail(() => {
+      rememberAssistantTransition(assistantHost);
+      setAssistantOrigin({ route, hash: window.location.hash, context: structuredClone(pageContext),
+        plan: planJourney.current?.(), scroll: Math.max(0, mainRef.current?.scrollTop ?? 0), panel: taskPanelJourney.current?.(),
+        knowledgeSection, knowledgeTopicId, knowledgeTopicExplicit, settingsCategory });
+      navigate('chat');
+    });
   };
   const shrinkAssistant = () => {
     if (!assistantOrigin) return;
@@ -446,17 +687,22 @@ function ScopedApp({scope}:{scope:string|undefined}) {
   }, []);
   const sourceHandler = useRef((source: AssistantSource) => {});
   sourceHandler.current = (source) => {
+    const originHash = window.location.hash;
+    const sameChat = () => EditorRuntime.current()?.scopeKey === scope && ownsChatReturn(chatOwner, liveChatOwner.current) && window.location.hash === originHash;
     void api<{ title: string; content: string; kind: string; id: string; topicId?: string | null }>(`/api/v1/assistant/sources/${source.kind}/${encodeURIComponent(source.id)}${source.revision ? `?revision=${source.revision}` : ''}`).then((resolved) => {
       transitionFromDetail(() => {
-        if (source.kind === 'task') { setSourceView(null); setTaskId(source.id); setFocusOpen(false); }
-        else if (source.kind === 'material') { setSourceView(null); setTaskId(''); patchLibrary({ preview: { materialId: source.id, revision: source.revision ?? null, chunkId: null } }); openDocument({ resourceId: source.id, revision: source.revision ?? null, title: resolved.title }); }
+        if (source.kind === 'task') {
+          if (sameChat()) openTaskFromChat(source.id);
+          return;
+        }
+        if (source.kind === 'material') { setSourceView(null); setTaskId(''); patchLibrary({ preview: { materialId: source.id, revision: source.revision ?? null, chunkId: null } }); openDocument({ resourceId: source.id, revision: source.revision ?? null, title: resolved.title }); }
         else { setTaskId(''); setSourceView(resolved); }
         if ((workspaceView || isAssistantPage) && source.kind !== 'material') {
           setAssistantOrigin(null);
           navigate(previousMain.current);
           setChatOpen(isDesktop);
         }
-        if (!isDesktop || source.kind === 'task') setChatOpen(false);
+        if (!isDesktop) setChatOpen(false);
       });
     }).catch((error) => toast.error(error instanceof Error ? error.message : t('shell.sourceUnreadable')));
   };
@@ -603,7 +849,22 @@ function ScopedApp({scope}:{scope:string|undefined}) {
   const detailMenu: TaskDetailMenu = { ...rowMenu, onReorder: siblings && !archived ? reorderSiblings : undefined, group: siblings?.group ?? [], index: siblings?.index ?? 0 };
   // Expanding the assistant from Plan leaves that visit in place.
   const planVisible = page === 'plan' && !workspaceView && (!isAssistantPage || assistantOrigin?.route === 'plan') && !sourceView;
-  const planProps = { onCreate: createTask, topics, tags, onOpen: openTask, onToggle: toggleTask, onSave: patchTask, onDelete: (task: Task) => run(deleteTask(task)), busy: actions.pending, visible: planVisible, detailOpen: Boolean(taskId) };
+  const restoredPlan = validEntry && (validEntry.phase === 'source' ? validEntry.record.sourcePlan : validEntry.record.destinationPlan);
+  const setPlanTask = (id: string) => {
+    const entry = readChatHistory(window.history.state);
+    if (!entry || entry.phase !== 'destination' || entry.record.id !== activeChatReturn?.id
+      || entry.record.destination !== 'plan') return;
+    appliedChatEntry.current = `${entry.record.id}:destination:${id}`;
+    replaceChatHistory(window.history, { ...entry, record: { ...entry.record, destinationTaskId: id, destinationPlan: planJourney.current?.() ?? entry.record.destinationPlan } });
+    publishHistory();
+  };
+  const updatePlanReturn = (view: PlanView) => {
+    const entry = readChatHistory(window.history.state);
+    if (entry?.phase !== 'destination' || entry.record.id !== activeChatReturn?.id) return;
+    if (JSON.stringify(view) === JSON.stringify(entry.record.destinationPlan)) return;
+    replaceChatHistory(window.history, { ...entry, record: { ...entry.record, destinationPlan: view } });
+  };
+  const planProps = { journeyRef: planJourney, restoredView: validEntry && restoredPlan ? { ...restoredPlan, key: `${validEntry.record.id}:${validEntry.phase}` } : undefined, onViewChange: activeChatReturn?.destinationRoute === 'plan' ? updatePlanReturn : undefined, onCreate: createTask, topics, tags, onOpen: openTask, onToggle: toggleTask, onSave: patchTask, onDelete: (task: Task) => run(deleteTask(task)), busy: actions.pending, visible: planVisible, detailOpen: Boolean(taskId), onReturnToChat: activeChatReturn?.destination === 'plan' ? returnToChat : undefined };
 
   const title = page === 'board' ? detail?.name ?? t('shell.selectList') : navigationItems.find((item) => item.view === page)?.label ?? t('shell.workspace');
   const updateFilter = (patch: Partial<TaskFilters>) => setFilters((current) => ({ ...current, ...patch }));
@@ -648,7 +909,7 @@ function ScopedApp({scope}:{scope:string|undefined}) {
       {listBoardView ? listBoard : listLayout && inboxGrouped ? <section className="inbox-groups" data-testid="inbox-groups">{showHint && <p className="px-2 pb-1 pt-1 text-xs text-muted-foreground">{hintText}</p>}{tasksQuery.isLoading ? <p className="py-12 text-center text-muted-foreground">{t('shell.loadingTasks')}</p> : tasksQuery.error ? <p role="alert" className="text-destructive">{tasksQuery.error.message}</p> : taskList}</section> : listLayout ?<Surface as="section" tone="sheet" className={cn("list-surface rounded-2xl p-1.5 sm:p-2", page === "inbox" && "inbox-task-surface")}>{scoped && !archived && page !== 'inbox' && <QuickCapture ref={captureRef} key={`${page}.${selectedTopicId}`} draftScope={captureScope} topicId={selectedTopicId} inbox={false} onCreate={captureTask} />}{showHint && <p className="px-2 pb-1 pt-1 text-xs text-muted-foreground">{hintText}</p>}{tasksQuery.isLoading ? <p className="py-12 text-center text-muted-foreground">{t('shell.loadingTasks')}</p> : tasksQuery.error ? <p role="alert" className="text-destructive">{tasksQuery.error.message}</p> : taskList}</Surface> : tasksQuery.isLoading ? <p className="py-12 text-center text-muted-foreground">{t('shell.loadingTasks')}</p> : tasksQuery.error ? <p role="alert" className="text-destructive">{tasksQuery.error.message}</p> : page === 'today' ? (todayGroups.length ? <div className="space-y-6">{todayGroups.map((group) => <section key={group.name}><h2 className="mb-3 text-sm font-semibold">{group.name} · {group.items.length}</h2><TaskList {...listProps} tasks={group.items} /></section>)}</div> : <p className="py-12 text-center text-sm text-muted-foreground">{t('shell.noTasks')}</p>) : quadrantView ? <QuadrantBoard tasks={tasks} showCompleted={showCompleted} onShowCompleted={setShowCompleted} showCompletedToggle={false} onMoveQuadrant={moveQuadrant} topics={topics} tags={tags} selectedTaskId={taskId} readonly={archived} busy={actions.pending} textDirty={detailDirty} onOpen={openTask} onToggle={toggleTask} onMove={moveTask} onDelete={(item) => run(deleteTask(item))} onSave={patchTask} onCreate={createTask} /> : scoped && layout === 'board' ? <div className="mt-5 flex gap-3 overflow-x-auto pb-4 snap-x snap-mandatory md:grid md:grid-cols-2 md:overflow-visible xl:grid-cols-4">{statuses.map(({ value, label }) => <BoardColumn key={value} label={label} count={tasks.filter((task) => task.status === value).length}>{tasks.filter((task) => task.status === value).map((task) => <TaskCard key={task.id} task={task} topics={topics} tags={tags} selected={taskId === task.id} readonly={archived} busy={actions.pending} textDirty={detailDirty} onOpen={openTask} onToggle={toggleTask} onMove={moveTask} onDelete={(item) => run(deleteTask(item))} onSave={patchTask} onCreate={createTask} onUpdateStatus={(id, status: Status) => { const item = tasks.find((candidate) => candidate.id === id); if (item) run(patchTask(item, { status })); }} />)}</BoardColumn>)}</div> : page === 'tags' ? (selectedTag ? <div className="space-y-6">{taggedSections.map((section) => <section key={section.id} aria-label={section.name}><h2 className="mb-3 text-sm font-semibold">{section.name} · {section.items.length}</h2><TaskList {...listProps} tasks={section.items} /></section>)}{!taggedSections.length && <p className="py-12 text-center text-sm text-muted-foreground">{t('shell.noTasks')}</p>}</div> : <p className="py-12 text-center text-sm text-muted-foreground">{t('shell.selectTagHint')}</p>) : taskList}
     </>}
   </div>;
-  const content = route === 'personal' ? <PersonalPage scope={scope??temporaryPersonalScope} mobile={!isDesktop} openNavigation={openNavigation}/> : page === 'plan' ? <PlanPage {...planProps} /> : page === 'focus' ? <FocusPage presentation={focusOrigin ? 'expanded' : 'direct'} onExpand={expandFocus} onShrink={shrinkFocus} onClose={() => setFocusOpen(false)} /> : page === 'stats' ? <StatsPage onOpenTopic={selectTopic} /> : page === 'reading' ? <DocumentReadingPage scope={scope} mapId={routeQuery.map ?? ''} resourceId={routeQuery.resource ?? ''} onQuery={setQuery} onAskAssistant={askLearningAssistant} onDiscussingChange={setReadingDiscussing} onCloseChat={() => setChatOpen(false)} bridgeRef={readingBridge} /> : page === 'learning' ? <LearningMapPage onAskAssistant={askLearningAssistant} /> : page === 'connections' ? <ConnectionsPage topics={topics} archivedTopics={archivedQuery.data ?? []} /> : page === 'proposals' ? <ProposalsPage /> : page === 'knowledge' ? <KnowledgePage topics={topics} archivedTopics={archivedQuery.data ?? []} topicId={knowledgeTopicExplicit ? (knowledgeTopicId ?? '') : selectedTopicId} topicExplicit={knowledgeTopicExplicit} topicsReady={topicsQuery.isSuccess && archivedQuery.isSuccess} section={knowledgeSection ?? 'brief'} onLocate={openKnowledge} onOpenSettings={() => openSettings('model')} /> : page === 'skills' ? <SkillsPage /> : page === 'library' ? <LibraryPage topics={topics} selectedTopicId={selectedTopicId} onOpenTask={openLinkedTask} /> : page === 'runs' ? <RunsPage mobileDrawer={mobileDrawer} /> : page === 'worktrees' ? <WorktreesPage /> : page === 'reviews' ? <ReviewsPage topics={topics} /> : taskPage ? taskContent : page === 'topics' ? <TopicListPage topics={topics} topicsLoading={topicsQuery.isLoading} selectedTopicId={selectedTopicId} onSelectTopic={selectTopic} onNewTopic={newTopic} onEditTopic={setTopicForm} onOpenSettings={() => navigateSafely('settings')} onOpenInbox={() => navigateSafely('inbox')} /> : page === 'archived' ? <div className="workspace-page p-5 sm:p-7"><h1 className="mb-5 text-2xl font-semibold">{t('nav.archived')}</h1><div className="workspace-sheet workspace-rows">{!(archivedQuery.data ?? []).length && <p className="text-sm text-muted-foreground">{t('shell.noArchivedLists')}</p>}{(archivedQuery.data ?? []).map((topic) => <Surface as="article" tone="row" key={topic.id} className="flex flex-wrap items-center gap-3 rounded-xl p-4"><Button variant="row" size="bare" className="flex-1 text-left font-medium" onClick={() => selectTopic(topic.id)}>{topic.name}</Button><Button variant="outline" onClick={() => run(actions.write(`/api/topics/${topic.id}/restore`, 'POST', undefined, [topic.id], t('shell.listRestored')))}>{t('shell.restoreList')}</Button><DropdownMenu modal={false}><DropdownMenuTrigger asChild><Button variant="ghost" size="icon" aria-label={t('shell.archivedListActions', { name: topic.name })} title={t('shell.archivedListActions', { name: topic.name })}><Ellipsis /></Button></DropdownMenuTrigger><DropdownMenuContent align="end"><DropdownMenuItem onSelect={() => run((async () => { if (await confirm({ title: t('confirm.moveTasksOut'), description: t('confirm.moveTasksDescription', { name: topic.name }), confirm: t('confirm.moveTasks') })) await actions.write(`/api/topics/${topic.id}/move-tasks-to-inbox`, 'POST', undefined, [topic.id], t('shell.tasksMovedToInbox')); })())}>{t('shell.moveTasksToInbox')}</DropdownMenuItem></DropdownMenuContent></DropdownMenu></Surface>)}</div></div> : <MorePage route={route} onNavigate={navigateSafely} onOpenHarness={openHarnessSafely} />;
+  const content = route === 'personal' ? <PersonalPage scope={scope??temporaryPersonalScope} mobile={!isDesktop} openNavigation={openNavigation}/> : page === 'plan' ? <PlanPage {...planProps} /> : page === 'focus' ? <FocusPage presentation={focusOrigin ? 'expanded' : 'direct'} onExpand={expandFocus} onShrink={shrinkFocus} onClose={() => setFocusOpen(false)} /> : page === 'stats' ? <StatsPage onOpenTopic={selectTopic} /> : page === 'reading' ? <DocumentReadingPage scope={scope} mapId={routeQuery.map ?? ''} resourceId={routeQuery.resource ?? ''} onQuery={setQuery} onAskAssistant={askLearningAssistant} onDiscussingChange={setReadingDiscussing} onCloseChat={() => setChatOpen(false)} bridgeRef={readingBridge} /> : page === 'learning' ? <LearningMapPage onAskAssistant={askLearningAssistant} /> : page === 'connections' ? <ConnectionsPage topics={topics} archivedTopics={archivedQuery.data ?? []} /> : page === 'proposals' ? <ProposalsPage /> : page === 'knowledge' ? <KnowledgePage topics={topics} archivedTopics={archivedQuery.data ?? []} topicId={knowledgeTopicExplicit ? (knowledgeTopicId ?? '') : selectedTopicId} topicExplicit={knowledgeTopicExplicit} topicsReady={topicsQuery.isSuccess && archivedQuery.isSuccess} section={knowledgeSection ?? 'brief'} onLocate={openKnowledge} onOpenSettings={() => openSettings('model')} /> : page === 'skills' ? <SkillsPage /> : page === 'library' ? <LibraryPage topics={topics} selectedTopicId={selectedTopicId} onOpenTask={openLinkedTask} /> : page === 'runs' ? <RunsPage mobileDrawer={mobileDrawer} onOpenTask={openActivityTask} /> : page === 'worktrees' ? <WorktreesPage /> : page === 'reviews' ? <ReviewsPage topics={topics} /> : taskPage ? taskContent : page === 'topics' ? <TopicListPage topics={topics} topicsLoading={topicsQuery.isLoading} selectedTopicId={selectedTopicId} onSelectTopic={selectTopic} onNewTopic={newTopic} onEditTopic={setTopicForm} onOpenSettings={() => navigateSafely('settings')} onOpenInbox={() => navigateSafely('inbox')} /> : page === 'archived' ? <div className="workspace-page p-5 sm:p-7"><h1 className="mb-5 text-2xl font-semibold">{t('nav.archived')}</h1><div className="workspace-sheet workspace-rows">{!(archivedQuery.data ?? []).length && <p className="text-sm text-muted-foreground">{t('shell.noArchivedLists')}</p>}{(archivedQuery.data ?? []).map((topic) => <Surface as="article" tone="row" key={topic.id} className="flex flex-wrap items-center gap-3 rounded-xl p-4"><Button variant="row" size="bare" className="flex-1 text-left font-medium" onClick={() => selectTopic(topic.id)}>{topic.name}</Button><Button variant="outline" onClick={() => run(actions.write(`/api/topics/${topic.id}/restore`, 'POST', undefined, [topic.id], t('shell.listRestored')))}>{t('shell.restoreList')}</Button><DropdownMenu modal={false}><DropdownMenuTrigger asChild><Button variant="ghost" size="icon" aria-label={t('shell.archivedListActions', { name: topic.name })} title={t('shell.archivedListActions', { name: topic.name })}><Ellipsis /></Button></DropdownMenuTrigger><DropdownMenuContent align="end"><DropdownMenuItem onSelect={() => run((async () => { if (await confirm({ title: t('confirm.moveTasksOut'), description: t('confirm.moveTasksDescription', { name: topic.name }), confirm: t('confirm.moveTasks') })) await actions.write(`/api/topics/${topic.id}/move-tasks-to-inbox`, 'POST', undefined, [topic.id], t('shell.tasksMovedToInbox')); })())}>{t('shell.moveTasksToInbox')}</DropdownMenuItem></DropdownMenuContent></DropdownMenu></Surface>)}</div></div> : <MorePage route={route} onNavigate={navigateSafely} onOpenHarness={openHarnessSafely} />;
 
   const showChat = route !== 'personal' && (chatOpen || route === 'chat');
   const focusSide = route !== 'personal' && focusOpen && isDesktop && !isFocusPage && !isAssistantPage;
@@ -664,17 +925,145 @@ function ScopedApp({scope}:{scope:string|undefined}) {
   // 手机上助手也住在底部抽屉里：主页面打开是独立的助手抽屉，任务抽屉里是它的页签，弹层里是弹层自己的抽屉。
   const chatSheet = !isDesktop && showChat && !isAssistantPage;
   const visibleAssistantHost = showChat ? isAssistantPage ? assistantPageSlot : workspaceView ? workspaceAssistantSlot : assistantSlot : null;
-  const chatPanel = <ChatPanel chat={chat} visibleHost={visibleAssistantHost} identityId={assistantIdentity} onSwitchIdentity={switchAssistantIdentity} presentation={isAssistantPage ? assistantOrigin ? 'expanded' : 'direct' : 'side'} onExpand={expandAssistant} onShrink={shrinkAssistant} mobile={!isDesktop} showClose={!taskRail} sheetDrag={chatSheet} onReturnToLearning={page === 'learning' ? () => setChatOpen(false) : assistantOrigin?.route === 'learning' ? shrinkAssistant : undefined} readingDiscussion={page === 'reading' && readingDiscussing ? { onContinue: () => readingBridge.current?.continueReading(), onReturnToMark: () => readingBridge.current?.returnToMark(), onBackToMarks: () => readingBridge.current?.backToMarks() } : undefined} onClose={() => setChatOpen(false)} onOpenNavigation={openNavigation} />;
+  const dismissChat = () => {
+    if (validEntry?.phase === 'source') discardChatReturn();
+    setChatOpen(false);
+  };
+  const chatPanel = <ChatPanel chat={chat} visibleHost={visibleAssistantHost} positionRef={chatPosition} identityId={assistantIdentity} onSwitchIdentity={switchAssistantIdentity} presentation={isAssistantPage ? assistantOrigin ? 'expanded' : 'direct' : 'side'} onExpand={expandAssistant} onShrink={shrinkAssistant} mobile={!isDesktop} showClose={!taskRail} sheetDrag={chatSheet} onReturnToLearning={page === 'learning' ? () => setChatOpen(false) : assistantOrigin?.route === 'learning' ? shrinkAssistant : undefined} readingDiscussion={page === 'reading' && readingDiscussing ? { onContinue: () => readingBridge.current?.continueReading(), onReturnToMark: () => readingBridge.current?.returnToMark(), onBackToMarks: () => readingBridge.current?.backToMarks() } : undefined} onClose={dismissChat} onOpenNavigation={openNavigation} />;
   const focusPageVisible = isFocusPage && (isDesktop || !showChat);
   // 关闭动作要过未保存校验（prepareLeave），是异步的；等待期间抽屉可能已经切到别的任务。
   // 一次关闭只对发起它的那个任务生效，不能把后来打开的任务一起关掉。
   const closeTaskSession = (initiated: string) => () => {
-    if (taskIdRef.current && taskIdRef.current !== initiated) return;
+    if (taskIdRef.current !== initiated) return;
+    setPlanTask('');
     setDetailDirty(false);
     setTaskId('');
   };
   const taskIdRef = useRef(taskId);
   taskIdRef.current = taskId;
+  const atSourceLocation = (anchor: NonNullable<typeof sourceAnchor.current>) => anchor.hash === window.location.hash
+    && (anchor.position === undefined || anchor.position === routePosition(window.history.state));
+  const finishChatSource = (request: ChatSourceRequest, result: ChatSourceResult) => {
+    if (pendingSource.current !== request) return;
+    const anchor = sourceAnchor.current;
+    pendingSource.current = null;
+    sourceAnchor.current = null;
+    const cancel = cancelSourceTransition.current;
+    cancelSourceTransition.current = undefined;
+    cancel?.();
+    setSourceFocus(null);
+    if (result === 'opened') pendingChatReturn.current = null;
+    else if (anchor?.revealed && atSourceLocation(anchor) && anchor.taskId === taskIdRef.current
+      && anchor.visit === liveChatOwner.current.visit) setChatOpen(false);
+    request.finish(result);
+  };
+  const requestSourceRef = useRef<(request: ChatSourceRequest) => void>(() => undefined);
+  requestSourceRef.current = (request) => {
+    const { target } = request;
+    if (request.signal.aborted || target.scope !== scope || !scope) { request.finish('cancelled'); return; }
+    if (pendingSource.current) finishChatSource(pendingSource.current, 'cancelled');
+    pendingSource.current = request;
+    const origin = { hash: window.location.hash, position: routePosition(window.history.state), taskId,
+      visit: liveChatOwner.current.visit, generation: workspaceReadBoundary.get().generation };
+    sourceAnchor.current = origin;
+    const current = () => !request.signal.aborted && pendingSource.current === request
+      && sourceAnchor.current === origin && atSourceLocation(origin)
+      && taskIdRef.current === origin.taskId && isEditorRuntimeActive(target.scope)
+      && liveChatOwner.current.visit === origin.visit && workspaceReadBoundary.get().generation === origin.generation;
+    request.signal.addEventListener('abort', () => finishChatSource(request, 'cancelled'), { once: true });
+    const open = async () => {
+      const result = await chat.openChatSource(target, request.signal, current);
+      if (result.status !== 'ready') { finishChatSource(request, result.status); return; }
+      if (!current()) { finishChatSource(request, 'cancelled'); return; }
+      const visit = result.commit();
+      if (!visit) { finishChatSource(request, 'cancelled'); return; }
+      const hash = route === 'personal' ? '#/chat' : origin.hash;
+      sourceAnchor.current = { ...origin, visit, hash, position: route === 'personal' ? undefined : origin.position,
+        revealed: route !== 'personal' && !chatOpenNow.current };
+      if (route === 'personal') navigate('chat');
+      else setChatOpen(true);
+      setSourceFocus({ request, visit, hash });
+    };
+    cancelSourceTransition.current = transitionFromDetail(() => { if (current()) void open(); }, () => finishChatSource(request, 'cancelled'));
+  };
+  useEffect(() => {
+    const handle = (event: Event) => {
+      const request = (event as CustomEvent<ChatSourceRequest>).detail;
+      if (!request?.target || !request.signal || typeof request.finish !== 'function') return;
+      event.preventDefault();
+      requestSourceRef.current(request);
+    };
+    const cancelOnHashChange = () => {
+      const pending = pendingSource.current;
+      if (pending && (!sourceAnchor.current || !atSourceLocation(sourceAnchor.current))) finishChatSource(pending, 'cancelled');
+    };
+    const cancelOnSessionExpiry = () => {
+      const pending = pendingSource.current;
+      if (pending) finishChatSource(pending, 'cancelled');
+    };
+    window.addEventListener(chatSourceEvent, handle);
+    window.addEventListener('popstate', cancelOnHashChange);
+    window.addEventListener('hashchange', cancelOnHashChange);
+    window.addEventListener('workspace-session-expired', cancelOnSessionExpiry);
+    const unsubscribe = workspaceReadBoundary.subscribe(() => {
+      const pending = pendingSource.current;
+      if (pending && sourceAnchor.current?.generation !== workspaceReadBoundary.get().generation) finishChatSource(pending, 'cancelled');
+    });
+    return () => {
+      unsubscribe();
+      window.removeEventListener(chatSourceEvent, handle);
+      window.removeEventListener('popstate', cancelOnHashChange);
+      window.removeEventListener('hashchange', cancelOnHashChange);
+      window.removeEventListener('workspace-session-expired', cancelOnSessionExpiry);
+      const previous = pendingSource.current;
+      pendingSource.current = null;
+      sourceAnchor.current = null;
+      cancelSourceTransition.current?.();
+      cancelSourceTransition.current = undefined;
+      previous?.finish('cancelled');
+    };
+  }, []);
+  useLayoutEffect(() => {
+    const request = pendingSource.current;
+    const anchor = sourceAnchor.current;
+    if (!request || !anchor) return;
+    if (request.signal.aborted || !scope || !isEditorRuntimeActive(request.target.scope)
+      || !atSourceLocation(anchor) || anchor.visit !== chatOwner.visit || anchor.taskId !== taskId) {
+      finishChatSource(request, 'cancelled');
+    }
+  });
+  useLayoutEffect(() => {
+    if (!sourceFocus || !visibleAssistantHost) return;
+    const { request, visit, hash } = sourceFocus;
+    const { target } = request;
+    let frame = 0;
+    const focusMessage = () => {
+      if (request.signal.aborted || pendingSource.current !== request) return;
+      const owner = liveChatOwner.current;
+      if (!isEditorRuntimeActive(target.scope) || owner.visit !== visit
+        || owner.conversationId !== target.conversationId || window.location.hash !== hash) {
+        finishChatSource(request, 'cancelled');
+        return;
+      }
+      if (assistantHost.parentNode === visibleAssistantHost) {
+        const outcome = chatPosition.current?.locateMessage(target.messageId);
+        if (outcome === 'focused' || outcome === 'missing') {
+          finishChatSource(request, outcome === 'focused' ? 'opened' : 'unavailable');
+          return;
+        }
+      }
+      frame = requestAnimationFrame(focusMessage);
+    };
+    frame = requestAnimationFrame(focusMessage);
+    return () => cancelAnimationFrame(frame);
+  }, [sourceFocus, visibleAssistantHost, assistantHost]);
+  const taskReturn = activeChatReturn?.destination === 'task' ? chatReturnAt(activeChatReturn, route, chatOwner, taskId) : null;
+  const leaveTaskRail = (initiated: string) => {
+    if (taskIdRef.current !== initiated) return;
+    if (taskReturn) { restoreChat(taskReturn); return; }
+    closeTaskSession(initiated)();
+    setChatOpen(false);
+  };
   useMobileNavigationGesture(!isDesktop, {
     available: () => !drawerSide,
     // Mount synchronously so the drawer is already under the finger for the next touchmove.
@@ -691,24 +1080,48 @@ function ScopedApp({scope}:{scope:string|undefined}) {
   // 从弹窗内放大到独立页后收缩返回是延续，不算进入。
   useLayoutEffect(() => {
     const shown = Boolean(workspaceView) && !isAssistantPage;
-    if (shown && !workspaceModalShownRef.current && !isDesktop && showChat && !assistantResumedRef.current) setChatOpen(false);
+    const returning = pendingChatReturn.current?.route === route;
+    if (shown && !workspaceModalShownRef.current && !isDesktop && showChat && !assistantResumedRef.current && !returning) setChatOpen(false);
     assistantResumedRef.current = false;
     workspaceModalShownRef.current = shown;
   });
-  useEffect(() => {
-    if (!taskIdRef.current) return;
-    detailRef.current?.requestTransition(closeTaskSession(taskIdRef.current));
-  }, [page]);
-  // 右下角“未同步”列表打开任务。
-  const openUnsynced = useRef((id: string) => {});
-  openUnsynced.current = (id: string) => {
-    if (isAssistantPage) { setAssistantOrigin(null); navigate(previousMain.current); setChatOpen(isDesktop); }
+  useLayoutEffect(() => {
+    const source = pendingChatReturn.current;
+    if (!source) return;
+    if (!ownsChatReturn(source.owner, liveChatOwner.current) || window.location.hash !== source.hash) {
+      pendingChatReturn.current = null;
+      return;
+    }
+    if (route !== source.route || !visibleAssistantHost || assistantHost.parentNode !== visibleAssistantHost || !chatPosition.current) return;
+    if (!source.position || chatPosition.current.restore(source.position)) pendingChatReturn.current = null;
+  });
+  useLayoutEffect(() => {
+    if (restoreMainScroll.current === null || !mainRef.current?.clientHeight || validEntry?.phase !== 'source') return;
+    const scrollTop = restoreMainScroll.current;
+    const main = mainRef.current;
+    main.scrollTop = scrollTop;
+    if (main.scrollTop === scrollTop || tasksQuery.isSuccess) restoreMainScroll.current = null;
+  });
+
+  const openTaskLink = useRef((id: string, fromChat: boolean) => {});
+  openTaskLink.current = (id, fromChat) => {
+    if (fromChat) {
+      transitionFromDetail(() => openTaskFromChat(id));
+      return;
+    }
+    if (isAssistantPage) {
+      transitionFromDetail(() => {
+        setAssistantOrigin(null); setSourceView(null); setFocusOpen(false);
+        navigate(previousMain.current); setTaskId(id); setChatOpen(isDesktop);
+      });
+      return;
+    }
     openTask(id);
   };
   useEffect(() => {
     const handler = (event: Event) => {
-      const id = (event as CustomEvent<{ taskId: string }>).detail?.taskId;
-      if (id) openUnsynced.current(id);
+      const detail = (event as CustomEvent<{ taskId: string; fromChat?: boolean }>).detail;
+      if (detail?.taskId) openTaskLink.current(detail.taskId, detail.fromChat === true);
     };
     window.addEventListener('dovun-open-task', handler);
     return () => window.removeEventListener('dovun-open-task', handler);
@@ -753,18 +1166,16 @@ function ScopedApp({scope}:{scope:string|undefined}) {
   // 下拉关闭的归属在手势开始时记录：松手后的收起动画和未保存校验都比点击慢，
   // 到 onRequestClose 时当前任务可能已经换人。
   const sheetDragTaskRef = useRef('');
-  const closeTaskRail = () => transitionFromDetail(() => {
-    closeTaskSession(taskIdRef.current)();
-    setChatOpen(false);
-  });
+  const closeTaskRail = () => {
+    const initiated = taskIdRef.current;
+    transitionFromDetail(() => leaveTaskRail(initiated));
+  };
   sheetMotion.onSnap = setSheetSnap;
   sheetMotion.onDragStart = () => { sheetDragTaskRef.current = taskIdRef.current; };
   sheetMotion.onRequestClose = () => {
-    if (mobileAssistantSheet) { setChatOpen(false); return; }
-    transitionFromDetail(() => {
-      closeTaskSession(sheetDragTaskRef.current || taskIdRef.current)();
-      setChatOpen(false);
-    });
+    if (mobileAssistantSheet) { dismissChat(); return; }
+    const initiated = sheetDragTaskRef.current || taskIdRef.current;
+    transitionFromDetail(() => leaveTaskRail(initiated));
   };
   useLayoutEffect(() => {
     if (!mobileSheetActive) return;
@@ -773,8 +1184,9 @@ function ScopedApp({scope}:{scope:string|undefined}) {
     sheetDragTaskRef.current = '';
     // 关闭后焦点回到打开抽屉的那一行或那个按钮。
     const opener = document.activeElement instanceof HTMLElement && !railRef.current?.contains(document.activeElement) ? document.activeElement : null;
-    sheetMotion.attach(railRef.current);
-    setSheetSnap('half');
+    const initial = validEntry?.phase === 'source' ? validEntry.record.sourceSnap ?? 'half' : 'half';
+    sheetMotion.attach(railRef.current, initial);
+    setSheetSnap(initial);
     return () => {
       // 切到另一个任务时同样走这里：取消上一个抽屉仍在进行的收起，把抽屉恢复到可视档位。
       sheetMotion.attach(null);
@@ -784,7 +1196,8 @@ function ScopedApp({scope}:{scope:string|undefined}) {
       if (opener?.isConnected && (!active || active === document.body)) opener.focus({ preventScroll: true });
     };
   }, [mobileSheetActive, taskId, sheetMotion]);
-  const detailPane = taskId ? <TaskDetailPane key={taskId} ref={detailRef} id={taskId} fallback={tasks.find((task) => task.id === taskId)} tags={tags} topics={topics} readonly={archived} showClose={!taskRail} presentation={isDesktop || taskRail ? 'panel' : showChat ? 'retained' : 'modal'} panelSlot={detailSlot} onSave={patchTask} onClose={closeTaskSession(taskId)} onDirtyChange={setDetailDirty} onToggleTask={toggleTask} onCreateTask={createTask} onOpenTask={openTask} menu={detailMenu} /> : null;
+  const sourcePanel = validEntry?.phase === 'source' ? validEntry.record.sourceTaskPanel : undefined;
+  const detailPane = taskId ? <TaskDetailPane key={taskId} ref={detailRef} journeyRef={taskPanelJourney} restoredPanel={sourcePanel && validEntry ? { ...sourcePanel, key: validEntry.record.id } : undefined} id={taskId} fallback={tasks.find((task) => task.id === taskId)} tags={tags} topics={topics} readonly={archived} showClose={!taskRail} presentation={isDesktop || taskRail ? 'panel' : showChat ? 'retained' : 'modal'} panelSlot={detailSlot} onSave={patchTask} onClose={taskReturn ? () => leaveTaskRail(taskId) : closeTaskSession(taskId)} onDirtyChange={setDetailDirty} onToggleTask={toggleTask} onCreateTask={createTask} onOpenTask={openTask} menu={detailMenu} /> : null;
   const hasAccessory = !isAssistantPage && (showChat || focusSide || taskRail);
 
   return <FocusProvider>
@@ -799,7 +1212,7 @@ function ScopedApp({scope}:{scope:string|undefined}) {
           {resizableWorkRail && <WorkRailResizeHandle railId="dovun-work-rail" kind={resizableTaskRail ? 'task' : 'assistant'} />}
           {/* 手柄归外层抽屉所有：任务页签、AI 页签和独立助手抽屉全程同一个手柄，页签栏只负责切页签并可拖动。 */}
           {mobileSheetActive && <SheetGrip snap={sheetSnap} onToggle={() => sheetMotion.moveTo(sheetSnap === 'full' ? 'half' : 'full')} />}
-          {taskRail && <WorkRailTabs active={chatAccessory ? 'assistant' : 'task'} hasDraft={Boolean(chat.input.trim())} onSelect={tab => { setFocusOpen(false); setChatOpen(tab === 'assistant'); }} onClose={closeTaskRail} sheetDrag={mobileSheet} />}
+          {taskRail && <WorkRailTabs active={chatAccessory ? 'assistant' : 'task'} hasDraft={Boolean(chat.input.trim())} onSelect={tab => { setFocusOpen(false); setChatOpen(tab === 'assistant'); }} onClose={closeTaskRail} returnsToChat={Boolean(taskReturn)} sheetDrag={mobileSheet} />}
           <div ref={setDetailSlot} id="work-rail-panel-task" role={taskRail ? 'tabpanel' : undefined} aria-labelledby={taskRail ? 'work-rail-tab-task' : undefined} className={cn('dovun-task-slot min-h-0 min-w-0 overflow-hidden', (isDesktop || taskRail) && taskId && !sourceView && !isAssistantPage && !focusAccessory && !chatAccessory ? '' : 'hidden')} />
           <div key="accessory" ref={setAssistantSlot} id="work-rail-panel-assistant" role={taskRail ? 'tabpanel' : undefined} aria-labelledby={taskRail ? 'work-rail-tab-assistant' : undefined} className={cn('accessory-pane dovun-chat-slot min-h-0 min-w-0 flex-1 overflow-hidden', chatAccessory ? '' : 'hidden')} />
           {focusAccessory && <div className="accessory-pane h-full min-h-0 min-w-0 overflow-hidden"><FocusPage presentation="side" onExpand={expandFocus} onShrink={shrinkFocus} onClose={() => setFocusOpen(false)} /></div>}
@@ -807,7 +1220,7 @@ function ScopedApp({scope}:{scope:string|undefined}) {
         <div ref={setAssistantPageSlot} data-testid="assistant-page" className={cn('min-h-0 min-w-0 flex-1 overflow-hidden', !isAssistantPage && 'hidden')} style={isDesktop ? { gridColumn: '2 / -1', gridRow: 1 } : undefined} />
       </div>
     </div>
-    {createPortal(chatPanel, assistantHost)}
+    {createPortal(<VerifiedHarnessNavigation.Provider value={openVerifiedHarness}>{chatPanel}</VerifiedHarnessNavigation.Provider>, assistantHost)}
     {drawerSide === 'left' && !isDesktop && <MobileNavigationDrawer title={t('shell.mainNav')} motion={navigationMotion}><Button variant="ghost" size="icon-sm" className="assistant-navigation-close" aria-label={t('shell.backToPage')} onClick={closeNavigation}><X /></Button><Sidebar mobile route={route} page={page} topics={topics} topicsLoading={topicsQuery.isLoading} selectedTopicId={selectedTopicId} onNavigate={view => { closeNavigation(); navigateSafely(view); }} onOpenHarness={target => { closeNavigation(); openHarnessSafely(target); }} harnessActive={route === 'runs' && routeQuery.tab === 'sessions'} onOpenAssistant={() => { closeNavigation(); openContextAssistant(); }} assistantOpen onSelectTopic={id => { closeNavigation(); selectTopic(id); }} onEditTopic={topic => { closeNavigation(); setTopicForm(topic); }} onNewTopic={() => { closeNavigation(); newTopic(); }} /></MobileNavigationDrawer>}
     <UploadQueue />
     <SkillEditorHost />

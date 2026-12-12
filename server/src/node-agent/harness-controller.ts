@@ -1,12 +1,13 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, readFile, realpath, rename, stat, writeFile } from 'node:fs/promises';
-import { dirname, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { exclusiveDataGuard } from '../shared/data-guard.js';
 import { asObject, CodexRejected, type HarnessNotification, type HarnessRuntime } from './harness-codex.js';
 import { ClaudeHarnessRuntime } from './harness-claude.js';
 import { OpenCodeHarnessRuntime } from './harness-opencode.js';
 import { DshHarnessRuntime } from './harness-dsh.js';
 import { ZCodeHarnessRuntime } from './harness-zcode.js';
+import { KimiHarnessRuntime } from './harness-kimi.js';
 import { zcodeStreamEvents } from './harness-zcode-live.js';
 import { harnessInstanceId, openHarnessRuntime } from './harness-runtimes.js';
 import { zcodeHarnessTool } from './harness-zcode-tools.js';
@@ -18,10 +19,11 @@ import { changeClaudeSelection, changeCodexSelection, changeGrokSelection, chang
 import { codexHarnessTool, harnessFilePaths, harnessFileDiffs, harnessOutput } from './harness-tools.js';
 import { assertAllowed } from './git.js';
 import {
-  applyHarnessEvent, HARNESS_ATTACHMENT_TEXT_PREFIX, HARNESS_EVENTS, HARNESS_TEXT_LIMIT, harnessEventForClient, harnessNames, harnessSnapshotForClient, requiresAdvancedPermissions, requiresHarnessWorkspace, requiresNativePermissionSettings,
+  applyHarnessEvent, directDispatchCommandId, HARNESS_ATTACHMENT_TEXT_PREFIX, HARNESS_EVENTS, HARNESS_TEXT_LIMIT, harnessEventForClient, harnessNames, harnessSnapshotForClient, requiresAdvancedPermissions, requiresHarnessWorkspace, requiresNativePermissionSettings,
   type HarnessDelivery, type HarnessEvent, type HarnessLease,
   type HarnessApproval, type HarnessCommand, type HarnessInputAttachment, type HarnessKind, type HarnessQueue, type HarnessQueueItem, type HarnessReceipt,
   type HarnessSettingsSelection, type HarnessSnapshot, type HarnessSync, type HarnessView,
+  type HarnessReadTask,
 } from './harness-protocol.js';
 
 type SavedQueueItem = HarnessQueueItem & { attachments?: HarnessInputAttachment[] };
@@ -97,6 +99,8 @@ export class HarnessController {
   private workspaceSandbox: Record<string, unknown> = {};
   private attaching: { threadId: string; notifications: Notification[] } | null = null;
   private lastWork = Date.now();
+  /** A native history read shares the live Kimi ACP connection; commands wait for it to finish. */
+  private historyRead: Promise<void> | null = null;
 
   constructor(private readonly dataDir: string, nodeKey: string, private readonly roots: string[], private readonly sync: Sync,
     private readonly library = false, private readonly harness: HarnessKind = 'codex', private zcodeSessionModel = false) {
@@ -146,6 +150,7 @@ export class HarnessController {
       this.snapshotNeeded = true;
     }
     if (this.stopped) { await this.close(); return; }
+    if (this.historyRead) await this.historyRead;
     if (this.binding?.sessionId !== lease.sessionId) {
       if (this.app) await this.dropApp();
       const saved = await readJson<Binding>(this.bindingPath);
@@ -345,6 +350,13 @@ export class HarnessController {
     let cwd: string;
     try {
       cwd = await assertAllowed(requested, this.roots);
+      // A direct dispatch froze the registered path. Reject it if the final path component
+      // was swapped for a symlink pointing elsewhere. Ancestor aliases such as
+      // /var -> /private/var are canonicalized first and are not a re-point.
+      if (directDispatchCommandId.test(commandId)) {
+        const expected = join(await realpath(dirname(requested)), basename(requested));
+        if (cwd !== expected) throw new Error('执行目录已变化，请重新打开会话');
+      }
       if (!(await stat(cwd)).isDirectory()) throw new Error('项目位置不是目录');
       await this.open(cwd);
     } catch (error) { throw new CodexRejected(failure(error)); }
@@ -483,7 +495,11 @@ export class HarnessController {
       && parkedEpoch === command.expectedEpoch;
     if (!app || !binding || (binding.epoch !== command.expectedEpoch && !resumesIdle)) throw new CodexRejected('会话已重连，请刷新后重试');
     if (command.operation !== 'interrupt') {
-      await assertAllowed(binding.cwd, this.roots).catch((error) => { throw new CodexRejected(failure(error)); });
+      // The confirmed working directory is the real path captured at session start. A moved,
+      // replaced or re-pointed directory is rejected before the native turn is submitted.
+      const actualCwd = await realpath(binding.cwd).catch((error) => { throw new CodexRejected(failure(error)); });
+      await assertAllowed(actualCwd, this.roots).catch((error) => { throw new CodexRejected(failure(error)); });
+      if (actualCwd !== binding.cwd) throw new CodexRejected('执行目录已变化，请重新打开会话');
     }
     const { threadId } = binding;
     const current = this.view.turn;
@@ -720,7 +736,12 @@ export class HarnessController {
     const overrides = this.harness !== 'zcode' && settings && (this.settingsEnabled || settings.revision > 0)
       && (this.harness !== 'codex' || settings.model !== null || settings.revision > 0)
       ? this.harness === 'opencode' ? { ...(settings.model ? { model: settings.model, effort: settings.effort } : {}), collaborationMode: { mode: settings.mode }, expectedNativeSelection: binding.settings }
-        : codexTurnSettings(settings, binding.cwd, this.workspaceSandbox, this.view.settings?.planAvailable === true, this.harness === 'codex')
+        : this.harness === 'grok'
+          ? { ...codexTurnSettings(settings, binding.cwd, this.workspaceSandbox, this.view.settings?.planAvailable === true, false),
+            // Grok applies its native permission baseline only at session creation; the adapter
+            // reopens the agent on a different mode, keeping the same native thread.
+            ...(settings.permissionMode ? { permissionMode: settings.permissionMode } : {}) }
+          : codexTurnSettings(settings, binding.cwd, this.workspaceSandbox, this.view.settings?.planAvailable === true, this.harness === 'codex')
       : {};
     const input = await codexInput(binding.cwd, value, attachments);
     if (app instanceof ClaudeHarnessRuntime && !binding.native && !binding.claudeStarted) {
@@ -1067,10 +1088,44 @@ export class HarnessController {
   }
 
   parkIfIdle() {
-    if (this.stopped || this.work || this.upload || this.events.length || this.approvalAcks.size
+    if (this.stopped || this.work || this.upload || this.events.length || this.approvalAcks.size || this.historyRead
         || this.workspace && this.binding?.queue?.items[0]?.status === 'queued'
         || this.view.turn?.status === 'inProgress' || this.view.approvals.length || Date.now() - this.lastWork < 120_000) return;
     return this.close(Boolean(this.app && this.binding && !this.snapshotNeeded));
+  }
+
+  /**
+   * Read history through the live Kimi ACP connection when this controller owns the requested
+   * native session. Kimi rejects a second `kimi acp` process loading a session that is still held,
+   * so the library fallback only works after this runtime is closed or parked.
+   *
+   * Returns null when the task belongs to another thread/controller. Commands wait for a read in
+   * progress; a read is refused while a turn or another command is running so it never shares the
+   * connection with a prompt or a second `session/load`.
+   */
+  async readActiveHistory(task: Extract<HarnessReadTask, { kind: 'history' }>):
+    Promise<{ view: HarnessView; nextCursor: string | null } | null> {
+    if (this.stopped || this.harness !== 'kimi' || !(this.app instanceof KimiHarnessRuntime) || !this.binding) return null;
+    if (task.harness !== undefined && task.harness !== 'kimi') return null;
+    if (task.threadId !== this.binding.threadId || task.cwd !== this.binding.cwd) return null;
+    if (this.historyRead) throw new CodexRejected('Kimi Code 正在读取历史，请稍后再试');
+    if (this.work || this.view.turn?.status === 'inProgress') {
+      throw new CodexRejected('Kimi Code 正在处理当前轮，请稍后再读取历史');
+    }
+    const app = this.app, binding = this.binding;
+    const reading = (async () => {
+      const page = await app.request('thread/turns/list', {
+        threadId: binding.threadId, cursor: task.cursor, limit: 12,
+      });
+      const { view } = await projectCodexHistory(page.data, binding.cwd, this.roots, false, false, undefined, 'kimi');
+      return { view, nextCursor: text(asObject(page).nextCursor) || null };
+    })();
+    this.historyRead = reading.then(() => undefined, () => undefined);
+    try {
+      return await reading;
+    } finally {
+      this.historyRead = null;
+    }
   }
 
   async close(parked = false) {

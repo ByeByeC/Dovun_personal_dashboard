@@ -149,6 +149,30 @@ test('transport failure with no recovery keeps the retry entry and an empty box'
   await expect(input).toHaveValue('');
 });
 
+test('a new conversation’s first successful reply never reports a dropped connection', async ({ page, request }) => {
+  await configureMock(request);
+  const chatCalls: string[] = [];
+  page.on('request', sent => {
+    if (new URL(sent.url()).pathname === '/api/chat' && sent.method() === 'POST') chatCalls.push(sent.postData() ?? '');
+  });
+  await page.goto('/#/inbox');
+  await page.getByRole('button', { name: '打开 AI 助手', exact: true }).click();
+  const assistant = page.getByTestId('ai-assistant');
+  const input = assistant.getByRole('textbox', { name: '向 AI 提问' });
+  await input.fill('首轮完成不应误报连接中断');
+  // The first turn is where the pending request moves from the new-chat slot to the created
+  // conversation. Give the reply a normal duration so that hand-over happens while it streams.
+  await page.route('**/api/chat', async route => { await new Promise(resolve => setTimeout(resolve, 1_200)); await route.continue(); });
+  await assistant.getByRole('button', { name: '发送', exact: true }).click();
+  await expect(assistant.locator('.assistant-thread')).toContainText('Mock 模型回复。', { timeout: 20_000 });
+  // The completed first turn must read as available, not as a recovered interruption.
+  await expect(assistant.locator('header').getByRole('status')).toHaveText('可用');
+  await expect(assistant.getByText('聊天连接中断，可重试恢复本次请求。', { exact: true })).toHaveCount(0);
+  await expect(assistant.getByRole('button', { name: '重试', exact: true })).toHaveCount(0);
+  // One user turn means exactly one send: a false retry entry must not replay it.
+  expect(chatCalls).toHaveLength(1);
+});
+
 test('an explicit rejection restores the original only when no newer draft exists', async ({ page, request }) => {
   await configureMock(request);
   await page.goto('/#/inbox');
@@ -245,8 +269,7 @@ test('a rejected exact replay restores the original after an initial transport f
   expect(calls[1]).toEqual(calls[0]);
   expect(await e2eDatabase.agentRun.findUnique({ where: { requestKey: calls[0].requestKey } })).toBeNull();
   await expect(input).toHaveValue(message);
-  expect(await page.evaluate(() => localStorage.getItem('dovun.pendingRequestKey'))).toBeNull();
-  expect(await page.evaluate(() => localStorage.getItem('dovun.pendingRequestBody'))).toBeNull();
+  expect(await page.evaluate(() => Object.keys(sessionStorage).some(key => key.startsWith('dovun.chat:') && key.endsWith(':pending')))).toBe(false);
   await expect(assistant.getByText('重放附件 · 未保存草稿', { exact: true })).toBeVisible();
   expect(await mock.streamModels()).toEqual([]);
   await page.unroute('**/api/agent/requests/*');

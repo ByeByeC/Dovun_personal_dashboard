@@ -5,7 +5,8 @@ import { assertHistoryImported, legacyDraftImportAllowed } from './sync-import.j
 import { publishWorkspaceChange, workspaceEvents } from './workspace-events.js';
 import { runtimeEnv } from '../shared/runtime-env.js';
 import { createHash } from 'node:crypto';
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import type { Prisma, PrismaClient } from '@prisma/client';
 import { DomainError } from '../domain/task.js';
@@ -15,13 +16,24 @@ import { canonicalSyncRow, completeLegacySyncRow, isCompleteSyncRow, isLegacySyn
 import { appendGroupSyncOps, diffGroupOps, readLive, writeLive } from './sync-log.js';
 import { taskSyncSchemaVersion } from './snapshots.js';
 import { listSyncConflicts, resolveSyncConflict } from './sync-log.js';
+import { requireWorkWorkspace } from './work-record-authority.js';
+import { desktopOwnerKeyPair, type DesktopOwnerKeyPair } from './desktop-owner-proof.js';
 
 const now = () => new Date().toISOString();
 type GroupSide = Parameters<typeof diffGroupOps>[0];
 type ReplicaDb = PrismaClient;
 type SyncSnapshot = { schemaVersion: string; tip: number; entities: Record<SyncEntityType, Array<{ id: string; row: SyncRow }>> };
 
-export type SyncBinding = { url: string; token: string; workspaceId?: string; legacyDraftsImported?: boolean };
+export type SyncBinding = {
+  url: string;
+  token: string;
+  workspaceId?: string;
+  legacyDraftsImported?: boolean;
+  /** Private material stays in the desktop binding file; the Hub only stores the public key. */
+  ownerKey?: DesktopOwnerKeyPair & { deviceId?: string };
+  /** A pending owner-trust request was delivered; the Hub owner still has to approve it. */
+  ownerTrustRequested?: boolean;
+};
 
 export type ReplicaTransport = {
   snapshot?(): Promise<SyncSnapshot>;
@@ -51,9 +63,22 @@ export function readSyncBinding(): SyncBinding | null {
   const path = syncBindingPath();
   if (!existsSync(path)) return null;
   try {
-    const parsed = JSON.parse(readFileSync(path, 'utf8')) as { url?: string; token?: string; workspaceId?: string; legacyDraftsImported?: boolean };
+    const parsed = JSON.parse(readFileSync(path, 'utf8')) as {
+      url?: string; token?: string; workspaceId?: string; legacyDraftsImported?: boolean;
+      ownerKey?: { publicKey?: unknown; privateKey?: unknown; deviceId?: unknown };
+      ownerTrustRequested?: unknown;
+    };
     if (!parsed.url || !parsed.token) return null;
-    return { url: assertSyncUrl(parsed.url), token: parsed.token, ...(typeof parsed.workspaceId === 'string' ? { workspaceId: parsed.workspaceId } : {}), ...(parsed.legacyDraftsImported === true ? {legacyDraftsImported:true} : {}) };
+    const ownerKey = parsed.ownerKey && typeof parsed.ownerKey.publicKey === 'string' && typeof parsed.ownerKey.privateKey === 'string'
+      ? { publicKey: parsed.ownerKey.publicKey, privateKey: parsed.ownerKey.privateKey, ...(typeof parsed.ownerKey.deviceId === 'string' ? { deviceId: parsed.ownerKey.deviceId } : {}) }
+      : undefined;
+    return {
+      url: assertSyncUrl(parsed.url), token: parsed.token,
+      ...(typeof parsed.workspaceId === 'string' ? { workspaceId: parsed.workspaceId } : {}),
+      ...(parsed.legacyDraftsImported === true ? { legacyDraftsImported: true } : {}),
+      ...(ownerKey ? { ownerKey } : {}),
+      ...(parsed.ownerTrustRequested === true ? { ownerTrustRequested: true } : {}),
+    };
   } catch (error) {
     if (error instanceof DomainError) throw error;
     return null;
@@ -69,9 +94,18 @@ export function writeSyncBinding(binding: SyncBinding) {
   if (previous && (previous.url !== url || previous.token !== token)) throw new DomainError('SYNC_ALREADY_BOUND', '这台设备已绑定同步工作区，请先完成原工作区迁移再更换凭据', 409);
   const path = syncBindingPath();
   mkdirSync(dirname(path), { recursive: true });
-  writeFileSync(path, JSON.stringify({ url, token, ...(binding.workspaceId ? { workspaceId: binding.workspaceId } : {}) }), { mode: 0o600 });
+  const ownerKey = binding.ownerKey?.publicKey && binding.ownerKey.privateKey
+    ? { publicKey: binding.ownerKey.publicKey, privateKey: binding.ownerKey.privateKey, ...(binding.ownerKey.deviceId ? { deviceId: binding.ownerKey.deviceId } : {}) }
+    : undefined;
+  writeFileSync(path, JSON.stringify({
+    url, token,
+    ...(binding.workspaceId ? { workspaceId: binding.workspaceId } : {}),
+    ...(ownerKey ? { ownerKey } : {}),
+    ...(binding.ownerTrustRequested ? { ownerTrustRequested: true } : {}),
+  }), { mode: 0o600 });
   chmodSync(path, 0o600);
   workspaceEvents.emit('sync-bound');
+  publishWorkspaceChange({ kind: 'sync-binding' });
   return { url };
 }
 
@@ -81,6 +115,84 @@ function replicaBinding() {
   return readSyncBinding();
 }
 export function activeSyncBinding() { return isServerMode() ? null : replicaBinding(); }
+
+/** Work records may use the local database only if the desktop is unbound. */
+export async function workRecordBinding(): Promise<(SyncBinding & { workspaceId: string }) | null> {
+  if (isServerMode()) return null;
+  try {
+    // Environment-only sync configuration carries no verified workspace identity.
+    if (runtimeEnv('SYNC_URL') || runtimeEnv('SYNC_TOKEN')) throw new Error();
+    const path = syncBindingPath();
+    const entry = lstatSync(path, { throwIfNoEntry: false });
+    if (!entry) {
+      // Pairing and previously initialized replicas both leave durable evidence here.
+      const state = await prisma.syncState.findUnique({ where: { id: 'local' }, select: { id: true } });
+      if (state) throw new Error();
+      return null;
+    }
+    if (!entry.isFile()) throw new Error();
+    const { url, token, workspaceId, ownerKey, ownerTrustRequested } = JSON.parse(readFileSync(path, 'utf8')) as {
+      url?: unknown; token?: unknown; workspaceId?: unknown;
+      ownerKey?: { publicKey?: unknown; privateKey?: unknown; deviceId?: unknown };
+      ownerTrustRequested?: unknown;
+    };
+    if (typeof url !== 'string' || typeof token !== 'string' || !/^[\w-]{20,200}$/.test(token)) throw new Error();
+    const key = ownerKey && typeof ownerKey.publicKey === 'string' && typeof ownerKey.privateKey === 'string'
+      ? { publicKey: ownerKey.publicKey, privateKey: ownerKey.privateKey, ...(typeof ownerKey.deviceId === 'string' ? { deviceId: ownerKey.deviceId } : {}) }
+      : undefined;
+    return {
+      url: assertSyncUrl(url), token, workspaceId: requireWorkWorkspace(workspaceId),
+      ...(key ? { ownerKey: key } : {}),
+      ...(ownerTrustRequested === true ? { ownerTrustRequested: true } : {}),
+    };
+  } catch (error) {
+    if (error instanceof DomainError && error.code === 'WORKSPACE_CHANGED') throw error;
+    throw new DomainError('WORK_BINDING_INVALID', '同步绑定配置无效，请核对后重试', 409);
+  }
+}
+
+const ownerTrustRoute = '/api/v1/sync/relay/api/v1/work-dispatch-authority/desktop-trust';
+
+/**
+ * Ask the Hub owner to trust this device/key. The request stays pending until an authenticated
+ * Hub owner session approves it; a sync bearer cannot grant itself first-confirmation authority.
+ */
+export async function requestDesktopOwnerTrust(binding: SyncBinding, keys = desktopOwnerKeyPair()) {
+  if (isServerMode()) return null;
+  const headers = new Headers({ accept: 'application/json', 'content-type': 'application/json', authorization: `Bearer ${binding.token}` });
+  if (binding.workspaceId) headers.set('x-dovun-workspace-id', binding.workspaceId);
+  let response: Response;
+  try {
+    response = await fetch(new URL(ownerTrustRoute, binding.url), {
+      method: 'POST', headers, body: JSON.stringify({ publicKey: keys.publicKey }),
+      redirect: 'error', signal: AbortSignal.timeout(10_000),
+    });
+  } catch {
+    throw new DomainError('SYNC_UNAVAILABLE', '共享工作区暂不可用，请稍后重试', 502);
+  }
+  if (!response.ok) throw new DomainError('SYNC_UNAVAILABLE', '共享工作区暂不可用，请稍后重试', 502);
+  const body = await response.json().catch(() => null) as { data?: { deviceId?: unknown; id?: unknown; state?: unknown } } | null;
+  const deviceId = body?.data?.deviceId;
+  if (typeof deviceId !== 'string' || !deviceId) throw new DomainError('SYNC_UNAVAILABLE', '共享工作区暂不可用，请稍后重试', 502);
+  return {
+    ...keys, deviceId,
+    ...(typeof body?.data?.id === 'string' ? { trustId: body.data.id } : {}),
+    ...(typeof body?.data?.state === 'string' ? { trustState: body.data.state } : {}),
+  };
+}
+
+/** Ensure a key exists and its pending trust request reached the Hub; approval stays with the owner. */
+export async function ensureDesktopOwnerKey(binding: SyncBinding): Promise<DesktopOwnerKeyPair | null> {
+  const existing = binding.ownerKey?.publicKey && binding.ownerKey.privateKey ? binding.ownerKey : null;
+  const keys = existing ?? desktopOwnerKeyPair();
+  if (!existing) writeSyncBinding({ ...binding, ownerKey: keys });
+  if (!binding.ownerTrustRequested) {
+    const requested = await requestDesktopOwnerTrust(binding, keys);
+    writeSyncBinding({ ...binding, ownerKey: requested ?? keys, ownerTrustRequested: true });
+    return requested ?? keys;
+  }
+  return keys;
+}
 
 export async function syncStatus() {
   const binding = isServerMode() ? null : readSyncBinding();
@@ -414,6 +526,14 @@ function withReplicaLock<T>(db: ReplicaDb, operation: () => Promise<T>): Promise
   void next.finally(() => { if (replicaLocks.get(db) === next) replicaLocks.delete(db); }).catch(() => {});
   return next;
 }
+// Blocking work-record reads and the dispatch worker share this lock. The worker can be
+// reached from inside a locked request (activity plan authorization), so the lock must be
+// re-entrant within one async chain instead of queueing behind itself.
+const workspaceLockContext = new AsyncLocalStorage<true>();
+export function withWorkspaceBindingLock<T>(operation: () => Promise<T>): Promise<T> {
+  if (workspaceLockContext.getStore()) return operation();
+  return withReplicaLock(prisma, () => workspaceLockContext.run(true, operation));
+}
 export function alignReplica(db: ReplicaDb, transport: ReplicaTransport) {
   return withReplicaLock(db, () => alignReplicaUnlocked(db, transport));
 }
@@ -458,6 +578,9 @@ export async function bindReplica(binding: SyncBinding) {
   if (isServerMode()) throw new DomainError('VALIDATION_ERROR', '服务器不需要绑定到另一台服务器', 400);
   const normalized = { url: assertSyncUrl(binding.url), token: binding.token.trim() };
   return withReplicaLock(prisma, async () => {
+    // Persist pairing intent before the first probe or credential write. Until a
+    // valid binding is present, work records stay unavailable, including after restart.
+    await ensureSyncState(prisma);
     const probe = await httpReplicaTransport(normalized).pull(0, 1);
     if (probe.schemaVersion !== taskSyncSchemaVersion()) throw new DomainError('SCHEMA_MISMATCH', '同步协议版本不一致，请先升级到同一版本', 409);
     // Pairing only probes connectivity; a legacy log can contain historical gaps.
@@ -475,8 +598,21 @@ export async function bindReplica(binding: SyncBinding) {
     if (localWorkspace) await assertRebindable(prisma, localWorkspace.workspaceId);
     const active = await prisma.agentRun.count({ where: { state: { in: ['queued', 'running'] } } }) + await prisma.run.count({ where: { status: { in: ['created', 'accepted', 'running', 'unknown'] } } }) + await prisma.nodeJob.count({ where:{status:{in:['queued','leased']}} }) + await prisma.orchestration.count({ where:{status:'running'} });
     if (active) throw new DomainError('EXECUTION_ACTIVE', '仍有执行任务未结束，请先处理后再连接共享工作区', 409);
-    const result = writeSyncBinding({ ...normalized, workspaceId: identity.workspaceId });
-    bound = true; return result;
+    // A desktop bound before owner confirmation existed registers its key on the next bind.
+    // A conflicting key is ignored so synchronization can continue without owner authority.
+    const nextBinding = { ...normalized, workspaceId: identity.workspaceId };
+    const previous = readSyncBinding();
+    const existingKey = previous?.url === normalized.url && previous.token === normalized.token ? previous.ownerKey : undefined;
+    const keys = existingKey ?? desktopOwnerKeyPair();
+    // Persist the private key before asking the Hub, so a later confirmation reuses the same key.
+    const result = writeSyncBinding({ ...nextBinding, ownerKey: keys });
+    bound = true;
+    try {
+      await ensureDesktopOwnerKey({ ...nextBinding, ownerKey: keys });
+    } catch {
+      // Binding still succeeds; a later confirmation retries the pending request.
+    }
+    return result;
     } finally { if (!bound) resume(); }
   });
 }

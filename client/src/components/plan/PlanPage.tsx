@@ -1,10 +1,11 @@
+import { planScrollRegions, type PlanView } from '@/lib/chat-return.js';
 import { GroupedFilterMenu } from '@/components/ui/filter-menu.js';
 import { Surface } from '@/components/ui/surface.js';
 import { Checkbox } from '@/components/ui/checkbox.js';
 import { NativeSelect } from '@/components/ui/native-select.js';
 import { useTranslation } from 'react-i18next';
 import { usePageContext } from '@/lib/assistant-context.js';
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
+import { useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type Ref } from 'react';
 import { createPortal } from 'react-dom';
 import { DndContext, DragOverlay, MouseSensor, TouchSensor, useDraggable, useDroppable, useSensor, useSensors, type DragEndEvent, type DragMoveEvent, type DragStartEvent, type DragOverEvent, type CollisionDetection } from '@dnd-kit/core';
 import type { Tag, Task, Topic } from '@/lib/api.js';
@@ -32,7 +33,7 @@ import './plan-hierarchy.css';
 import { laneCap, layoutLanes, type LaneMore } from '@/lib/plan-layout.js';
 import { clampPlanDragOverlay, createPlanCollisionDetection, createPlanDragSession, formatPlanDay, planActivatorPoint, planAutoScroll, planDropCandidate, planDropCandidateKey, planFinalDropCandidate, planLaneSource, startPlanDragSession, trackPlanDragIntent, weekdayIdOf, type PlanDropCandidate, type PlanLaneDrop, type PlanLaneSource } from '@/lib/plan-drag.js';
 import { loadPlanLaneOrders, movePlanLaneOrder, planLaneOrderLimit, savePlanLaneOrder, type PlanLaneOrders } from '@/lib/plan-lane-order.js';
-import { PanelHeader } from '@/components/ui/panel-header.js';
+import { PanelHeader, PanelNav } from '@/components/ui/panel-header.js';
 import { ActionMenu, ActionMenuItem } from '@/components/ui/action-menu.js';
 import { DropdownMenuCheckboxItem, DropdownMenuSeparator } from '@/components/ui/dropdown-menu.js';
 import { MobilePlanDock, MobilePlanNotice, MobilePlanTraySheet } from './MobilePlanTray.js';
@@ -72,7 +73,7 @@ function restorePlanScroll(snapshot: PlanScrollSnapshot) {
 }
 
 type Mode = 'day' | 'week' | 'month';
-function readPlanMode(): Mode {
+export function readPlanMode(): Mode {
   const stored = localStorage.getItem('dovun.plan.mode');
   return stored === 'day' || stored === 'week' || stored === 'month' ? stored : 'week';
 }
@@ -86,6 +87,10 @@ type Props = {
   /** 规划页是否作为可见页面显示；助手独立页或设置、回收站等页面覆盖时为 false。 */
   visible: boolean;
   detailOpen: boolean;
+  onReturnToChat?: () => void;
+  restoredView?: PlanView & { key: string };
+  onViewChange?: (view: PlanView) => void;
+  journeyRef?: Ref<() => PlanView>;
 };
 const hourHeight = PLAN_HOUR_HEIGHT;
 const timelineHeight = hourHeight * 24;
@@ -342,21 +347,31 @@ function PlanAgendaList({ tasks, day, today, now, focus, label, onOpen, onShowGr
   </>;
 }
 
-export function PlanPage({ topics, onOpen, onToggle, onSave, onCreate, busy, visible, detailOpen }: Props) {
+export function PlanPage({ topics, onOpen, onToggle, onSave, onCreate, busy, visible, detailOpen, onReturnToChat, restoredView, onViewChange, journeyRef }: Props) {
   const { t } = useTranslation('plan');
   const today = useLocalDate();
   const timeBands = usePlanTimeBands();
-  const [mode, setMode] = useState<Mode>(readPlanMode);
-  const chooseMode = (next: Mode) => { setMode(next); localStorage.setItem('dovun.plan.mode', next); };
-  // 日期只属于本次浏览：每次进入规划都从本地当天开始，只保留日、周、月偏好。
-  // 停留本页（含打开任务详情、助手侧栏）时翻日期照常，不会跳回今天。
-  const [anchor, setAnchor] = useState(today);
-  const chooseAnchor = (next: string) => setAnchor(next);
+  const [mode, setMode] = useState<Mode>(() => restoredView?.mode ?? readPlanMode());
+  const [anchor, setAnchor] = useState(() => restoredView?.anchor ?? today);
+  const view = useRef<PlanView>({ anchor, mode });
+  view.current = { anchor, mode };
+  const chooseMode = (next: Mode) => {
+    view.current = { ...view.current, mode: next };
+    setMode(next);
+    localStorage.setItem('dovun.plan.mode', next);
+  };
+  const chooseAnchor = (next: string) => {
+    view.current = { ...view.current, anchor: next };
+    setAnchor(next);
+  };
   const wasVisible = useRef(visible);
   useLayoutEffect(() => {
-    if (visible && !wasVisible.current) setAnchor(localDate());
+    if (restoredView) {
+      setAnchor(restoredView.anchor);
+      setMode(restoredView.mode);
+    } else if (visible && !wasVisible.current) setAnchor(localDate());
     wasVisible.current = visible;
-  }, [visible]);
+  }, [visible, restoredView?.key]);
   useEffect(() => { localStorage.removeItem('dovun.plan.anchor'); }, []);
   const [showCompleted, setShowCompleted] = useState(() => localStorage.getItem('dovun.plan.showCompleted') === 'true');
   const [showBands, setShowBands] = useState(() => localStorage.getItem('dovun.plan.showBands') !== 'false');
@@ -386,6 +401,54 @@ export function PlanPage({ topics, onOpen, onToggle, onSave, onCreate, busy, vis
   const [laneDrop, setLaneDrop] = useState<PlanLaneDrop | null>(null);
   const [preview, setPreview] = useState<{ task: Task; patch: SchedulePatch } | null>(null);
   const [creating, setCreating] = useState<ScheduleValue | null>(null);
+  const readJourney = (): PlanView => {
+    const scroll: PlanView['scroll'] = {};
+    for (const region of planScrollRegions) {
+      const node = planRoot.current?.querySelector(`[data-testid="${region}"]`);
+      if (node) scroll[region] = { top: Math.max(0, node.scrollTop), left: node.scrollLeft };
+    }
+    return { ...view.current, completed: showCompleted, trayOpen, mobileTrayOpen, dockHidden, trayFilter, stagedIds, scroll };
+  };
+  useImperativeHandle(journeyRef, () => readJourney);
+  const restoringJourney = useRef<PlanView | null>(null);
+  useLayoutEffect(() => {
+    restoringJourney.current = restoredView ?? null;
+    if (!restoredView) return;
+    if (restoredView.completed !== undefined) setShowCompleted(restoredView.completed);
+    setTrayOpen(restoredView.trayOpen ?? false);
+    setMobileTrayOpen(restoredView.mobileTrayOpen ?? false);
+    setDockHidden(restoredView.dockHidden ?? false);
+    setTrayFilter(restoredView.trayFilter ?? 'unplanned');
+    setStagedIds(restoredView.stagedIds ?? []);
+  }, [restoredView?.key]);
+  useLayoutEffect(() => {
+    const restored = restoringJourney.current;
+    if (!restored || !visible || anchor !== restored.anchor || mode !== restored.mode) return;
+    const frame = requestAnimationFrame(() => {
+      if (restoringJourney.current !== restored) return;
+      restoringJourney.current = null;
+      for (const region of planScrollRegions) {
+        const point = restored.scroll?.[region];
+        const node = planRoot.current?.querySelector(`[data-testid="${region}"]`);
+        if (node && point) { node.scrollTop = point.top; node.scrollLeft = point.left; }
+      }
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [anchor, mode, restoredView?.key, visible]);
+  useLayoutEffect(() => {
+    if (visible && !restoringJourney.current) onViewChange?.(readJourney());
+  }, [anchor, mode, showCompleted, trayOpen, mobileTrayOpen, dockHidden, trayFilter, stagedIds]);
+  const journeyScrollTimer = useRef<number | undefined>(undefined);
+  const publishJourney = useRef(() => {});
+  publishJourney.current = () => { if (visible && !restoringJourney.current) onViewChange?.(readJourney()); };
+  useEffect(() => () => window.clearTimeout(journeyScrollTimer.current), []);
+  const recordJourneyScroll = () => {
+    if (!onViewChange || journeyScrollTimer.current !== undefined) return;
+    journeyScrollTimer.current = window.setTimeout(() => {
+      journeyScrollTimer.current = undefined;
+      publishJourney.current();
+    }, 450);
+  };
   // Intent and source group are frozen per drag; collision detection updates intent so it matches the same frame's handlers.
   const dragSession = useRef(createPlanDragSession());
   const collisionDetection = useMemo<CollisionDetection>(() => {
@@ -559,23 +622,26 @@ export function PlanPage({ topics, onOpen, onToggle, onSave, onCreate, busy, vis
   const overlayDate = dragging ? (preview?.patch.dueDate ?? scheduleDateKey(dragging)) : null;
   const overlayDetail = !dragging ? null : narrow ? (overlayDate ? t('plan.movePreview', { date: formatPlanDay(overlayDate, intlLocale()), weekday: t(`weekday.${weekdayIdOf(overlayDate)}.short`) }) : null) : scheduleLabel({ ...dragging, ...preview?.patch });
   return <DndContext sensors={sensors} autoScroll={planAutoScroll(mode, narrow, dragging)} collisionDetection={collisionDetection} onDragStart={onDragStart} onDragMove={onDragMove} onDragOver={showCandidate} onDragEnd={onDragEnd} onDragCancel={onDragCancel}>
-    <div ref={planRoot} data-testid="plan-page" data-staging={dockVisible || undefined} style={dockVisible ? { '--plan-dock-rows': dockRows } as CSSProperties : undefined} className="plan-page plan-v2 mx-auto p-4 pb-10 sm:p-6">
+    <div ref={planRoot} onScrollCapture={recordJourneyScroll} data-testid="plan-page" data-staging={dockVisible || undefined} style={dockVisible ? { '--plan-dock-rows': dockRows } as CSSProperties : undefined} className="plan-page plan-v2 mx-auto p-4 pb-10 sm:p-6">
       {/* v2 (page-visual-hierarchy-v2, variant "new"): focus line, then the navigation row, then one notice. */}
       <header className="plan-focus" data-testid="plan-focus">
-        <div className="min-w-0">
-          {focus.next ? <>
-            <p className="plan-focus-kicker">{t('plan.focusKicker', { date: `${dateLabel(today, { month: 'short', day: 'numeric' })} ${dateLabel(today, { weekday: 'short' })}` })}</p>
-            <h1 className="plan-focus-title">{t('plan.focusTitle', { time: formatTime(focus.next.scheduledStart!), title: focus.next.title })}</h1>
-            <p className="plan-focus-sub">
-              {t('plan.focusStartsIn', { count: focus.nextInMinutes })}
-              {focus.current && <>{t('plan.focusCurrent')}<strong>{focus.current.title}</strong>{t('plan.focusCurrentUntil', { end: formatTime(focus.current.scheduledEnd!) })}</>}
-              {t('plan.focusRemaining', { count: focus.remaining })}
-            </p>
-          </> : <>
-            {/* No timed item left today: keep the existing eyebrow and period title. */}
-            <p className="plan-focus-kicker">{dateLabel(anchor, { year: 'numeric' })} · {t('plan.title')}</p>
-            <h1 className="plan-focus-title">{headerTitle}</h1>
-          </>}
+        <div className="flex min-w-0 items-start gap-2">
+          {onReturnToChat && <PanelNav back={{ className: 'min-h-11 min-w-11', label: t('app:shell.returnToChat'), onClick: onReturnToChat }} />}
+          <div className="min-w-0">
+            {focus.next ? <>
+              <p className="plan-focus-kicker">{t('plan.focusKicker', { date: `${dateLabel(today, { month: 'short', day: 'numeric' })} ${dateLabel(today, { weekday: 'short' })}` })}</p>
+              <h1 className="plan-focus-title">{t('plan.focusTitle', { time: formatTime(focus.next.scheduledStart!), title: focus.next.title })}</h1>
+              <p className="plan-focus-sub">
+                {t('plan.focusStartsIn', { count: focus.nextInMinutes })}
+                {focus.current && <>{t('plan.focusCurrent')}<strong>{focus.current.title}</strong>{t('plan.focusCurrentUntil', { end: formatTime(focus.current.scheduledEnd!) })}</>}
+                {t('plan.focusRemaining', { count: focus.remaining })}
+              </p>
+            </> : <>
+              {/* No timed item left today: keep the existing eyebrow and period title. */}
+              <p className="plan-focus-kicker">{dateLabel(anchor, { year: 'numeric' })} · {t('plan.title')}</p>
+              <h1 className="plan-focus-title">{headerTitle}</h1>
+            </>}
+          </div>
         </div>
         <div className="plan-focus-actions">
           <Button aria-label={t('plan.addTask')} onClick={addAtAnchor}><Plus />{t('plan.addTask')}</Button>

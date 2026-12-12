@@ -2,6 +2,25 @@ import { chatAttachment, chatContextV2, chatContextV3, type ChatAttachment, type
 
 export type ChatComposerSnapshot={schemaVersion:1;conversationId:string;input:string;attachments:ChatAttachment[];pinnedContext:ChatContextV3|null;referencedApproval:{id:string;title:string}|null;webSearchEnabled:boolean;webSearchPending:boolean;refusedRequest:{needsModelChoice?:true;message:string;context:ChatContextV2|ChatContextV3;reference:{id:string;title:string}|null}|null};
 export type ComposerRestore={snapshot:ChatComposerSnapshot|null;incomplete:boolean;unavailable:boolean};
+
+/** Keeps transient selections available during switches within this App instance. */
+export function createInactiveChatDrafts() {
+  const drafts = new Map<string, ChatComposerSnapshot>();
+  const draftKey = (identity: string, conversationId: string) => JSON.stringify([identity, conversationId]);
+  return {
+    keep(identity: string, snapshot: ChatComposerSnapshot) {
+      const key = draftKey(identity, snapshot.conversationId);
+      if (snapshot.input || snapshot.referencedApproval || snapshot.pinnedContext || snapshot.attachments.length || snapshot.refusedRequest || snapshot.webSearchPending) drafts.set(key, snapshot);
+      else drafts.delete(key);
+    },
+    take(identity: string, conversationId: string) {
+      const key = draftKey(identity, conversationId);
+      const snapshot = drafts.get(key);
+      drafts.delete(key);
+      return snapshot;
+    },
+  };
+}
 const object=(value:unknown):value is Record<string,unknown>=>Boolean(value&&typeof value==='object'&&!Array.isArray(value));
 const reference=(value:unknown)=>object(value)&&typeof value.id==='string'&&typeof value.title==='string'?{id:value.id,title:value.title}:null;
 function restoredContext(value:unknown){if(!object(value))return null;const {timeZoneSource:_source,language:_language,...plain}=value;const parsed=(plain.schemaVersion===3?chatContextV3:chatContextV2).safeParse(plain);return parsed.success?parsed.data:null;}

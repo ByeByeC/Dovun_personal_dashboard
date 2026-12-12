@@ -219,6 +219,10 @@
     "other": "其他"
   },
   "history": {
+    "openRound": "打开原编排",
+    "openHandoff": "打开原交接",
+    "openRun": "打开原运行",
+    "roundUnavailable": "原编排轮次已不可用。",
     "title": "AI 履历",
     "description": "主控编排的每一轮，以及本机每次运行的用量、差异和核对。",
     "missing": "—",

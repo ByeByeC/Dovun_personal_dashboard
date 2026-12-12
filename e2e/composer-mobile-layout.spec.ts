@@ -1,4 +1,5 @@
 import { test, expect, type Page } from './fixtures.js';
+import type { Locator } from '@playwright/test';
 import { e2eDatabase, resetE2eDatabase } from './database.js';
 
 const api = process.env.E2E_API_URL!;
@@ -217,7 +218,10 @@ test.describe('手机内置助手的专注编辑', () => {
       const longDraft = [draft, ...Array.from({ length: 24 }, (_, index) => `草稿第 ${index + 2} 行`)].join('\n');
       await input.fill(longDraft);
       await input.evaluate(el => el.setSelectionRange(el.value.length, el.value.length));
-      await page.keyboard.insertText('\n最后一行');
+      // Type the last line as a user would. WebKit only scrolls a textarea caret into view on a
+      // real key event: a bare insertText moves the selection without scrolling, so the editor
+      // must be driven by key events here to assert the behaviour the user gets.
+      await page.keyboard.type('\n最后一行');
       const message = longDraft + '\n最后一行';
       await expect(input).toHaveValue(message);
       await expect.poll(() => input.evaluate(el => el.scrollHeight - el.clientHeight - el.scrollTop)).toBeLessThanOrEqual(8);
@@ -253,27 +257,37 @@ test.describe('手机内置助手的专注编辑', () => {
       expect(afterCollapse).toEqual(Array(8).fill({ height: compactHeight, focused: false }));
       await expect.poll(composerHeight).toBeCloseTo(compactComposerHeight, 0);
 
-      // The keyboard path reaches the arrow from the textbox and activates it.
+      // The keyboard path reaches the arrow from the textbox and activates it. WebKit's default
+      // tab order visits only text fields (the macOS Safari convention), so there the same
+      // controls are reached with focus() and still activated by real key presses.
+      const tabVisitsButtons = !test.info().project.name.startsWith('webkit');
+      const reach = async (target: Locator) => {
+        if (tabVisitsButtons) await page.keyboard.press('Tab');
+        else await target.focus();
+        await expect(target).toBeFocused();
+      };
       await tools.focus();
       await page.keyboard.press('Shift+Tab');
       await expect(input).toBeFocused();
-      await page.keyboard.press('Tab');
-      await expect(expand).toBeFocused();
+      await reach(expand);
       await expect.poll(() => heightOf(page)).toBeGreaterThanOrEqual(inlineHeight);
       await page.keyboard.press('Space');
       await expect(composer).toHaveAttribute('data-expanded', 'true');
       await expect(input).toHaveValue(message);
-      await page.keyboard.press('Tab');
-      await expect(collapse).toBeFocused();
+      await reach(collapse);
       await page.keyboard.press('Enter');
       await expect(composer).toHaveAttribute('data-expanded', 'false');
       await expect(input).not.toBeFocused();
       await expect.poll(() => heightOf(page)).toBe(compactHeight);
       await expect(input).toHaveValue(message);
-      await page.keyboard.press('Tab');
-      await expect(input).toBeFocused();
-      await page.keyboard.press('Tab');
-      await expect(expand).toBeFocused();
+      if (tabVisitsButtons) {
+        await page.keyboard.press('Tab');
+        await expect(input).toBeFocused();
+      } else {
+        await input.focus();
+        await expect(input).toBeFocused();
+      }
+      await reach(expand);
       await page.keyboard.press('Enter');
       await expect(composer).toHaveAttribute('data-expanded', 'true');
       expect(sent).toHaveLength(0);

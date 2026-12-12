@@ -54,7 +54,24 @@ export type BuiltinTool = {
 
 const paging = { cursor: { type: 'string' }, limit: { type: 'integer' } };
 
+const dispatchHarnessParameters = {
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    nodeId: { type: 'string', description: '用户明确选择的电脑；省略时只在唯一可用目标时自动选择' },
+    locationId: { type: 'string', description: '用户明确选择的项目位置或文件夹' },
+    harness: { type: 'string', enum: ['codex', 'claude', 'zcode', 'opencode', 'grok', 'dsh', 'kimi'] },
+    sessionId: { type: 'string', description: '明确要继续的原 Harness 会话；省略时新建一个会话' },
+    scope: { type: 'string', maxLength: 10000, description: '从原交代整理出的范围，随方案展示给用户确认' },
+    acceptance: { type: 'string', maxLength: 10000, description: '从原交代整理出的验收条件，随方案展示给用户确认' },
+    attachmentIds: { type: 'array', maxItems: 20, items: { type: 'string' }, description: '原用户消息明确附加且有可核对资料版本的选段 ID' },
+    materialIds: { type: 'array', maxItems: 100, items: { type: 'string' }, description: '只能从当前消息已选择的资料中引用' },
+    taskIds: { type: 'array', maxItems: 100, items: { type: 'string' }, description: '只能从当前消息已选择的任务中引用' },
+  },
+};
+
 export const builtinTools: BuiltinTool[] = [
+  { name: 'dispatch_harness', description: '根据当前工作助手的用户原文和明确选中的附件准备 Harness 派发方案。方案等待用户在原聊确认，工具不会创建执行请求或发送命令。目标不明确时返回候选，请用户明确选择电脑、位置和 Harness。', parameters: dispatchHarnessParameters, writesBusinessData: false },
   { name: 'present_reply', description: '最终富媒体回答：按 blocks 数组顺序混排 text、mermaid、chart、svg、html（需要用户操作的交互小页面，规则见【交互页面】）和真实图片搜索引用。SVG 图示必须用独立的 {type:"svg",source:"<svg…>…</svg>"} 块，不能放进 text.markdown 的代码块。文字优先 type 后 markdown；图形优先 type 后 source，图表先写 kind、title、类别和系列名称，再逐项写 values。完整片段会逐步显示，未完成片段暂存；使用换行结束 Mermaid 语句，SVG 按完整子元素输出。只展示，不执行业务修改；同轮只能调用一次且不得与其他工具混用，调用后结束回答。图片先用 image_search 获得 resultIds。图表数据若无可核实来源必须标记 simulated 或 unverified。', parameters: presentReplyParameters, writesBusinessData: false },
   { name: 'image_search', description: '通过已配置的真实图片搜索服务查找图片，获得 searchId、resultIds 和来源。未配置时明确不可用；不能编造图片 URL。', parameters: { type: 'object', additionalProperties: false, required: ['query'], properties: { query: { type: 'string', minLength: 1, maxLength: 300 }, limit: { type: 'integer', minimum: 1, maximum: 8 } } }, writesBusinessData: false },
   { name: 'web_search', description: '联网搜索网页（DeepSeek 搜索服务）。新任务每次最多6次外部搜索、10次外部抓取，空结果和失败也计次，翻页与定位只读缓存；结果带budget。先少量搜索，再阅读和补查。返回标题、链接、摘要、日期和来源权威度（authority 0-4，≥3 为权威来源）。适合查询最新信息和官方文档。query 支持操作符：site: 限定域名、-site: 排除域名、"..." 精确短语、lang:zh,en 限定语言、after:2025-01-01 限定时间。查不到就如实说明，不能编造搜索结果；未配置服务时明确不可用。', parameters: { type: 'object', additionalProperties: false, required: ['query'], properties: { query: { type: 'string', minLength: 1, maxLength: 128 }, count: { type: 'integer', minimum: 1, maximum: 10 } } }, writesBusinessData: false },
@@ -116,6 +133,14 @@ export const BUILTIN_BEHAVIOR_PROMPT = `你是 Dovun 的内置工作助手。Dov
 【实际能力】
 以下清单由系统生成，是本次请求可用能力的唯一依据：
 {{CAPABILITY_MANIFEST}}
+
+【直接派发】
+只有当前这条用户消息明确要求把工作交给本机 Harness 执行时，才调用 dispatch_harness 准备待确认方案。必须由用户在原聊卡片确认后，服务端才创建执行请求。
+交代正文固定使用当前用户消息，不改写成模型自己的版本；只能引用这条消息已选择的资料或任务。
+目标不明确或有多台电脑时只返回候选并请用户选择，不创建会话、不发命令。
+直接派发不创建任务或清单活动；Harness 受理不等于执行完成，执行完成不等于人工验收。
+结果未知时保留原命令供核对，不自动重发；不要替用户批准原生工具权限。
+你不能直接运行命令、读写磁盘或控制浏览器。
 
 【读取与修改】
 查询应用信息和当前时间可以直接调用只读工具。

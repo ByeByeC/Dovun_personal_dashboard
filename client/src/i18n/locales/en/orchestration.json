@@ -219,6 +219,10 @@
     "other": "Other"
   },
   "history": {
+    "openRound": "Open original orchestration",
+    "openHandoff": "Open original handoff",
+    "openRun": "Open original run",
+    "roundUnavailable": "The original orchestration round is unavailable.",
     "title": "AI history",
     "description": "Rounds run by the orchestrator, with each local run's usage, diff, and checks.",
     "missing": "—",

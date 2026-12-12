@@ -1,5 +1,5 @@
 import { Surface } from '@/components/ui/surface.js';
-import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent, type PointerEvent, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ArrowUp, ChevronsRight, ChevronsRightLeft, Square } from 'lucide-react';
 import { Button } from '@/components/ui/button.js';
@@ -143,15 +143,17 @@ export function ChatComposer({
     setEditorExpanded(!editorExpanded);
   };
   // Blur can hide the compact arrow or resize the visual viewport before a tap becomes a click.
-  const holdTextFocus = (event: PointerEvent<HTMLButtonElement>) => { event.preventDefault(); };
+  // Cancel the mousedown stage: it keeps the text focus without a pointerdown cancel, which would
+  // also swallow the whole compatibility gesture (mousedown/mouseup/click) in WebKit touch.
+  const holdTextFocus = (event: MouseEvent<HTMLButtonElement>) => { event.preventDefault(); };
   const merged = submitMode === 'merged' && busy && !!onStop;
   const submitClass = reflow ? 'composer-submit size-11 rounded-full' : 'size-8 rounded-full';
-  const submitPointerDown = reflow && editorExpanded ? holdTextFocus : undefined;
+  const submitHoldFocus = reflow && editorExpanded ? holdTextFocus : undefined;
   const submitControls = merged ? (input.trim()
-    ? <Button type="submit" size="icon" className={submitClass} disabled={!canSend} onPointerDown={submitPointerDown} aria-label={labels?.send ?? t('composer.send')} title={labels?.send}><ArrowUp /></Button>
+    ? <Button type="submit" size="icon" className={submitClass} disabled={!canSend} onMouseDown={submitHoldFocus} aria-label={labels?.send ?? t('composer.send')} title={labels?.send}><ArrowUp /></Button>
     : <Button type="button" size="icon" className={submitClass} onClick={onStop} disabled={stopping || actionsDisabled} aria-label={labels?.stop ?? t('composer.stop')} title={labels?.stop}><Square className="size-3 fill-current" /></Button>) : <>
             {busy && <Button type="button" size="icon" className={submitClass} onClick={onStop} disabled={stopping || actionsDisabled} aria-label={labels?.stop ?? t('composer.stop')} title={labels?.stop}><Square className="size-3 fill-current" /></Button>}
-            {showSend && <Button type="submit" size="icon" className={submitClass} disabled={!canSend} onPointerDown={submitPointerDown} aria-label={labels?.send ?? t('composer.send')} title={labels?.send}><ArrowUp /></Button>}
+            {showSend && <Button type="submit" size="icon" className={submitClass} disabled={!canSend} onMouseDown={submitHoldFocus} aria-label={labels?.send ?? t('composer.send')} title={labels?.send}><ArrowUp /></Button>}
   </>;
   const textarea = <Textarea variant="inline"
     ref={textareaRef}
@@ -196,7 +198,7 @@ export function ChatComposer({
             {textarea}
             <Button type="button" variant="plain" size="bare" className="composer-editor-toggle rounded-md"
               aria-label={t(editorExpanded ? 'composer.collapse' : 'composer.expand')} aria-expanded={editorExpanded}
-              onPointerDown={holdTextFocus} onClick={toggleEditor}>
+              onMouseDown={holdTextFocus} onClick={toggleEditor}>
               {editorExpanded ? <ChevronsRightLeft aria-hidden="true" className="size-4 -rotate-45" /> : <ChevronsRight aria-hidden="true" className="size-4 -rotate-45" />}
             </Button>
           </div>

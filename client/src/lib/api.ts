@@ -2,6 +2,7 @@ import { readStoredApproval } from '../../../server/src/domain/task-batch-types.
 import { parseSseFrame, type Approval, type SseEvent, type ToolResult } from '../chat.js';
 import { currentLanguage, t } from '../i18n/index.js';
 import { browserReplica, offlineRequest, cacheableOfflineRead, cachedOfflineRead, cacheOfflineRead } from './offline-runtime.js';
+import { workspaceReadBoundary } from './workspace-read-boundary.js';
 
 function labels<K extends string>(keys: Record<K, string>): Record<K, string> {
   const result = {} as Record<K, string>;
@@ -144,7 +145,11 @@ export const toolLabels: Record<string, string> = labels({
 });
 export const API_URL = '';
 let csrfToken = '';
-export function setCsrfToken(value: string) { csrfToken = value; }
+export function setCsrfToken(value: string) {
+  if (value === csrfToken) return;
+  csrfToken = value;
+  workspaceReadBoundary.invalidate();
+}
 /** Every API call carries the CSRF token (when signed in) and the chosen UI language, so server messages match it. */
 export function authHeaders(): Record<string, string> { const workspaceId = browserReplica()?.workspaceId; return { 'X-Dovun-Language': currentLanguage(), ...(workspaceId ? { 'X-Dovun-Workspace-Id': workspaceId } : {}), ...(csrfToken ? { 'X-CSRF-Token': csrfToken } : {}) }; }
 
@@ -188,13 +193,31 @@ export async function networkApiMutation<T = any>(path: string, init?: RequestIn
   const headers = new Headers({ 'Content-Type': 'application/json', ...authHeaders() });
   new Headers(init?.headers).forEach((value, key) => headers.set(key, value));
   if (/^\/api\/v1\/(?:sync|auth|server\/info)(?:\/|\?|$)/.test(path)) headers.delete('X-Dovun-Workspace-Id');
-  const response = await fetch(`${API_URL}${path}`, { ...init, signal: init?.signal ?? AbortSignal.timeout(15_000), credentials: 'include', headers });
-  const body = await response.json().catch(() => ({ data: null, error: t('app:api.invalidResponse') }));
-  if (!response.ok) {
-    if (response.status === 401 && typeof window !== 'undefined') window.dispatchEvent(new Event('workspace-session-expired'));
-    throw new ApiError(typeof body.error === 'string' ? body.error : body.error?.message ?? t('app:api.requestFailed'), body.code ?? body.error?.code, response.status, body.details ?? body.error?.details);
+  const method = (init?.method ?? 'GET').toUpperCase();
+  const bindingWrite = ['POST', 'DELETE'].includes(method) && /^\/api\/v1\/sync\/(?:bind|unbind)\/?(?:\?|$)/.test(path);
+  const finishBindingChange = bindingWrite ? workspaceReadBoundary.beginBindingChange() : undefined;
+  const authAtRequest = csrfToken;
+  const generation = workspaceReadBoundary.get().generation;
+  try {
+    const response = await fetch(`${API_URL}${path}`, { ...init, signal: init?.signal ?? AbortSignal.timeout(15_000), credentials: 'include', headers });
+    const body = await response.json().catch(() => ({ data: null, error: t('app:api.invalidResponse') }));
+    const abandoned = init?.signal?.aborted;
+    if (!response.ok) {
+      const code = body.code ?? body.error?.code;
+      if (!abandoned && code === 'SYNC_AUTH_FAILED') workspaceReadBoundary.deny(generation, 'permission');
+      if (!abandoned && response.status === 401 && authAtRequest === csrfToken && generation === workspaceReadBoundary.get().generation
+        && typeof window !== 'undefined') {
+        window.dispatchEvent(new Event('workspace-session-expired'));
+      }
+      throw new ApiError(typeof body.error === 'string' ? body.error : body.error?.message ?? t('app:api.requestFailed'), code, response.status, body.details ?? body.error?.details);
+    }
+    if (!abandoned && method === 'GET' && /^\/api\/v1\/sync\/status\/?(?:\?|$)/.test(path)) {
+      workspaceReadBoundary.observeStatus(generation, body.data);
+    }
+    return body;
+  } finally {
+    finishBindingChange?.();
   }
-  return body;
 }
 export async function api<T = any>(path: string, init?: RequestInit): Promise<T> { return (await apiMutation<T>(path, init)).data; }
 
@@ -225,8 +248,9 @@ export function parseApproval(item: any): Approval {
   };
 }
 
-export async function streamChat(body: unknown, onEvent: (event: SseEvent) => void, options?: { onAccepted?: () => void }) {
+export async function streamChat(body: unknown, onEvent: (event: SseEvent) => void, options?: { onAccepted?: () => void; current?: () => boolean }) {
   await browserReplica()?.prepareOnline('/api/chat', { method: 'POST', body: JSON.stringify(body) });
+  if (options?.current?.() === false) throw new ApiError(t('app:api.requestFailed'), 'SCOPE_CHANGED', 409);
   const response = await fetch(`${API_URL}/api/chat`, { method: 'POST', credentials: 'include', headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream', ...authHeaders() }, body: JSON.stringify(body) });
   if (!response.ok) {
     const payload = await response.json().catch(() => null);

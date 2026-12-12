@@ -32,3 +32,12 @@ export function decideQueuedLeave(input: {
   if (input.saveFailed || input.dirty) return 'confirm';
   return 'leave';
 }
+
+export async function saveTaskBeforeLeaving(
+  saveMetadata: () => Promise<boolean>,
+  persistDraft: () => Promise<boolean>,
+  ownsTransition: () => boolean,
+) {
+  if (!ownsTransition() || !await saveMetadata() || !ownsTransition()) return false;
+  return await persistDraft() && ownsTransition();
+}

@@ -122,6 +122,96 @@ sequenceDiagram
 
 服务和执行器回归沿用 [节点代理测试](../server/src/node-agent/agent.test.ts)及[现有编排测试](../e2e/orchestration.e2e.ts)的测试入口。真机结果与受控运行分别记录，发版前再按仓库规范更新应用功能手册。
 
+### 本机 Harness 验收入口
+
+使用 Node 22、现有依赖和已生成的 Prisma Client，从仓库根目录运行同步隔离回归。
+
+```sh
+node --test e2e/harness-isolation.test.mjs
+```
+
+运行自己的合成验收驱动时使用同一入口。驱动是一个默认导出异步函数的模块，接收 `{ origin, ownerHeaders, root, db, workspace, listenLoopback }`。
+
+```sh
+node e2e/run-harness-isolated.mjs ./path/to/harness-driver.mjs
+```
+
+启动器用每次新建的 `0700` 目录存放 SQLite、运行、资料和执行器数据。它用白名单启动子进程，子进程使用独立的工作目录和用户配置目录，遇到 Prisma 可能加载的 dotenv 文件会在读取前退出。驱动拿到服务地址时，实际 relay 已确认 `activeSyncBinding() === null`，本地 `/api/v1/sync/status` 已返回 `bound: false`。服务只监听系统分配的 `127.0.0.1` 端口。驱动可用 `listenLoopback(handler)` 创建并关闭同一轮受允许的模型 mock。启动日志会打印合成数据目录，便于复核。
+
+此入口的 Node TCP 和 DNS 限制覆盖 Express 进程，用于进程内 API 和合成协议驱动。启动 NodeAgent 子进程用下面的专用测试。浏览器、原生 Harness、既有共享服务和后台调度均仍待独立签收。
+
+### 本机执行器进程隔离回归
+
+```sh
+# 仅 Node 22 内建模块和 macOS Seatbelt，独立验证进程外约束
+node --test e2e/harness-process-isolation.test.mjs
+
+# 使用本工作树的依赖入口，运行真实 Dovun 路由及 NodeAgent 入口
+node --test e2e/harness-node-process.test.mjs
+```
+
+第二条命令需要已生成且匹配当前 schema 的 Prisma Client、`tsx`、对应架构的 esbuild、服务端依赖和 macOS Command Line Tools 的 Git。已获授权的现成依赖可用当前工作树的 `node_modules` 临时软链复用。测试无需生成 Client 或安装依赖。Dovun 需要实际可用空间达到 2 GiB 才派发任务。默认使用 `/private/tmp`，空间不足时可设置 `DOVUN_HARNESS_FIXTURE_TMP` 为另一短绝对路径，指向可写且实测有足够空间的测试卷。每轮 SQLite、Git 工作区、执行器配置和 socket 均放入新建的 `0700` 目录。标准输出保留 SQLite `main`、实际注册配置路径及结果，可重定向到测试目录之外留存。
+
+测试只允许启动本轮合成工作区的 NodeAgent。环境、工作目录、可执行文件及可读写路径由驱动明确配置。Seatbelt 拒绝子进程及其后代的 IP 直连，仅允许访问本轮私有 Unix socket。驱动持有一个独占的 `127.0.0.1` 监听端口，中继只转发生效节点的 lease 和这一条 probe 的 result，拒绝重定向。驱动先检查无 Dovun 同步绑定，再提交写入。外来配置会在 NodeAgent 心跳前退出，回归同时核对没有领取任务、没有落执行器状态、假共享端和代理没有收到请求。
+
+真实签收前，每个客户端都要用其实际启动方式复验进程树和退出行为。浏览器需要独立临时配置和全新进程，HTTP/SSE 共享式 Harness 需要本轮专用实例，stdio 类 Harness 要从本轮执行器启动并验证后代约束。Dovun 业务只走本轮回环中继。未来如获授权使用真实模型，供应商出站需要独立的、按协议和目标限定的网关，不能复用 Dovun 业务中继。当前测试无供应商出站通道。Seatbelt 不可用、策略无法加载或探针未返回系统拒绝时终止。其他平台可先实现并复验独立网络命名空间或隔离虚拟机，关闭默认出站并用本轮监听地址和端口跑同样的正反探针。
+
+### Chromium 启动前置检查
+
+```sh
+node --test e2e/run-harness-chromium-preflight.mjs
+```
+
+这条命令使用 macOS arm64 上已有的 Playwright `chromium-1243` 完整缓存。它在本轮 `0700` 目录中创建空白 `user-data-dir`、临时 HOME 和本轮固定 HTTP 代理，以现有 Seatbelt 策略约束 Chromium 及其后代，并保留 Chromium 自己的进程沙箱。命令显式运行，启动失败时返回非零并打印原生退出状态、监听统计、进程组和清理结果。执行完毕会移除本轮临时目录。
+
+本机 macOS 26.4、Node 22.17.1、Chromium 153.0.8010.12 实测在请求前收到 `SIGABRT`。Chromium 未向本轮页面、代理或假服务发出请求。单独的 Node 内核探针确认三个 TCP 连接都被拒绝，驱动对合成代理做了两次控制请求，确认外来目的和重定向都未到达假端。清理后未发现本轮进程组或携带本轮路径的进程。前置失败发生在启动 Dovun、建 SQLite 和启用调度之前，普通产品流、Harness SSE、后台调度和关联回归均待执行。
+
+下一轮可使用已经准备好的隔离 VM 或 Linux 网络命名空间，让全部浏览器和辅助进程留在同一隔离环境，保留 Chromium 自带沙箱。关闭默认出站，给本轮代理和 Dovun 分配独占地址及端口，并用真浏览器同时验证允许的 HTTP 与 SSE 流、被拒绝的合成目标与重定向，以及后代退出。浏览器过闸后再启动独立 SQLite，先实测无同步绑定，再跑普通产品写入和后台调度接到 Harness SSE 的用例，然后复跑 `79c705f` 的两项用例和既有九项。临时卷只用于合成小样本，卷内的 `freeBytes` 和宿主物理磁盘可用空间分别记录。
+
+[Chromium 的 macOS 子进程沙箱设计](https://chromium.googlesource.com/chromium/src/+/main/sandbox/mac/seatbelt_sandbox_design.md)
+
+### Chromium 宿主要求与独立编排验证
+
+独立复审 `ctx_ab65651e32f4` 放行了 `756a17f` 的 macOS 合成回归。旧入口中的 Dovun 进程使用 Node TCP/DNS 限制，只加载可信驱动。Seatbelt 子进程仅有本轮 Unix socket、lease 和指定作业的 result。复审指出父进程异常退出时的全后代回收仍缺实证。`e6efa0c` 的浏览器前置检查停在 Chromium 原生 `SIGABRT`，产品页面、SSE 和调度暂无浏览器证据。
+
+本机只读盘点发现 arm64 Playwright 1.63.0 对应的 Chromium 与 headless shell 1243、WebKit 2359 缓存，另有 headless shell 1254 和 WebKit 2388。macOS 报告硬件虚拟化可用，Docker CLI、Lima、Colima 及已有 Colima VM 数据与 socket 元数据可见。未接入现有 VM、容器或 socket，未找到明确给本轮使用且具备离线、无宿主目录挂载、含 Linux Chromium 的宿主。WebKit 可单独评估交互覆盖，Chromium 签收保留真 Chromium 要求。
+
+最窄的 Chromium 路径是已获准复用且已有匹配依赖的 Linux arm64 测试 VM。VM 无外部网卡和宿主目录挂载。以下只在该专用 VM 内执行，用独占网络命名空间启动本轮数据、Dovun 和代理，用独立的非 root 浏览器账号运行 Chromium。[Apple Virtualization 网络配置](https://developer.apple.com/documentation/virtualization/network) · [Chromium Linux 沙箱](https://chromium.googlesource.com/chromium/src/+/HEAD/docs/linux/sandboxing.md)
+
+```sh
+# 专用 VM 内。fixture-browser 为事先准备的无凭据普通用户。
+set -eu
+ns="dovun-stage6-$$"
+sudo ip netns add "$ns"
+sudo ip -n "$ns" link set lo up
+sudo ip -n "$ns" -br address
+sudo ip -n "$ns" route show
+sudo ip netns exec "$ns" runuser -u fixture-browser -- unshare -U true
+```
+
+由可信驱动持有本轮 IPv4 回环监听后，再设置该命名空间的内核出站规则。浏览器账号只可连已持有的代理端口，未匹配的 IPv4、IPv6 和 UDP 全部拒绝。代理只转到本轮 Dovun 地址与允许路径，拒绝重定向，SSE 透传。启动新 profile 时保留 Chromium 自带沙箱，例如 Playwright 显式设 `chromiumSandbox: true`。先查实际进程与内核拒绝，再跑允许的 HTTP/SSE 与假端负例。收尾回读全部进程、listener 和临时目录，正常退出及领进程中断各验一次。`sudo ip netns pids "$ns"` 回读为空后再用 `sudo ip netns del "$ns"` 删除本轮命名空间。
+
+worktree cleanup 可独立重跑。使用已审查的 NodeAgent 预加载与 Seatbelt 配置，分别给 Git 探测、两次 inventory 和 cleanup 开四个只允许 lease 与一个已知作业 result 的边界。运行前记录物理盘可用空间。租约仍读取测试卷实际可用字节，临时 RAM 卷仅用于合成小样本。
+
+```sh
+# 需现成匹配依赖。默认 /private/tmp，亦可显式指定本轮测试卷。
+DOVUN_HARNESS_FIXTURE_TMP=/path/to/owned-fixture-volume \
+  node --test e2e/orchestration-cleanup-isolation.test.mjs
+```
+
+编排服务端原套件由专用入口运行。它先复用已审查的工作区前置检查和数据库迁移，再串行启动原 Vitest 文件，各用一轮独立 SQLite。owner、`supertest` 和执行器共用一处已持有的 IPv4 回环 API。每个真实 NodeAgent 通过自己的 Unix socket 发请求，中继校验节点身份、作业归属和作业状态，只允许 lease、progress 和 result。规划与 CLI 使用原套件合成实现，合成 CLI 仍由真实 supervisor 启动，并用原生 `nc` 实测内核拒绝访问假端。Git 传输限本轮本地文件仓库。原断言与时限由原 Vitest 文件执行。
+
+```sh
+# 使用已生成且匹配的本机依赖。测试卷实际可用空间至少 2 GiB。
+DOVUN_HARNESS_FIXTURE_TMP=/path/to/owned-fixture-volume \
+  node e2e/run-orchestration-isolated.mjs --cleanup
+DOVUN_HARNESS_FIXTURE_TMP=/path/to/owned-fixture-volume \
+  node e2e/run-orchestration-isolated.mjs
+```
+
+第一条只选择原 cleanup 单例。第二条运行 `orchestration.test.ts` 七项和 `orchestration-phase2.test.ts` 两项。日志记录两个 SQLite `main` 路径、节点本轮配置、允许的作业回报、内核拒绝、假端连接和退出后残留。每个文件完成后回收其夹具。RAM 测试卷的空间数值只用于这两个小套件，物理盘容量独立记录。
+
+
 ## ZCode 本机账号模型
 
 Mac 执行器仍使用 ZCode 的 V4 会话协议、原生会话 ID 和原会话占用检查。恢复会话时，执行器可启动与本机 ZCode 版本匹配的账号宿主。宿主自行解析 ZCode 当前版本的模型目录、检查 CLI 账号授权，并在本机完成模型请求鉴权。手机模型列表取原生会话返回的可选项。通过原生刷新入口可以重新读取目录与授权。

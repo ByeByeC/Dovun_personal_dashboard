@@ -123,7 +123,8 @@ export class ZCodeLiveConversation {
     let conversation: ZCodeLiveConversation | undefined;
     const app = await openZCode(cwd, (method, wire) => {
       if (method === 'v4/conversation/frame') conversation?.accept(wire);
-    }, () => conversation?.connectionLost(), false);
+    }, () => conversation?.connectionLost(), false, (method, params) => method === 'interaction/requestPermission'
+      && Boolean(conversation?.connected) && params.sessionId === conversation?.threadId);
     try {
       const threadId = typeof target === 'string' ? target : await this.createNativeSession(app, cwd, target);
       const live = conversation = new ZCodeLiveConversation(app, cwd, threadId, changed, offline, nativePermissions, assertAvailable);

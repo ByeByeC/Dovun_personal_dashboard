@@ -113,6 +113,13 @@ test('a Mermaid header and style definition do not expose a blank preview or ack
 });
 
 test('a new conversation recovers when its first sequenced SSE event is missing', async ({ page, request }) => {
+  // 只统计发送之后的历史快照请求：恢复路径用的是 `/api/conversations/:id/snapshot`。
+  const repairs: string[] = [];
+  let sentAt = 0;
+  page.on('request', r => {
+    if (r.url().endsWith('/api/chat') && r.method() === 'POST') sentAt = Date.now();
+    else if (sentAt && /\/api\/conversations\/[^/]+\/snapshot/.test(r.url())) repairs.push(r.url());
+  });
   await page.addInitScript(() => {
     const original = window.fetch.bind(window);
     (window as any).__droppedFirstEvent = 0;
@@ -137,7 +144,11 @@ test('a new conversation recovers when its first sequenced SSE event is missing'
   });
   await send(page, 'svg');
   const block = page.locator('[data-block-type="svg"]');
-  await expect(block.locator('img')).toBeVisible(); await expect(block).toHaveAttribute('data-block-status', 'pending');
+  // 首个事件被丢弃后，客户端必须用事务水位快照补回，而不是靠猜后续帧。
+  await expect.poll(() => repairs.length, { message: '按水位快照补回缺失的首个事件' }).toBeGreaterThan(0);
+  // 补回之后的 SVG 首帧仍受 mock 闸门控制：与同文件其它用例一致用 20s 预算，
+  // 避免把模型首帧延迟当成恢复失败（恢复本身已在上面单独断言）。
+  await expect(block.locator('img')).toBeVisible({ timeout: 20_000 }); await expect(block).toHaveAttribute('data-block-status', 'pending');
   expect(await page.evaluate(() => (window as any).__droppedFirstEvent)).toBe(1);
   await request.get(`${mock}/stream-fixture/release`); await expect(block).toHaveAttribute('data-block-status', 'ready');
   await expect.poll(() => block.locator('img').evaluate(async img => fetch((img as HTMLImageElement).src).then(r => r.text()))).toContain('最终节点');

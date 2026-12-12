@@ -2,6 +2,7 @@ import { useTranslation } from 'react-i18next';
 import { useQuery } from '@tanstack/react-query';
 import { api } from '@/lib/api.js';
 import { Button } from '@/components/ui/button.js';
+import { DesktopTrustSettings } from './DesktopTrustSettings.js';
 
 export type ServerInfo = { mode: 'local' | 'server'; version: string };
 
@@ -33,7 +34,7 @@ export function ServerSettings() {
           <dd className="mt-0.5 font-mono">{info?.version ?? '…'}</dd>
         </div>
       </dl>
-
+      <DesktopTrustSettings />
     </section>
   );
 }

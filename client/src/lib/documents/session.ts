@@ -805,7 +805,12 @@ export class DocumentSession {
       const result = await this.deps.transport.upload(structuredClone(upload), file, { topicId: this.record.topicId }, async (uploadId) => {
         if (!this.canWork()) throw new Error('Document scope changed');
         upload.uploadId = uploadId; this.changed();
-        if (!await this.flushLocal()) throw Object.assign(new Error('Could not persist upload receipt'), { code: 'UPLOAD_INTERRUPTED' });
+        // A newer body can be serialized while this receipt write is in flight. The receipt is
+        // durable once its own record version is on disk; the newer body keeps its scheduled
+        // local write, so it must not discard an upload whose server identity was persisted.
+        const receiptVersion = this.record.recordVersion;
+        const flushed = await this.flushLocal();
+        if (!flushed && this.durableVersion < receiptVersion) throw Object.assign(new Error('Could not persist upload receipt'), { code: 'UPLOAD_INTERRUPTED' });
       });
       upload.result = result;
       if (typeof this.record.content !== 'string' && uploadIds(this.record.content).has(id)) {

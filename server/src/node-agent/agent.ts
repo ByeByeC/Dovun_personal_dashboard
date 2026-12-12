@@ -60,6 +60,40 @@ function durationMs(createdAt: string | null, endedAt: string | null): number | 
   const ms = Math.max(0, Math.round(end - start));
   return ms <= 2_147_483_647 ? ms : null;
 }
+/** One lease page matches the server's library lease capacity, so one page can be served per lease. */
+export const HARNESS_RESUME_BATCH = 12;
+const HARNESS_RESUME_ROUNDS = 3;
+const HARNESS_RESUME_MAX_LEASES = 12;
+const HARNESS_RESUME_MAX_IDS = HARNESS_RESUME_BATCH * 4;
+
+/** Bindings written by this executor's controllers. Invalid entries are skipped, never counted. */
+export async function persistedSessionIds(dataDir: string): Promise<string[]> {
+  const base = resolve(dataDir, 'harness');
+  const ids: string[] = [];
+  for (const entry of await readdir(base).catch(() => [] as string[])) {
+    const raw = await readFile(resolve(base, entry, 'session.json'), 'utf8').catch(() => null);
+    if (!raw) continue;
+    try {
+      const parsed = JSON.parse(raw) as { sessionId?: unknown };
+      if (typeof parsed.sessionId === 'string' && parsed.sessionId) ids.push(parsed.sessionId);
+    } catch { /* torn bindings are ignored; the lease still restores on the next command */ }
+  }
+  return [...new Set(ids)].slice(0, HARNESS_RESUME_MAX_IDS);
+}
+
+/**
+ * Page through the persisted bindings on successive leases, then repeat the pages twice so a
+ * lease filled by normal commands cannot starve a restored session. After the window the server
+ * keeps the marks until it receives a snapshot, so no id is left permanently unrequested.
+ */
+export function resumeLeaseIds(ids: string[], lease: number): string[] {
+  if (!ids.length) return [];
+  const pages = Math.ceil(ids.length / HARNESS_RESUME_BATCH);
+  if (lease < 0 || lease >= Math.min(HARNESS_RESUME_MAX_LEASES, pages * HARNESS_RESUME_ROUNDS)) return [];
+  const start = (lease % pages) * HARNESS_RESUME_BATCH;
+  return ids.slice(start, start + HARNESS_RESUME_BATCH);
+}
+
 export class NodeAgent {
   private active = new Map<string, Promise<void>>();
   private stopped = false;
@@ -73,6 +107,8 @@ export class NodeAgent {
   private dsh: Promise<void> | null = null;
   private dshInstalled = false;
   private dshProbeAfter = 0;
+  private resumeIds: string[] | null = null;
+  private resumeLeases = 0;
   /** Feature ids from the latest lease response. Missing `accepts` means an old server: report the old result shape. */
   private serverAccepts = new Set<string>();
   private harnessWakeCursor: string | undefined;
@@ -117,7 +153,12 @@ export class NodeAgent {
     const text = this.summary(error);
     this.lastError = text || null;
   }
-  private async api(path: string, body: unknown, harnessWaitMs = 0, personalReadResult = false) {
+  /** Session ids persisted by controllers before this executor started; used once to ask for a fresh snapshot. */
+  private async persistedSessions() {
+    return this.resumeIds ??= await persistedSessionIds(this.config.dataDir);
+  }
+
+  private async api(path: string, body: unknown, harnessWaitMs = 0, personalReadResult = false, resume: string[] = []) {
     let response: Response;
     try {
       response = await this.http(`${this.config.server.replace(/\/$/, '')}/api/v1/node${path}`, {
@@ -139,6 +180,7 @@ export class NodeAgent {
             'X-Dovun-Harness-Adapters': HARNESS_ADAPTERS_FEATURE,
             'X-Dovun-Harness-Kimi': HARNESS_KIMI_FEATURE,
             'X-Dovun-Harness-Wake': this.harnessWakeCursor ?? 'initial',
+            ...(resume.length ? { 'X-Dovun-Harness-Resume': resume.join(',') } : {}),
             ...(harnessWaitMs > 0 ? { 'X-Dovun-Harness-Wait-Ms': String(harnessWaitMs) } : {}) } : {}),
         },
         body: JSON.stringify(body),
@@ -318,9 +360,12 @@ export class NodeAgent {
     const activeJobIds = [...new Set([...this.active.keys(), ...pending])];
     const max = Math.max(0, (this.config.maxConcurrent ?? 2) - activeJobIds.length);
     const capabilities = await this.capabilities();
-    const lease = await this.api('/lease', { capabilities, activeJobIds, max }, harnessWaitMs) as { jobs: LeasedJob[]; cancel: string[]; accepts?: unknown; nodeId?: unknown;
+    // Announce persisted bindings in bounded pages; later polls would keep requesting snapshots.
+    const resume = resumeLeaseIds(await this.persistedSessions(), this.resumeLeases);
+    const lease = await this.api('/lease', { capabilities, activeJobIds, max }, harnessWaitMs, false, resume) as { jobs: LeasedJob[]; cancel: string[]; accepts?: unknown; nodeId?: unknown;
       harness?: unknown; harnesses?: unknown; harnessReads?: unknown; directoryRequests?: unknown; harnessWakeCursor?: unknown };
     this.harnessWakeCursor = typeof lease.harnessWakeCursor === 'string' ? lease.harnessWakeCursor : undefined;
+    this.resumeLeases += 1;
     this.serverAccepts = new Set(Array.isArray(lease.accepts) ? lease.accepts.filter((item): item is string => typeof item === 'string') : []);
     if (typeof lease.nodeId === 'string' && lease.nodeId) await this.writeState(lease.nodeId).catch((error) => console.error(`[wwa-node] 无法写入 state.json：${this.summary(error)}`));
     if (this.stopped) return 0;
@@ -403,9 +448,15 @@ export class NodeAgent {
   private async answerHarnessRead(task: HarnessReadTask) {
     this.readingHarnesses.add(task.id);
     try {
-      const reply = this.config.roots.length
+      // A live Kimi runtime owns its native session; a second CLI cannot load it. Reuse the live
+      // connection only when a controller matches this exact thread/cwd, otherwise keep the
+      // library fallback (stored sessions and already closed streams).
+      const active = task.kind === 'history' && task.harness === 'kimi'
+        ? await this.activeKimiHistory(task).catch((error) => ({ error: this.summary(error) || '无法读取 Kimi 对话' }))
+        : null;
+      const reply = active ?? (this.config.roots.length
         ? await readHarnessLibrary(task, this.config.roots, this.config.dataDir).catch((error) => ({ error: this.summary(error) || '无法读取 Codex 对话' }))
-        : { error: '这台电脑当前没有共享目录' };
+        : { error: '这台电脑当前没有共享目录' });
       if (this.stopped) return;
       if ('view' in reply) {
         let view = reply.view;
@@ -415,6 +466,13 @@ export class NodeAgent {
       } else await this.api('/harness-library/' + task.id, reply);
     } catch (error) { this.rememberError(error); }
     finally { this.readingHarnesses.delete(task.id); }
+  }
+  private async activeKimiHistory(task: Extract<HarnessReadTask, { kind: 'history' }>) {
+    for (const controller of this.harnesses.values()) {
+      const page = await controller.readActiveHistory(task);
+      if (page) return page;
+    }
+    return null;
   }
   private readonly readingDirectories = new Set<string>();
   private async answerDirectory(task: DirectoryTask) {

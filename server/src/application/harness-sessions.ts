@@ -6,16 +6,20 @@ import { DomainError } from '../domain/task.js';
 import { isOnline } from './orchestration/nodes.js';
 import { canBrowse } from './harness-directories.js';
 import { notifyHarnessNode } from './harness-wake.js';
+import { isServerMode } from './desktop-paths.js';
 import { nodeHarnesses, requestHarnessRead, supportsHarnessLibrary, supportsHarnessOrganization, supportsHarnessWorkspace } from './harness-library.js';
 import {
-  applyHarnessEvent, HARNESS_ADVANCED_PERMISSIONS_FEATURE, HARNESS_DSH_SETTINGS_FEATURE, HARNESS_EVENTS, HARNESS_LIBRARY_LEASES, HARNESS_PERMISSIONS_FEATURE, HARNESS_SETTINGS_FEATURE, HARNESS_OPENCODE_SETTINGS_FEATURE, HARNESS_ZCODE_LIVE_FEATURE, harnessCommandSchema, harnessCreateSchema, harnessSyncSchema,
+  applyHarnessEvent, directDispatchCommandId, HARNESS_ADVANCED_PERMISSIONS_FEATURE, HARNESS_DSH_SETTINGS_FEATURE, HARNESS_EVENTS, HARNESS_LIBRARY_LEASES, HARNESS_PERMISSIONS_FEATURE, HARNESS_SETTINGS_FEATURE, HARNESS_OPENCODE_SETTINGS_FEATURE, HARNESS_ZCODE_LIVE_FEATURE, harnessCommandSchema, harnessCreateSchema, harnessSyncSchema,
   HARNESS_IMAGE_FILE_LIMIT, HARNESS_LARGE_IMAGES_FEATURE, HARNESS_LEGACY_IMAGE_LIMIT, HARNESS_MESSAGE_ORIGIN_FEATURE, HARNESS_ZCODE_CREATE_FEATURE,
   imageAttachmentBytes,
   harnessCatalogQuerySchema, harnessFilesQuerySchema, harnessHistoryQuerySchema, harnessIndexQuerySchema, harnessMetadataSchema,
   harnessOpenThreadSchema, harnessStartSchema, harnessKind, harnessNames, harnessOrganizationSchema, harnessProjectPinsSchema,
   harnessEventForClient, harnessSnapshotForClient, HARNESS_WORKSPACE_OPERATIONS, requiresAdvancedPermissions, requiresHarnessWorkspace, requiresNativePermissionSettings,
-  type HarnessDelivery, type HarnessEvent, type HarnessKind, type HarnessLease, type HarnessLibraryLease, type HarnessOrganization, type HarnessReceipt, type HarnessSnapshot,
+  type HarnessCommand, type HarnessDelivery, type HarnessEvent, type HarnessKind, type HarnessLease, type HarnessLibraryLease, type HarnessOrganization, type HarnessReceipt, type HarnessSnapshot, type HarnessView,
 } from '../node-agent/harness-protocol.js';
+import { adoptLiveTurnIdentities } from '../node-agent/harness-history.js';
+import { recordWorkAttemptEvidence, type AttemptEvidenceFact } from './work-attempt-evidence.js';
+import { recordWorkAttemptFinalResults } from './work-final-results.js';
 
 type Frame = { seq: number; event: HarnessEvent };
 type Cache = { snapshot: HarnessSnapshot; frames: Frame[]; stale: boolean };
@@ -28,6 +32,9 @@ type StreamEvent =
 
 const cache = new Map<string, Cache>();
 const refresh = new Set<string>();
+// Bindings reported by a restarted executor. Unlike `refresh`, a client subscribe/unsubscribe
+// must not clear these: they persist until the executor actually uploads a snapshot.
+const resumeNeeded = new Set<string>();
 const listeners = new Map<string, Set<(event: StreamEvent) => void>>();
 const expiresAfter = 30_000;
 const leaseCommandBytes = 8 * 1024 * 1024;
@@ -57,6 +64,52 @@ async function firstPrompts(sessions: HarnessSession[]) {
 
 function publish(id: string, event: StreamEvent) {
   for (const listener of listeners.get(id) ?? []) listener(event);
+  if (event.type === 'snapshot') {
+    const waiters = snapshotWaiters.get(id);
+    if (waiters) for (const waiter of [...waiters]) waiter(event);
+  }
+}
+const snapshotWaiters = new Map<string, Set<(snapshot: HarnessSnapshot) => void>>();
+
+/** Latest authenticated snapshot kept in memory, without forcing a node round trip. */
+export function harnessSnapshot(id: string): HarnessSnapshot | null {
+  const entry = cache.get(id);
+  return entry && !entry.stale ? entry.snapshot : null;
+}
+
+/**
+ * Ask the authenticated node for a fresh snapshot of one session and wait for the sync that
+ * carries it. The caller must be outside a SQLite transaction: the node's sync writes need the
+ * same single writer. Returns the current cached snapshot on timeout or an unusable session.
+ */
+export async function requestHarnessSnapshot(
+  sessionId: string, timeoutMs = 12_000, options: { requireFresh?: boolean } = {},
+): Promise<HarnessSnapshot | null> {
+  const cached = () => options.requireFresh ? null : harnessSnapshot(sessionId);
+  const row = await prisma.harnessSession.findUnique({
+    where: { id: sessionId }, select: { nodeId: true, activeNodeId: true, status: true },
+  });
+  if (!row || row.status !== 'ready' || row.activeNodeId !== row.nodeId) return cached();
+  const node = await prisma.agentNode.findUnique({ where: { id: row.nodeId }, select: { status: true, lastSeenAt: true, deletedAt: true } });
+  if (!node || node.status !== 'active' || node.deletedAt || !isOnline(node)) return cached();
+  refresh.add(sessionId);
+  notifyHarnessNode(row.nodeId);
+  return new Promise((resolve) => {
+    const waiters = snapshotWaiters.get(sessionId) ?? new Set();
+    snapshotWaiters.set(sessionId, waiters);
+    let settled = false;
+    const waiter = (snapshot: HarnessSnapshot) => done(snapshot);
+    const done = (snapshot: HarnessSnapshot | null) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      waiters.delete(waiter);
+      if (!waiters.size) snapshotWaiters.delete(sessionId);
+      resolve(snapshot);
+    };
+    waiters.add(waiter);
+    const timer = setTimeout(() => done(cached()), timeoutMs);
+  });
 }
 function pruneInactiveSnapshots() {
   if (cache.size <= 48) return;
@@ -314,9 +367,13 @@ export async function readHarnessHistory(id: string, raw: unknown) {
   const cwd = await sessionDirectory(row);
   const node = await prisma.agentNode.findUnique({ where: { id: row.nodeId } });
   requireAvailable(node, row.harness);
-  return requestHarnessRead(node, 'history', { cwd, threadId: row.threadId, cursor: cursor ?? null,
+  const page = await requestHarnessRead(node, 'history', { cwd, threadId: row.threadId, cursor: cursor ?? null,
     ...(row.harness === 'codex' ? {} : { harness: harnessKind.parse(row.harness) }),
   });
+  // Only the newest page can end with the turns this runtime sent; an older page must never adopt live ids.
+  const state = cache.get(id);
+  const live = !cursor && state && !state.stale && state.snapshot.epoch === row.epoch ? state.snapshot.view : null;
+  return live && row.harness === 'kimi' ? { ...page, view: adoptLiveTurnIdentities(page.view, live) } : page;
 }
 export async function readHarnessWorkspaceFiles(id: string, raw: unknown) {
   const query = harnessFilesQuerySchema.parse(raw);
@@ -408,14 +465,22 @@ function conflict(): never { throw new DomainError('HARNESS_COMMAND_CONFLICT', '
 
 export async function queueHarnessCommand(id: string, body: unknown, advanced = false) {
   const input = harnessCommandSchema.parse(body);
+  const { receipt, wakeNodeId } = await prisma.$transaction((tx) => queueHarnessCommandInTransaction(tx, id, input, advanced));
+  if (wakeNodeId) notifyHarnessNode(wakeNodeId);
+  return receipt;
+}
+
+// Share native queue validation and its stable command receipt with callers whose
+// authorization and operation receipt need to commit in the same transaction.
+export async function queueHarnessCommandInTransaction(
+  tx: Prisma.TransactionClient, id: string, input: HarnessCommand, advanced = false,
+) {
   const payload = JSON.stringify(input);
-  let recipient: string | null = null;
-  const receipt = await prisma.$transaction(async (tx) => {
-    const prior = await tx.harnessCommand.findUnique({ where: { sessionId_commandId: { sessionId: id, commandId: input.commandId } } });
-    if (prior) {
-      if (prior.payload !== payload) conflict();
-      return commandDto(prior);
-    }
+  const prior = await tx.harnessCommand.findUnique({ where: { sessionId_commandId: { sessionId: id, commandId: input.commandId } } });
+  if (prior) {
+    if (prior.payload !== payload) conflict();
+    return { receipt: commandDto(prior), wakeNodeId: null };
+  }
     const session = await tx.harnessSession.findUnique({ where: { id } });
     if (!session) throw new DomainError('HARNESS_NOT_FOUND', '会话不存在', 404);
     const node = await tx.agentNode.findUnique({ where: { id: session.nodeId } });
@@ -480,14 +545,11 @@ export async function queueHarnessCommand(id: string, body: unknown, advanced = 
       throw new DomainError('HARNESS_PERMISSION_STALE', '这条权限请求已处理或决定无效', 409);
     }
     const now = new Date();
-    recipient = session.activeNodeId;
-    return commandDto(await tx.harnessCommand.create({ data: {
+    const receipt = commandDto(await tx.harnessCommand.create({ data: {
       sessionId: id, commandId: input.commandId, payload, createdAt: now.toISOString(),
       expiresAt: new Date(now.getTime() + expiresAfter).toISOString(),
     } }));
-  });
-  if (recipient) notifyHarnessNode(recipient);
-  return receipt;
+    return { receipt, wakeNodeId: session.activeNodeId };
 }
 export async function readHarnessReceipt(sessionId: string, commandId: string) {
   const row = await prisma.harnessCommand.findUnique({ where: { sessionId_commandId: { sessionId, commandId } }, select: receiptFields });
@@ -514,6 +576,23 @@ async function expireQueued(sessionId: string) {
   for (const row of expired) publish(sessionId, { type: 'receipt', receipt: commandDto(row) });
 }
 
+/**
+ * A restarted executor reports the bindings it persisted. Only sessions that already belong
+ * to this node are marked for a fresh snapshot, which is the same gate a client reconnect uses.
+ * It never dispatches a command or bypasses the epoch fence.
+ */
+export async function markHarnessResume(nodeId: string, ids: string[]) {
+  const unique = [...new Set(ids)].slice(0, 32);
+  if (!unique.length) return;
+  const rows = await prisma.harnessSession.findMany({
+    where: { id: { in: unique }, nodeId, activeNodeId: nodeId, archivedAt: null },
+    select: { id: true },
+  });
+  if (!rows.length) return;
+  for (const row of rows) resumeNeeded.add(row.id);
+  notifyHarnessNode(nodeId);
+}
+
 export async function leaseHarness(nodeId: string, tokenHash: string): Promise<HarnessLease | undefined> {
   const session = await prisma.harnessSession.findFirst({ where: { activeNodeId: nodeId, library: false }, orderBy: { createdAt: 'asc' } });
   if (!session) return;
@@ -535,7 +614,7 @@ export async function leaseHarnessLibrary(nodeId: string, tokenHash: string): Pr
   if (rows.length < HARNESS_LIBRARY_LEASES) {
     const pending = rows.map((row) => row.id);
     rows.push(...await prisma.harnessSession.findMany({
-      where: { activeNodeId: nodeId, id: { notIn: pending }, OR: [{ library: false }, { id: { in: [...refresh] } }] },
+      where: { activeNodeId: nodeId, id: { notIn: pending }, OR: [{ library: false }, { id: { in: [...refresh, ...resumeNeeded] } }] },
       orderBy: [{ updatedAt: 'desc' }, { id: 'asc' }], take: HARNESS_LIBRARY_LEASES - rows.length, select: { id: true },
     }));
   }
@@ -548,6 +627,90 @@ export async function leaseHarnessLibrary(nodeId: string, tokenHash: string): Pr
     leases.push(assignment.lease);
   }
   return leases;
+}
+
+/** Direct work-dispatch commands may only be leased while their owner authorization, workspace,
+ * pairing and target root still match. Manual Harness commands never match this namespace. */
+async function blockedDirectCommands(tx: Prisma.TransactionClient, node: AgentNode, commandIds: string[]) {
+  const direct = commandIds.filter((commandId) => directDispatchCommandId.test(commandId));
+  if (!direct.length) return new Set<string>();
+  if ((await import('./sync-replica.js')).activeSyncBinding()) return new Set(direct);
+  const rows = await tx.harnessDispatch.findMany({
+    where: { OR: [{ startCommandId: { in: direct } }, { sendCommandId: { in: direct } }] },
+    select: {
+      startCommandId: true, sendCommandId: true, authorizedAt: true, authorizationId: true, authorizationHash: true,
+      authorizationJson: true, hubLeaseAt: true, hubLeaseId: true,
+      state: true, workspaceId: true, targetJson: true, ownerId: true, operationId: true, conversationId: true, sourceMessageId: true,
+    },
+  });
+  const byCommand = new Map<string, typeof rows[number]>();
+  for (const row of rows) {
+    byCommand.set(row.startCommandId, row);
+    byCommand.set(row.sendCommandId, row);
+  }
+  const workspace = await tx.syncWorkspace.findUnique({ where: { id: 'workspace' }, select: { workspaceId: true } });
+  const planIds = [...new Set(rows.map((row) => row.authorizationId).filter((value): value is string => Boolean(value)))];
+  const plans = planIds.length ? await tx.harnessDispatchPlan.findMany({
+    where: { id: { in: planIds } },
+    select: { id: true, planHash: true, usedAt: true, workspaceId: true, ownerId: true, operationId: true, conversationId: true, sourceMessageId: true },
+  }) : [];
+  const planById = new Map(plans.map((plan) => [plan.id, plan]));
+  const blocked = new Set<string>();
+  for (const commandId of direct) {
+    const intent = byCommand.get(commandId);
+    if (!intent || !intent.authorizedAt || !intent.authorizationId || intent.state === 'failed') { blocked.add(commandId); continue; }
+    const plan = planById.get(intent.authorizationId);
+    if (!plan || !plan.usedAt || !intent.authorizationHash || plan.planHash !== intent.authorizationHash || plan.workspaceId !== intent.workspaceId
+      || plan.ownerId !== intent.ownerId || plan.operationId !== intent.operationId
+      || plan.conversationId !== intent.conversationId || plan.sourceMessageId !== intent.sourceMessageId) {
+      blocked.add(commandId);
+      continue;
+    }
+    if (intent.workspaceId && workspace?.workspaceId !== intent.workspaceId) { blocked.add(commandId); continue; }
+    if (isServerMode()) {
+      // A parked Hub dispatch becomes leaseable only after Hub activation recorded this lease.
+      if (!intent.hubLeaseId || !intent.hubLeaseAt) { blocked.add(commandId); continue; }
+      const authorization = parseAuthorization(intent.authorizationJson);
+      const desktopOwner = authorization?.desktopOwner;
+      if (desktopOwner) {
+        const trust = await tx.desktopDispatchTrust.findUnique({ where: { id: desktopOwner.trustId } });
+        if (!trust || trust.state !== 'active' || trust.ownerId !== plan.ownerId || trust.revision !== desktopOwner.trustRevision) {
+          blocked.add(commandId); continue;
+        }
+      }
+    }
+    if (intent.conversationId && intent.sourceMessageId) {
+      const [conversation, message] = await Promise.all([
+        tx.conversation.findUnique({ where: { id: intent.conversationId }, select: { identityId: true } }),
+        tx.message.findFirst({ where: { id: intent.sourceMessageId, conversationId: intent.conversationId, role: 'user' }, select: { id: true } }),
+      ]);
+      if (!conversation || conversation.identityId !== 'work' || !message) { blocked.add(commandId); continue; }
+    }
+    let target: { nodeId?: unknown; pairingRevision?: unknown; kind?: unknown; locationId?: unknown; path?: unknown };
+    try { target = JSON.parse(intent.targetJson) as typeof target; } catch { blocked.add(commandId); continue; }
+    if (target.nodeId !== node.id || target.pairingRevision !== node.pairingRevision || typeof target.locationId !== 'string' || typeof target.path !== 'string') {
+      blocked.add(commandId); continue;
+    }
+    if (target.kind === 'directory') {
+      const directory = await tx.harnessDirectory.findFirst({ where: { id: target.locationId, nodeId: node.id } });
+      if (!directory || directory.path !== target.path) blocked.add(commandId);
+      continue;
+    }
+    const location = await tx.projectLocation.findFirst({ where: { id: target.locationId, nodeId: node.id }, include: { project: true } });
+    if (!location || location.path !== target.path || location.status !== 'verified' || location.project.archivedAt) blocked.add(commandId);
+  }
+  return blocked;
+}
+
+function parseAuthorization(raw: string): { desktopOwner?: { trustId: string; trustRevision: number } } | null {
+  try {
+    const parsed = JSON.parse(raw) as { desktopOwner?: { trustId?: unknown; trustRevision?: unknown } };
+    const owner = parsed?.desktopOwner;
+    if (owner && typeof owner.trustId === 'string' && typeof owner.trustRevision === 'number') {
+      return { desktopOwner: { trustId: owner.trustId, trustRevision: owner.trustRevision } };
+    }
+    return {};
+  } catch { return null; }
 }
 
 async function dispatchHarness(id: string, nodeId: string, tokenHash: string, library: boolean, byteBudget: number):
@@ -579,13 +742,15 @@ async function dispatchHarness(id: string, nodeId: string, tokenHash: string, li
       where: { NOT: excluded, sessionId: row.id, OR: [{ status: 'dispatched' }, { status: 'queued', expiresAt: { gt: dispatchTime } }] },
       orderBy: [{ createdAt: 'asc' }, { commandId: 'asc' }], take: 16, select: { commandId: true },
     });
+    const blocked = await blockedDirectCommands(tx, node, candidates.map(({ commandId }) => commandId));
+    const allowedCandidates = candidates.filter(({ commandId }) => !blocked.has(commandId));
     const ids: string[] = [];
     let bytes = 0;
-    if (candidates.length && byteBudget > 0) {
+    if (allowedCandidates.length && byteBudget > 0) {
       // Read sizes before loading payloads so an image backlog cannot fill one poll response.
       const sizes = await tx.$queryRaw<Array<{ commandId: string; bytes: bigint | number }>>`
         SELECT "commandId", length(CAST("payload" AS BLOB)) AS "bytes" FROM "harness_commands"
-        WHERE "sessionId" = ${row.id} AND "commandId" IN (${Prisma.join(candidates.map(({ commandId }) => commandId))})
+        WHERE "sessionId" = ${row.id} AND "commandId" IN (${Prisma.join(allowedCandidates.map(({ commandId }) => commandId))})
         ${imageLimitForNode(node) === HARNESS_LEGACY_IMAGE_LIMIT ? Prisma.sql`
           AND NOT EXISTS (
             SELECT 1 FROM json_each("payload", '$.attachments') AS attachment
@@ -594,7 +759,7 @@ async function dispatchHarness(id: string, nodeId: string, tokenHash: string, li
           )` : Prisma.empty}
       `;
       const sizesById = new Map(sizes.map((item) => [item.commandId, Number(item.bytes)]));
-      for (const { commandId } of candidates) {
+      for (const { commandId } of allowedCandidates) {
         const size = sizesById.get(commandId);
         if (size === undefined) continue;
         if (bytes + size > byteBudget) break;
@@ -613,7 +778,7 @@ async function dispatchHarness(id: string, nodeId: string, tokenHash: string, li
     });
     return { bytes, lease: {
       sessionId: row.id, threadId: row.threadId, epoch: row.epoch,
-      snapshotRequested: row.status === 'unavailable' || refresh.has(row.id) || !cache.has(row.id),
+      snapshotRequested: row.status === 'unavailable' || refresh.has(row.id) || resumeNeeded.has(row.id) || !cache.has(row.id),
       commands: commands.map(({ sessionId, expiresAt, payload }) => ({ sessionId, expiresAt, command: JSON.parse(payload) as HarnessDelivery['command'] })),
       library: row.library,
       ...(row.harness === 'codex' ? {} : { harness: harnessKind.parse(row.harness) }),
@@ -707,8 +872,14 @@ export async function syncHarness(node: AgentNode, id: string, raw: unknown) {
     if (!result.count || latest && (latest.epoch > input.epoch || latest.epoch === input.epoch && latest.seq > input.seq)) return {};
     cache.set(id, { snapshot: input, frames: current?.snapshot.epoch === input.epoch && current.snapshot.seq === input.seq ? current.frames : [], stale: false });
     refresh.delete(id);
+    resumeNeeded.delete(id);
     publish(id, input);
     pruneInactiveSnapshots();
+    const facts = commandEvidenceFacts(input.view, input.threadId);
+    if (facts.length) await recordWorkAttemptEvidence(id, input.epoch, input.seq, 'snapshot', facts);
+    await recordWorkAttemptFinalResults(id, input.epoch, 'snapshot', {
+      threadId: input.threadId, messages: input.view.messages, turn: input.view.turn, turns: input.view.turns,
+    });
     return { seq: input.seq };
   }
   if (!current || current.stale || input.epoch !== current.snapshot.epoch || input.epoch !== row.epoch) {
@@ -734,7 +905,92 @@ export async function syncHarness(node: AgentNode, id: string, raw: unknown) {
     const now = new Date().toISOString();
     await prisma.harnessSession.updateMany({ where: { id, epoch: input.epoch, updatedAt: { lt: now } }, data: { updatedAt: now } });
   }
+  const facts = commandEvidenceFacts(current.snapshot.view, current.snapshot.threadId);
+  if (facts.length) await recordWorkAttemptEvidence(id, input.epoch, current.snapshot.seq, 'events', facts);
+  await recordWorkAttemptFinalResults(id, input.epoch, 'events', {
+    threadId: current.snapshot.threadId, messages: current.snapshot.view.messages,
+    turn: current.snapshot.view.turn, turns: current.snapshot.view.turns,
+  });
   return { seq: current.snapshot.seq };
+}
+
+/** Read-only view of the latest native turn for a session. Callers project a receipt from it;
+ * this never writes a second execution state. */
+export type HarnessProjection = {
+  epoch: number; seq: number; status: string; error: string | null;
+  turn: { id: string; status: 'inProgress' | 'completed' | 'failed' | 'interrupted' | 'unknown'; error?: string } | null;
+  approvals: number; queued: number;
+};
+export function harnessProjection(id: string, sessionEpoch?: number): HarnessProjection | null {
+  const entry = cache.get(id);
+  if (!entry || entry.stale) return null;
+  if (sessionEpoch !== undefined && entry.snapshot.epoch !== sessionEpoch) return null;
+  const turn = entry.snapshot.view.turn;
+  return {
+    epoch: entry.snapshot.epoch, seq: entry.snapshot.seq, status: entry.snapshot.view.turn?.status ?? 'idle',
+    error: entry.snapshot.view.error,
+    turn: turn ? { id: turn.id, status: turn.status, ...(turn.error ? { error: turn.error } : {}) } : null,
+    approvals: entry.snapshot.view.approvals.length,
+    queued: entry.snapshot.view.queue?.items.length ?? 0,
+  };
+}
+
+/** Live projection for one exact native turn. Only the authenticated node's current snapshot
+ * for the same session epoch and turn can answer; it never substitutes another turn. */
+export function harnessLiveTurnStatus(id: string, epoch: number, turnId: string) {
+  const entry = cache.get(id);
+  if (!entry || entry.stale || entry.snapshot.epoch !== epoch) return null;
+  const turn = entry.snapshot.view.turn;
+  return turn?.id === turnId ? turn.status : null;
+}
+
+/**
+ * Find the native turn that carries one stable command id. Only a user message with a matching
+ * clientCommandId qualifies; the session's current turn is never used as a substitute.
+ */
+export type HarnessCommandTurn = { epoch: number; threadId: string; turnId: string; turnStatus: string | null; seq: number };
+export function harnessCommandTurn(id: string, commandId: string, sessionEpoch?: number): HarnessCommandTurn | null {
+  const entry = cache.get(id);
+  if (!entry || entry.stale) return null;
+  if (sessionEpoch !== undefined && entry.snapshot.epoch !== sessionEpoch) return null;
+  const message = entry.snapshot.view.messages.filter((item) => item.role === 'user' && item.clientCommandId === commandId).at(-1);
+  if (!message) return null;
+  const turn = entry.snapshot.view.turns?.find((item) => item.id === message.turnId)
+    ?? (entry.snapshot.view.turn?.id === message.turnId ? entry.snapshot.view.turn : null);
+  return { epoch: entry.snapshot.epoch, threadId: entry.snapshot.threadId, turnId: message.turnId, turnStatus: turn?.status ?? null, seq: entry.snapshot.seq };
+}
+
+/** Record final text for attempts that were attached after the snapshot arrived. */
+export async function recordCachedFinalResults(id: string) {
+  const entry = cache.get(id);
+  if (!entry || entry.stale) return;
+  await recordWorkAttemptFinalResults(id, entry.snapshot.epoch, 'snapshot', {
+    threadId: entry.snapshot.threadId, messages: entry.snapshot.view.messages,
+    turn: entry.snapshot.view.turn, turns: entry.snapshot.view.turns,
+  });
+}
+
+function commandEvidenceFacts(view: HarnessView, threadId: string): AttemptEvidenceFact[] {
+  const statuses = new Map<string, string>();
+  for (const turn of view.turns ?? []) statuses.set(turn.id, turn.status);
+  if (view.turn) statuses.set(view.turn.id, view.turn.status);
+  const facts = new Map<string, AttemptEvidenceFact>();
+  for (const message of view.messages) {
+    if (message.role !== 'user' || !message.clientCommandId) continue;
+    const turnStatus = statuses.get(message.turnId);
+    if (!turnStatus) continue;
+    facts.set(`${message.clientCommandId}\0${message.turnId}\0${turnStatus}`, {
+      commandId: message.clientCommandId, nativeThreadId: threadId, nativeTurnId: message.turnId, turnStatus,
+    });
+  }
+  return [...facts.values()];
+}
+
+/** Test-only: drop in-memory projections so a read can only use persisted Harness/evidence rows. */
+export function dropHarnessCacheForTest() {
+  cache.clear();
+  refresh.clear();
+  resumeNeeded.clear();
 }
 
 export function subscribeHarness(id: string, after: { epoch: number; seq: number } | null, emit: (event: StreamEvent) => void,

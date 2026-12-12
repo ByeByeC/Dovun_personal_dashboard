@@ -4,7 +4,7 @@ import { open, realpath } from 'node:fs/promises';
 import { basename, extname, isAbsolute, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { fromMarkdown } from 'mdast-util-from-markdown';
-import { assertAllowed } from './git.js';
+import { assertAllowed, NodeError } from './git.js';
 import { HARNESS_ARTIFACTS, HARNESS_SVG_LIMIT, type HarnessArtifact, type HarnessMessage } from './harness-protocol.js';
 
 type MarkdownNode = { type: string; url?: string; children?: MarkdownNode[] };
@@ -19,8 +19,9 @@ function svgPath(href: string, cwd: string) {
   } catch { return null; }
 }
 
-async function readSvg(path: string, roots: string[]) {
+async function readSvg(path: string, roots: string[], rejectAlias = false) {
   const actual = await assertAllowed(path, roots);
+  if (rejectAlias && actual !== path) throw new NodeError('PATH_NOT_ALLOWED', '产物路径不合法');
   if (extname(actual).toLowerCase() !== '.svg') return null;
   const file = await open(actual, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
@@ -29,28 +30,80 @@ async function readSvg(path: string, roots: string[]) {
     const buffer = Buffer.alloc(info.size + 1);
     const { bytesRead } = await file.read(buffer, 0, buffer.length, 0);
     if (bytesRead !== info.size) return null;
-    const source = new TextDecoder('utf-8', { fatal: true }).decode(buffer.subarray(0, bytesRead));
+    const bytes = buffer.subarray(0, bytesRead);
+    const source = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
     if (/<!DOCTYPE|<!ENTITY/i.test(source) || !/^\s*(?:<\?xml[^?]*\?>\s*)?<svg[\s/>]/i.test(source)) return null;
-    return source;
+    return { bytes, source };
   } finally { await file.close(); }
 }
 
-/** Only files explicitly linked in a reply and inside this computer's paired roots are published. */
-export async function readHarnessArtifacts(message: HarnessMessage, cwd: string, roots: string[]): Promise<HarnessArtifact[]> {
+function linkedSvgHrefs(message: HarnessMessage, cwd: string) {
   const hrefs = new Set<string>();
   function walk(node: MarkdownNode) {
     if (hrefs.size === HARNESS_ARTIFACTS) return;
     if ((node.type === 'link' || node.type === 'image') && node.url && node.url.length <= 4_096 && svgPath(node.url, cwd)) hrefs.add(node.url);
     node.children?.forEach(walk);
   }
-  try { walk(fromMarkdown(message.text)); } catch { return []; }
+  try { walk(fromMarkdown(message.text)); } catch { return new Set<string>(); }
+  return hrefs;
+}
+
+export function nativeArtifactId(messageId: string, href: string, source: string) {
+  return createHash('sha256').update(JSON.stringify([messageId, href, source])).digest('hex');
+}
+
+/** Only files explicitly linked in a reply and inside this computer's paired roots are published. */
+export async function readHarnessArtifacts(message: HarnessMessage, cwd: string, roots: string[]): Promise<HarnessArtifact[]> {
   const artifacts: HarnessArtifact[] = [];
-  for (const href of hrefs) {
+  for (const href of linkedSvgHrefs(message, cwd)) {
     const path = svgPath(href, cwd)!;
-    const source = await readSvg(path, roots).catch(() => null);
-    if (!source) continue;
-    const id = createHash('sha256').update(JSON.stringify([message.id, href, source])).digest('hex');
+    const file = await readSvg(path, roots).catch(() => null);
+    if (!file) continue;
+    const { source } = file;
+    const id = nativeArtifactId(message.id, href, source);
     artifacts.push({ id, turnId: message.turnId, messageId: message.id, kind: 'svg', name: basename(path).slice(0, 255), href, source });
   }
   return artifacts;
+}
+
+export type HarnessActivitySvgRead =
+  | { status: 'available'; artifact: Pick<HarnessArtifact, 'id' | 'messageId' | 'turnId' | 'kind' | 'name'>; bytes: Buffer }
+  | { status: 'unavailable'; reason: 'permission_revoked' | 'missing' | 'changed' | 'unsupported' | 'unverified' | 'read_failed' };
+
+/** The executing node supplies the original message and selected link from its verified
+ * result manifest. The application-facing adapter works with opaque IDs only. */
+export async function readHarnessActivitySvg(
+  message: HarnessMessage, expected: Pick<HarnessArtifact, 'id' | 'messageId' | 'turnId' | 'href'>,
+  cwd: string, roots: string[],
+): Promise<HarnessActivitySvgRead> {
+  if (message.id !== expected.messageId || message.turnId !== expected.turnId || message.role !== 'assistant'
+      || message.streaming || message.phase === 'commentary' || !linkedSvgHrefs(message, cwd).has(expected.href)) {
+    return { status: 'unavailable', reason: 'unverified' };
+  }
+  try {
+    const path = decodeURIComponent(expected.href.split('#', 1)[0]);
+    // Reject absolute paths, URI schemes, Windows separators/drives and traversal
+    // before resolving or probing anything in the filesystem.
+    if (!path || isAbsolute(path) || /[:\\?\x00-\x1f]/.test(path) || path.split('/').includes('..')) {
+      return { status: 'unavailable', reason: 'permission_revoked' };
+    }
+    if (!roots.length) return { status: 'unavailable', reason: 'permission_revoked' };
+    const folder = await assertAllowed(cwd, roots);
+    const file = await readSvg(resolve(folder, path), [folder], true);
+    if (!file) return { status: 'unavailable', reason: 'unsupported' };
+    if (nativeArtifactId(message.id, expected.href, file.source) !== expected.id) {
+      return { status: 'unavailable', reason: 'changed' };
+    }
+    return {
+      status: 'available',
+      artifact: { id: expected.id, messageId: message.id, turnId: message.turnId, kind: 'svg', name: basename(path).slice(0, 255) },
+      bytes: file.bytes,
+    };
+  } catch (error) {
+    if (error instanceof NodeError && error.code === 'PATH_NOT_ALLOWED') return { status: 'unavailable', reason: 'permission_revoked' };
+    if ((error instanceof NodeError && error.code === 'PATH_NOT_FOUND') || (error as NodeJS.ErrnoException)?.code === 'ENOENT') {
+      return { status: 'unavailable', reason: 'missing' };
+    }
+    return { status: 'unavailable', reason: 'read_failed' };
+  }
 }

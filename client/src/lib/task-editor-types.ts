@@ -78,5 +78,5 @@ export type EditorSelectionBookmark = {
 export type TaskDetailHandle = {
   prepareLeave: () => Promise<boolean>;
   ensureSaved: () => Promise<boolean>;
-  requestTransition: (action: () => void) => void;
+  requestTransition: (action: () => void, onCancel?: () => void) => () => void;
 };

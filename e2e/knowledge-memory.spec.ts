@@ -51,7 +51,7 @@ test('记忆草稿分别留在各清单，切页签能找回，取消只丢弃�
   await expect(body).toHaveValue('乙的未保存正文');
 });
 
-test('记忆可以按重要度和标签浏览，并在知识树与关系图里出现', async ({ page, request }) => {
+test('记忆可以按重要度和标签浏览，并在知识树与关系图里出现', async ({ page, request, isMobile }) => {
   await project(request, '记忆清单');
   await openKnowledge(page, '记忆清单');
   await page.getByRole('tab', { name: '长期记忆', exact: true }).click();
@@ -104,15 +104,21 @@ test('记忆可以按重要度和标签浏览，并在知识树与关系图里�
   await expect(page.getByText('铺在透视平面上。')).toBeVisible();
   await expect(page.getByRole('heading', { name: '采用 SQLite' })).toBeVisible();
   // Graph/tree are sub-views; leave through the header back control before the tabs return.
-  await page.getByTestId('context-toolbar').getByRole('button', { name: '工作上下文', exact: true }).click();
+  // Narrow layouts show it icon-only (aria-label 返回工作上下文), wide layouts keep the label 工作上下文.
+  await page.getByTestId('context-toolbar').getByRole('button', { name: /^(工作上下文|返回工作上下文)$/ }).click();
   await page.getByRole('tab', { name: '长期记忆', exact: true }).click();
   await page.getByRole('button', { name: /采用 SQLite/ }).click();
   await page.getByRole('button', { name: '设为历史', exact: true }).click();
+  // Phones show one memory detail page at a time; the empty state lives back on the list.
+  if (isMobile) await page.getByRole('button', { name: '长期记忆', exact: true }).click();
   await expect(page.getByText('当前没有活跃记忆。', { exact: true })).toBeVisible();
   await page.getByRole('button', { name: '查看历史', exact: true }).click();
   await expect(page.getByRole('button', { name: /采用 SQLite/ })).toBeVisible();
   await page.setViewportSize({ width: 390, height: 844 });
-  await expect(page.getByRole('button', { name: /采用 SQLite/ })).toBeVisible();
+  // Below 760px the opened memory becomes its own page again; the filtered list is behind "长期记忆".
+  const memoryRow = page.getByRole('button', { name: /采用 SQLite/ });
+  if (!(await memoryRow.count())) await page.getByRole('button', { name: '长期记忆', exact: true }).click();
+  await expect(memoryRow).toBeVisible();
   // The history filter is active, so the shared "更多" trigger adds the filtered summary to its name.
   await page.getByRole('button', { name: /^更多/ }).click();
   await page.getByRole('menuitemradio', { name: '关系图', exact: true }).click();

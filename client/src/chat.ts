@@ -55,7 +55,22 @@ export type LearningCardPart = {
   title: string;
 };
 
-export type ChatPart = ExternalPromptPart | WorktreeCleanupPart | LearningCardPart;
+/** A direct Harness dispatch receipt shown in the original chat. It reads the live receipt by id. */
+type HarnessDispatchMessagePart = {
+  schemaVersion: 1;
+  type: 'harness_dispatch';
+  id: string;
+  requestId: string;
+  attemptId?: string;
+  targetLabel: string;
+  instruction: string;
+  status: string;
+};
+export type HarnessDispatchReceiptPart = HarnessDispatchMessagePart & { workRequestId: string; planId?: never };
+export type HarnessDispatchPlanPart = HarnessDispatchMessagePart & { planId: string; conversationId?: string; workRequestId?: never };
+export type HarnessDispatchPart = HarnessDispatchReceiptPart | HarnessDispatchPlanPart;
+
+export type ChatPart = ExternalPromptPart | WorktreeCleanupPart | LearningCardPart | HarnessDispatchPart;
 
 export type ChatMessage = {
   runId?: string;
@@ -67,6 +82,7 @@ export type ChatMessage = {
   sources?: AssistantSource[];
   citationSources?: AssistantSource[];
   id?: string;
+  createdAt?: string;
   role: 'user' | 'assistant' | 'tool' | 'system';
   content: string;
   status?: 'streaming' | 'completed' | 'failed';
@@ -229,6 +245,14 @@ export function toolPreview(name: string, args: Record<string, unknown> = {}, re
   if (name === 'web_search') return clip(typeof args.query === 'string' && args.query.trim() ? args.query : (status === 'running' ? t('chat:toolPreview.searchingWeb') : t('chat:toolPreview.read')));
   if (name === 'read_webpage') return clip(typeof args.url === 'string' && args.url.trim() ? args.url : (status === 'running' ? t('chat:toolPreview.readingWebpage') : t('chat:toolPreview.read')));
   if (name === 'propose_worktree_cleanup') return t('chat:toolPreview.waitingCleanup');
+  if (name === 'dispatch_harness') {
+    const reported = result?.data && typeof result.data === 'object' ? (result.data as { status?: unknown }).status : undefined;
+    if (reported === 'needs_target') return t('chat:toolPreview.dispatchNeedsTarget');
+    if (reported === 'failed') return t('chat:toolPreview.runFailed');
+    if (reported === 'pending_authorization' || !result) return t('chat:toolPreview.dispatchProposal');
+    if (reported === 'started') return t('chat:toolPreview.dispatchStarted');
+    return t(reported === 'waiting_device' ? 'chat:harnessDispatch.status.waiting_device' : 'chat:harnessDispatch.status.unknown');
+  }
   if (name === 'orchestration_read') return orchestrationReadPreview(args, status);
   if (name === 'orchestration_stats') return t('chat:toolPreview.orchestration.stats');
   if (name === 'get_time' || name === 'list_plan_time_bands' || name === 'get_work_context' || name === 'query_tasks' || name === 'query_topics' || name === 'get_task_activity' || name === 'search_workspace' || name === 'library_read' || name === 'memory_read' || name === 'get_change_schema') {
@@ -586,7 +610,13 @@ export function applyMessageEvent(messages: ChatMessage[], event: SseEvent): Cha
   if (event.type === 'sources' && event.sources) return messages.map((item) => item.id === event.messageId ? { ...item, sources: event.sources } : item);
   if (event.type === 'external_prompt' && event.part && isChatPart(event.part)) {
     const part = event.part;
-    const index = assistantIndex(messages, event.messageId);
+    if (part.type === 'harness_dispatch' && !event.messageId) return messages;
+    const index = part.type === 'harness_dispatch'
+      ? messages.findIndex((message) => message.id === event.messageId && message.role === 'assistant')
+      : assistantIndex(messages, event.messageId);
+    if (index < 0 && part.type === 'harness_dispatch') {
+      return [...messages, { id: event.messageId, runId: event.runId, role: 'assistant', content: '', status: 'completed', parts: [part] }];
+    }
     if (index < 0) return [...messages, { role: 'assistant' as const, content: '', status: 'completed' as const, parts: [part] }];
     return messages.map((item, itemIndex) => {
       if (itemIndex !== index) return item;
@@ -621,6 +651,15 @@ export function applyMessageEvent(messages: ChatMessage[], event: SseEvent): Cha
 
 function isChatPart(value: unknown): value is ChatPart {
   if (!value || typeof value !== 'object') return false;
+  const raw = value as Record<string, unknown>;
+  if (raw.type === 'harness_dispatch') {
+    const plan = typeof raw.planId === 'string' && raw.planId.length > 0 && raw.workRequestId === undefined
+      && (raw.conversationId === undefined || typeof raw.conversationId === 'string' && raw.conversationId.length > 0);
+    const receipt = typeof raw.workRequestId === 'string' && raw.workRequestId.length > 0 && raw.planId === undefined;
+    return raw.schemaVersion === 1 && (plan || receipt) && [raw.id, raw.requestId].every((id) => typeof id === 'string' && id.length > 0)
+      && (raw.attemptId === undefined || typeof raw.attemptId === 'string' && raw.attemptId.length > 0)
+      && typeof raw.targetLabel === 'string' && typeof raw.instruction === 'string' && typeof raw.status === 'string';
+  }
   const part = value as Partial<ExternalPromptPart> & Partial<WorktreeCleanupPart> & Partial<Omit<LearningCardPart, 'type'>> & { type?: string };
   if (typeof part.id !== 'string') return false;
   if (part.type === 'external_prompt') return typeof part.prompt === 'string' && part.prompt.length > 0;

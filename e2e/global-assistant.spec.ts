@@ -352,8 +352,28 @@ for (const route of ['inbox', 'chat']) test(`mobile full-page swipes open naviga
         await scroller.evaluate(node => { node.scrollTop = 0; });
       });
     }
+    if (route === 'inbox') {
+      await test.step('a swipe that starts on the completion checkbox stays with the control', async () => {
+        const checkbox = page.getByTestId('task-list').getByRole('checkbox').first();
+        // The header expands over 200ms after the scroll reset above, so read the box once it settles.
+        let previous = '';
+        await expect.poll(async () => {
+          const box = await checkbox.boundingBox();
+          const key = box ? `${box.x}:${box.y}:${box.width}:${box.height}` : '';
+          const stable = Boolean(key) && key === previous;
+          previous = key;
+          return stable;
+        }, { message: '完成复选框位置稳定' }).toBe(true);
+        const bounds = (await checkbox.boundingBox())!;
+        await touchDrag(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2, 200, 6);
+        await release();
+        await expect(drawer).toHaveCount(0);
+      });
+    }
     await test.step(`${route}: start inside the page, away from the system edge`, async () => {
-      for (const x of [64, 120, 180]) {
+      // The populated inbox puts the completion checkbox at the old x=64 start, so navigation is
+      // covered from content points that no form control owns.
+      for (const x of route === 'inbox' ? [120, 180] : [64, 120, 180]) {
         await touchDrag(x, 360, 200, 6);
         await release();
         await expect(drawer).toBeVisible();
@@ -571,7 +591,18 @@ test('mobile full-page navigation preserves the task editor draft', async ({ pag
   await expect(detail).toBeVisible();
   const title = detail.locator('textarea').first();
   await title.fill('全页面手势保留的草稿');
-  const bounds = (await detail.locator('.dovun-detail-tabs').boundingBox())!;
+  // 任务详情从底部滑入，聚焦标题后仍会继续上移。先等 tab 条停稳再按当前位置起手；
+  // 否则手势落点会在动画中变成标题输入框，产品按设计拒绝在文本框上开导航抽屉。
+  const anchor = detail.locator('.dovun-detail-tabs');
+  let previousBox = '';
+  await expect.poll(async () => {
+    const box = await anchor.boundingBox();
+    const key = box ? `${box.x}:${box.y}:${box.width}:${box.height}` : '';
+    const stable = Boolean(key) && key === previousBox;
+    previousBox = key;
+    return stable;
+  }, { message: '任务详情 tab 条位置稳定' }).toBe(true);
+  const bounds = (await anchor.boundingBox())!;
   const { session, swipe } = await mobileSwipeSession(page);
   try {
     await swipe(180, bounds.y + bounds.height / 2);
