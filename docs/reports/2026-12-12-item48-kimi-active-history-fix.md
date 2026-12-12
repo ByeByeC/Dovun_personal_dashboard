@@ -108,7 +108,38 @@ npx vitest run src/real-vendor-kimi-history.test.ts --reporter=verbose
 - 历史终稿 id 与实时快照一致；用户消息带 `clientCommandId`；每个 marker 恰好 1 条终稿。
 - 没有新增用户消息或第二轮发送。
 
-### 3.3 关闭 runtime 后仍可读
+### 3.3 真实忙态 HTTP（与在途生成重叠）
+
+新增 `server/src/real-vendor-kimi-busy-history.test.ts`，用一个需要原生权限确认的 shell 工具轮次把 turn 稳定保持在 `inProgress`，再在此时调用产品 `/history`：
+
+```sh
+cd server
+DATABASE_URL='file:/tmp/item48-verify-20261212/kimi-busy/test.db' \
+DOVUN_DATA_DIR=/tmp/item48-verify-20261212/runtime-kimi-busy \
+DOVUN_SYNC_URL='' DOVUN_SYNC_TOKEN='' DOVUN_SERVER_MODE=0 \
+DOVUN_REAL_KIMI_BUSY=1 \
+npx vitest run src/real-vendor-kimi-busy-history.test.ts --reporter=verbose
+# exit 0；1 passed；17.3 s
+```
+
+结果（`/tmp/item48-verify-20261212/kimi-busy/test.log`）：
+
+```json
+{"event":"real-kimi-busy-history","version":"2.9.0",
+ "busy":{"turn":{"id":"kimi48b-busy","status":"inProgress"},"approvals":1,
+  "http":409,"code":"HARNESS_READ_UNAVAILABLE",
+  "error":"Kimi Code 正在处理当前轮，请稍后再读取历史"},
+ "approvalDecision":"reject",
+ "settled":{"turn":{"id":"kimi48b-busy","status":"completed"},"finals":1,"userEchoes":1,"approvals":0},
+ "historyAfter":{"http":200,"finals":1,"users":1,"turnAdopted":true}}
+```
+
+- 忙态由 `inProgress` + 1 个悬挂的原生权限请求共同确认，不是猜测的时间窗。
+- 此时 `/history` 返回 409，错误文案是可控的“正在处理当前轮”，不再是底层 `Internal error`。
+- 拒绝该权限后轮次正常 `completed`，只有 1 条终稿、1 条用户回显，审批清空。
+- 结束后 `/history` 恢复 200，turn 归并为 `kimi48b-busy`，终稿/用户消息仍各 1 条。
+
+### 3.4 关闭 runtime 后仍可读
 
 同一真实探针在关闭 runtime 后仍走 library 读取并成功：
 
@@ -125,7 +156,7 @@ npx vitest run src/real-vendor-kimi-history.test.ts --reporter=verbose
 - 关闭后 library 读取仍成功，说明修复没有改变/破坏原有 fallback。
 - 产品路径在 runtime 关闭后由 `readActiveHistory` 返回 `null` 自动回退；单元回归覆盖该分支。
 
-### 3.4 聚焦回归与类型检查
+### 3.5 聚焦回归与类型检查
 
 ```sh
 cd server
@@ -168,6 +199,7 @@ git diff --check                           # exit 0
 
 - `server/src/node-agent/harness-active-history.test.ts`（新增，4 个回归）。
 - `server/src/real-vendor-kimi-history.test.ts`（修前特征化 409 改为修后 200 + 身份归并断言）。
+- `server/src/real-vendor-kimi-busy-history.test.ts`（新增，真实忙态 409 → 结束后 200 的整链验证）。
 
 报告（2）：
 
@@ -176,11 +208,11 @@ git diff --check                           # exit 0
 
 ## 6. 剩余原生验证边界
 
-1. **Kimi 会话忙时的真实 `/history`**：代码和单测已拒绝忙读取，避免干扰在途轮次；本轮没有用真实长轮次专门触发 busy 的 HTTP 路径。若要补，需一个可稳定持续数秒的 Kimi 合成轮次。
-2. **Kimi 供应商自然重复/晚到**：仍未观察到，也没有正式触发条件；本轮只验证同进程 `session/load` 回放和关闭后 library 读取。
+1. **Kimi 会话忙时的真实 `/history`**：已用真实悬挂原生权限请求稳定制造 `inProgress` 重叠，`/history` 409 的受控文案与结束后 200 的归并均已验证（§3.3）。
+2. **Kimi 供应商自然重复/晚到**：仍未观察到，也没有正式触发条件；本轮只验证同进程 `session/load` 回放、忙态拒绝和关闭后 library 读取。
 3. **Codex/Claude 自然重复/晚到**：沿用前一轮边界；正常重连/恢复已验，供应商自然重复未验。
 4. **Grok/ZCode/DSH 重连重复/晚到**：仍未跑有界真实实验；Grok/ZCode 审批与 OpenCode 回放沿用 #39/#41。
-5. **全量**：按要求未跑；修复与验证提交就绪后通知主控，供 #49 集成后跑正式全量。
+5. **全量**：按要求未跑；修复与验证提交已通知主控，供 #49 集成后跑正式全量。
 
 ## 7. 复核命令
 
@@ -197,6 +229,9 @@ npx vitest run src/node-agent/harness-active-history.test.ts
 DATABASE_URL='file:/tmp/item48-fix-check-kimi/test.db' DOVUN_DATA_DIR=/tmp/item48-fix-check-kimi/runtime \
 DOVUN_SYNC_URL='' DOVUN_SYNC_TOKEN='' DOVUN_SERVER_MODE=0 DOVUN_REAL_KIMI_HISTORY=1 \
 npx vitest run src/real-vendor-kimi-history.test.ts
+DATABASE_URL='file:/tmp/item48-fix-check-busy/test.db' DOVUN_DATA_DIR=/tmp/item48-fix-check-busy/runtime \
+DOVUN_SYNC_URL='' DOVUN_SYNC_TOKEN='' DOVUN_SERVER_MODE=0 DOVUN_REAL_KIMI_BUSY=1 \
+npx vitest run src/real-vendor-kimi-busy-history.test.ts
 cd ..
 npx tsc --noEmit -p server/tsconfig.json
 ```

@@ -209,7 +209,7 @@ npx vitest run src/real-vendor-claude-recovery.test.ts --reporter=verbose
 
 ## 8. 未完成项与确切缺口
 
-1. **Kimi 活跃会话 `/history` 关联**：已由主控授权修复（`msg_3c8fc4fc61c8`）。修复前 409 证据为 `kimi2/test3.log`，修复后真实 200/身份归并与单测见 `2026-12-12-item48-kimi-active-history-fix.md`；剩余的是真实“会话忙”HTTP 路径和供应商自然重复/晚到。
+1. **Kimi 活跃会话 `/history` 关联**：已由主控授权修复（`msg_3c8fc4fc61c8`）。修复前 409 证据为 `kimi2/test3.log`，修复后真实 200/身份归并与单测见 `2026-12-12-item48-kimi-active-history-fix.md`；真实忙态 HTTP 已用悬挂原生权限请求补验（409 受控文案，结束后 200 归并），剩余的是供应商自然重复/晚到。
 2. **Kimi 供应商自然重复/晚到**：未观察到，也没有正式触发条件。现有证据只覆盖同进程 `session/load` 回放和关闭后读取成功；不能据此声明供应商会自然重复。缺 vendor 侧触发/真实 trace。
 3. **Codex 供应商自然重复/晚到**：未观察到。Codex app-server 没有暴露重放/延迟帧的正式开关；本轮只验证了正常重连、终态和同 command 幂等。缺 vendor 侧正式触发或真实异常 trace；本地代理注入不能算自然事件。
 4. **Codex 默认模型**：全局配置仍是 `gpt-6.3-astra`，不在 0.172.0 官方目录；本轮用 `gpt-6.2-sol` 的进程级覆盖。若产品要以 `gpt-6.3-astra` 运行，需要更新 CLI/账号提供该模型，或由用户确认把全局默认改到受支持模型；本轮未改。
