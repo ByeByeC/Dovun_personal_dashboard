@@ -1230,6 +1230,12 @@ export function useChat({ pageContext, selectedTopicId, taskId = '', view, ident
           }
         }
         if (!current() || !pendingRequest.current || restoreAttempt.current === visit) return;
+        // A new conversation's id arrives while its first send is still streaming. That pending
+        // request is the active turn, not a leftover: restoring it here flips the header and banner
+        // to "connection dropped" even though the reply finishes normally. A real failure is
+        // reported by send()/trackRun() itself. Record the visit as handled so a later dependency
+        // change cannot replay this turn behind the user's back.
+        if (busyRef.current || mutatingRef.current) { restoreAttempt.current = visit; return; }
         setInterrupted(true);
         if (!suppressPendingReplay) {
           restoreAttempt.current = visit;
