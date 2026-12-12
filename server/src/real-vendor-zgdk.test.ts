@@ -1,6 +1,6 @@
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { createInterface } from 'node:readline';
-import { mkdir, mkdtemp, open, readdir, readFile, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, open, readdir, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
@@ -60,7 +60,11 @@ afterAll(async () => {
   // Only the synthetic project directories created by this run are removed from the native
   // Grok store; the real ~/.grok config, credentials and user sessions are untouched.
   for (const cwd of syntheticCwds) {
-    await rm(join(grokSessionsDirectory(), encodeURIComponent(cwd)), { recursive: true, force: true }).catch(() => undefined);
+    // Grok records the canonical path (`/private/var/...`), while the temp directory is created
+    // through `/var/...`; remove both spellings so no synthetic session state is left behind.
+    for (const path of new Set([cwd, await realpath(cwd).catch(() => cwd)])) {
+      await rm(join(grokSessionsDirectory(), encodeURIComponent(path)), { recursive: true, force: true }).catch(() => undefined);
+    }
   }
   if (folder) await rm(folder, { recursive: true, force: true, maxRetries: 3 });
 }, 60_000);
@@ -72,7 +76,9 @@ const targets: Target[] = [
     ZCODE_SESSION_DB_PATH: join(root, 'native-sessions.db'),
     ZCODE_STORAGE_DIR: join(root, 'zcode-storage'),
   }) },
-  { harness: 'grok', name: 'Grok', env: () => ({}) },
+  // Folder trust only gates the synthetic project's own `.grok/config.toml` (an `ask` rule);
+  // it is a process environment switch for this probe, never a change to the real user config.
+  { harness: 'grok', name: 'Grok', env: () => ({ GROK_FOLDER_TRUST: '0' }) },
   { harness: 'dsh', name: 'DSH', env: () => ({}) },
   { harness: 'kimi', name: 'Kimi Code', env: () => ({}) },
 ];
@@ -209,6 +215,14 @@ async function openSession(target: Target, label: string) {
   const cwd = join(root, 'project');
   await mkdir(cwd, { recursive: true });
   syntheticCwds.add(cwd);
+  if (target.harness === 'grok') {
+    // A project-scoped declarative `ask` rule: supported by the installed CLI and harmless.
+    // The installed user config is always-approve, where shell `ask` rules still gate the call,
+    // so this gives a real approval request without editing ~/.grok/config.toml.
+    await mkdir(join(cwd, '.grok'), { recursive: true });
+    await writeFile(join(cwd, '.grok', 'config.toml'), '[permission]\nask = ["Bash(printf *)"]\n');
+    await execFileSync('git', ['init', '-q', cwd]);
+  }
   const stamp = new Date().toISOString();
   const projectId = 'zgdk-project-' + nodeId;
   await prisma.project.create({ data: { id: projectId, name: `${target.harness} ${label}`, createdAt: stamp, updatedAt: stamp } });
@@ -317,55 +331,69 @@ async function sendAndWait(ctx: Ctx, id: string, text: string, timeout = 120_000
 
 /* ------------------------------------------------------------------ approval */
 
-async function approvalProbe(target: Target) {
-  const ctx = await openSession(target, 'approval');
+async function approvalProbe(target: Target, decision: 'accept' | 'decline' = 'accept', label: string = decision) {
+  const ctx = await openSession(target, `approval-${label}`);
+  const marker = target.harness === 'zcode' ? 'zcode-approval.txt'
+    : target.harness === 'grok' ? 'grok-approval.txt' : 'native-approval.txt';
   try {
     const first = await waitReady(ctx);
     expect(first).not.toBeNull();
     let ready = await waitReady(ctx);
+    let configured = 'not_needed';
     if (target.harness === 'zcode') {
-      const guard = await ctx.command({ operation: 'configure', commandId: 'zcode-guarded', expectedEpoch: ready!.epoch,
-        expectedSettingsRevision: ready!.view.settings?.revision ?? 0, changes: { permissionMode: 'guarded' } });
-      if (guard.status === 200) {
-        await ctx.waitReceipt('zcode-guarded');
-        ready = await waitReady(ctx);
-      }
+      // Build is a declared native mode: it pauses before side-effect tools. Guarded only pauses
+      // for a fixed dangerous-command list, so it is not the right approval trigger.
+      const guard = await ctx.command({ operation: 'configure', commandId: 'zcode-build', expectedEpoch: ready!.epoch,
+        expectedSettingsRevision: ready!.view.settings?.revision ?? 0, changes: { permissionMode: 'build' } });
+      configured = guard.status === 200 ? (await ctx.waitReceipt('zcode-build')).status : `http_${guard.status}`;
+      ready = await waitReady(ctx);
     }
     const send = await ctx.command({ operation: 'send', commandId: `${target.harness}-approval`, expectedEpoch: ready!.epoch,
       text: target.harness === 'zcode'
-        ? 'Run the shell command printf NATIVE_APPROVAL_OK and then reply with its output.'
-        : 'Create a new file named native-approval.txt in the current project with the text NATIVE_APPROVAL_OK, then reply done.' });
-    let approval;
+        ? `Create a new file named ${marker} in the current project containing the text NATIVE_APPROVAL_OK, then reply done.`
+        : target.harness === 'grok' ? `Run this exact shell command with your Bash tool: printf NATIVE_APPROVAL_OK > ${marker}`
+          : 'Create a new file named native-approval.txt in the current project with the text NATIVE_APPROVAL_OK, then reply done.' });
+    let approval: NonNullable<Awaited<ReturnType<Ctx['snapshot']>>>['view']['approvals'][number] | undefined;
     let current = ready!;
     if (send.status === 200) {
       for (let i = 0; i < 150; i += 1) {
         const row = await ctx.detail();
         if (row.snapshot) current = row.snapshot;
         approval = current.view.approvals[0];
-        if (approval || ['completed', 'failed'].includes(current.view.turn?.status ?? '')) break;
+        if (approval || ['completed', 'failed', 'interrupted'].includes(current.view.turn?.status ?? '')) break;
         await sleep(200);
       }
     }
+    const turnId = current.view.turn?.id ?? null;
+    const shownOnTurn = Boolean(approval && turnId && approval.turnId === turnId);
+    const approvalRecord = approval ? { id: approval.id, kind: approval.kind, details: approval.details.slice(0, 300),
+      decisions: approval.decisions ?? null, options: approval.options?.map(({ id, scope }) => ({ id, scope })) ?? null } : null;
     let approvalOutcome = 'not_surfaced';
     if (approval) {
-      const option = approval.options?.[0]?.id;
-      const decision = option
-        ? { operation: 'choosePermission', commandId: `${target.harness}-approval-choose`, expectedEpoch: current.epoch, requestId: approval.id, optionId: option }
-        : { operation: 'resolveApproval', commandId: `${target.harness}-approval-choose`, expectedEpoch: current.epoch, requestId: approval.id, decision: 'accept' };
-      const chosen = await ctx.command(decision);
-      if (chosen.status === 200) {
+      // Grok offers decisions, not native options; opencode/Kimi/ZCode answer with an option id.
+      const option = approval.options?.find((item) => item.scope === (decision === 'accept' ? 'once' : 'deny'))?.id
+        ?? approval.options?.[0]?.id;
+      const command = target.harness === 'grok' || !option
+        ? { operation: 'resolveApproval', commandId: `${target.harness}-approval-choose`, expectedEpoch: current.epoch, requestId: approval.id, decision }
+        : { operation: 'choosePermission', commandId: `${target.harness}-approval-choose`, expectedEpoch: current.epoch, requestId: approval.id, optionId: option };
+      const chosen = command ? await ctx.command(command) : null;
+      if (chosen?.status === 200) {
         const ack = await ctx.waitReceipt(`${target.harness}-approval-choose`);
         if (ack.status === 'accepted') {
-          approvalOutcome = 'approved';
-          await ctx.waitTurn((turn) => !!turn && ['completed', 'failed', 'interrupted'].includes(turn.status), 90_000);
-        }
-      }
+          approvalOutcome = decision === 'accept' ? 'approved' : 'declined';
+          await ctx.waitTurn((turn) => !!turn && ['completed', 'failed', 'interrupted'].includes(turn.status), 120_000);
+        } else approvalOutcome = `choose_${ack.status}`;
+      } else approvalOutcome = chosen ? `choose_http_${chosen.status}` : 'no_matching_option';
     }
     const final = await ctx.detail();
-    console.log(JSON.stringify({ event: 'real-vendor-probe', harness: target.harness, probe: 'approval',
-      sendHttp: send.status, approval: approvalOutcome, approvalSurface: approval ? approval.kind : null,
-      turn: final.snapshot?.view.turn?.status ?? null, threadId: final.snapshot?.threadId ?? final.threadId ?? null,
-      sessionId: ctx.sessionId, stderrTail: await ctx.stderrTail(6) }));
+    const content = await readFile(join(ctx.cwd, marker), 'utf8').catch(() => null);
+    const assistant = final.snapshot?.view.messages.filter((message) => message.role === 'assistant').at(-1)?.text ?? '';
+    console.log(JSON.stringify({ event: 'real-vendor-probe', harness: target.harness, probe: 'approval', decision, label,
+      configured, sendHttp: send.status, approval: approvalOutcome, approvalRecord, shownOnTurn, turnId,
+      approvalsAfter: final.snapshot?.view.approvals.length ?? null,
+      turn: final.snapshot?.view.turn?.status ?? null, marker: content, assistantTail: assistant.slice(-160),
+      threadId: final.snapshot?.threadId ?? final.threadId ?? null, sessionId: ctx.sessionId,
+      stderrTail: await ctx.stderrTail(6) }));
   } finally { await ctx.kill(); }
 }
 
@@ -609,6 +637,14 @@ for (const target of targets) {
     await restartProbe(target, 'completed', 'completed');
   }, 600_000);
 }
+
+it.runIf(real)('real Grok approval decline leaves no side effect', async () => {
+  await approvalProbe(byHarness('grok'), 'decline', 'a-grok-decline');
+}, 300_000);
+
+it.runIf(real)('real ZCode build-mode approval decline leaves no side effect', async () => {
+  await approvalProbe(byHarness('zcode'), 'decline', 'a-zcode-decline');
+}, 300_000);
 
 it.runIf(real)('real Grok restart after interrupted turn', async () => {
   await restartProbe(byHarness('grok'), 'interrupted', 'interrupted');
