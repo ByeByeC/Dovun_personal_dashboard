@@ -113,11 +113,16 @@ test('记忆可以按重要度和标签浏览，并在知识树与关系图里�
   if (isMobile) await page.getByRole('button', { name: '长期记忆', exact: true }).click();
   await expect(page.getByText('当前没有活跃记忆。', { exact: true })).toBeVisible();
   await page.getByRole('button', { name: '查看历史', exact: true }).click();
-  await expect(page.getByRole('button', { name: /采用 SQLite/ })).toBeVisible();
-  await page.setViewportSize({ width: 390, height: 844 });
-  // Below 760px the opened memory becomes its own page again; the filtered list is behind "长期记忆".
   const memoryRow = page.getByRole('button', { name: /采用 SQLite/ });
-  if (!(await memoryRow.count())) await page.getByRole('button', { name: '长期记忆', exact: true }).click();
+  await expect(memoryRow).toBeVisible();
+  await expect(memoryRow).toHaveAttribute('aria-pressed', String(!isMobile));
+  await page.setViewportSize({ width: 390, height: 844 });
+  // The desktop selection opens a detail page after the media query updates.
+  // Phones already returned to the list above. Don't inspect the pre-resize DOM.
+  if (!isMobile) {
+    await expect(page.getByRole('heading', { name: '采用 SQLite', exact: true })).toBeVisible();
+    await page.getByRole('button', { name: '长期记忆', exact: true }).click();
+  }
   await expect(memoryRow).toBeVisible();
   // The history filter is active, so the shared "更多" trigger adds the filtered summary to its name.
   await page.getByRole('button', { name: /^更多/ }).click();

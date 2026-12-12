@@ -39,7 +39,7 @@ test('independently compare shared dialog chrome and editor across four actual r
     return route.fulfill({ json: { data: null, error: null } });
   });
   const messages = [{ id: 'h-user', turnId: 'h-turn', role: 'user', text: commonQuestion, order: 1 }, { id: 'h-assistant', turnId: 'h-turn', role: 'assistant', text: commonReply, phase: 'final_answer', order: 2 }];
-  const snapshot = { type: 'snapshot', epoch: 1, seq: 1, view: { messages, turn: { id: 'h-turn', status: 'completed' }, approvals: [], error: null, tools: [] } };
+  const snapshot = { type: 'snapshot', threadId: 'qa-native', epoch: 1, seq: 1, view: { messages, turn: { id: 'h-turn', status: 'completed' }, approvals: [], error: null, tools: [] } };
   const harness = { id: harnessId, harness: 'codex', title: '合成 Codex 会话', status: 'ready', online: true, current: true, nodeId: 'qa-node', nodeName: '合成电脑', projectName: '合成项目', threadId: 'qa-native', epoch: 1, locationId: 'qa-location', workspaceAvailable: true, settingsAvailable: false, historyAvailable: false, error: null, startCommandId: 'qa-start', updatedAt: date, snapshot };
   await page.route(/\/api\/v1\/harness-sessions(?:\/|\?|$)/, route => {
     const path = new URL(route.request().url()).pathname;
