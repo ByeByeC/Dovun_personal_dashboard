@@ -591,7 +591,18 @@ test('mobile full-page navigation preserves the task editor draft', async ({ pag
   await expect(detail).toBeVisible();
   const title = detail.locator('textarea').first();
   await title.fill('全页面手势保留的草稿');
-  const bounds = (await detail.locator('.dovun-detail-tabs').boundingBox())!;
+  // 任务详情从底部滑入，聚焦标题后仍会继续上移。先等 tab 条停稳再按当前位置起手；
+  // 否则手势落点会在动画中变成标题输入框，产品按设计拒绝在文本框上开导航抽屉。
+  const anchor = detail.locator('.dovun-detail-tabs');
+  let previousBox = '';
+  await expect.poll(async () => {
+    const box = await anchor.boundingBox();
+    const key = box ? `${box.x}:${box.y}:${box.width}:${box.height}` : '';
+    const stable = Boolean(key) && key === previousBox;
+    previousBox = key;
+    return stable;
+  }, { message: '任务详情 tab 条位置稳定' }).toBe(true);
+  const bounds = (await anchor.boundingBox())!;
   const { session, swipe } = await mobileSwipeSession(page);
   try {
     await swipe(180, bounds.y + bounds.height / 2);
