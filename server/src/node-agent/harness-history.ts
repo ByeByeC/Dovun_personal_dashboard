@@ -121,7 +121,9 @@ export async function projectCodexHistory(data: unknown, cwd: string, roots: str
     let answer: HarnessMessage | undefined;
     for (const item of codexItems(entry.items)) {
       if (item.type === 'userMessage' && typeof item.clientId === 'string') clients.add(item.clientId);
-      const message = codexMessage(item, turn.id);
+      // A live attachment can list a partial answer as a regular history item.
+      // Preserve its ability to receive subsequent deltas until item/completed.
+      const message = codexMessage(item, turn.id, subscribed && turn.status === 'inProgress' && item.status !== 'completed');
       if (message) {
         messages.push({ ...message, order: ++order });
         if (message.role === 'assistant' && message.phase !== 'commentary') answer = message;

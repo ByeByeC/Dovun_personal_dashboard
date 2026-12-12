@@ -173,7 +173,21 @@ for await (const line of createInterface({ input: process.stdin })) {
       reply(id, { turn: active });
       notify('turn/started', { turn: active });
       pushUser(params);
-      if (params.input[0].text === '画一张 SVG 测试图') {
+      if (library && params.input[0].text === '检查订单列表的空状态') {
+        for (const item of [
+          { type: 'agentMessage', id: 'intro', phase: 'commentary', text: '已定位订单列表。先修复空状态，再验证键盘操作。' },
+          { type: 'collabAgentToolCall', tool: 'spawnAgent', id: 'child', receiverThreadIds: ['fixture-child'], status: 'completed' },
+          { type: 'commandExecution', id: 'before', status: 'failed', command: 'npm test -- orders', exitCode: 1, aggregatedOutput: 'EmptyState: missing accessible name' },
+          { type: 'fileChange', id: 'edit', status: 'completed', changes: [{ path: 'src/orders/EmptyState.tsx', kind: { type: 'update' },
+            diff: '@@ -8,1 +8,2 @@\n-<section>暂无订单</section>\n+<section aria-label="订单列表">暂无订单</section>\n+<a href="/new">新建订单</a>' }] },
+          { type: 'commandExecution', id: 'after', status: 'completed', command: 'npm test -- orders', exitCode: 0, aggregatedOutput: 'Orders · 6 passed' },
+        ]) {
+          active.items.push(item);
+          notify('item/completed', { turnId: active.id, item });
+        }
+        persist();
+        notify('turn/plan/updated', { turnId: active.id, plan: [{ step: '修复空状态', status: 'completed' }, { step: '验证键盘操作', status: 'inProgress' }] });
+      } else if (params.input[0].text === '画一张 SVG 测试图') {
         void diagramTurn(active);
       } else if (library && params.input[0].text.startsWith('完成测试：')) {
         const item = { type: 'agentMessage', id: 'reply-' + active.id, text: params.input[0].text + ' 已回复', phase: 'final_answer' };
@@ -193,7 +207,17 @@ for await (const line of createInterface({ input: process.stdin })) {
       log('turn/steer');
       reply(id, { turnId: active.id });
       pushUser(params);
-      if (params.input[0].text === 'fill event cache') {
+      if (params.input[0].text.includes('也检查窄屏') && library) {
+        const item = { type: 'agentMessage', id: 'verified', phase: 'final_answer', text: '已补上订单列表的无障碍名称和新建入口。6 项测试通过，窄屏检查完成。' };
+        active.items.push(item);
+        notify('item/completed', { turnId: active.id, item });
+        const turnId = active.id;
+        finish('completed');
+        notify('item/agentMessage/delta', { turnId, itemId: item.id, delta: 'late' });
+        notify('turn/started', { turn: { id: turnId, status: 'inProgress' } });
+      } else if (params.input[0].text === 'fail queue fixture') {
+        finish('failed');
+      } else if (params.input[0].text === 'fill event cache') {
         for (let i = 0; i < 140; i++) {
           notify('item/agentMessage/delta', { itemId: 'response-' + active.id, turnId: active.id, delta: 'x' });
         }
@@ -203,6 +227,10 @@ for await (const line of createInterface({ input: process.stdin })) {
       break;
     case 'turn/interrupt':
       log('turn/interrupt');
+      if (active?.items[0]?.content[0]?.text === '拒绝取消测试') {
+        send({ id, error: { code: -32602, message: 'cancel rejected' } });
+        break;
+      }
       reply(id, {});
       finish('interrupted');
       break;

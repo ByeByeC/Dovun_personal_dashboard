@@ -73,6 +73,8 @@ export class HarnessController {
   private readonly directory: string;
   private release?: Awaited<ReturnType<typeof exclusiveDataGuard>>;
   private binding: Binding | null = null;
+  // An explicit promotion after failure is single-use and never survives a restart.
+  private resumeQueue?: { revision: number; itemId: string };
   private generation = 0;
   private app: HarnessRuntime | null = null;
   private opening: Promise<HarnessRuntime> | null = null;
@@ -211,6 +213,7 @@ export class HarnessController {
     const disconnected = () => {
       if (generation !== this.generation) return;
       this.generation++;
+      this.resumeQueue = undefined;
       if (!this.app) return;
       const binding = this.binding;
       this.app = null;
@@ -339,11 +342,11 @@ export class HarnessController {
       });
       const notifications = this.attaching?.notifications ?? [];
       this.attaching = null;
-      const materialized = new Set([...view.messages, ...(view.tools ?? [])].map((item) => item.id));
+      const materialized = new Set([...view.messages, ...(view.tools ?? [])].map((item) => JSON.stringify([item.turnId, item.id])));
       for (const { method, params, id } of notifications) {
-        if (openCode && method === 'item/started' && materialized.has(text(asObject(params.item).id))) continue;
-        if (method.endsWith('/delta') && materialized.has(text(params.itemId))) continue;
-        if (method.endsWith('/outputDelta') && materialized.has(text(params.itemId))) continue;
+        const itemId = method === 'item/started' ? asObject(params.item).id : params.itemId;
+        if ((method === 'item/started' || method.endsWith('/delta') || method.endsWith('/outputDelta'))
+            && materialized.has(JSON.stringify([params.turnId, itemId]))) continue;
         this.receive(method, params, id);
       }
       return prior.parked === true && prior.epoch === lease.epoch && view.turn?.status !== 'unknown';
@@ -819,6 +822,9 @@ export class HarnessController {
     }
     const previousCommand = binding.queueCommand;
     await this.saveQueue(next, command.commandId);
+    if (command.operation === 'sendQueuedNow' && this.view.turn?.status === 'failed') {
+      this.resumeQueue = { revision: next.revision, itemId: command.itemId };
+    }
     if (command.operation === 'sendQueuedNow' && this.view.turn?.status === 'inProgress') {
       try { await this.app!.request('turn/interrupt', { threadId: binding.threadId, turnId: this.view.turn.id }); }
       catch (error) {
@@ -848,6 +854,9 @@ export class HarnessController {
       return;
     }
     if (!queue || item?.status !== 'queued') return;
+    if (this.view.turn?.status === 'failed' &&
+        (this.resumeQueue?.revision !== queue.revision || this.resumeQueue.itemId !== item.id)) return;
+    this.resumeQueue = undefined;
     this.work = this.promoteQueue(queue, item).catch(async (error: unknown) => {
       const current = this.binding?.queue;
       if (current?.items[0]?.id !== item.id) return;
@@ -1089,6 +1098,7 @@ export class HarnessController {
   }
 
   private async dropApp() {
+    this.resumeQueue = undefined;
     this.generation++;
     const app = this.app;
     this.app = null;
