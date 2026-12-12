@@ -268,3 +268,26 @@ with its history exactly once, and completed one explicit new send.
 This closes the OpenCode concurrency/old-thread gap; the remaining 6.2–6.10 matrix and the 37-red
 impact are itemised in `docs/reports/2026-12-11-item23-targeted-native.md` (Round 14). Stable reds
 remain unchanged and not caused by this work; no full rerun was done.
+
+## 13. Addendum (2026-12-12): default-page discovery correction, Codex old/shared session, affected E2E
+
+Two isolated probes closed gaps on this candidate. The round-14 claim that `native/index` returned
+no thread was a probe misread: `indexNativeHarnessThreads()` upserts local rows and its HTTP response
+only carries `nextCursor`; the page reads rows back from `GET /harness-sessions`. With a new
+OpenCode 2.4.1 session created before any Dovun row, `native/index` paginated over 2 pages, the
+default list showed the row (ready, native, bound to the project) before `native/open`, history read
+the old reply once, `native/open` returned the same row/thread, and one explicit send completed.
+
+For Codex 0.172.0 the host shared app-server socket created and completed a synthetic old thread
+before Dovun knew it. `native/index` + the default list found it, `native/open` attached the same
+thread, history read once, and one explicit send completed `CODEX_NEW_OK`. Two independent Dovun
+event views on a slow turn reported the same native turn id and final `CODEX_SHARE_OK`, the host turn
+list had one matching turn and the view one user echo, so the prompt was not dispatched twice.
+Grok 1.0.50 now declares `default/acceptEdits/auto/dontAsk/bypassPermissions/plan` modes but no new
+approval trigger was reproduced; the Grok/ZCode approval gaps remain trigger gaps.
+
+The affected 6.9 E2E set for the Grok propagation fix is green on this candidate: harness-sessions
+7/7, harness-entry + dispatch-authorization 20/20, orchestration 15/15, harness-recovery-ui 1/1 and
+the dedicated Hub trust 2/2. Focused unit tests `harness-opencode` 11/11, `harness-session-list` 1/1,
+`harness-sessions` 10/10, `harness-resume` 4/4, `harness-grok` 6/6; server `tsc` and
+`git diff --check` clean. No product code changed this round, so no build was run.

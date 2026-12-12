@@ -189,5 +189,13 @@ DOVUN_REAL_VENDORS=1 ../node_modules/.bin/vitest run src/real-vendor-node-proces
 
 - 隔离 OpenCode 2.4.1 单服务、两合成项目并发：ask 项目审批通过并完成 `CONC_ASK_OK`；仅 allow 项目的 prompt 响应被代理按 session 丢弃，回执 `unknown`，另一项目不受影响；allow 原生只接收一次，客户端刷新后原回复 `CONC_ALLOW_OK` 可见且无重发。
 - 代理对真实 `session.execution.succeeded` 事件做 1.2 s 迟到重放：终态 `REPLAY_OK`、消息数 3→3、命令一次 accepted，未新增结果；标注为代理重放而非供应商自然重复。
-- 旧会话：先由隔离原生客户端创建并完成 `OLD_NATIVE_OK`，再经正常项目 `native` catalog 与 `native/open` 导入，同一 native thread、旧回复仅一次，新发送完成 `NEW_AFTER_IMPORT_OK`。全局 `native/index` 在该合成节点未列出，记录为入口差异，未改产品。
+- 旧会话：先由隔离原生客户端创建并完成 `OLD_NATIVE_OK`，再经正常项目 `native` catalog 与 `native/open` 导入，同一 native thread、旧回复仅一次，新发送完成 `NEW_AFTER_IMPORT_OK`。本轮误读 `native/index` 响应，下一轮已纠正：该接口只返回 `nextCursor`，行数据由默认列表读回。
 - 聚焦 `harness-opencode` 11/11；`tsc`、`git diff --check` 通过；未改产品代码、未跑构建。6.2–6.10 状态与 37 条基线红影响已整理进 targeted-native Round 14。
+
+
+## 默认页发现纠正、Codex 旧/共享会话与受影响 E2E（2026-12-12 第十二轮）
+
+- 纠正上轮 `native/index`“无 thread”判断：`indexNativeHarnessThreads()` 扫描后 upsert 本地行，HTTP 仅返回 `{ nextCursor }`；真实页面再读 `GET /harness-sessions`。OpenCode 2.4.1 隔离探针（`DOVUN_REAL_OPENCODE_INDEX=1`）：原生先建旧会话、确认 DB/列表均无行；按页面参数调用 `native/index` 并分页 2 页（响应只有 `nextCursor`）；默认列表在 `native/open` 前找到该行（ready/native、绑定项目），历史 `INDEX_OLD_OK` 一次，`native/open` 同一行/thread，显式新发送 `INDEX_NEW_OK` 完成，旧回复仍一次。
+- Codex `0.172.0`（`DOVUN_REAL_CODEX_OLD=1`）：由 host 共享 app-server control socket（`shared:true`）先建并完成合成旧 thread；`native/index` + 默认列表发现、`native/open` 接回同一 thread、历史一次、显式新发送 `CODEX_NEW_OK` 完成。慢轮用两个独立 Dovun SSE 视图同时观察：同一原生 turn id、同一终稿 `CODEX_SHARE_OK`；host turn list 仅 1 条匹配、视图用户提示 1 次，未重复发送。socket 不可用时的独立 app-server 回退已在探针标注。
+- Grok `1.0.50` CLI 现声明 `default/acceptEdits/auto/dontAsk/bypassPermissions/plan` 权限模式；Dovun 原生 settings 上轮仍读回 `default/auto/bypassPermissions`。未发现新的可复现审批触发，未重复提示；Grok/ZCode 审批继续记触发缺口。ZCode `4.2.0` 声明仍为 `build/guarded/yolo`。
+- 受影响 6.9 E2E：`harness-sessions` 7/7、`harness-entry`+`harness-dispatch-authorization` 20/20、`playwright.orchestration.config.ts` 15/15、`harness-recovery-ui` 1/1、专用 `playwright.hub-trust.config.ts` 2/2。聚焦单测 `harness-opencode` 11/11、`harness-session-list` 1/1、`harness-sessions` 10/10、`harness-resume` 4/4、`harness-grok` 6/6；`tsc`、`git diff --check` 通过。本轮未改产品代码，未跑构建；隔离库/合成项目/进程已清理，前后 `activeSyncBinding`/`readSyncBinding` 为 null。

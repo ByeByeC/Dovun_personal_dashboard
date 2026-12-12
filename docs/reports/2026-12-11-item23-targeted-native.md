@@ -678,21 +678,23 @@ DOVUN_REAL_OPENCODE_CONCURRENCY=1 npx vitest run src/real-vendor-opencode-concur
   was made for this observation; it is recorded as a probe/entry difference.
 
 No product code changed this round. Focused regression `harness-opencode` 11/11; server `tsc` and
-`git diff --check` clean. Temp service/proxy/DB/child state cleaned; `activeSyncBinding` and
-`readSyncBinding` were unbound before and after.
+`git diff --check` clean. The round-14 note that `native/index` returned no thread is corrected in
+Round 15: the HTTP response only carries `nextCursor` and the rows are read from the default list.
+Temp service/proxy/DB/child state cleaned; `activeSyncBinding` and `readSyncBinding` were unbound
+before and after.
 
-## Current OpenSpec 6.2–6.10 status (after round 14)
+## Current OpenSpec 6.2–6.10 status (after round 15)
 
 | Item | Verified locally | Remaining / classification |
 | --- | --- | --- |
-| 6.2 Codex | dispatch/stream/final, approval, cancel, restart, steer, rerun, compact, approvePlan, fork | old/shared-session variants, permission-policy combinations, duplicate/late native boundaries; local-fillable partly, duplicate contract-only |
+| 6.2 Codex | dispatch/stream/final, approval, cancel, restart, steer, rerun, compact, approvePlan, fork; host-created old thread discovered via `native/index` + default list, imported on the same thread, history once, explicit new send; two Dovun views share one native turn/final with one echo | permission-policy combinations, duplicate/late native boundaries; duplicate contract-only |
 | 6.3 Claude | dispatch/stream/final, approval, cancel, restart, acceptEdits, local unsupported rejection, missing-history failure | duplicate/late, combined restart fence, wider permission matrix; contract/local |
 | 6.4 ZCode | dispatch/stream/final, cancel, restart, draft, catalog limits, occupancy/release, live attach, 2-page history, local 409s | guarded approval trigger not reproduced (trigger gap); plan mode explicitly unsupported over ACP |
-| 6.5 OpenCode | dispatch/stream/final, project ask/allow, SSE reconnect, unknown + recovery, concurrent projects/drop/reattach, proxy replay, old-thread import | wider rule matrix and more than two concurrent sessions; local-fillable |
+| 6.5 OpenCode | dispatch/stream/final, project ask/allow, SSE reconnect, unknown + recovery, concurrent projects/drop/reattach, proxy replay, old-thread import; `native/index` pagination + default-list discovery before `native/open` | wider rule matrix and more than two concurrent sessions; local-fillable |
 | 6.6 Grok | dispatch/stream/final, cancel, restart, auto-mode native reopen (same thread), image local rejection | approval trigger not reproduced; duplicate/late contract-only; advanced query/propagation fixed |
 | 6.7 DSH | dispatch/stream/final, cancel, restart, bridge presets, occupancy/release, bridge cleanup, no-bridge fallback, accepted-then-unknown + recovery | plan mode explicitly unsupported over ACP; duplicate/late contract-only |
 | 6.8 Kimi | dispatch/stream/final, approval, cancel, restart, capabilities, image prompt, fork, occupancy/release, disconnect + recovery | duplicate/late contract-only |
-| 6.9 | full `test:all` on 3e25ef9 (43 failures classified), affected Harness/orchestration E2E green | 37 stable reds remain; not all green |
+| 6.9 | full `test:all` on 3e25ef9 (43 failures classified); affected Harness/orchestration E2E green; on this candidate `harness-sessions` 7/7, `harness-entry`+`harness-dispatch-authorization` 20/20, orchestration 15/15, `harness-recovery-ui` 1/1, Hub trust 2/2 | 37 stable reds remain; not all green |
 | 6.10 | build, OpenSpec strict, i18n, controls, migration evidence | full real matrix not complete; keep unchecked |
 
 ## 37 baseline reds: impact
@@ -705,3 +707,92 @@ No product code changed this round. Focused regression `harness-opencode` 11/11;
 - The six monolithic flakes (`ai-repair`, `conversation-visual-unification`, mobile
   `global-assistant`) pass individually on a fresh DB; not product reds.
 - No new stable red was introduced by the item 23 changes; the suite is still not all green.
+
+## Round 15: default-page discovery correction, Codex old/shared session, affected E2E
+
+### `native/index` semantics (round-14 correction)
+
+Round 14 said "the global `native/index` scan returned no thread". That conclusion was a probe
+misread, not a product result. `indexNativeHarnessThreads()` scans the native library, upserts
+`harnessSession` rows in the local database and its HTTP response carries **only
+`{ nextCursor }`**; it never returns the thread rows. The real page (`HarnessSessions.tsx:431-446`)
+posts `native/index`, then invalidates and re-reads `GET /harness-sessions`; the rows come from that
+list. The round-14 probe read `indexResponse.body.data.threads`, which is always absent.
+
+Verified with a new isolated OpenCode 2.4.1 probe
+(`DOVUN_REAL_OPENCODE_INDEX=1 npx vitest run src/real-vendor-opencode-index.test.ts`):
+
+```json
+{"nativeReply":true,"before":{"db":false,"list":false},
+ "index":{"pages":2,"lastCursor":null},
+ "listed":{"status":"ready","native":true,"locationId":"<project location>","projectName":"ocidx index"},
+ "history":{"old":1},"open":{"same":true},
+ "newSend":{"turn":"completed","newText":"INDEX_NEW_OK","oldInView":1,"oldNative":1,"sameThread":true}}
+```
+
+- A session was created and completed through the isolated native client before any Dovun row; the
+  DB and the default list both had no row.
+- `native/index` was called with the page's parameters (`nodeId`, `cursor:null`, `harness:
+  "opencode"`) and paginated over its real cursor: 2 pages, the HTTP body returning only
+  `nextCursor` as designed.
+- The row appeared in the unfiltered default `GET /harness-sessions?harness=opencode` list **before**
+  `native/open`, bound to the registered project location, `status:"ready"`, `native:true`.
+- History read through the row showed `INDEX_OLD_OK` once; `native/open` returned the same Dovun row
+  id and thread; one explicit new send completed `INDEX_NEW_OK`, and the old reply stayed once in
+  both the Dovun view and the native message list.
+
+### Codex 0.172.0 host-created old thread and shared views
+
+`DOVUN_REAL_CODEX_OLD=1 npx vitest run src/real-vendor-codex-old.test.ts`:
+
+```json
+{"creator":{"usedShared":true,"status":"completed"},
+ "before":{"db":false,"list":false},"index":{"pages":1,"found":true},
+ "listed":{"status":"ready","native":true,"projectName":"cdxold project"},
+ "history":{"old":1},"open":{"same":true},
+ "newSend":{"turn":"completed","newText":"CODEX_NEW_OK","oldOnce":1,"sameThread":true},
+ "host":{"sameThread":true,"turns":2},
+ "shared":{"views":[{"completedTurnId":"<turn>","lastAssistant":"CODEX_SHARE_OK"},
+                    {"completedTurnId":"<turn>","lastAssistant":"CODEX_SHARE_OK"}],
+           "hostTurns":1,"userEchoes":1}}
+```
+
+- A separate Codex client — the host shared app-server control socket
+  (`CodexAppServer.open(..., {shared:true})`) — created and completed the synthetic thread, so it
+  existed before any Dovun row, with `cwd` in a synthetic temp project.
+- Dovun found it through `native/index` + the default list before `native/open`; the row bound to
+  the registered project, and its history read `CODEX_OLD_OK` once.
+- `native/open` returned the same Dovun row; one explicit new send completed `CODEX_NEW_OK` on the
+  same native thread and the old reply stayed once.
+- The host app-server still reported the same thread with 2 turns. A slow Dovun turn was then
+  streamed to **two independent Dovun event views**: both reported the same native turn id and the
+  same final `CODEX_SHARE_OK`; the host turn list contained exactly one turn with the marker and the
+  Dovun view exactly one user echo — the prompt was not sent twice.
+- The host socket was available on this machine, so `usedShared:true`; the probe falls back to a
+  separate spawned app-server and labels it if the socket is unavailable.
+
+### Grok/ZCode approval capability declarations
+
+- Installed `grok 1.0.50` declares `--permission-mode` values
+  `default, acceptEdits, auto, dontAsk, bypassPermissions, plan`; the previous Dovun native settings probe
+  still read back `default/auto/bypassPermissions`. This is a declaration difference only; no new
+  approval trigger was reproduced and no prompt was repeated.
+- ZCode 4.2.0 still declares `build/guarded/yolo`; the guarded out-of-workspace write from round 13
+  remained `not_surfaced`. Both stay recorded as trigger gaps, not unsupported.
+
+### Affected 6.9 Harness/orchestration E2E on this candidate
+
+The Grok propagation fix is in `server/src/node-agent/harness-controller.ts`; no product code
+changed in this round. Re-ran the report's affected set with isolated databases:
+
+| Run | Result |
+| --- | --- |
+| `E2E_DATABASE_FILE=agent-studio-item23-r15.db playwright test e2e/harness-sessions.spec.ts --project=chromium` | 7/7 passed (1.1 m) |
+| `E2E_DATABASE_FILE=...-entry.db playwright test e2e/harness-entry.spec.ts e2e/harness-dispatch-authorization.spec.ts --project=chromium` | 20/20 passed (1.6 m) |
+| `playwright test -c playwright.orchestration.config.ts` | 15/15 passed (2.9 m) |
+| `E2E_DATABASE_FILE=...-recovery.db playwright test e2e/harness-recovery-ui.spec.ts --project=chromium` | 1/1 passed (5.5 s) |
+| `playwright test -c playwright.hub-trust.config.ts` | 2/2 passed (6.0 s) |
+
+Focused unit regressions: `harness-opencode` 11/11, `harness-session-list` 1/1,
+`harness-sessions` 10/10, `harness-resume` 4/4, `harness-grok` 6/6; server `tsc` and
+`git diff --check` clean. No product build was needed because no product code changed.
