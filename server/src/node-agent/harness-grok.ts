@@ -357,6 +357,7 @@ export class GrokAgentRuntime implements HarnessRuntime {
     await this.spawn();
     await this.call('initialize', { protocolVersion: 1, clientCapabilities: {} }, 90_000);
     const loaded = await this.call('session/load', { sessionId, cwd: this.cwd, mcpServers: [], _meta: meta }, 120_000);
+    if (loaded.sessionId !== undefined && loaded.sessionId !== sessionId) throw new CodexRejected('Grok 返回了不同的会话');
     this.adopt({ ...asObject(loaded), sessionId });
   }
 
@@ -385,6 +386,7 @@ export class GrokAgentRuntime implements HarnessRuntime {
       throw new CodexRejected('这条对话不在所选项目目录中');
     }
     const loaded = await this.call('session/load', { sessionId: threadId, cwd: this.cwd, mcpServers: [], _meta: this.meta }, 120_000);
+    if (loaded.sessionId !== undefined && loaded.sessionId !== threadId) throw new CodexRejected('Grok 返回了不同的会话');
     this.adopt({ ...loaded, sessionId: threadId });
     return { thread: { id: threadId }, ...this.selection() };
   }

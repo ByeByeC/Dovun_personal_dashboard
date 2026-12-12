@@ -220,6 +220,7 @@ export class DshHarnessRuntime implements HarnessRuntime {
     if (method === 'thread/resume') {
       const acp = await this.connect();
       const resumed = await acp.request('session/resume', { sessionId: threadId, cwd: this.cwd, mcpServers: [] }).catch(resumeFailure);
+      if (resumed.sessionId !== undefined && resumed.sessionId !== threadId) throw new CodexRejected('DSH 返回了不同的会话');
       this.threadId = threadId;
       this.config = codexItems(resumed.configOptions);
       this.preset = await this.recordedPreset(threadId);

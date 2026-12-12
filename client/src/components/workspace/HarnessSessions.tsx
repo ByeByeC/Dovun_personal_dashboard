@@ -27,7 +27,8 @@ import { needsOpenCodeRefresh } from './openCodeSettingsState.js';
 import { OpenCodeSessionSettings } from './OpenCodeSessionSettings.js';
 import { HarnessApprovalRequest, HarnessContextDetails, HarnessPlan, HarnessQueueControls, HarnessTurnControls, type HarnessAction } from './HarnessRunControls.js';
 import { HarnessWorkspaceTools, type HarnessAttachmentNotice, type HarnessWorkspaceToolsHandle } from './HarnessWorkspaceTools.js';
-import { HarnessTimeline, HarnessUserMessage } from './HarnessTimeline.js';
+import { HarnessReview, type ReviewTarget } from './HarnessReview.js';
+import { HarnessTurnList, HarnessUserMessage, useHarnessTurns } from './HarnessTimeline.js';
 import { HarnessSessionMenu, harnessSessionStatus, useRecentHarnessSessions } from './HarnessSessionMenu.js';
 import { formatActivityTime, HARNESS_SPLIT_MIN_WIDTH, holdOrder, needsApproval } from './harness-session-list.js';
 import { HarnessStatusPill, type HarnessStatusTone } from './HarnessThreadChrome.js';
@@ -96,7 +97,7 @@ function save(key: string, value: unknown) {
 function message(error: unknown, fallback: string) { return error instanceof Error ? error.message : fallback; }
 function delivering(receipt: Receipt) { return receipt.status === 'queued' || receipt.status === 'dispatched'; }
 
-function useHarnessStream(id: string) {
+function useHarnessStream(id: string, threadId?: string | null) {
   const snapshotKey = `dovun-harness-timeline:${id}`;
   const [{ snapshot, liveMessageId }, setOutput] = useState<{ snapshot: HarnessSnapshot | null; liveMessageId?: string }>(() => ({
     snapshot: load<HarnessSnapshot>(snapshotKey),
@@ -108,14 +109,27 @@ function useHarnessStream(id: string) {
   const current = useRef(snapshot);
   useEffect(() => {
     let source: EventSource | null = null;
+    // A restored tab may still carry an old cursor. Never replay another thread on top of it.
+    if (threadId && current.current && current.current.threadId !== threadId) {
+      current.current = null;
+      save(snapshotKey, null);
+      setOutput({ snapshot: null });
+    }
     let receivedSnapshot = false;
+    // Always consume every sequence number, but paint at most once per frame during bursts.
+    let paint = 0;
+    function cancelPaint() {
+      if (paint) cancelAnimationFrame(paint);
+      paint = 0;
+    }
     function connect(reset = false) {
+      cancelPaint();
       source?.close();
       setReady(false);
       let live = false;
       const view = current.current;
       // Cached snapshots from builds that did not request settings need a full refresh.
-      const after = !reset && view && (receivedSnapshot || view.view.settings) ? `&after=${view.epoch}:${view.seq}` : '';
+      const after = !reset && view && (receivedSnapshot || threadId === view.threadId && view.view.settings) ? `&after=${view.epoch}:${view.seq}` : '';
       const connection = source = new EventSource(`${base}/${encodeURIComponent(id)}/events?timeline=1&settings=1&workspace=1&permissions=1&advancedPermissions=1&modelSelection=1${after}`);
       connection.onerror = () => { if (source === connection) { live = false; setReady(false); } };
       connection.onmessage = (event) => {
@@ -129,12 +143,14 @@ function useHarnessStream(id: string) {
           return;
         }
         if (data.type === 'caughtUp') {
-          if (previous?.epoch === data.epoch && previous.seq === data.seq) { live = true; setReady(true); }
+          if (previous?.epoch === data.epoch && previous.seq === data.seq) { cancelPaint(); setOutput({ snapshot: previous }); live = true; setUnavailable(null); setReady(true); }
+          else if (!previous || data.epoch > previous.epoch || data.epoch === previous.epoch && data.seq > previous.seq) connect(true);
           return;
         }
         if (data.type === 'snapshot') {
-          if (previous && (data.epoch < previous.epoch || data.epoch === previous.epoch && data.seq < previous.seq)) return;
+          if (previous?.threadId === data.threadId && (data.epoch < previous.epoch || data.epoch === previous.epoch && data.seq < previous.seq)) return;
           receivedSnapshot = true;
+          cancelPaint();
           current.current = data;
           setOutput({ snapshot: data });
           live = true;
@@ -146,12 +162,22 @@ function useHarnessStream(id: string) {
         if (!previous || previous.epoch !== data.epoch || data.seq !== previous.seq + 1) { connect(true); return; }
         const next = { ...previous, seq: data.seq, view: applyHarnessEvent(previous.view, data.event) };
         current.current = next;
-        setOutput({ snapshot: next, liveMessageId: live && data.event.kind === 'delta' ? data.event.id : undefined });
+        cancelPaint();
+        const output = { snapshot: next, liveMessageId: live && data.event.kind === 'delta' ? data.event.id : undefined };
+        if (data.event.kind === 'delta' || data.event.kind === 'toolOutput') {
+          paint = requestAnimationFrame(() => { paint = 0; if (source === connection) setOutput(output); });
+        } else setOutput(output);
       };
     }
     const remember = () => save(snapshotKey, current.current);
     const resume = () => { if (document.visibilityState === 'visible') connect(); else remember(); };
-    const offline = () => setReady(false);
+    const offline = () => {
+      cancelPaint();
+      source?.close();
+      source = null;
+      setOutput({ snapshot: current.current });
+      setReady(false);
+    };
     connect();
     document.addEventListener('visibilitychange', resume);
     window.addEventListener('pagehide', remember);
@@ -159,6 +185,7 @@ function useHarnessStream(id: string) {
     window.addEventListener('offline', offline);
     return () => {
       remember();
+      cancelPaint();
       source?.close();
       source = null;
       document.removeEventListener('visibilitychange', resume);
@@ -166,7 +193,7 @@ function useHarnessStream(id: string) {
       window.removeEventListener('online', resume);
       window.removeEventListener('offline', offline);
     };
-  }, [id, snapshotKey, reconnectToken]);
+  }, [id, snapshotKey, reconnectToken, threadId]);
   return { snapshot, liveMessageId, ready, receipt, unavailable, reconnect: () => setReconnectToken((value) => value + 1) };
 }
 
@@ -822,6 +849,11 @@ function HarnessDetail({ id, summary, harness, detail, phone, contextPanel, back
   const pendingRef = useRef(pending);
   const [sending, setSending] = useState(false);
   const sendGate = useRef(false);
+  const mounted = useRef(false);
+  useLayoutEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
   const [receipt, setReceipt] = useState<Receipt | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [settingsError, setSettingsError] = useState<string | null>(null);
@@ -842,7 +874,8 @@ function HarnessDetail({ id, summary, harness, detail, phone, contextPanel, back
   const toolsTrigger = useRef<HTMLButtonElement>(null);
   const usageTrigger = useRef<HTMLButtonElement>(null);
   const workspaceTools = useRef<HarnessWorkspaceToolsHandle>(null);
-  const recent = useRecentHarnessSessions(!contextPanel);
+  const recent = useRecentHarnessSessions();
+  const [review, setReview] = useState<ReviewTarget | null>(null);
   const { openHarnessSessions } = useHashRoute();
   useEffect(() => {
     const closeDetails = () => { setInputToolsOpen(false); setUsageOpen(false); };
@@ -850,8 +883,11 @@ function HarnessDetail({ id, summary, harness, detail, phone, contextPanel, back
     return () => window.removeEventListener('hashchange', closeDetails);
   }, []);
 
-  const stream = useHarnessStream(id);
-  const snapshot = stream.snapshot ?? detail.data?.snapshot;
+  const threadId = detail.data?.threadId ?? summary?.threadId;
+  const stream = useHarnessStream(id, threadId);
+  const candidate = stream.snapshot ?? detail.data?.snapshot;
+  const bound = !candidate || !threadId || candidate.threadId === threadId;
+  const snapshot = bound ? candidate : null;
   const view = snapshot?.view;
   const settings = detail.data?.settingsAvailable ? view?.settings : undefined;
   const provider = harnessKind.safeParse(detail.data?.harness ?? summary?.harness).data ?? harnessKind.safeParse(harness.id).data;
@@ -878,7 +914,7 @@ function HarnessDetail({ id, summary, harness, detail, phone, contextPanel, back
   const currentTurn = view?.turn;
   const inProgress = currentTurn?.status === 'inProgress';
   const awaitingApproval = Boolean(view?.approvals.length);
-  const enabled = draftRestored && !!detail.data?.online && !!snapshot && stream.ready && !stream.unavailable && detail.data.status !== 'failed';
+  const enabled = bound && draftRestored && !!detail.data?.online && !!snapshot && stream.ready && !stream.unavailable && detail.data.status !== 'failed';
   const actionsDisabled = !enabled || !!pending || sending;
   const startCommandId = detail.data?.startCommandId;
   const waitingForStart = !snapshot && detail.data?.status === 'creating' && !detail.data.native;
@@ -1047,8 +1083,12 @@ function HarnessDetail({ id, summary, harness, detail, phone, contextPanel, back
     const refreshingSettings = confirmedSettings && command.operation === 'configure' && !Object.keys(command.changes).length;
     if (refreshingSettings) { setOpenCodeRefresh('loading'); setOpenCodeRefreshError(null); }
     else if (command.operation === 'configure') setSettingsError(null);
-    try { observe(await api<Receipt>(`${path}/commands?advancedPermissions=1`, { method: 'POST', body: json(command) })); }
-    catch (failure) {
+    try {
+      const result = await api<Receipt>(`${path}/commands?advancedPermissions=1`, { method: 'POST', body: json(command) });
+      if (mounted.current) observe(result);
+    } catch (failure) {
+      // A remounted thread owns its restored pending record and reconciles by command ID.
+      if (!mounted.current || pendingRef.current?.command.commandId !== command.commandId) return;
       const reason = message(failure, t('harness.requestFailed'));
       setError(reason);
       if (refreshingSettings) { setOpenCodeRefresh('failed'); setOpenCodeRefreshError(reason); }
@@ -1102,11 +1142,27 @@ function HarnessDetail({ id, summary, harness, detail, phone, contextPanel, back
   const session = detail.data ?? summary;
   const name = provider ? harnessNames[provider] : harness.name;
   const zcode = provider === 'zcode';
-  const queued = provider !== undefined && provider !== 'codex' && !zcode;
+  const queued = provider !== undefined && provider !== 'codex' && !zcode && !!session?.workspaceAvailable;
   const workspaceQueue = (detail.data ?? summary)?.workspaceAvailable === true && name === harnessNames.codex;
   // 运行中默认排到下一轮；只有不支持排队的 Harness 才追加到当前轮。
   const queueWhileRunning = queued || workspaceQueue;
-  const sendLabel = inProgress && !zcode ? queueWhileRunning ? 'harness.queue.enqueue' : 'harness.steer' : 'harness.send';
+  const canSteer = provider === 'codex';
+  const canFollow = queueWhileRunning || canSteer || zcode && !!settings;
+  const sendLabel = inProgress && !zcode ? queueWhileRunning ? 'harness.queue.enqueue' : canSteer ? 'harness.steer' : 'harness.review.wait' : 'harness.send';
+  const queueHeld = currentTurn?.status === 'failed' && view?.queue?.items[0]?.status === 'queued';
+  const turns = useHarnessTurns(view ?? emptyTimeline, historicalViews, name);
+  function locate(turnId: string) {
+    requestAnimationFrame(() => {
+      const scroll = scroller.current?.element();
+      const item = scroll?.querySelector<HTMLElement>(`[data-harness-turn="${CSS.escape(turnId)}"]`);
+      if (!item || !scroll) return;
+      restoringPosition.current = null;
+      scroll.scrollTop += item.getBoundingClientRect().top - scroll.getBoundingClientRect().top - 76;
+      scroller.current?.settle();
+      item.dataset.located = '';
+      window.setTimeout(() => { delete item.dataset.located; }, 1600);
+    });
+  }
   const projectName = session?.projectName;
   const nodeName = session?.nodeName ?? t('harness.unknownComputer');
   const status = !session ? 'reconnecting' : !session.online ? 'offline' : enabled ? 'ready'
@@ -1205,6 +1261,23 @@ function HarnessDetail({ id, summary, harness, detail, phone, contextPanel, back
       </div>,
     }}
     composerLead={<>
+      {session && <HarnessReview id={id} turns={turns} view={view ?? emptyTimeline} sessions={recent.sessions} listError={recent.error}
+        identity={[name, projectName, nodeName, session.threadId].filter(Boolean).join(' · ')}
+        selection={review} select={setReview} onSwitch={item => openHarnessSessions(item.target)}
+        offline={!enabled} draft={draft} onQuote={value => {
+          updateDraft(value);
+          requestAnimationFrame(() => scroller.current?.element()?.closest('.harness-thread')?.querySelector<HTMLTextAreaElement>('.assistant-composer textarea')?.focus());
+        }}
+        onJump={locate} onApproval={() => requestAnimationFrame(jumpToApproval)}
+        capability={t(canSteer && queueWhileRunning ? 'harness.review.both' : queueWhileRunning ? 'harness.review.queueOnly'
+          : canSteer ? 'harness.review.directOnly' : zcode && settings ? 'harness.review.native' : 'harness.review.wait')}
+        steer={inProgress && canSteer && queueWhileRunning && !!draft.trim() &&
+          <Button type="button" variant="row" size="bare" className="text-brand-link" disabled={actionsDisabled || attachmentBusy || awaitingApproval}
+            onClick={() => act({ operation: 'steer', turnId: currentTurn.id, text: draft.trim(), ...attachmentInput })}>{t('harness.steer')}</Button>}
+        more={history.hasNextPage && <Button type="button" variant="ghost" className="min-h-11" disabled={history.isFetching} onClick={loadOlder}>
+          {t(history.isFetchingNextPage ? 'harness.loadingHistory' : 'harness.moreHistory')}
+        </Button>} />}
+      {!bound && <p role="alert">{t('harness.review.conflict')}</p>}
       {recovering && (
         <div role="status" data-testid="harness-recovering" className="mb-2 flex flex-wrap items-center gap-2 px-2 text-xs text-muted-foreground">
           <p className="[overflow-wrap:anywhere]">{stream.unavailable
@@ -1213,6 +1286,8 @@ function HarnessDetail({ id, summary, harness, detail, phone, contextPanel, back
           <Button type="button" size="sm" variant="outline" onClick={() => stream.reconnect()}>{t('harness.reconnect')}</Button>
         </div>
       )}
+      {view?.queue?.items.length && currentTurn?.status === 'failed' ?
+        <p role="status" className="mx-3 text-xs text-warning">{t('harness.review.held')}</p> : null}
       {workspace && view?.queue && <HarnessQueueControls queue={view.queue} running={inProgress} disabled={actionsDisabled} act={act} />}
       {workspace && <ComposerAttachments items={attachments.map((file, index) => ({ key: index + ':' + file.name, label: file.name,
         removeLabel: t('harness.files.remove', { name: file.name }), disabled: actionsDisabled,
@@ -1235,7 +1310,7 @@ function HarnessDetail({ id, summary, harness, detail, phone, contextPanel, back
     composer={<ChatComposer input={draft} onChange={updateDraft} maxLength={HARNESS_TEXT_LIMIT} busy={inProgress} submitMode="merged"
       arrangement={phone ? 'mobile' : 'reflow'}
       editingModelName={settings?.model ? (settings.models?.find((item) => item.id === settings.model)?.label ?? settings.model) : undefined}
-      actionsDisabled={actionsDisabled} sendDisabled={attachmentBusy} allowSendWhileBusy={!zcode || Boolean(settings)} listenForAssistantFocus={false}
+      actionsDisabled={actionsDisabled} sendDisabled={attachmentBusy || queueHeld} allowSendWhileBusy={canFollow} listenForAssistantFocus={false}
       labels={{ input: t('harness.draft'), send: t(sendLabel), stop: t('harness.interrupt') }}
       placeholder={sendLabel === 'harness.send' ? t('harness.placeholder', { harness: name }) : t(sendLabel)}
       tools={workspace && <ComposerToolsButton ref={toolsTrigger} testId="harness-input-tools" open={inputToolsOpen} indicator={attachments.length > 0}
@@ -1245,7 +1320,7 @@ function HarnessDetail({ id, summary, harness, detail, phone, contextPanel, back
       onSend={(event) => {
         event.preventDefault();
         const text = draft.trim();
-        if (attachmentBusy || !text || zcode && inProgress && !settings) return;
+        if (attachmentBusy || queueHeld || !text || inProgress && !canFollow) return;
         if (attachments.length && !workspace) { setError(t('harness.files.update')); return; }
         if (zcode) act({ operation: 'send', text, ...(settings ? { expectedSettingsRevision: settings.revision } : {}) });
         else if (inProgress && !queueWhileRunning) act({ operation: 'steer', turnId: currentTurn.id, text, ...attachmentInput });
@@ -1293,7 +1368,11 @@ function HarnessDetail({ id, summary, harness, detail, phone, contextPanel, back
             {!history.hasNextPage && <Button type="button" size="sm" variant="outline" onClick={() => void history.refetch()}>{t('harness.retry')}</Button>}
           </div>}
           {historyLoading && !hasMessages && <p role="status" className="text-center text-sm text-muted-foreground">{t('harness.loadingHistory')}</p>}
-          {hasMessages ? <HarnessTimeline compact sessionId={id} view={view ?? emptyTimeline} history={historicalViews} name={name} liveMessageId={stream.liveMessageId}
+          {hasMessages ? <HarnessTurnList compact sessionId={id} view={view ?? emptyTimeline} turns={turns} name={name} liveMessageId={stream.liveMessageId}
+            review={turn => turn.rows.some(row => row.kind === 'tool') && <Button type="button" size="sm" variant="ghost"
+              className="min-h-11 text-xs text-muted-foreground" onClick={() => setReview({ tab: 'turns', turnId: turn.id })}>
+              {t('harness.review.evidence')}
+            </Button>}
             outgoing={visibleOutgoing.map(({ command, status, error: sendError }) => <li key={command.commandId} data-harness-outgoing={command.commandId}>
               <HarnessUserMessage message={{ text: command.text, attachmentNames: command.attachments?.map((file) => file.name) }}>
                 <div className="mt-1 flex flex-wrap items-center justify-end gap-2 text-xs text-muted-foreground">

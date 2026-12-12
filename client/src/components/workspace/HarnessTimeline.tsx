@@ -8,6 +8,7 @@ import { SvgBlock } from '@/components/shared/SvgBlock.js';
 import { Disclosure, DisclosureTrigger } from '@/components/ui/disclosure.js';
 import { Surface } from '@/components/ui/surface.js';
 import { harnessNames, type HarnessArtifact, type HarnessMessage, type HarnessTool, type HarnessTurn, type HarnessView } from '../../../../server/src/node-agent/harness-protocol.js';
+import { changedFiles } from './harness-review.js';
 import './harness-timeline.css';
 
 type Row = { kind: 'message'; item: HarnessMessage } | { kind: 'tool'; item: HarnessTool };
@@ -18,7 +19,8 @@ export function groupTurns(view: HarnessView, includeToolOnlyTurns = false) {
   const turns = new Map<string, Turn>();
   const rows: Row[] = [
     ...view.messages.map((item, index) => ({ kind: 'message' as const, item: item.order === undefined ? { ...item, order: index + 1 } : item })),
-    ...(view.tools ?? []).map((item) => ({ kind: 'tool' as const, item })),
+    ...(view.tools ?? []).map((item, index) => ({ kind: 'tool' as const,
+      item: item.order === undefined ? { ...item, order: view.messages.length + index + 1 } : item })),
   ];
   const visible = new Set(view.messages.map((item) => item.turnId));
   if (view.turn) visible.add(view.turn.id);
@@ -63,7 +65,7 @@ function mergeOrdered<T>(history: T[], live: T[], key: (value: T) => string, mer
 export function mergeTurns(history: Turn[], current: Turn[], preferCommittedHistory = false) {
   return mergeOrdered(history, current, (turn) => turn.id, (older, newer) => ({
     ...newer, status: newer.status ?? older.status,
-    rows: mergeOrdered(older.rows, newer.rows, (row) => row.item.id, (historyRow, row) => {
+    rows: mergeOrdered(older.rows, newer.rows, (row) => row.kind + ':' + row.item.id, (historyRow, row) => {
       // A DSH commit can reach history before the reconnecting client sees its final event.
       if (preferCommittedHistory && historyRow.kind === 'message' && historyRow.item.streaming === false
           && row.kind === 'message' && row.item.streaming) return historyRow;
@@ -92,7 +94,7 @@ function parts(rows: Row[]) {
 
 const visualizationDirective = '\uE200visualize\uE202';
 
-function harnessReplyText(content: string) {
+export function harnessReplyText(content: string) {
   const text = content.replace(/\uE200visualize\uE202[^\uE200\uE201\r\n]*\uE201/g, '');
   const start = text.lastIndexOf('\uE200');
   if (start === -1) return text;
@@ -153,10 +155,11 @@ const ToolRow = memo(function ToolRow({ tool, sessionId }: { tool: HarnessTool; 
   const [choice, setChoice] = useDisclosureChoice(sessionId + ':tool:' + tool.turnId + ':' + tool.id);
   const open = choice ?? (running && tool.kind === 'command');
   const detailed = tool.kind === 'command' || Boolean(tool.files?.length || tool.output);
+  const collaboration = tool.kind === 'tool' && tool.title.startsWith('agent/');
   const summary = <>
     <Icon className="size-4 shrink-0" aria-hidden="true" />
     <span className="min-w-0 flex-1">
-      <span>{t('harness.tool.' + tool.kind)}</span>
+      <span>{t(collaboration ? 'harness.review.child' : 'harness.tool.' + tool.kind)}</span>
       {tool.title && (tool.kind !== 'command' || !open) && <span className="harness-tool-title">{tool.title}</span>}
     </span>
     <span className="shrink-0 text-xs" data-tool-status={tool.status}>{status}</span>
@@ -166,7 +169,7 @@ const ToolRow = memo(function ToolRow({ tool, sessionId }: { tool: HarnessTool; 
       if (event.currentTarget.open !== open) setChoice(event.currentTarget.open);
     }}>
       <DisclosureTrigger className="harness-tool-trigger">{summary}<ChevronRight className={open ? 'size-3.5 rotate-90' : 'size-3.5'} aria-hidden="true" /></DisclosureTrigger>
-      <Surface tone="subtle" className="harness-tool-detail">
+      {open && <Surface tone="subtle" className="harness-tool-detail">
         {tool.kind === 'command' && tool.title && <code className="block whitespace-pre-wrap [overflow-wrap:anywhere]">{tool.title}</code>}
         {tool.files?.length ? <ul className="space-y-1">{tool.files.map((file, index) => {
           const diff = tool.diffs?.find((item) => item.path === file);
@@ -186,27 +189,12 @@ const ToolRow = memo(function ToolRow({ tool, sessionId }: { tool: HarnessTool; 
           <ToolOutput result={tool.output} label={t(tool.kind === 'command' ? 'harness.tool.output' : 'harness.tool.result')} />
         </> : tool.kind === 'command' && <p className="text-muted-foreground">{t(running ? 'harness.tool.waitingOutput' : 'harness.tool.noOutput')}</p>}
         {tool.exitCode !== undefined && <p className="text-muted-foreground">{t('harness.tool.exitCode', { code: tool.exitCode })}</p>}
-      </Surface>
+      </Surface>}
     </Disclosure> : <div className="harness-tool-trigger">{summary}</div>}
   </li>;
 });
 
 type Translate = (key: string, options?: Record<string, unknown>) => string;
-
-/** 合并一轮里所有文件变更：同一路径的增删行数相加。 */
-function changedFiles(tools: HarnessTool[]) {
-  const files = new Map<string, { path: string; added: number; removed: number; patch?: string; truncated?: boolean }>();
-  for (const tool of tools) {
-    if (tool.kind !== 'fileChange') continue;
-    for (const path of tool.files ?? []) if (!files.has(path)) files.set(path, { path, added: 0, removed: 0 });
-    for (const diff of tool.diffs ?? []) {
-      const file = files.get(diff.path) ?? { path: diff.path, added: 0, removed: 0 };
-      files.set(diff.path, { ...file, added: file.added + diff.added, removed: file.removed + diff.removed,
-        patch: file.patch ? file.patch + '\n' + diff.patch : diff.patch, truncated: file.truncated || diff.truncated });
-    }
-  }
-  return [...files.values()];
-}
 
 /** 一行摘要：运行 3 条命令 · 修改 2 个文件 +12 −3 · 1 次工具调用。 */
 function processSummary(rows: Row[], t: Translate) {
@@ -252,7 +240,7 @@ function Process({ rows, active, liveMessageId, sessionId, compact }: { rows: Ro
   const { t } = useTranslation('workspace');
   const first = rows[0].item;
   const [choice, setChoice] = useDisclosureChoice(sessionId + ':process:' + first.turnId + ':' + first.id);
-  const open = choice ?? active;
+  const open = choice ?? (active && rows.length <= 6);
   const tools = rows.filter((row) => row.kind === 'tool').length;
   return <Disclosure className="assistant-process" data-harness-process open={open} onToggle={(event) => {
     if (event.currentTarget.open !== open) setChoice(event.currentTarget.open);
@@ -265,8 +253,8 @@ function Process({ rows, active, liveMessageId, sessionId, compact }: { rows: Ro
       <ChevronRight className={'assistant-process-chevron ' + (open ? 'rotate-90' : '')} aria-hidden="true" />
     </DisclosureTrigger>
     <ol className="harness-process-items assistant-process-body">
-      {rows.map((row) => row.kind === 'tool' ? <ToolRow key={row.item.id} tool={row.item} sessionId={sessionId} />
-        : <li key={row.item.id}><HarnessMarkdown message={row.item} active={active} reveal={liveMessageId === row.item.id} /></li>)}
+      {rows.map((row) => row.kind === 'tool' ? <ToolRow key={"tool:" + row.item.id} tool={row.item} sessionId={sessionId} />
+        : <li key={row.item.id}>{open && <HarnessMarkdown message={row.item} active={active} reveal={liveMessageId === row.item.id} />}</li>)}
     </ol>
   </Disclosure>;
 }
@@ -300,15 +288,33 @@ export function HarnessUserMessage({ message, children }: {
  * compact：已完成的轮次不再显示「本轮完成」，执行过程折成一行摘要，回复后汇总改动文件，
  * 轮次操作只在悬停或聚焦时出现。不传时保持原来的完整显示。
  */
-export function HarnessTimeline({ view, history, name, liveMessageId, approvalControls, turnControls, outgoing, sessionId, compact }: {
+export function useHarnessTurns(view: HarnessView, history: HarnessView[] | undefined, name: string) {
+  const past = useMemo(() => {
+    // Pages are consecutive, oldest first. Only build the overlap index once.
+    const byId = new Map<string, Turn>();
+    for (const page of history ?? []) for (const turn of groupTurns(page, true)) {
+      const prior = byId.get(turn.id);
+      byId.set(turn.id, prior ? mergeTurns([prior], [turn])[0] : turn);
+    }
+    return [...byId.values()];
+  }, [history]);
+  return useMemo(() => mergeTurns(past, groupTurns(view), name === harnessNames.dsh), [past, view, name]);
+}
+
+type TimelineProps = {
+  review?: (turn: Turn) => ReactNode;
   view: HarnessView; history?: HarnessView[]; name: string; liveMessageId?: string; approvalControls?: ReactNode; compact?: boolean;
   sessionId: string;
   turnControls?: (turn: HarnessTurn, firstMessage?: HarnessMessage) => ReactNode;
   outgoing?: ReactNode;
-}) {
+};
+export function HarnessTimeline(props: TimelineProps) {
+  const turns = useHarnessTurns(props.view, props.history, props.name);
+  return <HarnessTurnList {...props} turns={turns} />;
+}
+
+export function HarnessTurnList({ view, turns, name, liveMessageId, approvalControls, turnControls, outgoing, sessionId, compact, review }: TimelineProps & { turns: Turn[] }) {
   const { t } = useTranslation('workspace');
-  const past = useMemo(() => (history ?? []).reduce<Turn[]>((turns, page) => mergeTurns(turns, groupTurns(page, true)), []), [history]);
-  const turns = mergeTurns(past, groupTurns(view), name === harnessNames.dsh);
   return <ol aria-label={t('harness.conversation')} className="harness-conversation flex min-w-0 flex-col gap-5" data-compact={compact || undefined}>
     {turns.map((turn) => {
       const active = turn.status?.status === 'inProgress';
@@ -327,7 +333,7 @@ export function HarnessTimeline({ view, history, name, liveMessageId, approvalCo
         {content.map((part, index) => {
           if (part.kind === 'user') return <HarnessUserMessage key={part.message.id} message={part.message} />;
           const key = part.kind === 'reply' ? part.message.id : part.rows[0].item.id;
-          return <ConversationMessage role="assistant" key={key}>
+          return <ConversationMessage role="assistant" key={part.kind + ':' + key}>
             {index === firstAssistant && showByline && byline}
             {part.kind === 'process' ? <Process rows={part.rows} active={active} liveMessageId={liveMessageId} sessionId={sessionId} compact={compact} />
               : <HarnessMarkdown message={part.message} active={active} reveal={liveMessageId === part.message.id} />}
@@ -338,7 +344,10 @@ export function HarnessTimeline({ view, history, name, liveMessageId, approvalCo
         {turn.status?.error && <p role="status" className="flex items-center gap-2 text-xs text-destructive"><CircleAlert className="size-4" aria-hidden="true" />{turn.status.error}</p>}
         {turn.artifacts.map((artifact) => <ArtifactCard key={artifact.id} artifact={artifact} />)}
         {turn.id === view.turn?.id && approvalControls}
-        {actions && (compact ? <div className="harness-turn-actions">{actions}</div> : actions)}
+        {compact ? <div className="flex items-center justify-end gap-1">
+          {review && turn.rows.length > 0 && review(turn)}
+          {actions && <div className="harness-turn-actions">{actions}</div>}
+        </div> : actions}
       </li>;
     })}
     {outgoing}

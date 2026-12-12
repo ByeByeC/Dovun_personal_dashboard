@@ -73,6 +73,9 @@ export class HarnessController {
   private readonly directory: string;
   private release?: Awaited<ReturnType<typeof exclusiveDataGuard>>;
   private binding: Binding | null = null;
+  // An explicit promotion after failure is single-use and never survives a restart.
+  private resumeQueue?: { revision: number; itemId: string };
+  private generation = 0;
   private app: HarnessRuntime | null = null;
   private opening: Promise<HarnessRuntime> | null = null;
   private appClose: Promise<void> | null = null;
@@ -197,7 +200,9 @@ export class HarnessController {
   }
 
   private async open(cwd: string, modelProvider?: string, shared = false) {
+    const generation = ++this.generation;
     const notification: HarnessNotification = (method, params, id) => {
+      if (generation !== this.generation) return;
       if (this.attaching) {
         if (params.threadId === this.attaching.threadId) {
           this.attaching.notifications.push({ method, params, id });
@@ -206,6 +211,9 @@ export class HarnessController {
       } else this.receive(method, params, id);
     };
     const disconnected = () => {
+      if (generation !== this.generation) return;
+      this.generation++;
+      this.resumeQueue = undefined;
       if (!this.app) return;
       const binding = this.binding;
       this.app = null;
@@ -215,11 +223,12 @@ export class HarnessController {
     this.opening = openHarnessRuntime(this.harness, {
       cwd, dataDir: this.dataDir, notify: notification, disconnected, modelProvider, shared, settingsEnabled: this.settingsEnabled,
       permissionsEnabled: () => this.permissionsEnabled, advancedPermissions: () => this.advancedPermissions,
-      replaceHistory: (id, view) => this.replaceZCodeHistory(id, view),
-      replaceLive: (id, view, clients) => this.replaceLiveZCodeView(id, view, clients),
+      replaceHistory: (id, view) => generation === this.generation ? this.replaceZCodeHistory(id, view) : Promise.resolve(false),
+      replaceLive: (id, view, clients) => generation === this.generation ? this.replaceLiveZCodeView(id, view, clients) : Promise.resolve(),
     });
     try {
       this.app = await this.opening;
+      if (generation !== this.generation) { await this.dropApp(); throw new Error('本机会话已断开'); }
       if (this.stopped) { await this.dropApp(); throw new CodexRejected('执行器已停止'); }
       return this.app;
     } finally { this.opening = null; }
@@ -333,11 +342,11 @@ export class HarnessController {
       });
       const notifications = this.attaching?.notifications ?? [];
       this.attaching = null;
-      const materialized = new Set([...view.messages, ...(view.tools ?? [])].map((item) => item.id));
+      const materialized = new Set([...view.messages, ...(view.tools ?? [])].map((item) => JSON.stringify([item.turnId, item.id])));
       for (const { method, params, id } of notifications) {
-        if (openCode && method === 'item/started' && materialized.has(text(asObject(params.item).id))) continue;
-        if (method.endsWith('/delta') && materialized.has(text(params.itemId))) continue;
-        if (method.endsWith('/outputDelta') && materialized.has(text(params.itemId))) continue;
+        const itemId = method === 'item/started' ? asObject(params.item).id : params.itemId;
+        if ((method === 'item/started' || method.endsWith('/delta') || method.endsWith('/outputDelta'))
+            && materialized.has(JSON.stringify([params.turnId, itemId]))) continue;
         this.receive(method, params, id);
       }
       return prior.parked === true && prior.epoch === lease.epoch && view.turn?.status !== 'unknown';
@@ -813,6 +822,9 @@ export class HarnessController {
     }
     const previousCommand = binding.queueCommand;
     await this.saveQueue(next, command.commandId);
+    if (command.operation === 'sendQueuedNow' && this.view.turn?.status === 'failed') {
+      this.resumeQueue = { revision: next.revision, itemId: command.itemId };
+    }
     if (command.operation === 'sendQueuedNow' && this.view.turn?.status === 'inProgress') {
       try { await this.app!.request('turn/interrupt', { threadId: binding.threadId, turnId: this.view.turn.id }); }
       catch (error) {
@@ -842,6 +854,9 @@ export class HarnessController {
       return;
     }
     if (!queue || item?.status !== 'queued') return;
+    if (this.view.turn?.status === 'failed' &&
+        (this.resumeQueue?.revision !== queue.revision || this.resumeQueue.itemId !== item.id)) return;
+    this.resumeQueue = undefined;
     this.work = this.promoteQueue(queue, item).catch(async (error: unknown) => {
       const current = this.binding?.queue;
       if (current?.items[0]?.id !== item.id) return;
@@ -906,10 +921,14 @@ export class HarnessController {
     const turnId = text(params.turnId);
     if (method === 'turn/started' || method === 'turn/completed') {
       const change = turn(asObject(params.turn), this.harness);
-      if (!change) return;
+      if (!change || this.view.turns?.some((prior) => prior.id === change.id
+          && (prior.status === 'completed' || prior.status === 'failed' || prior.status === 'interrupted'))) return;
       if (this.harness === 'zcode' && change.status === 'failed') change.error = new Error('ZCode 当前轮执行失败，请检查本机模型和登录状态').message;
       if (method === 'turn/completed' && this.view.turn?.id !== change.id) return;
-      if (method === 'turn/completed') this.approvals.clear();
+      if (method === 'turn/completed') {
+        this.approvals.clear();
+        this.fileChanges.clear();
+      }
       this.emit({ kind: 'turn', turn: change });
       if (change.status === 'completed') this.captureArtifacts(change.id);
       if (method === 'turn/completed') this.drainQueue();
@@ -924,8 +943,9 @@ export class HarnessController {
       const tool = this.harness === 'zcode' ? zcodeHarnessTool(item, turnId) : codexHarnessTool(item, turnId, completed);
       if (tool) this.emit({ kind: 'tool', tool });
       if (item.type === 'fileChange') {
-        if (method === 'item/completed') this.fileChanges.delete(text(item.id));
-        else this.fileChanges.set(text(item.id), items(item.changes).map((change) => text(change.path)).join('\n').slice(0, 7_000));
+        const key = JSON.stringify([turnId, text(item.id)]);
+        if (completed) this.fileChanges.delete(key);
+        else if (this.view.turn?.id === turnId && this.view.turn.status === 'inProgress') this.fileChanges.set(key, items(item.changes).map((change) => text(change.path)).join('\n').slice(0, 7_000));
       }
     } else if ((method === 'item/commandExecution/outputDelta' || method === 'item/fileChange/outputDelta') && turnId && text(params.itemId)) {
       const { output, truncated } = harnessOutput(params.delta);
@@ -983,7 +1003,8 @@ export class HarnessController {
       : this.workspace && method === 'item/tool/requestUserInput' ? 'question' : null;
     const turnId = text(params.turnId);
     const requestId = digest(JSON.stringify([turnId, id]));
-    if (!kind || !turnId || requestId.length > 200 || this.approvals.size >= 32) {
+    if (!kind || !turnId || this.view.turn && (this.view.turn.id !== turnId || this.view.turn.status !== 'inProgress')
+        || requestId.length > 200 || this.approvals.size >= 32) {
       if (this.app?.pid) void this.app.unsupported(id).catch(() => undefined);
       return;
     }
@@ -1004,7 +1025,7 @@ export class HarnessController {
     const permissions = asObject(params.permissions);
     const context = asObject(params.networkApprovalContext);
     const details = [text(params.reason), text(params.command), text(params.cwd), text(params.grantRoot), text(params.description),
-      this.fileChanges.get(text(params.itemId)) ?? '',
+      this.fileChanges.get(JSON.stringify([turnId, text(params.itemId)])) ?? '',
       Object.keys(context).length ? JSON.stringify(context) : '',
       method === 'item/permissions/requestApproval' ? JSON.stringify(permissions) : '',
     ].filter(Boolean).join('\n').slice(0, 8_000);
@@ -1081,6 +1102,8 @@ export class HarnessController {
   }
 
   private async dropApp() {
+    this.resumeQueue = undefined;
+    this.generation++;
     const app = this.app;
     this.app = null;
     if (app) this.appClose = app.close().finally(() => { this.appClose = null; });

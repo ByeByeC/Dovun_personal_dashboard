@@ -1,0 +1,87 @@
+.harness-watch {
+  display: flex;
+  align-items: center;
+  margin: 0 auto 5px;
+  min-width: 0;
+  border-radius: var(--radius-lg);
+  background: var(--background);
+}
+.harness-watch button, .harness-review-head button {
+  display: flex;
+  min-height: 44px;
+  min-width: 44px;
+  justify-content: center;
+  align-items: center;
+  gap: 5px;
+  padding-inline: 9px;
+  font-size: 12px;
+  border-radius: var(--radius-lg);
+}
+.harness-watch button:first-child { justify-content: flex-start; }
+.harness-watch button:not(:first-child) { flex: none; }
+.harness-watch button[data-attention], .harness-review [data-priority='0'],
+.harness-review [data-priority='1'], .harness-review [data-tool-status='failed'] { color: var(--warning); }
+.harness-watch svg, .harness-review-body svg { width: 15px; height: 15px; flex: none; }
+.harness-watch button:first-child > svg:first-child, .harness-review [data-priority='2'],
+.harness-review-head [aria-pressed='true'] { color: var(--link); }
+.harness-review-head [aria-pressed='true'] { background: var(--muted); font-weight: 600; }
+.harness-review[data-slot='dialog-content'] {
+  display: flex;
+  flex-direction: column;
+  width: min(680px, calc(100vw - 32px));
+  height: min(760px, 85dvh);
+  min-height: 0;
+  overflow: hidden;
+  gap: 10px;
+}
+.harness-review-head { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
+.harness-review-body { overflow: auto; overscroll-behavior: contain; min-height: 0; overflow-wrap: anywhere; }
+.harness-review-body > p, .harness-review-body > div { padding: 4px 6px; }
+.harness-review-session, .harness-review-jump { min-height: 44px; width: 100%; text-align: start; white-space: normal; }
+.harness-review-session { display: grid; grid-template-columns: minmax(0,1fr); gap: 5px; padding: 12px 6px; }
+.harness-review-turn { display: grid; grid-template-columns: minmax(0,1fr); gap: 6px; padding: 8px 6px; }
+.harness-review-turn + .harness-review-turn, .harness-review-session + .harness-review-session { border-top: 1px solid var(--border); }
+.harness-review-jump { display: flex; gap: 8px; align-items: center; font-size: 15px; }
+.harness-review-jump svg { color: var(--muted-foreground); }
+.harness-proof { min-width: 0; font-size: 12px; }
+.harness-proof summary { min-height: 44px; list-style: none; }
+.harness-proof summary::-webkit-details-marker { display: none; }
+.harness-proof[open] summary > svg:last-child { transform: rotate(180deg); }
+.harness-proof pre {
+  max-height: 35dvh;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  line-height: 1.65;
+  padding: 8px;
+  border-radius: var(--radius-lg);
+  background: var(--muted);
+}
+.harness-proof pre span { display: block; }
+.harness-proof [data-sign='+'] { background: color-mix(in srgb, var(--success) 13%, transparent); }
+.harness-proof [data-sign='-'] { background: color-mix(in srgb, var(--destructive) 13%, transparent); }
+.harness-proof [data-sign='@'] { color: var(--link); }
+.harness-review mark, .harness-conversation > li[data-located] { background: color-mix(in srgb, var(--primary) 10%, transparent); color: inherit; }
+.harness-thread .assistant-dock:has(.assistant-input-box[data-expanded='true']) .harness-watch { display: none; }
+@media (max-width: 640px) {
+  .harness-review[data-slot='dialog-content'] { width: 100%; }
+  .harness-watch button { padding-inline: 7px; }
+}
+
+/* Reserve the actual width of the controls even in a desktop split pane. */
+.harness-thread.dovun-assistant.assistant-glass .assistant-header {
+  grid-template-columns: max-content minmax(0, 1fr) max-content;
+}
+.harness-thread.dovun-assistant.assistant-glass .assistant-identity { text-align: start; }
+.harness-thread .assistant-identity .assistant-v2-meta { padding-inline-start: 6px; }
+@container conversation (max-width: 640px) {
+  .harness-thread .assistant-v2-meta, .harness-watch .harness-watch-issues { display: none; }
+  .harness-thread .harness-settings-pill > span, .harness-thread .harness-settings-pill > svg:last-child { display: none; }
+  .harness-thread button:is(.harness-status-pill, .harness-settings-pill) { min-height: 44px; min-width: 44px; }
+}
+@container conversation (max-width: 360px) {
+  .harness-thread .harness-status-pill[data-tone='attention'] .truncate {
+    position: absolute; inline-size: 1px; block-size: 1px; overflow: hidden; clip-path: inset(50%);
+  }
+  .harness-watch button { padding-inline: 4px; }
+}

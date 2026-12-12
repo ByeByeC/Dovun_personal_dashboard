@@ -55,6 +55,13 @@ export function codexHarnessTool(item: Record<string, unknown>, turnId: string, 
     }
     case 'fileChange':
       return { ...base, kind: 'fileChange', title: '', files: harnessFilePaths(item.changes), diffs: harnessFileDiffs(item.changes) };
+    case 'collabAgentToolCall': {
+      // Never export child prompts, agent messages, identifiers or raw results.
+      const operation = text(item.tool);
+      const count = Array.isArray(item.receiverThreadIds) ? item.receiverThreadIds.length : 0;
+      return { ...base, kind: 'tool', title: 'agent/' + (['spawnAgent', 'sendInput', 'wait', 'closeAgent', 'resumeAgent'].includes(operation)
+        ? operation : 'activity') + (count ? ' ×' + count : '') };
+    }
     case 'mcpToolCall':
     case 'dynamicToolCall':
       return { ...base, kind: 'tool', title: text(item.tool).slice(0, 1_000) };

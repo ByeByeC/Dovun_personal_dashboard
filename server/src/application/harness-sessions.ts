@@ -175,6 +175,12 @@ function sessionDto(session: HarnessSession, node: AgentNode | null, firstPrompt
     ...(session.nativePinOrder !== null ? { pinOrder: session.nativePinOrder } : {}),
     ...(organization ? { organization } : {}),
     unread: Boolean(session.threadId && (!session.readAt || session.readAt < session.updatedAt)),
+    // List clients can triage without subscribing to every thread or receiving tool contents.
+    ...(view && { progress: {
+      status: view.turn?.status ?? 'idle', approvals: view.approvals.length, queued: view.queue?.items.length ?? 0,
+      files: new Set(view.tools?.filter((item) => item.turnId === view.turn?.id && item.kind === 'fileChange'
+        && item.status === 'completed').flatMap((item) => item.files ?? [])).size,
+    } }),
     activity: view?.approvals.length ? 'approval' : view?.turn?.status === 'inProgress' ? 'running' : null,
     locationId: session.locationId, projectName: session.projectName, threadId: session.threadId, epoch: session.epoch,
     status: session.status === 'stored' ? 'ready' : session.status, error: session.error, updatedAt: session.updatedAt,
@@ -267,7 +273,12 @@ export async function openNativeHarnessThread(raw: unknown) {
     const { cwd, projectName } = await projectLocation(tx, nodeId, locationId);
     if (cwd !== original.cwd) throw new DomainError('HARNESS_LOCATION', '项目位置已变化，请重新选择', 409);
     const where = { nodeId_harness_threadId: { nodeId, harness, threadId } };
-    const existing = thread.organization ? await tx.harnessSession.findUnique({ where }) : null;
+    const existing = await tx.harnessSession.findUnique({ where });
+    // A catalog entry may be reachable through two aliases of the same directory,
+    // but never route a reused native ID to a different project.
+    if (existing && await sessionDirectory(existing, tx) !== cwd) {
+      throw new DomainError('HARNESS_THREAD_CONFLICT', '原会话已绑定其他项目，请核对电脑和目录', 409);
+    }
     const row = await tx.harnessSession.upsert({
       where, update: existing?.cwd === cwd ? nativeOrganizationUpdate(thread.organization, existing) : {},
       create: { nodeId, activeNodeId: nodeId, harness, locationId, cwd, projectName, threadId, library: true,
@@ -350,11 +361,11 @@ export async function updateHarnessMetadata(id: string, raw: unknown) {
   return readHarnessSession(id);
 }
 
-async function sessionDirectory(row: HarnessSession) {
+async function sessionDirectory(row: HarnessSession, db: Prisma.TransactionClient = prisma) {
   let cwd = row.cwd;
   // Earlier releases saved the immutable directory in the creation command.
   if (!cwd) {
-    const start = await prisma.harnessCommand.findUnique({ where: { sessionId_commandId: { sessionId: row.id, commandId: row.startCommandId } } });
+    const start = await db.harnessCommand.findUnique({ where: { sessionId_commandId: { sessionId: row.id, commandId: row.startCommandId } } });
     if (start) cwd = harnessStartSchema.safeParse(JSON.parse(start.payload)).data?.cwd ?? null;
   }
   if (!cwd) throw new DomainError('HARNESS_LOCATION', '找不到原会话的项目位置', 409);

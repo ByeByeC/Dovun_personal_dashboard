@@ -19,6 +19,7 @@ export type HarnessMenuSession = {
   online: boolean;
   status: string;
   activity?: 'approval' | 'running' | null;
+  progress?: { status: string; queued: number; approvals: number; files: number };
   updatedAt: string;
   unread?: boolean;
 };
@@ -44,7 +45,7 @@ export function useRecentHarnessSessions(enabled = true) {
       const harnessName = list.data?.harnesses?.find((item) => item.id === session.harness)?.name ?? (kind ? harnessNames[kind] : session.harness ?? harnessNames.codex);
       return { ...session, harnessName, target: { id: session.id, harness: session.harness ?? 'codex', project: session.locationId } };
     });
-  return { sessions, loading: list.isLoading };
+  return { sessions, loading: list.isLoading, error: list.isError };
 }
 
 /** 入口要回到的会话：上次打开的那条；没有记录时取最近更新的一条；都没有时返回 undefined（打开列表）。 */

@@ -357,6 +357,10 @@ it('indexes approved projects and promotes a frozen queue exactly once before br
   expect(indexed).toHaveLength(1);
   expect(indexed[0]).toMatchObject({ projectName: 'indexed', threadId: 'allowed-thread', title: 'allowed-thread' });
   const { locationId } = indexed[0];
+  await prisma.harnessSession.update({ where: { id: indexed[0].id }, data: { cwd: outside } });
+  const collision = await fetchWhilePolling(owner.post(base + '/native/open').send({ nodeId: node.id, locationId, threadId: 'allowed-thread' }));
+  expect(collision.status).toBe(409);
+  await prisma.harnessSession.update({ where: { id: indexed[0].id }, data: { cwd } });
   const created = data(await owner.post(base).send({ nodeId: node.id, locationId, commandId: 'workspace-start' }));
   const url = base + '/' + created.sessionId;
   const detail = async (permissions = true) => data<{ snapshot: HarnessSnapshot }>(await owner.get(url + '?timeline=1&settings=1&workspace=1' + (permissions ? '&permissions=1' : '')));
@@ -386,6 +390,12 @@ it('indexes approved projects and promotes a frozen queue exactly once before br
     changes: { model: 'fixture-default', approvalPolicy: 'on-request' } }).then(data);
   await until(agent, async () => (await receipt('reset-model')).status === 'accepted');
   const revision = (await detail()).snapshot.view.queue!.revision;
+  await send({ operation: 'steer', commandId: 'fail-active', turnId: (await detail()).snapshot.view.turn!.id,
+    text: 'fail queue fixture' }).then(data);
+  await until(agent, async () => (await detail()).snapshot.view.turn?.status === 'failed');
+  await agent.pollOnce();
+  expect((await detail()).snapshot.view.queue).toMatchObject({ revision, items: [{ id: 'queue-first', status: 'queued' }] });
+  expect(await readFile(turns, 'utf8')).not.toContain('queue-first');
   await send({ operation: 'sendQueuedNow', commandId: 'promote', itemId: 'queue-first', expectedQueueRevision: revision }).then(data);
   await until(agent, async () => (await detail()).snapshot.view.turn?.status === 'completed' && !(await detail()).snapshot.view.queue?.items.length);
   const recorded = (await readFile(turns, 'utf8')).trim().split('\n').map((line) => JSON.parse(line)).filter((call) => call.clientUserMessageId === 'queue-first');
@@ -393,6 +403,13 @@ it('indexes approved projects and promotes a frozen queue exactly once before br
   expect(recorded[0]).toMatchObject({ model: 'fixture-precise', approvalPolicy: 'untrusted',
     input: [{ type: 'text', text: input.text }, expect.objectContaining({ text: expect.stringContaining('notes.txt') })] });
   expect((await detail()).snapshot.view.messages.find((item) => item.id === 'queue-first')).toMatchObject({ text: input.text, attachmentNames: ['notes.txt'] });
+  await send({ operation: 'send', commandId: 'interrupt-active', text: 'hold turn again' }).then(data);
+  await until(agent, async () => (await detail()).snapshot.view.turn?.status === 'inProgress');
+  await send({ operation: 'enqueue', commandId: 'queue-second', text: '完成测试：second' }).then(data);
+  await until(agent, async () => (await receipt('queue-second')).status === 'accepted');
+  await send({ operation: 'sendQueuedNow', commandId: 'promote-second', itemId: 'queue-second',
+    expectedQueueRevision: (await detail()).snapshot.view.queue!.revision }).then(data);
+  await until(agent, async () => (await detail()).snapshot.view.turn?.status === 'completed' && !(await detail()).snapshot.view.queue?.items.length);
   const turnId = (await detail()).snapshot.view.turn!.id;
   await send({ operation: 'fork', commandId: 'branch', turnId }).then(data);
   await until(agent, async () => (await receipt('branch')).status === 'accepted');
