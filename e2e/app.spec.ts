@@ -219,7 +219,7 @@ test.describe('Agent 工作室 MVP', () => {
 
     const chatHeading = page.getByRole('heading', { level: 3, name: 'Dovun 工作助手' });
     await expect(chatHeading).toBeVisible();
-    await expect(page.getByRole('button', { name: '返回当前页面' })).toHaveCount(0);
+    await expect(page.getByRole('button', { name: '关闭聊天' })).toHaveCount(0);
 
     await page.getByRole('button', { name: '主导航', exact: true }).click();
     const navigation = page.getByRole('dialog');
@@ -232,9 +232,9 @@ test.describe('Agent 工作室 MVP', () => {
 
     await page.getByRole('button', { name: '打开 AI 助手', exact: true }).click();
     await expect(chatHeading).toBeVisible();
-    // 打开 AI 助手只拉开侧栏，不会 navigate 到 #/chat，因此地址仍是收集箱，并出现「返回当前页面」。
+    // 打开 AI 助手只拉开侧栏，不会 navigate 到 #/chat，因此地址仍是收集箱；收起侧栏的动作是「关闭聊天」。
     await expect(page).toHaveURL(/#\/inbox$/);
-    await expect(await assistantHeaderAction(page, '返回当前页面')).toBeVisible();
+    await expect(await assistantHeaderAction(page, '关闭聊天')).toBeVisible();
     expect(await page.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth)).toBe(false);
   });
 

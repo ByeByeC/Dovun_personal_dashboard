@@ -256,14 +256,33 @@ test('长标题：尺寸固定，单行省略，键盘可以跳转', async ({
   expect(await text.evaluate(node => node.scrollWidth > node.clientWidth))
     .toBe(true);
 
-  const parentBox = await row.boundingBox();
-  const titleBox = await pane.getByTestId('task-detail-title-row').boundingBox();
-  expect(parentBox).not.toBeNull();
-  expect(titleBox).not.toBeNull();
-  expect(Math.abs(parentBox!.height - 32)).toBeLessThanOrEqual(1);
-  expect(
-    Math.abs(titleBox!.y - (parentBox!.y + parentBox!.height) - 4),
+  // The mobile detail sheet slides in, and two separate boundingBox() calls can land on different
+  // animation frames. Read both rects in one frame, after finite entrance animations have finished.
+  const layout = () => pane.evaluate((node) => {
+    const parentRow = node.querySelector('[data-testid="task-parent-row"]')!;
+    const titleRow = node.querySelector('[data-testid="task-detail-title-row"]')!;
+    const parent = parentRow.getBoundingClientRect();
+    const title = titleRow.getBoundingClientRect();
+    return { parentHeight: parent.height, gap: title.top - parent.bottom };
+  });
+  await expect.poll(
+    () => pane.evaluate((node) => node.getAnimations({ subtree: true }).filter((animation) => {
+      if (animation.playState !== 'running') return false;
+      return animation.effect?.getComputedTiming().endTime !== Infinity;
+    }).length),
+    { message: '详情面板入场动画结束' },
+  ).toBe(0);
+  await expect.poll(
+    async () => Math.abs((await layout()).gap - 4),
+    { message: '父任务行与标题行的间距稳定在 4px' },
   ).toBeLessThanOrEqual(1);
+  await expect.poll(
+    async () => Math.abs((await layout()).parentHeight - 32),
+    { message: '父任务行高度稳定在 32px' },
+  ).toBeLessThanOrEqual(1);
+  const parentBox = await layout();
+  expect(Math.abs(parentBox.parentHeight - 32)).toBeLessThanOrEqual(1);
+  expect(Math.abs(parentBox.gap - 4)).toBeLessThanOrEqual(1);
 
   expect(await pane.evaluate(node => node.scrollWidth <= node.clientWidth))
     .toBe(true);
