@@ -588,3 +588,54 @@ Focused regressions: `harness-dsh` 15/15, `harness-kimi` 7/7; server `tsc` and `
 clean. No build was run because only tests and evidence changed. DSH bridge/session projection
 directories and processes were removed; synthetic native Kimi records are additive (no real session
 or config was modified), and real logins/global configuration were untouched.
+
+## Round 13: Grok advanced-permission request and native mode propagation
+
+The round-12 “control-plane candidate gap” was **misattributed**. The probe posted commands to
+bare `/commands`, while the real page posts `/commands?advancedPermissions=1`
+(`HarnessSessions.tsx:1050`); the server uses that query as the client capability switch and then
+checks the node capability. With the page’s query the same configure is accepted. The probe also
+needed `expectedSettingsRevision` on the following `send`, as the page sends.
+
+While verifying that, one real defect was found and fixed: `HarnessController.startTurn` never
+passed the saved Grok `permissionMode` to `turn/start`, so the setting was stored and rendered but
+never applied (no native reopen). The minimal fix adds `permissionMode` to the Grok turn overrides;
+the production capability gate was not relaxed.
+
+Real probe (Grok 1.0.50, `DOVUN_REAL_ZGDK=1 -t 'real Grok reopens'`):
+
+```json
+{"control":"409 without page query, no native reopen (83713)",
+ "mode":"configure accepted rev=1, native reopen 83713->83790, same thread",
+ "image":"rejected locally, no native turn","approval":"not_surfaced"}
+```
+
+- Control: `configure auto` without the page query returns 409 and the native child pid is
+  unchanged — the capability gate works as designed.
+- With `?advancedPermissions=1` and the send’s `expectedSettingsRevision`, the configure receipt is
+  accepted (`rev=1`), the settings read back `permissionMode: auto`, the actual Grok child process
+  changed (`83338→83415` / `83713→83790` in repeated runs; `bindingFile().pid` is not used as the
+  proof), the thread id stayed the same, and `GROK_AUTO_OK` completed.
+- Direct adapter evidence from round 12 still applies: `turn/start` with `permissionMode:auto`
+  reopens the same thread and the negotiated meta is `{autoMode:true}`.
+
+### Approval triggers
+
+- Grok default mode: shell `printf`, a file write, and a **new** out-of-workspace synthetic write
+  (`../grok-outside.txt`) all completed without a native approval card. Recorded as not triggered;
+  no card or permission was fabricated.
+- ZCode 4.2.0 guarded (`DOVUN_REAL_ZGDK=1 -t 'real ZCode guarded records'`): native modes
+  `build/guarded/yolo`, guarded configure accepted (`revision 3086950890`), and an
+  out-of-workspace synthetic write (`../zcode-outside.txt`) completed with **no approval card**.
+  Recorded as a trigger gap, not unsupported.
+
+### Duplicate/late events
+
+A controllable native duplicate boundary was not available in this round. Duplicate/ordering
+projection is covered by the existing contract suites (`harness-grok` 6/6, `harness-dsh` 15/15,
+`harness-kimi` 7/7); this is labelled contract regression, not vendor real-event evidence.
+
+Focused regression after the product fix: `harness-grok` 6/6, `harness-grok-library` 4/4,
+`harness-dsh` 15/15, `harness-kimi` 7/7, `harness-sessions` 10/10; `npm run build` passed
+(31.32 s), OpenSpec strict validation valid, `git diff --check` clean. OpenCode concurrent/old-shared
+session coverage was not added this round.

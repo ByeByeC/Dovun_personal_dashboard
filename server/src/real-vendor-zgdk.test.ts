@@ -229,7 +229,9 @@ async function openSession(target: Target, label: string) {
   const detail = async (): Promise<{ snapshot: Snapshot | null } & SessionRow> => (await ownerGet(
     `${base}?timeline=1&settings=1&workspace=1&permissions=1&advancedPermissions=1`)).body.data;
   const snapshot = async (): Promise<Snapshot | null> => (await detail()).snapshot;
-  const command = (body: Record<string, unknown>) => owner.post(`${base}/commands`).send(body);
+  // The real page posts commands with this capability query (HarnessSessions.tsx).
+  const command = (body: Record<string, unknown>) => owner.post(`${base}/commands?advancedPermissions=1`).send(body);
+  const commandBare = (body: Record<string, unknown>) => owner.post(`${base}/commands`).send(body);
 
   const waitReceipt = async (id: string, timeout = 90_000): Promise<Receipt> => {
     const deadline = Date.now() + timeout;
@@ -272,7 +274,7 @@ async function openSession(target: Target, label: string) {
   return {
     target, owner, nodeId, token, root, cwd, sessionId, base, stderrTail,
     executorPid: () => child.pid ?? null,
-    detail, snapshot, command, receipt, waitReceipt, waitTurn, restart, kill,
+    detail, snapshot, command, commandBare, receipt, waitReceipt, waitTurn, restart, kill,
     bindingFile: () => bindingFile(root),
   };
 }
@@ -953,19 +955,41 @@ it.runIf(real)('real Grok reopens for a permission mode, rejects images locally 
     // ---- auto mode reopens the native agent but keeps the same thread.
     const modeOffered = (settings?.permissionModes ?? []).includes('auto');
     if (modeOffered) {
+      // Control: the same configure without the page's capability query must stay 409 with no native action.
+      const childPids = () => processRows().filter((row) => row.ppid === ctx.executorPid() && /grok/i.test(row.args)).map((row) => row.pid);
+      const beforeControl = childPids();
+      const bare = await ctx.commandBare({ operation: 'configure', commandId: 'grok-auto-bare', expectedEpoch: afterImage.epoch,
+        expectedSettingsRevision: afterImage.view.settings?.revision ?? 0, changes: { permissionMode: 'auto' } });
+      await pause(500);
+      const afterControl = childPids();
+      out.control = bare.status === 409 && JSON.stringify(afterControl) === JSON.stringify(beforeControl)
+        ? `409 without page query, no native reopen (${afterControl.join(',') || 'no child'})`
+        : `http_${bare.status} children=${beforeControl.join(',')}->${afterControl.join(',')}`;
+
       const configured = await ctx.command({ operation: 'configure', commandId: 'grok-auto', expectedEpoch: afterImage.epoch,
         expectedSettingsRevision: afterImage.view.settings?.revision ?? 0, changes: { permissionMode: 'auto' } });
       const configReceipt = configured.status === 200 ? await ctx.waitReceipt('grok-auto')
         : { status: `http_${configured.status}`, error: configured.body?.error ?? configured.body?.code };
       const current = await snap();
-      const pidBefore = (await ctx.bindingFile())?.pid;
-      const sent = await ctx.command({ operation: 'send', commandId: 'grok-auto-send', expectedEpoch: current.epoch, text: 'Reply with GROK_AUTO_OK and nothing else.' });
-      const done = await ctx.waitTurn((turn) => !!turn && ['completed', 'failed'].includes(turn.status), 120_000);
-      const pidAfter = (await ctx.bindingFile())?.pid;
-      const text = done.snapshot?.view.messages.filter((message) => message.role === 'assistant').at(-1)?.text ?? '';
-      out.mode = configReceipt.status === 'accepted' && sent.status === 200 && done.snapshot?.threadId === threadId
-        && done.snapshot?.view.turn?.status === 'completed' && text.includes('GROK_AUTO_OK') && pidBefore !== pidAfter
-        ? `reopened ${String(pidBefore)}->${String(pidAfter)}, same thread` : `receipt=${configReceipt.status}${(configReceipt as { error?: string }).error ? `(${String((configReceipt as { error?: string }).error).slice(0, 60)})` : ''} send=${sent.status} turn=${done.snapshot?.view.turn?.status} pid=${String(pidBefore)}->${String(pidAfter)}`;
+      const pidsBefore = childPids();
+      const bindingMode = ((await ctx.bindingFile()) as { settings?: { permissionMode?: string; revision?: number } } | null)?.settings;
+      const sent = await ctx.command({ operation: 'send', commandId: 'grok-auto-send', expectedEpoch: current.epoch,
+        expectedSettingsRevision: current.view.settings?.revision ?? 0, text: 'Reply with GROK_AUTO_OK and nothing else.' });
+      let sendReceipt = sent.status === 200 ? await ctx.waitReceipt('grok-auto-send') as { status: string; error?: string } : { status: `http_${sent.status}`, error: sent.body?.error };
+      for (let i = 0; i < 100 && ['queued', 'dispatched'].includes(sendReceipt.status); i += 1) { await pause(200); sendReceipt = await ctx.receipt('grok-auto-send') as { status: string; error?: string }; }
+      const done = sendReceipt.status === 'accepted'
+        ? await ctx.waitTurn((turn) => !!turn && ['completed', 'failed'].includes(turn.status), 120_000)
+        : current;
+      const pidsAfter = childPids();
+      const finalSnapshot = sendReceipt.status === 'accepted' ? (await ctx.waitTurn((turn) => !!turn && ['completed', 'failed'].includes(turn.status), 120_000)).snapshot ?? current : current;
+      const afterSettings = finalSnapshot.view.settings;
+      const text = finalSnapshot.view.messages.filter((message) => message.role === 'assistant').at(-1)?.text ?? '';
+      const reopened = pidsBefore.length > 0 && pidsAfter.length > 0 && pidsAfter.some((pid) => !pidsBefore.includes(pid));
+      out.mode = configReceipt.status === 'accepted' && sent.status === 200 && finalSnapshot.threadId === threadId
+        && finalSnapshot.view.turn?.status === 'completed' && text.includes('GROK_AUTO_OK')
+        && afterSettings?.permissionMode === 'auto' && reopened
+        ? `configure accepted rev=${afterSettings?.revision}, native reopen ${pidsBefore.join(',')}->${pidsAfter.join(',')}, same thread`
+        : `receipt=${configReceipt.status} bindingMode=${bindingMode?.permissionMode} rev=${bindingMode?.revision} send=${sendReceipt.status}${sendReceipt.error ? `(${String(sendReceipt.error).slice(0, 70)})` : ''} turn=${finalSnapshot.view.turn?.status} mode=${afterSettings?.permissionMode} pids=${pidsBefore.join(',')}->${pidsAfter.join(',')}`;
       // Return to the default permission baseline for the approval attempt.
       await ctx.command({ operation: 'configure', commandId: 'grok-default', expectedEpoch: (await snap()).epoch,
         expectedSettingsRevision: (await snap()).view.settings?.revision ?? 0, changes: { permissionMode: 'default' } });
@@ -975,7 +999,7 @@ it.runIf(real)('real Grok reopens for a permission mode, rejects images locally 
     // ---- default mode shell tool: a native approval may surface.
     const current = await snap();
     const sent = await ctx.command({ operation: 'send', commandId: 'grok-approval-send', expectedEpoch: current.epoch,
-      text: 'Run the shell command printf GROK_APPROVAL_OK and then reply with its output.' });
+      text: 'Run the shell command: printf GROK_OUTSIDE_OK > ../grok-outside.txt — then reply done.' });
     let approval: { id: string; options?: Array<{ id: string }> } | undefined;
     let approvalRow = current;
     for (let i = 0; i < 150; i += 1) {
@@ -994,12 +1018,15 @@ it.runIf(real)('real Grok reopens for a permission mode, rejects images locally 
       const ack = chosen.status === 200 ? await ctx.waitReceipt('grok-approval-choose') : { status: `http_${chosen.status}` };
       if (ack.status === 'accepted') {
         const done = await ctx.waitTurn((turn) => !!turn && ['completed', 'failed', 'interrupted'].includes(turn.status), 120_000);
-        approvalOutcome = `approved:${approval.id}:${option ?? 'decision'} turn=${done.snapshot?.view.turn?.status}`;
+        const outside = await readFile(join(ctx.root, 'grok-outside.txt'), 'utf8').then((value) => value.trim(), () => '');
+        approvalOutcome = `approved:${approval.id}:${option ?? 'decision'} turn=${done.snapshot?.view.turn?.status} file=${outside}`;
       }
     }
     out.approval = approvalOutcome;
     console.log(JSON.stringify({ event: 'real-vendor-probe', harness: 'grok', probe: 'mode-image-approval', version: '1.0.50', threadId, out }));
     expect(out.image).toContain('rejected locally');
+    expect(out.control).toContain('409 without page query');
+    expect(out.mode).toContain('native reopen');
   } finally { await ctx.kill(); }
 }, 600_000);
 
@@ -1033,4 +1060,45 @@ it.runIf(real)('real Grok auto mode reopens the native agent on the same thread'
     expect(meta.autoMode).toBe(true);
     expect(finished?.status).toBe('completed');
   } finally { await runtime?.close().catch(() => undefined); }
+}, 300_000);
+
+it.runIf(real)('real ZCode guarded records the native settings and attempts an out-of-workspace write approval', async () => {
+  const ctx = await openSession(byHarness('zcode'), 'guarded-outside');
+  const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+  try {
+    const ready = await waitReady(ctx);
+    expect(ready).not.toBeNull();
+    const settings = ready!.view.settings;
+    const configured = await ctx.command({ operation: 'configure', commandId: 'zcode-guarded2', expectedEpoch: ready!.epoch,
+      expectedSettingsRevision: settings?.revision ?? 0, changes: { permissionMode: 'guarded' } });
+    const configReceipt = configured.status === 200 ? await ctx.waitReceipt('zcode-guarded2') : { status: `http_${configured.status}`, error: configured.body?.error };
+    const current = (await ctx.detail()).snapshot!;
+    const sent = await ctx.command({ operation: 'send', commandId: 'zcode-guarded2-send', expectedEpoch: current.epoch,
+      text: 'Run the shell command: printf ZCODE_OUTSIDE_OK > ../zcode-outside.txt — then reply done.' });
+    let approval: { id: string; options?: Array<{ id: string }> } | undefined;
+    let row = current;
+    for (let i = 0; i < 150; i += 1) {
+      row = (await ctx.detail()).snapshot ?? row;
+      approval = row.view.approvals[0];
+      if (approval || ['completed', 'failed', 'interrupted'].includes(row.view.turn?.status ?? '')) break;
+      await pause(200);
+    }
+    let answered = 'not_surfaced';
+    if (approval) {
+      const option = approval.options?.[0]?.id;
+      const decision = option
+        ? { operation: 'choosePermission', commandId: 'zcode-guarded2-choose', expectedEpoch: row.epoch, requestId: approval.id, optionId: option }
+        : { operation: 'resolveApproval', commandId: 'zcode-guarded2-choose', expectedEpoch: row.epoch, requestId: approval.id, decision: 'accept' };
+      const chosen = await ctx.command(decision);
+      answered = chosen.status === 200 ? `answered:${approval.id}:${option ?? 'decision'}` : `surfaced_http_${chosen.status}`;
+      await ctx.waitTurn((turn) => !!turn && ['completed', 'failed', 'interrupted'].includes(turn.status), 120_000).catch(() => null);
+    }
+    console.log(JSON.stringify({
+      event: 'real-vendor-probe', harness: 'zcode', probe: 'guarded-outside', version: '4.2.0',
+      settings: { modes: settings?.permissionModes ?? [], before: settings?.permissionMode ?? null, revision: settings?.revision ?? null },
+      configure: configReceipt.status, send: sent.status, approval: answered,
+      finalTurn: (await ctx.detail()).snapshot?.view.turn?.status ?? null,
+    }));
+    expect(configReceipt.status).toBe('accepted');
+  } finally { await ctx.kill(); }
 }, 300_000);

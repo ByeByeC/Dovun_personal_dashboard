@@ -174,3 +174,12 @@ DOVUN_REAL_VENDORS=1 ../node_modules/.bin/vitest run src/real-vendor-node-proces
 - DSH `0.2.2-rc.5`（`DOVUN_REAL_DSH_OPS=1`）：真实 bridge 连接，三档 preset 读取/切换/恢复；坏模型 `AcpError -32602`；文本轮 end_turn；第二个 ACP 进程被 `already owned by an active write handle` 拒绝，关闭持有者后新进程恢复并完成；bridge 目录清理；删除插件文件后 `ready=false` 但文本轮仍 end_turn（无桥回退）；杀进程后 pending 报 `DSH 连接已断开，操作结果待核实`，新进程恢复完成；ACP 无计划模式为明确限制。
 - Kimi `2.9.0`（`DOVUN_REAL_KIMI_OPS=1`）：initialize 声明 loadSession/image/session list/resume/close/delete/fork；1×1 PNG 以 image block 发送并 `end_turn`；fork 子会话 id 不同、父会话仍可完成；第二 CLI 被占用拒绝，持有者退出后新 CLI 恢复完成（旧实例需关闭重开）；杀 CLI 后 pending `Kimi Code 连接已断开，操作结果待核实`，新 CLI 恢复完成；重复/晚到仅合约证据。
 - 聚焦回归：`harness-dsh` 15/15、`harness-kimi` 7/7；服务端 `tsc`、`git diff --check` 通过。未改产品代码、未跑构建；DSH 桥/投影与进程已清理，Kimi 合成原生记录为新增，未改真实会话或配置。
+
+## Grok advanced query/native mode 修复与审批触发（2026-12-12 第十轮）
+
+- 上轮 Grok 409 归因纠正：真实页面把命令 POST 到 `/commands?advancedPermissions=1`，服务端以该 query 作为客户端能力开关；探针裸 `/commands` 才被拒。按真实 query（并在 send 带 `expectedSettingsRevision`）后 configure 接受（rev=1），设置回读 `auto`。
+- 发现并修复真实缺陷：`HarnessController.startTurn` 未把保存的 Grok `permissionMode` 传给 `turn/start`，设置只保存不生效。最小修复在 Grok turn overrides 增加 `permissionMode`，未放宽生产 capability gate。
+- 复验：裸 query `configure auto` 409 且原生子进程不变；真实 query 后 configure 接受，实际 Grok 子进程 83338→83415（重复运行 83713→83790）、同一 thread、`GROK_AUTO_OK` completed；`bindingFile().pid` 不用于判定。直接适配器证据仍为同一 thread、meta `{autoMode:true}`。
+- Grok 默认权限下 shell printf、文件写和新的项目外合成写均未出现审批卡；ZCode guarded configure 接受（revision 3086950890），项目外合成写也未出现审批卡，均记触发缺口，未伪造卡片或扩权。
+- 重复/晚到无可控原生边界，仅引用 `harness-grok` 6/6、`harness-dsh` 15/15、`harness-kimi` 7/7 合约证据，标注未做原生验证。
+- 聚焦回归：`harness-grok` 6/6、`harness-grok-library` 4/4、`harness-dsh` 15/15、`harness-kimi` 7/7、`harness-sessions` 10/10；`npm run build` 31.32 s，OpenSpec 严格校验和 `git diff --check` 通过。OpenCode 并发/旧共享未补。

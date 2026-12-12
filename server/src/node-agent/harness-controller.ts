@@ -731,7 +731,12 @@ export class HarnessController {
     const overrides = this.harness !== 'zcode' && settings && (this.settingsEnabled || settings.revision > 0)
       && (this.harness !== 'codex' || settings.model !== null || settings.revision > 0)
       ? this.harness === 'opencode' ? { ...(settings.model ? { model: settings.model, effort: settings.effort } : {}), collaborationMode: { mode: settings.mode }, expectedNativeSelection: binding.settings }
-        : codexTurnSettings(settings, binding.cwd, this.workspaceSandbox, this.view.settings?.planAvailable === true, this.harness === 'codex')
+        : this.harness === 'grok'
+          ? { ...codexTurnSettings(settings, binding.cwd, this.workspaceSandbox, this.view.settings?.planAvailable === true, false),
+            // Grok applies its native permission baseline only at session creation; the adapter
+            // reopens the agent on a different mode, keeping the same native thread.
+            ...(settings.permissionMode ? { permissionMode: settings.permissionMode } : {}) }
+          : codexTurnSettings(settings, binding.cwd, this.workspaceSandbox, this.view.settings?.planAvailable === true, this.harness === 'codex')
       : {};
     const input = await codexInput(binding.cwd, value, attachments);
     if (app instanceof ClaudeHarnessRuntime && !binding.native && !binding.claudeStarted) {
