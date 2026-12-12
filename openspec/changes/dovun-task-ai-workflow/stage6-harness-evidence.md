@@ -199,3 +199,11 @@ DOVUN_REAL_VENDORS=1 ../node_modules/.bin/vitest run src/real-vendor-node-proces
 - Codex `0.172.0`（`DOVUN_REAL_CODEX_OLD=1`）：由 host 共享 app-server control socket（`shared:true`）先建并完成合成旧 thread；`native/index` + 默认列表发现、`native/open` 接回同一 thread、历史一次、显式新发送 `CODEX_NEW_OK` 完成。慢轮用两个独立 Dovun SSE 视图同时观察：同一原生 turn id、同一终稿 `CODEX_SHARE_OK`；host turn list 仅 1 条匹配、视图用户提示 1 次，未重复发送。socket 不可用时的独立 app-server 回退已在探针标注。
 - Grok `1.0.50` CLI 现声明 `default/acceptEdits/auto/dontAsk/bypassPermissions/plan` 权限模式；Dovun 原生 settings 上轮仍读回 `default/auto/bypassPermissions`。未发现新的可复现审批触发，未重复提示；Grok/ZCode 审批继续记触发缺口。ZCode `4.2.0` 声明仍为 `build/guarded/yolo`。
 - 受影响 6.9 E2E：`harness-sessions` 7/7、`harness-entry`+`harness-dispatch-authorization` 20/20、`playwright.orchestration.config.ts` 15/15、`harness-recovery-ui` 1/1、专用 `playwright.hub-trust.config.ts` 2/2。聚焦单测 `harness-opencode` 11/11、`harness-session-list` 1/1、`harness-sessions` 10/10、`harness-resume` 4/4、`harness-grok` 6/6；`tsc`、`git diff --check` 通过。本轮未改产品代码，未跑构建；隔离库/合成项目/进程已清理，前后 `activeSyncBinding`/`readSyncBinding` 为 null。
+
+## 冻结候选 6437391 全量与验收入口（2026-12-12 第十三轮）
+
+- 候选 `6437391` 冻结（`5432e47` 为最后一次产品变更）；干净工作树，前后 `activeSyncBinding`/`readSyncBinding` 均为 null，64 GiB→59 GiB。
+- 唯一一次 `E2E_DATABASE_FILE=agent-studio-item23-final-20261212-091158.db npm run test:all`：退出码 1、5100 s（约 85 min）。服务端 1829 passed/41 skipped（205 文件通过/15 skip）、客户端 946/946、E2E 1385 passed/258 skipped/**40 failed**。skip 由 27 升到 41 是新 opt-in 真实探针在未设 env 时计入 skip，不是既有用例被跳过；主配置 hub-trust 4 条按设计 skip，专用 fixture 2/2。
+- 40 条失败逐项对照：37 条与既有清单一致（22 消息呈现 + 15 原始移动/WebKit）；新增 3 条中，mobile `global-assistant` inbox swipe 单库隔离 2/2 也失败，且 item23 产品改动不涉及导航抽屉，记环境/基线红；mobile `task-parent-navigation` 长标题与 webkit-chat `harness-sessions` Kimi 历史单库隔离 2/2 通过，记共享服务/顺序偶发。`ai-repair`、`conversation-visual-unification` 本轮通过。未弱化断言，未把预期数字当实测。
+- 同候选验收入口：`npm run build` 0（31.13 s）、OpenSpec strict 有效、`i18n:check` 通过、`controls:check` 通过（重生成的设计证据已还原）、`git diff --check` 干净。
+- 仍缺：Grok/ZCode 需一条由已安装 CLI 在合成项目实际弹出原生审批卡的工具路径；Grok/Codex/Claude/DSH/Kimi 供应商自然重复/晚到需真实可控边界。两者未出现前保持触发缺口/合约证据，不重复审批提示、不把合约当真实。

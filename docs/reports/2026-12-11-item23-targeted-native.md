@@ -796,3 +796,132 @@ changed in this round. Re-ran the report's affected set with isolated databases:
 Focused unit regressions: `harness-opencode` 11/11, `harness-session-list` 1/1,
 `harness-sessions` 10/10, `harness-resume` 4/4, `harness-grok` 6/6; server `tsc` and
 `git diff --check` clean. No product build was needed because no product code changed.
+
+## Round 16: frozen-candidate full suite, build and acceptance entries
+
+Candidate `6437391` (`5432e47` is the last product-code change; every later commit is tests or
+records). Worktree clean at start and end; 64 GiB free before / 59 GiB after; ports 3015/5175/4010
+free; pre-run `activeSyncBinding` and `readSyncBinding` both `null`.
+
+One `npm run test:all` instance, unique isolated database, recorded PID/log/exit files:
+
+```sh
+E2E_DATABASE_FILE=agent-studio-item23-final-20261212-091158.db \
+DOVUN_SYNC_URL='' DOVUN_SYNC_TOKEN='' DOVUN_SERVER_MODE=0 \
+npm run test:all        # exit 1, 5100 s (~85 min)
+```
+
+| Phase | Measured |
+| --- | --- |
+| `npm test` server | 1829 passed / 41 skipped (205 files passed / 15 skipped) |
+| `npm test` client | 946 passed (148 files) |
+| `npm run e2e` | 1385 passed / 258 skipped / **40 failed** (1.3 h) |
+
+The skip count rose from 27 to 41 because the new opt-in real probes (`it.runIf(real)`) are counted
+as skipped when their env flag is absent; no previously-running test became skipped. The four
+main-config `item23-hub-trust-browser` cases are part of the 258 skips by design (dedicated fixture);
+the dedicated `playwright.hub-trust.config.ts` re-ran 2/2 (6.1 s).
+
+### 40 failures, compared item by item with the recorded 37
+
+- **22 message-presentation reds, unchanged**: `assistant-html-blocks` 20 (chromium 7, mobile 6,
+  webkit-html 7) + `assistant-process` 2 (chromium, mobile), same pre-existing `连接中断`/scroll and
+  failed-query-history assertions.
+- **15 original stable reds, unchanged**: 11 mobile (`app`, `document-editing` 2,
+  `document-large-upload`, `document-workspace` 3, `glass-chrome`, `knowledge-memory`,
+  `learning-assistant`, `library-composer`) + 4 webkit `composer-mobile-layout`.
+- **3 failures outside the recorded 37**:
+  - mobile `global-assistant` inbox swipe (323): reproduced in isolation (`-g inbox
+    --repeat-each=2`, both failed) and the whole spec also fails it. It is outside the item-23
+    changed surface (no item-23 product file touches the navigation drawer) and is recorded as an
+    independent environment/baseline red, not a fixture flake and not a regression from `5432e47`.
+  - mobile `task-parent-navigation` long-title (234): isolated `--repeat-each=2` **2/2 passed**;
+    shared-server/order flake.
+  - webkit-chat `harness-sessions` Kimi history (655): isolated `--repeat-each=2` **2/2 passed**;
+    shared-server/order flake (duplicate title text from a previous session in the shared run).
+- The previously recorded monolithic flakes `ai-repair` and `conversation-visual-unification`
+  passed in this full run.
+
+No assertion was weakened and no expected number was substituted for a measurement. Because the
+three non-baseline failures are outside the item-23 product surface (two pass isolated, one is a
+stable non-item23 layout/gesture red), no product fix was made and no suite was re-run.
+
+### Existing acceptance entries on the same candidate
+
+```sh
+npm run build            # exit 0, 31.13 s
+openspec validate dovun-task-ai-workflow --type change --strict --no-interactive   # valid
+npm run i18n:check       # passed: 16 namespaces, en/zh-CN, 488 source files, 1463 server messages
+npm run controls:check   # passed (design tokens + shared control boundary)
+git diff --check         # clean
+```
+
+`controls:check` regenerates tracked design-evidence PNG/JSON; those generated changes were
+reverted so the frozen candidate keeps only the acceptance-report edits.
+
+### What still blocks closure and what evidence exists
+
+| Area | Status on this candidate | What would be needed |
+| --- | --- | --- |
+| 6.2 Codex | Real: dispatch/stream/final, approval, cancel, restart, steer, rerun, compact, approvePlan, fork, host-created old thread + shared views. Contract: duplicate/late | A controllable native duplicate/late boundary; wider permission-policy combinations on synthetic projects |
+| 6.3 Claude | Real: dispatch/stream/final, approval, cancel, restart, acceptEdits, local rejection, missing-history failure | Native duplicate/late and combined restart fence |
+| 6.4 ZCode | Real: dispatch/stream/final, cancel, restart, draft, catalog limits, occupancy/release, live attach, paging, local 409s | A guarded-mode prompt/tool the CLI actually routes through its native approval protocol; plan mode remains explicitly unsupported over ACP |
+| 6.5 OpenCode | Real: dispatch/stream/final, ask/allow, reconnect, unknown+recovery, concurrency/drop/reattach, proxy replay, old-thread import, `native/index` + default-list discovery | Wider rule matrix, more than two concurrent sessions; proxy replay is not vendor-natural duplicate evidence |
+| 6.6 Grok | Real: dispatch/stream/final, cancel, restart, auto-mode native reopen, image local rejection. Contract: duplicate/late | A synthetic prompt/tool that the installed CLI gates through its native approval protocol (default/auto approved the shell/file writes tried); a real duplicate boundary |
+| 6.7 DSH | Real: dispatch/stream/final, cancel, restart, bridge presets, occupancy, no-bridge fallback, disconnect+recovery | Native duplicate/late; plan mode unsupported over ACP |
+| 6.8 Kimi | Real: dispatch/stream/final, approval, cancel, restart, capabilities, image, fork, occupancy, disconnect+recovery | Native duplicate/late |
+| 6.9 | This run: server/client green; E2E 1385 passed / 258 skipped / 40 failed, of which 37 recorded baseline + 2 order flakes + 1 stable non-item23 red | The 37 baseline reds are independent of item 23; the suite is not all green |
+| 6.10 | build/OpenSpec/i18n/controls/diff-check pass; full real matrix still incomplete | Remaining real matrix above; keep unchecked |
+
+Actual conditions still missing: (a) a Grok/ZCode synthetic tool path that surfaces a native
+approval card under an installed, documented permission mode; (b) a vendor-generated duplicate or
+late terminal event (or an officially controllable replay boundary) for Grok/Codex/Claude/DSH/Kimi
+so natural duplicates can be distinguished from proxy/contract injection. Until then those items
+stay contract-only or trigger gaps, and no approval prompt is repeated without new evidence.
+
+### Exact 40-failure list (measured, exit 1)
+
+```
+    [chromium] › e2e/assistant-html-blocks.spec.ts:434:5 › 懒加载：只预加载附近的块
+    [chromium] › e2e/assistant-html-blocks.spec.ts:442:5 › 懒加载：换位置和收起面板后照常加载
+    [chromium] › e2e/assistant-html-blocks.spec.ts:495:5 › 贴底：内容变高时停在底部
+    [chromium] › e2e/assistant-html-blocks.spec.ts:507:5 › 贴底：内容增高与用户上滚同时发生时不抢
+    [chromium] › e2e/assistant-html-blocks.spec.ts:529:5 › 贴底：上滚后立即回到底部会恢复跟随
+    [chromium] › e2e/assistant-html-blocks.spec.ts:545:42 › 贴底：只有操作意图而未实际上滚时继续跟随
+    [chromium] › e2e/assistant-html-blocks.spec.ts:545:42 › 贴底：只有操作意图而未实际上滚时继续跟随（改变方向）
+    [chromium] › e2e/assistant-process.spec.ts:67:5 › a failed query stays only in expanded history without alerts or retry
+    [mobile] › e2e/app.spec.ts:216:7 › Agent 工作室 MVP › 移动端关闭聊天返回收集箱并可重新进入
+    [mobile] › e2e/assistant-html-blocks.spec.ts:434:5 › 懒加载：只预加载附近的块
+    [mobile] › e2e/assistant-html-blocks.spec.ts:495:5 › 贴底：内容变高时停在底部
+    [mobile] › e2e/assistant-html-blocks.spec.ts:507:5 › 贴底：内容增高与用户上滚同时发生时不抢
+    [mobile] › e2e/assistant-html-blocks.spec.ts:529:5 › 贴底：上滚后立即回到底部会恢复跟随
+    [mobile] › e2e/assistant-html-blocks.spec.ts:545:42 › 贴底：只有操作意图而未实际上滚时继续跟随
+    [mobile] › e2e/assistant-html-blocks.spec.ts:545:42 › 贴底：只有操作意图而未实际上滚时继续跟随（改变方向）
+    [mobile] › e2e/assistant-process.spec.ts:67:5 › a failed query stays only in expanded history without alerts or retry
+    [mobile] › e2e/document-editing.spec.ts:161:5 › 只点新建文档不写内容，不会在 Dovun 建出空文档，关闭后也不留本机草稿
+    [mobile] › e2e/document-editing.spec.ts:191:5 › 新建后直接输入标题，回车进入正文，标题和正文一起保存
+    [mobile] › e2e/document-large-upload.spec.ts:44:5 › 无法转换的最新富编辑器状态刷新后仍可从本机恢复包取回
+    [mobile] › e2e/document-workspace.spec.ts:126:5 › 新建富文档可混合编辑并在刷新后恢复确切正文
+    [mobile] › e2e/document-workspace.spec.ts:229:5 › 上传中切换文档并刷新，附件只插回原文档
+    [mobile] › e2e/document-workspace.spec.ts:305:5 › 输入后立即撤销并重做不会等待草稿节流
+    [mobile] › e2e/glass-chrome.spec.ts:62:5 › mobile navigation drawer is frosted glass over a progressive blur
+    [mobile] › e2e/global-assistant.spec.ts:323:44 › mobile full-page swipes open navigation without stealing scrolling or editing (inbox)
+    [mobile] › e2e/knowledge-memory.spec.ts:54:5 › 记忆可以按重要度和标签浏览，并在知识树与关系图里出现
+    [mobile] › e2e/learning-assistant.spec.ts:23:5 › study assistant keeps its own session and writes learning maps through approval
+    [mobile] › e2e/library-composer.spec.ts:21:5 › link uses one line and keeps the existing save contract
+    [mobile] › e2e/task-parent-navigation.spec.ts:234:5 › 长标题：尺寸固定，单行省略，键盘可以跳转
+    [webkit-html] › e2e/assistant-html-blocks.spec.ts:434:5 › 懒加载：只预加载附近的块
+    [webkit-html] › e2e/assistant-html-blocks.spec.ts:442:5 › 懒加载：换位置和收起面板后照常加载
+    [webkit-html] › e2e/assistant-html-blocks.spec.ts:495:5 › 贴底：内容变高时停在底部
+    [webkit-html] › e2e/assistant-html-blocks.spec.ts:507:5 › 贴底：内容增高与用户上滚同时发生时不抢
+    [webkit-html] › e2e/assistant-html-blocks.spec.ts:529:5 › 贴底：上滚后立即回到底部会恢复跟随
+    [webkit-html] › e2e/assistant-html-blocks.spec.ts:545:42 › 贴底：只有操作意图而未实际上滚时继续跟随
+    [webkit-html] › e2e/assistant-html-blocks.spec.ts:545:42 › 贴底：只有操作意图而未实际上滚时继续跟随（改变方向）
+    [webkit-chat] › e2e/composer-mobile-layout.spec.ts:73:9 › 手机内置助手的专注编辑 › 320px 工作助手：聚焦增高、失焦保留草稿，专注编辑独立切换
+    [webkit-chat] › e2e/composer-mobile-layout.spec.ts:73:9 › 手机内置助手的专注编辑 › 320px 学习助手：聚焦增高、失焦保留草稿，专注编辑独立切换
+    [webkit-chat] › e2e/composer-mobile-layout.spec.ts:73:9 › 手机内置助手的专注编辑 › 390px 工作助手：聚焦增高、失焦保留草稿，专注编辑独立切换
+    [webkit-chat] › e2e/composer-mobile-layout.spec.ts:73:9 › 手机内置助手的专注编辑 › 390px 学习助手：聚焦增高、失焦保留草稿，专注编辑独立切换
+    [webkit-chat] › e2e/harness-sessions.spec.ts:655:5 › opens Kimi Code history, approves a native tool, and continues on a phone
+```
+
+Artifacts kept out of the worktree: log `/tmp/item23-final-testall-20261212-091158.log`, exit-code file `.../item23-final-testall-20261212-091158.exit`, PID file `.../item23-final-testall-20261212-091158.pid`, metadata `.../item23-final-testall-20261212-091158.meta`; isolated DB `e2e/.data/agent-studio-item23-final-20261212-091158.db` (removed after the run).

@@ -291,3 +291,37 @@ The affected 6.9 E2E set for the Grok propagation fix is green on this candidate
 the dedicated Hub trust 2/2. Focused unit tests `harness-opencode` 11/11, `harness-session-list` 1/1,
 `harness-sessions` 10/10, `harness-resume` 4/4, `harness-grok` 6/6; server `tsc` and
 `git diff --check` clean. No product code changed this round, so no build was run.
+
+## 14. Frozen-candidate full acceptance (2026-12-12, candidate 6437391)
+
+Candidate `6437391`; `5432e47` is the last product change. Clean worktree; 64 GiB free before /
+59 GiB after; `activeSyncBinding/readSyncBinding` null before and after. One isolated run:
+
+```sh
+E2E_DATABASE_FILE=agent-studio-item23-final-20261212-091158.db \
+DOVUN_SYNC_URL='' DOVUN_SYNC_TOKEN='' DOVUN_SERVER_MODE=0 \
+npm run test:all      # EXIT 1, 5100 s (~85 min)
+```
+
+| Phase | Result |
+| --- | --- |
+| server unit | 1829 passed / 41 skipped (205 files passed / 15 skipped) |
+| client unit | 946 passed (148 files) |
+| E2E | 1385 passed / 258 skipped / **40 failed** (1.3 h) |
+
+The 40 failures compared with the recorded 37:
+
+- 22 message-presentation reds (`assistant-html-blocks` 20 + `assistant-process` 2): unchanged.
+- 15 original stable reds (11 mobile + 4 webkit composer): unchanged.
+- 3 outside the 37: mobile `global-assistant` inbox swipe reproduces isolated (2/2) and in the whole
+  spec, so it is an independent environment/baseline red, not a fixture flake; mobile
+  `task-parent-navigation` long-title and webkit-chat `harness-sessions` Kimi history both pass
+  isolated 2/2 and are shared-server/order flakes. `ai-repair` and
+  `conversation-visual-unification` passed this run.
+
+Other entries on the same candidate: `npm run build` exit 0 (31.13 s), OpenSpec strict valid,
+`i18n:check` passed, `controls:check` passed (regenerated design evidence reverted), `git diff
+--check` clean; dedicated Hub trust 2/2 (6.1 s). The skip count increased from 27 to 41 because the
+new opt-in real probes count as skipped without their env flags; no previously-running test became
+skipped. No assertion was weakened; the suite remains not all green and the 37 baseline reds are
+independent of item 23.
