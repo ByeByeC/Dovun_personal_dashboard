@@ -4,7 +4,7 @@ import { once } from 'node:events';
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { resetE2eDatabase } from './database.js';
+import { e2eDatabase, resetE2eDatabase } from './database.js';
 
 const api = '/api/v1/harness-sessions';
 async function data(response: APIResponse) {
@@ -63,6 +63,10 @@ test('parallel conversations hand off a patch, approval and in-turn direction wi
     const open = (name: string) => page.locator('.harness-session-row-open').filter({ hasText: name }).click();
     await open(names[0]);
     const first = await chat(page).getAttribute('data-session-id');
+    await expect.poll(async () => {
+      const bound = await data(await request.get(api + '/' + first));
+      return [bound.nodeId, bound.threadId];
+    }, { timeout: 10_000 }).toEqual([node.id, 'local-review-0']);
     await editor(page).fill(prompt);
     await action(page, '发送').click();
     await expect(chat(page).getByText('验证键盘操作', { exact: false }).first()).toBeVisible();
@@ -74,6 +78,12 @@ test('parallel conversations hand off a patch, approval and in-turn direction wi
     await expect(action(page, '允许一次')).toBeEnabled();
     await open(names[0]);
     await expect(editor(page)).toHaveValue('保留在电脑');
+    // Even a stale tab snapshot with a higher epoch cannot override a different native ID.
+    const stale = (await data(await request.get(api + '/' + first))).snapshot;
+    await phone.addInitScript(({ id, snapshot }) => {
+      sessionStorage.setItem('dovun-harness-timeline:' + id, JSON.stringify(snapshot));
+    }, { id: first, snapshot: { ...stale, epoch: stale.epoch + 100, threadId: 'unrelated', view: { ...stale.view,
+      messages: [], tools: [], approvals: [], turn: null } } });
     await phone.goto('/#/runs?tab=sessions&sessionId=' + first);
     await action(phone, '变更').click();
     const panel = sheet(phone);
@@ -87,6 +97,7 @@ test('parallel conversations hand off a patch, approval and in-turn direction wi
     await screenshot(phone, 'phone-switch');
     await panel.getByText(names[1], { exact: true }).click();
     await expect(editor(phone)).toHaveValue('');
+    await expect(action(phone, '允许一次')).toBeEnabled();
     await screenshot(phone, 'phone-approval');
     await action(phone, '允许一次').click();
     await expect(action(phone, '允许一次')).toHaveCount(0);
@@ -137,6 +148,10 @@ test('parallel conversations hand off a patch, approval and in-turn direction wi
   } finally {
     await mobile.close();
     if (agent.exitCode === null && agent.signalCode === null) { const stopped = once(agent, 'exit'); agent.kill('SIGTERM'); await stopped; }
+    // Deleting a computer intentionally preserves its chat history, including indistinguishable
+    // titles across browser projects. Retire only the synthetic fixture rows before unpairing.
+    await e2eDatabase.harnessSession.deleteMany({ where: { nodeId: node.id } });
+    await e2eDatabase.harnessDirectory.deleteMany({ where: { nodeId: node.id } });
     await request.delete('/api/nodes/' + node.id);
     await rm(root, { recursive: true, force: true, maxRetries: 3 });
   }

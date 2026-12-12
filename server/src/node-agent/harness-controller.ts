@@ -925,7 +925,10 @@ export class HarnessController {
           && (prior.status === 'completed' || prior.status === 'failed' || prior.status === 'interrupted'))) return;
       if (this.harness === 'zcode' && change.status === 'failed') change.error = new Error('ZCode 当前轮执行失败，请检查本机模型和登录状态').message;
       if (method === 'turn/completed' && this.view.turn?.id !== change.id) return;
-      if (method === 'turn/completed') this.approvals.clear();
+      if (method === 'turn/completed') {
+        this.approvals.clear();
+        this.fileChanges.clear();
+      }
       this.emit({ kind: 'turn', turn: change });
       if (change.status === 'completed') this.captureArtifacts(change.id);
       if (method === 'turn/completed') this.drainQueue();
@@ -940,8 +943,9 @@ export class HarnessController {
       const tool = this.harness === 'zcode' ? zcodeHarnessTool(item, turnId) : codexHarnessTool(item, turnId, completed);
       if (tool) this.emit({ kind: 'tool', tool });
       if (item.type === 'fileChange') {
-        if (method === 'item/completed') this.fileChanges.delete(text(item.id));
-        else this.fileChanges.set(text(item.id), items(item.changes).map((change) => text(change.path)).join('\n').slice(0, 7_000));
+        const key = JSON.stringify([turnId, text(item.id)]);
+        if (completed) this.fileChanges.delete(key);
+        else if (this.view.turn?.id === turnId && this.view.turn.status === 'inProgress') this.fileChanges.set(key, items(item.changes).map((change) => text(change.path)).join('\n').slice(0, 7_000));
       }
     } else if ((method === 'item/commandExecution/outputDelta' || method === 'item/fileChange/outputDelta') && turnId && text(params.itemId)) {
       const { output, truncated } = harnessOutput(params.delta);
@@ -1021,7 +1025,7 @@ export class HarnessController {
     const permissions = asObject(params.permissions);
     const context = asObject(params.networkApprovalContext);
     const details = [text(params.reason), text(params.command), text(params.cwd), text(params.grantRoot), text(params.description),
-      this.fileChanges.get(text(params.itemId)) ?? '',
+      this.fileChanges.get(JSON.stringify([turnId, text(params.itemId)])) ?? '',
       Object.keys(context).length ? JSON.stringify(context) : '',
       method === 'item/permissions/requestApproval' ? JSON.stringify(permissions) : '',
     ].filter(Boolean).join('\n').slice(0, 8_000);

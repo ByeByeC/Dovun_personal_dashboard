@@ -463,6 +463,7 @@ export function applyHarnessEvent(view: HarnessView, event: HarnessEvent): Harne
     case 'queue':
       return { ...view, queue: event.queue };
     case 'plan':
+      if (view.turn && (event.plan.turnId !== view.turn.id || view.turn.status !== 'inProgress' && !event.plan.ready)) return view;
       return { ...view, plan: event.plan };
     case 'usage':
       return { ...view, usage: event.usage };
@@ -484,6 +485,7 @@ export function applyHarnessEvent(view: HarnessView, event: HarnessEvent): Harne
     case 'approvalResolved':
       return { ...view, approvals: view.approvals.filter((item) => item.id !== event.id) };
     case 'message': {
+      if (event.message.streaming && view.turn && (event.message.turnId !== view.turn.id || view.turn.status !== 'inProgress')) return view;
       const previous = view.messages.find((item) => item.id === event.message.id && item.turnId === event.message.turnId);
       if (previous && (previous.role !== event.message.role || event.message.streaming && (previous.streaming === false || !event.message.text))) return view;
       return { ...view, messages: upsert(view.messages, {
@@ -499,6 +501,7 @@ export function applyHarnessEvent(view: HarnessView, event: HarnessEvent): Harne
       } });
     }
     case 'tool': {
+      if (event.tool.status === 'running' && view.turn && (event.tool.turnId !== view.turn.id || view.turn.status !== 'inProgress')) return view;
       const tools = view.tools ?? [];
       const previous = tools.find((item) => item.id === event.tool.id && item.turnId === event.tool.turnId);
       if (previous && previous.status !== 'running' && event.tool.status === 'running') return view;

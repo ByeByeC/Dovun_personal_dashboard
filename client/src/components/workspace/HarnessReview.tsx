@@ -21,7 +21,7 @@ type Props = {
   onApproval: () => void; steer?: ReactNode; more?: ReactNode; identity: string; capability: string;
 };
 const priority = (s: RecentHarnessMenuSession) => !s.online ? 4 : s.activity === 'approval' ? 0
-  : s.progress?.status === 'failed' ? 1 : s.activity === 'running' ? 2 : 3;
+  : s.status === 'failed' || s.progress?.status === 'failed' ? 1 : s.activity === 'running' ? 2 : 3;
 
 export function HarnessReview(props: Props) {
   const { t } = useTranslation('workspace');
@@ -135,6 +135,7 @@ function ReviewSheet({ view, turns, sessions, selection, select, onSwitch, onJum
         return <Button key={s.id} variant="row" size="bare" type="button" className="harness-review-session"
           disabled={listError} onClick={() => { close(); onSwitch(s); }}>
           <span className="flex items-center gap-2">
+            {s.unread && <span className="size-2 shrink-0 rounded-full bg-brand-link" role="img" aria-label={t('harness.unread')} />}
             <span className="min-w-0 flex-1 truncate font-medium">{s.title || s.projectName}</span>
             <span className="text-xs" data-priority={priority(s)}>{state?.text || (progress && progress.status !== 'idle' && t('harness.turn.' + progress.status))}</span>
             <ArrowUpRight />
@@ -161,7 +162,8 @@ function ReviewSheet({ view, turns, sessions, selection, select, onSwitch, onJum
           {tab === 'turns' && <>
             {prompts.slice(1).map(item => <p key={item.id} className="line-clamp-2 text-xs text-muted-foreground">↳ {item.text.replace(/^> .*$/gm, '').trim() || item.text}</p>)}
             {query && hits.map(({ kind, item }) => {
-              const raw = kind === 'message' ? harnessReplyText(item.text) : [item.title, item.output, ...item.files ?? [], ...item.diffs?.map(d => d.patch) ?? []].join('\n');
+              const raw = kind === 'message' ? [harnessReplyText(item.text), ...item.attachmentNames ?? []].join('\n')
+                : [item.title, item.output, ...item.files ?? [], ...item.diffs?.flatMap(d => [d.path, d.patch]) ?? []].join('\n');
               const pos = raw.toLowerCase().indexOf(query);
               return pos < 0 ? null : <p key={kind + item.id} className="text-xs">{raw.slice(Math.max(0, pos - 35), pos)}<mark>{raw.slice(pos, pos + query.length)}</mark>{raw.slice(pos + query.length, pos + query.length + 75)}</p>;
             })}

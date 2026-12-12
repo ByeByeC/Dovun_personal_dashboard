@@ -97,7 +97,7 @@ function save(key: string, value: unknown) {
 function message(error: unknown, fallback: string) { return error instanceof Error ? error.message : fallback; }
 function delivering(receipt: Receipt) { return receipt.status === 'queued' || receipt.status === 'dispatched'; }
 
-function useHarnessStream(id: string) {
+function useHarnessStream(id: string, threadId?: string | null) {
   const snapshotKey = `dovun-harness-timeline:${id}`;
   const [{ snapshot, liveMessageId }, setOutput] = useState<{ snapshot: HarnessSnapshot | null; liveMessageId?: string }>(() => ({
     snapshot: load<HarnessSnapshot>(snapshotKey),
@@ -109,6 +109,12 @@ function useHarnessStream(id: string) {
   const current = useRef(snapshot);
   useEffect(() => {
     let source: EventSource | null = null;
+    // A restored tab may still carry an old cursor. Never replay another thread on top of it.
+    if (threadId && current.current && current.current.threadId !== threadId) {
+      current.current = null;
+      save(snapshotKey, null);
+      setOutput({ snapshot: null });
+    }
     let receivedSnapshot = false;
     // Always consume every sequence number, but paint at most once per frame during bursts.
     let paint = 0;
@@ -123,7 +129,7 @@ function useHarnessStream(id: string) {
       let live = false;
       const view = current.current;
       // Cached snapshots from builds that did not request settings need a full refresh.
-      const after = !reset && view && (receivedSnapshot || view.view.settings) ? `&after=${view.epoch}:${view.seq}` : '';
+      const after = !reset && view && (receivedSnapshot || threadId === view.threadId && view.view.settings) ? `&after=${view.epoch}:${view.seq}` : '';
       const connection = source = new EventSource(`${base}/${encodeURIComponent(id)}/events?timeline=1&settings=1&workspace=1&permissions=1&advancedPermissions=1&modelSelection=1${after}`);
       connection.onerror = () => { if (source === connection) { live = false; setReady(false); } };
       connection.onmessage = (event) => {
@@ -142,7 +148,7 @@ function useHarnessStream(id: string) {
           return;
         }
         if (data.type === 'snapshot') {
-          if (previous && (data.epoch < previous.epoch || data.epoch === previous.epoch && data.seq < previous.seq)) return;
+          if (previous?.threadId === data.threadId && (data.epoch < previous.epoch || data.epoch === previous.epoch && data.seq < previous.seq)) return;
           receivedSnapshot = true;
           cancelPaint();
           current.current = data;
@@ -187,7 +193,7 @@ function useHarnessStream(id: string) {
       window.removeEventListener('online', resume);
       window.removeEventListener('offline', offline);
     };
-  }, [id, snapshotKey, reconnectToken]);
+  }, [id, snapshotKey, reconnectToken, threadId]);
   return { snapshot, liveMessageId, ready, receipt, unavailable, reconnect: () => setReconnectToken((value) => value + 1) };
 }
 
@@ -877,8 +883,11 @@ function HarnessDetail({ id, summary, harness, detail, phone, contextPanel, back
     return () => window.removeEventListener('hashchange', closeDetails);
   }, []);
 
-  const stream = useHarnessStream(id);
-  const snapshot = stream.snapshot ?? detail.data?.snapshot;
+  const threadId = detail.data?.threadId ?? summary?.threadId;
+  const stream = useHarnessStream(id, threadId);
+  const candidate = stream.snapshot ?? detail.data?.snapshot;
+  const bound = !candidate || !threadId || candidate.threadId === threadId;
+  const snapshot = bound ? candidate : null;
   const view = snapshot?.view;
   const settings = detail.data?.settingsAvailable ? view?.settings : undefined;
   const provider = harnessKind.safeParse(detail.data?.harness ?? summary?.harness).data ?? harnessKind.safeParse(harness.id).data;
@@ -905,7 +914,6 @@ function HarnessDetail({ id, summary, harness, detail, phone, contextPanel, back
   const currentTurn = view?.turn;
   const inProgress = currentTurn?.status === 'inProgress';
   const awaitingApproval = Boolean(view?.approvals.length);
-  const bound = !snapshot || !detail.data?.threadId || detail.data.threadId === snapshot.threadId;
   const enabled = bound && draftRestored && !!detail.data?.online && !!snapshot && stream.ready && !stream.unavailable && detail.data.status !== 'failed';
   const actionsDisabled = !enabled || !!pending || sending;
   const startCommandId = detail.data?.startCommandId;
@@ -1312,7 +1320,7 @@ function HarnessDetail({ id, summary, harness, detail, phone, contextPanel, back
       onSend={(event) => {
         event.preventDefault();
         const text = draft.trim();
-        if (attachmentBusy || !text || inProgress && !canFollow) return;
+        if (attachmentBusy || queueHeld || !text || inProgress && !canFollow) return;
         if (attachments.length && !workspace) { setError(t('harness.files.update')); return; }
         if (zcode) act({ operation: 'send', text, ...(settings ? { expectedSettingsRevision: settings.revision } : {}) });
         else if (inProgress && !queueWhileRunning) act({ operation: 'steer', turnId: currentTurn.id, text, ...attachmentInput });

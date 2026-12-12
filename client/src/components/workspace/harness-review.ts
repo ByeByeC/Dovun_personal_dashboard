@@ -36,7 +36,8 @@ export function filterReview(review: Review, query: string, tab: ReviewTab) {
   const fileHits = query ? files.filter(file => matches(file.path) || matches(file.patch)) : files;
   const toolHits = query ? hits.flatMap(row => row.kind === 'tool' ? [row.item] : []) : tools;
   if (tab === 'files' ? !fileHits.length : tab === 'tools' ? !toolHits.length : query && !hits.length) return null;
-  return { ...review, hits, files: fileHits, tools: toolHits };
+  // A hit on the question or answer must still lead to all the evidence in its turn.
+  return tab === 'turns' ? { ...review, hits } : { ...review, hits, files: fileHits, tools: toolHits };
 }
 
 // Excerpts are plain, editable draft text. Never include hidden arguments or fetch missing files.

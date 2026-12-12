@@ -60,6 +60,9 @@ it('keeps repeated native item IDs turn-local and fences late events after commi
     view = applyHarnessEvent(view, { kind: 'turn', turn: { id: turnId, status: 'completed' } });
   }
   expect(view.messages.map((item) => item.text)).toEqual(['first', 'second']);
+  expect(applyHarnessEvent(view, { kind: 'plan', plan: { turnId: 'first', text: 'late', ready: true, steps: [] } })).toBe(view);
+  expect(applyHarnessEvent(view, { kind: 'tool', tool: { id: 'late', turnId: 'first', kind: 'command', title: 'late', status: 'running' } })).toBe(view);
+  expect(applyHarnessEvent(view, { kind: 'message', message: { id: 'late', turnId: 'second', role: 'assistant', text: '', streaming: true } })).toBe(view);
   expect(view.tools?.map((item) => item.title)).toEqual(['first', 'second']);
   expect(applyHarnessEvent(view, { kind: 'turn', turn: { id: 'first', status: 'inProgress' } })).toBe(view);
   expect(applyHarnessEvent(view, { kind: 'approval', approval: { id: 'old', turnId: 'first', kind: 'command', details: '', canAccept: true } })).toBe(view);

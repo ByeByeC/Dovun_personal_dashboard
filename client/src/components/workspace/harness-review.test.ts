@@ -20,6 +20,7 @@ it('searches loaded outputs and patches without treating failed commands as succ
   expect(review.failures.map(item => item.id)).toEqual(['check']);
   expect(filterReview(review, 'missing', 'tools')?.tools).toEqual(review.failures);
   expect(filterReview(review, 'missing', 'files')).toBeNull();
+  expect(filterReview(review, 'missing', 'turns')?.files[0].path).toBe(path);
   expect(filterReview(review, 'visible', 'files')?.files[0].path).toBe(path);
   expect(quoteEvidence(path, 'a\nb')).toBe('> orders/empty.tsx\n> a\n> b\n');
   expect(quoteEvidence(path, 'x'.repeat(1201))).toContain('> …');
