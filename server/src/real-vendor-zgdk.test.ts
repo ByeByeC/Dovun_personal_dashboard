@@ -14,7 +14,7 @@ import { prisma } from './infrastructure/prisma.js';
 import ownerRequest, { ownerSession } from './test-auth.js';
 import { supportsHarness } from './application/harness-sessions.js';
 import { grokSessionsDirectory } from './node-agent/harness-grok-library.js';
-import { resolveGrokCli } from './node-agent/harness-grok.js';
+import { GrokAgentRuntime, resolveGrokCli } from './node-agent/harness-grok.js';
 import type { HarnessKind, HarnessSnapshot } from './node-agent/harness-protocol.js';
 
 // Opt-in real-CLI probes split by operation: approval, cancel and restart are independent
@@ -924,3 +924,113 @@ it.runIf(real)('real ZCode rejects an occupied native session and attaches a liv
   expect(out.occupancy).toContain('completed');
   expect(out.live).toContain('one start');
 }, 600_000);
+
+it.runIf(real)('real Grok reopens for a permission mode, rejects images locally and attempts a shell approval', async () => {
+  const ctx = await openSession(byHarness('grok'), 'mode');
+  const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+  const snap = async () => (await ctx.detail()).snapshot!;
+  const out: Record<string, string> = {};
+  try {
+    const ready = await waitReady(ctx);
+    expect(ready).not.toBeNull();
+    const threadId = ready!.threadId;
+    const settings = ready!.view.settings;
+    out.modes = JSON.stringify(settings?.permissionModes ?? []);
+    const caps = JSON.parse((await prisma.agentNode.findUnique({ where: { id: ctx.nodeId }, select: { capabilitiesJson: true } }))?.capabilitiesJson ?? '{}') as Record<string, unknown>;
+    out.caps = JSON.stringify({ permissions: caps.harnessPermissions ?? null, advanced: caps.harnessAdvancedPermissions ?? null });
+
+    // ---- image is rejected before any native send.
+    const pixel = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+    const before = await snap();
+    const imageSend = await ctx.command({ operation: 'send', commandId: 'grok-image-send', expectedEpoch: before.epoch,
+      text: 'Look at this image.', attachments: [{ kind: 'imageFile', name: 'pixel.png', mediaType: 'image/png', content: pixel }] });
+    const imageReceipt = imageSend.status === 200 ? await ctx.waitReceipt('grok-image-send') : { status: `http_${imageSend.status}` };
+    const afterImage = await snap();
+    out.image = imageReceipt.status === 'rejected' && String((imageReceipt as { error?: string }).error ?? '').includes('Grok 会话暂不支持图片附件')
+      && (afterImage.view.turn?.id ?? null) === (before.view.turn?.id ?? null)
+      ? 'rejected locally, no native turn' : `receipt=${imageReceipt.status} turn=${afterImage.view.turn?.status}`;
+
+    // ---- auto mode reopens the native agent but keeps the same thread.
+    const modeOffered = (settings?.permissionModes ?? []).includes('auto');
+    if (modeOffered) {
+      const configured = await ctx.command({ operation: 'configure', commandId: 'grok-auto', expectedEpoch: afterImage.epoch,
+        expectedSettingsRevision: afterImage.view.settings?.revision ?? 0, changes: { permissionMode: 'auto' } });
+      const configReceipt = configured.status === 200 ? await ctx.waitReceipt('grok-auto')
+        : { status: `http_${configured.status}`, error: configured.body?.error ?? configured.body?.code };
+      const current = await snap();
+      const pidBefore = (await ctx.bindingFile())?.pid;
+      const sent = await ctx.command({ operation: 'send', commandId: 'grok-auto-send', expectedEpoch: current.epoch, text: 'Reply with GROK_AUTO_OK and nothing else.' });
+      const done = await ctx.waitTurn((turn) => !!turn && ['completed', 'failed'].includes(turn.status), 120_000);
+      const pidAfter = (await ctx.bindingFile())?.pid;
+      const text = done.snapshot?.view.messages.filter((message) => message.role === 'assistant').at(-1)?.text ?? '';
+      out.mode = configReceipt.status === 'accepted' && sent.status === 200 && done.snapshot?.threadId === threadId
+        && done.snapshot?.view.turn?.status === 'completed' && text.includes('GROK_AUTO_OK') && pidBefore !== pidAfter
+        ? `reopened ${String(pidBefore)}->${String(pidAfter)}, same thread` : `receipt=${configReceipt.status}${(configReceipt as { error?: string }).error ? `(${String((configReceipt as { error?: string }).error).slice(0, 60)})` : ''} send=${sent.status} turn=${done.snapshot?.view.turn?.status} pid=${String(pidBefore)}->${String(pidAfter)}`;
+      // Return to the default permission baseline for the approval attempt.
+      await ctx.command({ operation: 'configure', commandId: 'grok-default', expectedEpoch: (await snap()).epoch,
+        expectedSettingsRevision: (await snap()).view.settings?.revision ?? 0, changes: { permissionMode: 'default' } });
+      await ctx.waitReceipt('grok-default', 30_000).catch(() => null);
+    } else out.mode = `auto not offered: ${out.modes}`;
+
+    // ---- default mode shell tool: a native approval may surface.
+    const current = await snap();
+    const sent = await ctx.command({ operation: 'send', commandId: 'grok-approval-send', expectedEpoch: current.epoch,
+      text: 'Run the shell command printf GROK_APPROVAL_OK and then reply with its output.' });
+    let approval: { id: string; options?: Array<{ id: string }> } | undefined;
+    let approvalRow = current;
+    for (let i = 0; i < 150; i += 1) {
+      approvalRow = await snap();
+      approval = approvalRow.view.approvals[0];
+      if (approval || ['completed', 'failed'].includes(approvalRow.view.turn?.status ?? '')) break;
+      await pause(200);
+    }
+    let approvalOutcome = 'not_surfaced';
+    if (approval) {
+      const option = approval.options?.[0]?.id;
+      const decision = option
+        ? { operation: 'choosePermission', commandId: 'grok-approval-choose', expectedEpoch: approvalRow.epoch, requestId: approval.id, optionId: option }
+        : { operation: 'resolveApproval', commandId: 'grok-approval-choose', expectedEpoch: approvalRow.epoch, requestId: approval.id, decision: 'accept' };
+      const chosen = await ctx.command(decision);
+      const ack = chosen.status === 200 ? await ctx.waitReceipt('grok-approval-choose') : { status: `http_${chosen.status}` };
+      if (ack.status === 'accepted') {
+        const done = await ctx.waitTurn((turn) => !!turn && ['completed', 'failed', 'interrupted'].includes(turn.status), 120_000);
+        approvalOutcome = `approved:${approval.id}:${option ?? 'decision'} turn=${done.snapshot?.view.turn?.status}`;
+      }
+    }
+    out.approval = approvalOutcome;
+    console.log(JSON.stringify({ event: 'real-vendor-probe', harness: 'grok', probe: 'mode-image-approval', version: '1.0.50', threadId, out }));
+    expect(out.image).toContain('rejected locally');
+  } finally { await ctx.kill(); }
+}, 600_000);
+
+it.runIf(real)('real Grok auto mode reopens the native agent on the same thread', async () => {
+  const cwd = await mkdtemp(join(tmpdir(), 'grok-auto-mode-'));
+  syntheticCwds.add(cwd);
+  let runtime: GrokAgentRuntime | undefined;
+  try {
+    let done: ((turn: { id: string; status: string }) => void) | undefined;
+    const completed = new Promise<{ id: string; status: string }>((resolve) => { done = resolve; });
+    runtime = await GrokAgentRuntime.open(cwd, (method, params) => {
+      if (method === 'turn/completed') done?.(params.turn as { id: string; status: string });
+    }, () => undefined);
+    const started = await runtime.request('thread/start', { cwd });
+    const threadId = String((started.thread as Record<string, unknown>).id);
+    const pidBefore = runtime.pid;
+    const turn = await runtime.request('turn/start', {
+      input: [{ type: 'text', text: 'Reply with the exact token GROK_MODE_OK and nothing else.' }],
+      permissionMode: 'auto',
+    });
+    expect((turn.turn as Record<string, unknown>).status).toBe('inProgress');
+    const finished = await Promise.race([completed, new Promise<null>((resolve) => setTimeout(() => resolve(null), 120_000))]);
+    const pidAfter = runtime.pid;
+    const meta = (runtime as unknown as { meta: Record<string, unknown> }).meta;
+    console.log(JSON.stringify({
+      event: 'real-vendor-probe', harness: 'grok', probe: 'auto-mode-reopen', version: '1.0.50',
+      threadId, pidBefore, pidAfter, reopened: pidBefore !== pidAfter, meta,
+      turnStatus: finished?.status ?? 'timeout',
+    }));
+    expect(pidAfter).not.toBe(pidBefore);
+    expect(meta.autoMode).toBe(true);
+    expect(finished?.status).toBe('completed');
+  } finally { await runtime?.close().catch(() => undefined); }
+}, 300_000);

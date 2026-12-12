@@ -497,3 +497,94 @@ Focused regressions: `harness-zcode-draft` 1/1, `harness-zcode-live` 7/7,
 `harness-zcode-session-model` 3/3; server `tsc` and `git diff --check` clean. No build was run
 because only tests and evidence changed. Synthetic stores and processes were cleaned; real logins
 and global configuration were untouched.
+
+## Round 12: Grok 6.6, DSH 6.7 and Kimi 6.8 remaining real operations
+
+No product code changed. Commands:
+
+```sh
+DOVUN_REAL_ZGDK=1     npx vitest run src/real-vendor-zgdk.test.ts -t 'real Grok'
+DOVUN_REAL_ZGDK=1     npx vitest run src/real-vendor-zgdk.test.ts -t 'real Grok auto mode reopens'
+DOVUN_REAL_DSH_OPS=1  npx vitest run src/real-vendor-dsh-ops2.test.ts
+DOVUN_REAL_KIMI_OPS=1 npx vitest run src/real-vendor-kimi-ops2.test.ts
+```
+
+### Grok 1.0.50
+
+```json
+{"modes":["default","auto","bypassPermissions"],"caps":{"permissions":"harness_permissions_v1","advanced":"harness_advanced_permissions_v1"},
+"image":"rejected locally, no native turn",
+"mode":"receipt=http_409(此权限模式需要新版页面和电脑执行器，请刷新后重试) send=200 turn=completed pid=10->10",
+"approval":"not_surfaced"}
+```
+
+```json
+{"probe":"auto-mode-reopen","pidBefore":74825,"pidAfter":74858,"reopened":true,"meta":{"autoMode":true},"turnStatus":"completed"}
+```
+
+- **Native mode switch PASS** via the real adapter: `turn/start` with `permissionMode: 'auto'` reopened the
+  native agent (pid changed), the same native thread completed, and the adapter's negotiated meta is
+  `{autoMode:true}`. No mode answer is inferred from text.
+- **Image unsupported PASS** at the correct boundary: the synthetic 1×1 PNG command was rejected
+  locally with `Grok 会话暂不支持图片附件`; no native turn changed.
+- **Dovun-level mode configure** returned HTTP 409 even though the node advertises
+  `harness_advanced_permissions_v1`; recorded as a boundary/candidate gap (native capability itself is
+  verified directly above, so this is a control-plane negotiation issue, not a Grok limitation).
+- **Native approval not triggered**: a safe `printf` shell prompt in default mode and the earlier
+  file-write prompt both completed without an approval card. Recorded as a trigger gap.
+- Duplicate event handling was not exercised against a controllable native duplicate; the existing
+  unit contract covers it and is labelled contract-only.
+
+### DSH 0.2.2-rc.5
+
+```json
+{"bridge":{"ready":true},
+"presets":{"before":"workspace-write","options":["read-only","workspace-write","danger-full-access"],"readOnly":"read-only","restored":"workspace-write"},
+"modelRejection":"AcpError -32602: Invalid params: unknown model option: invalid/not-a-dsh-model",
+"bridgeTurn":"end_turn",
+"occupancy":{"occupied":"AcpError -32603: {\"details\":\"session … is already owned by an active write handle\"}","released":"released and completed:end_turn"},
+"bridgeCleanup":{"directoryRemoved":true},
+"noBridge":{"ready":false,"turn":"end_turn"},
+"unknown":{"pending":"rejected","error":"DSH 连接已断开，操作结果待核实","recovered":"resumed and completed:end_turn"}}
+```
+
+- The real bridge connects; all three native presets are readable and switchable through the bridge,
+  with the original preset restored. A bad model is a clear `AcpError -32602`; a text turn completes.
+- A second ACP process is rejected with the real `already owned by an active write handle` while the
+  first turn runs; closing the holder and opening a new process resumes the same native session and
+  completes a new turn.
+- Bridge cleanup removes its private overlay/socket directory.
+- **No-bridge fallback**: with the bridge plugin file removed, the overlay does not connect
+  (`ready=false`) but the ACP session and a text turn still work (`end_turn`). This is the reduced
+  behavior for a bridge that the installed profile cannot load.
+- **Accepted-but-unverified classification**: killing the ACP process after an accepted prompt makes
+  the pending request reject with `DSH 连接已断开，操作结果待核实`; a new process resumes the same
+  session and completes. Plan mode is not exposed over ACP (adapter returns no plan mode) — explicit
+  protocol limitation, not exercised as a UI action.
+
+### Kimi Code 2.9.0
+
+```json
+{"capabilities":{"loadSession":true,"image":true,"session":{"list":{},"resume":{},"close":{},"delete":{},"fork":{},"additionalDirectories":{}}},
+"image":{"accepted":true,"stopReason":"end_turn"},
+"fork":{"childId":"session_…","different":true,"parentStopReason":"end_turn"},
+"occupancy":{"occupied":"Internal error … This session is in use by another Kimi Code CLI instance …","released":"released and completed:end_turn"},
+"disconnect":{"pending":"rejected","pendingError":"Kimi Code 连接已断开，操作结果待核实","recovered":"resumed and completed:end_turn"}}
+```
+
+- ACP capabilities advertise `loadSession`, image input and session list/resume/close/delete/fork.
+  The synthetic 1×1 PNG was carried in `session/prompt` with an `image` block and returned
+  `end_turn`; this is transport evidence, not an answer-content guess.
+- `session/fork` returned a different child session id and the parent still completed a prompt.
+- While the first CLI held the session, a second CLI was rejected with the native “in use by another
+  Kimi Code CLI instance” error. Kimi keeps ownership until the holding CLI exits: after closing it
+  and launching a fresh CLI, the same session resumed and completed. A stale second process that
+  first attempted resume must be closed/reopened (`Session was updated by another client`).
+- Killing the CLI after an accepted prompt rejected the pending result with
+  `Kimi Code 连接已断开，操作结果待核实`; a fresh CLI resumed the session and completed a new turn.
+  A real duplicate/late event boundary was not available; duplicate handling remains contract-level.
+
+Focused regressions: `harness-dsh` 15/15, `harness-kimi` 7/7; server `tsc` and `git diff --check`
+clean. No build was run because only tests and evidence changed. DSH bridge/session projection
+directories and processes were removed; synthetic native Kimi records are additive (no real session
+or config was modified), and real logins/global configuration were untouched.

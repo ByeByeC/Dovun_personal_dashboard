@@ -167,3 +167,10 @@ DOVUN_REAL_VENDORS=1 ../node_modules/.bin/vitest run src/real-vendor-node-proces
 - ZCode `4.2.0`（`DOVUN_REAL_ZGDK=1`）：合成原生 presence 占用时重启恢复明确报 `这条对话正在 ZCode 中使用`；释放后经客户端 stale-cursor 刷新恢复（新 epoch）并完成新轮。运行中第二个 SSE viewer 收到同一原生轮的 9 帧并看到最终 `ZCODE_LIVE_OK`，提示只出现一次（无重复启动）。14 个后续轮次产生 32 行，原生历史读取 **2 页**、数字游标、32 行无重复且覆盖 live 全部消息。guarded 可配置（build/guarded/yolo），但合成文件写提示未出现审批卡且未落盘，仍记触发缺口。steer/rerun/compact/approvePlan/fork 均在服务端/控制器边界 409 本地拒绝，无原生派发。
 - OpenCode `2.4.1`（`DOVUN_REAL_OPENCODE_UNKNOWN=1`）：同隔离服务下两个项目分别 `bash=ask`/`allow`，前者出现并批准原生审批、后者无审批完成，规则不串项目。受控只丢 prompt 响应后，回执为 `unknown`（非 accepted/failed/completed）、视图无终态、无自动重发；原生仅接收该提示一次，客户端 stale-cursor 刷新后原回复可见且后续新轮完成；另一个正常会话在断连后仍完成。
 - 聚焦回归：`harness-zcode-draft` 1/1、`harness-zcode-live` 7/7、`harness-zcode-session-model` 3/3；服务端 `tsc`、`git diff --check` 通过。未改产品代码，未跑构建；合成存储/进程已清理，真实登录与全局配置未动。
+
+## Grok 6.6、DSH 6.7、Kimi 6.8 剩余真实能力（2026-12-12 第九轮）
+
+- Grok `1.0.50`（`DOVUN_REAL_ZGDK=1`）：直接适配器 `permissionMode:auto` 原生重开（pid 74825→74858）、同一 thread、meta `{autoMode:true}`、轮次 completed；合成 1×1 PNG 在本地被拒 `Grok 会话暂不支持图片附件` 且无原生轮次；Dovun 层 configure auto 在节点已声明 advanced 权限时仍返回 409「需要新版页面和电脑执行器」，记为控制面候选缺口；安全 shell `printf` 与文件写均未触发原生审批，记触发缺口；重复事件仅合约证据。
+- DSH `0.2.2-rc.5`（`DOVUN_REAL_DSH_OPS=1`）：真实 bridge 连接，三档 preset 读取/切换/恢复；坏模型 `AcpError -32602`；文本轮 end_turn；第二个 ACP 进程被 `already owned by an active write handle` 拒绝，关闭持有者后新进程恢复并完成；bridge 目录清理；删除插件文件后 `ready=false` 但文本轮仍 end_turn（无桥回退）；杀进程后 pending 报 `DSH 连接已断开，操作结果待核实`，新进程恢复完成；ACP 无计划模式为明确限制。
+- Kimi `2.9.0`（`DOVUN_REAL_KIMI_OPS=1`）：initialize 声明 loadSession/image/session list/resume/close/delete/fork；1×1 PNG 以 image block 发送并 `end_turn`；fork 子会话 id 不同、父会话仍可完成；第二 CLI 被占用拒绝，持有者退出后新 CLI 恢复完成（旧实例需关闭重开）；杀 CLI 后 pending `Kimi Code 连接已断开，操作结果待核实`，新 CLI 恢复完成；重复/晚到仅合约证据。
+- 聚焦回归：`harness-dsh` 15/15、`harness-kimi` 7/7；服务端 `tsc`、`git diff --check` 通过。未改产品代码、未跑构建；DSH 桥/投影与进程已清理，Kimi 合成原生记录为新增，未改真实会话或配置。
