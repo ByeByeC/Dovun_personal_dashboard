@@ -357,9 +357,10 @@ export function requiresHarnessWorkspace(command: HarnessCommand) {
     || (command.operation === 'resolveApproval' && (command.decision === 'acceptForSession' || command.decision === 'cancel'));
 }
 
-function upsert<T extends { id: string }>(rows: readonly T[], row: T, limit: number): T[] {
-  return rows.some((item) => item.id === row.id)
-    ? rows.map((item) => item.id === row.id ? row : item)
+function upsert<T extends { id: string; turnId?: string }>(rows: readonly T[], row: T, limit: number): T[] {
+  const matches = (item: T) => item.id === row.id && item.turnId === row.turnId;
+  return rows.some(matches)
+    ? rows.map((item) => matches(item) ? row : item)
     : [...rows, row].slice(-limit);
 }
 
@@ -466,6 +467,9 @@ export function applyHarnessEvent(view: HarnessView, event: HarnessEvent): Harne
     case 'usage':
       return { ...view, usage: event.usage };
     case 'turn': {
+      const prior = view.turn?.id === event.turn.id ? view.turn : view.turns?.find((item) => item.id === event.turn.id);
+      if (prior && prior.status !== 'inProgress' && prior.status !== 'unknown') return view;
+      if (prior && view.turn && view.turn.id !== event.turn.id) return view;
       const running = event.turn.status === 'inProgress';
       const tools = running ? view.tools : view.tools?.map((item): HarnessTool =>
         item.turnId === event.turn.id && item.status === 'running'
@@ -475,17 +479,20 @@ export function applyHarnessEvent(view: HarnessView, event: HarnessEvent): Harne
         ...(tools ? { tools } : {}), approvals: running ? view.approvals.filter((item) => item.turnId === event.turn.id) : [], error: null };
     }
     case 'approval':
+      if (view.turn && (view.turn.id !== event.approval.turnId || view.turn.status !== 'inProgress')) return view;
       return { ...view, approvals: [...view.approvals.filter((item) => item.id !== event.approval.id), event.approval].slice(-32) };
     case 'approvalResolved':
       return { ...view, approvals: view.approvals.filter((item) => item.id !== event.id) };
     case 'message': {
-      const previous = view.messages.find((item) => item.id === event.message.id);
+      const previous = view.messages.find((item) => item.id === event.message.id && item.turnId === event.message.turnId);
+      if (previous && (previous.role !== event.message.role || event.message.streaming && (previous.streaming === false || !event.message.text))) return view;
       return { ...view, messages: upsert(view.messages, {
         ...previous, ...event.message, order: previous?.order ?? nextOrder(view),
       }, HARNESS_MESSAGES) };
     }
     case 'delta': {
-      const item = view.messages.find((message) => message.id === event.id);
+      const item = view.messages.find((message) => message.id === event.id && message.turnId === event.turnId);
+      if (view.turn && (view.turn.id !== event.turnId || view.turn.status !== 'inProgress')) return view;
       return applyHarnessEvent(view, { kind: 'message', message: {
         id: event.id, turnId: event.turnId, role: 'assistant',
         text: ((item?.text ?? '') + event.delta).slice(0, HARNESS_TEXT_LIMIT), streaming: true,
@@ -493,7 +500,7 @@ export function applyHarnessEvent(view: HarnessView, event: HarnessEvent): Harne
     }
     case 'tool': {
       const tools = view.tools ?? [];
-      const previous = tools.find((item) => item.id === event.tool.id);
+      const previous = tools.find((item) => item.id === event.tool.id && item.turnId === event.tool.turnId);
       if (previous && previous.status !== 'running' && event.tool.status === 'running') return view;
       return { ...view, tools: upsert(tools, { ...previous, ...event.tool, order: previous?.order ?? nextOrder(view) }, HARNESS_TOOLS) };
     }

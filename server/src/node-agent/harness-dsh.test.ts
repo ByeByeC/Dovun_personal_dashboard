@@ -124,6 +124,8 @@ it('refuses to resume a missing or occupied original session', async () => {
   const app = runtime();
   await expect(app.request('thread/resume', { threadId: 'session_missing' })).rejects.toThrow('找不到 DSH 原会话');
   await expect(app.request('thread/resume', { threadId: 'session-held' })).rejects.toThrow('DSH 原会话正在被占用');
+  await seed('session-mismatch');
+  await expect(app.request('thread/resume', { threadId: 'session-mismatch' })).rejects.toThrow('不同的会话');
   await expect(app.request('thread/fork', { threadId: 'x' })).rejects.toThrow(CodexRejected);
   await app.close();
 });

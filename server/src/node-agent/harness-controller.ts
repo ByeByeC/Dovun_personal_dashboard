@@ -73,6 +73,7 @@ export class HarnessController {
   private readonly directory: string;
   private release?: Awaited<ReturnType<typeof exclusiveDataGuard>>;
   private binding: Binding | null = null;
+  private generation = 0;
   private app: HarnessRuntime | null = null;
   private opening: Promise<HarnessRuntime> | null = null;
   private appClose: Promise<void> | null = null;
@@ -197,7 +198,9 @@ export class HarnessController {
   }
 
   private async open(cwd: string, modelProvider?: string, shared = false) {
+    const generation = ++this.generation;
     const notification: HarnessNotification = (method, params, id) => {
+      if (generation !== this.generation) return;
       if (this.attaching) {
         if (params.threadId === this.attaching.threadId) {
           this.attaching.notifications.push({ method, params, id });
@@ -206,6 +209,8 @@ export class HarnessController {
       } else this.receive(method, params, id);
     };
     const disconnected = () => {
+      if (generation !== this.generation) return;
+      this.generation++;
       if (!this.app) return;
       const binding = this.binding;
       this.app = null;
@@ -215,11 +220,12 @@ export class HarnessController {
     this.opening = openHarnessRuntime(this.harness, {
       cwd, dataDir: this.dataDir, notify: notification, disconnected, modelProvider, shared, settingsEnabled: this.settingsEnabled,
       permissionsEnabled: () => this.permissionsEnabled, advancedPermissions: () => this.advancedPermissions,
-      replaceHistory: (id, view) => this.replaceZCodeHistory(id, view),
-      replaceLive: (id, view, clients) => this.replaceLiveZCodeView(id, view, clients),
+      replaceHistory: (id, view) => generation === this.generation ? this.replaceZCodeHistory(id, view) : Promise.resolve(false),
+      replaceLive: (id, view, clients) => generation === this.generation ? this.replaceLiveZCodeView(id, view, clients) : Promise.resolve(),
     });
     try {
       this.app = await this.opening;
+      if (generation !== this.generation) { await this.dropApp(); throw new Error('本机会话已断开'); }
       if (this.stopped) { await this.dropApp(); throw new CodexRejected('执行器已停止'); }
       return this.app;
     } finally { this.opening = null; }
@@ -906,7 +912,8 @@ export class HarnessController {
     const turnId = text(params.turnId);
     if (method === 'turn/started' || method === 'turn/completed') {
       const change = turn(asObject(params.turn), this.harness);
-      if (!change) return;
+      if (!change || this.view.turns?.some((prior) => prior.id === change.id
+          && (prior.status === 'completed' || prior.status === 'failed' || prior.status === 'interrupted'))) return;
       if (this.harness === 'zcode' && change.status === 'failed') change.error = new Error('ZCode 当前轮执行失败，请检查本机模型和登录状态').message;
       if (method === 'turn/completed' && this.view.turn?.id !== change.id) return;
       if (method === 'turn/completed') this.approvals.clear();
@@ -983,7 +990,8 @@ export class HarnessController {
       : this.workspace && method === 'item/tool/requestUserInput' ? 'question' : null;
     const turnId = text(params.turnId);
     const requestId = digest(JSON.stringify([turnId, id]));
-    if (!kind || !turnId || requestId.length > 200 || this.approvals.size >= 32) {
+    if (!kind || !turnId || this.view.turn && (this.view.turn.id !== turnId || this.view.turn.status !== 'inProgress')
+        || requestId.length > 200 || this.approvals.size >= 32) {
       if (this.app?.pid) void this.app.unsupported(id).catch(() => undefined);
       return;
     }
@@ -1081,6 +1089,7 @@ export class HarnessController {
   }
 
   private async dropApp() {
+    this.generation++;
     const app = this.app;
     this.app = null;
     if (app) this.appClose = app.close().finally(() => { this.appClose = null; });

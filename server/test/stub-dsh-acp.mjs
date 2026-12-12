@@ -244,6 +244,7 @@ const request = {
     if ((process.env.HARNESS_TEST_DSH_LOCKED ?? '').split(',').includes(sessionId)) {
       throw [-32603, 'Internal error', { details: `session "${sessionId}" is already owned by an active write handle` }];
     }
+    if (sessionId === 'session-mismatch') return { sessionId: 'another-thread', configOptions: configOptions(current) };
     if (current.running) throw [-32602, `session is already active: ${sessionId}`];
     return { configOptions: configOptions(current) };
   },

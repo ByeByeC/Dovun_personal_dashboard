@@ -357,6 +357,10 @@ it('indexes approved projects and promotes a frozen queue exactly once before br
   expect(indexed).toHaveLength(1);
   expect(indexed[0]).toMatchObject({ projectName: 'indexed', threadId: 'allowed-thread', title: 'allowed-thread' });
   const { locationId } = indexed[0];
+  await prisma.harnessSession.update({ where: { id: indexed[0].id }, data: { cwd: outside } });
+  const collision = await fetchWhilePolling(owner.post(base + '/native/open').send({ nodeId: node.id, locationId, threadId: 'allowed-thread' }));
+  expect(collision.status).toBe(409);
+  await prisma.harnessSession.update({ where: { id: indexed[0].id }, data: { cwd } });
   const created = data(await owner.post(base).send({ nodeId: node.id, locationId, commandId: 'workspace-start' }));
   const url = base + '/' + created.sessionId;
   const detail = async (permissions = true) => data<{ snapshot: HarnessSnapshot }>(await owner.get(url + '?timeline=1&settings=1&workspace=1' + (permissions ? '&permissions=1' : '')));

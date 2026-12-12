@@ -82,6 +82,7 @@ export class KimiHarnessRuntime implements HarnessRuntime {
   }
 
   private adopt(session: Frame, threadId = text(session.sessionId)) {
+    if (session.sessionId !== undefined && session.sessionId !== threadId) throw new CodexRejected('Kimi Code 返回了不同的会话');
     if (!threadId) throw new CodexRejected('Kimi Code 会话结果待核实');
     this.threadId = threadId;
     this.config = items(session.configOptions);
