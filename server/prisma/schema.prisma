@@ -711,6 +711,8 @@ model HarnessDispatchPlan {
 /// creation, command queueing and attempt attachment; the deterministic command ids make every
 /// retry read the first command instead of sending a second one.
 model HarnessDispatch {
+  // One owner response per execution. NULL for all existing rows and unanswered work.
+  responseJson   String?  @map("response_json")
   id             String   @id @default(cuid())
   workRequestId  String   @map("work_request_id")
   ownerId        String   @map("owner_id")

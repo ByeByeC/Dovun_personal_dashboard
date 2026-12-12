@@ -1,3 +1,4 @@
+import { deliveryQuestion } from './delivery-question.js';
 import { randomUUID } from 'node:crypto';
 import { Prisma, type HarnessDispatchPlan, type WorkAttempt, type WorkRequest } from '@prisma/client';
 import { z } from 'zod';
@@ -241,6 +242,7 @@ export function promoteWorkActivity(actor: Actor, requestId: string) {
       where: { id: requestId, ownerId: actor.id, tracking: { in: ['direct', 'activity'] } },
     });
     if (!request) throw notFound();
+    if (request.sourceKind === 'personal') throw notFound();
     const { source } = frozenWorkRequestDto(request);
     if (source.kind === 'conversation' && source.role !== 'user') throw notFound();
     // The original request hash includes the requested tracking mode. Keep it intact
@@ -406,6 +408,18 @@ export async function authorizeWorkActivityPlan(actor: Actor, planId: string, ra
     const proof = proofOf(plan);
     const original = await tx.workRequest.findFirst({ where: { id: proof.requestId, ownerId: actor.id } });
     if (!original) throw new DomainError('ACTIVITY_NOT_FOUND', '活动不存在', 404);
+    const current = await tx.workAttempt.findFirst({
+      where: { requestId: original.id }, orderBy: { sequence: 'desc' }, include: { finalResult: true },
+    });
+    const lastDispatch = await tx.harnessDispatch.findFirst({
+      where: { workRequestId: original.id }, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+    });
+    if ((proof.action === 'first_send' && (current || lastDispatch))
+        || (proof.action === 'continue' && ((current?.sequence ?? 0) + 1 !== proof.attemptSequence || current?.sessionId !== proof.sessionId))
+        || lastDispatch?.responseJson || current?.finalResult && deliveryQuestion(current.finalResult.text)
+        || proof.action === 'continue' && lastDispatch && !['failed', 'sent'].includes(lastDispatch.state)) {
+      throw new DomainError('DELIVERY_CHANGED', '交付或原会话已变化，请刷新核对', 409);
+    }
     const authorizedAt = now();
     const claimed = await tx.harnessDispatchPlan.updateMany({
       where: { id: plan.id, usedAt: null, planHash: confirmation.planHash, expiresAt: { gt: authorizedAt } },

@@ -1,3 +1,4 @@
+import { AssistantDelivery, DeliveryInbox } from './AssistantDelivery.js';
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { AiHistoryDialog } from '@/components/orchestration/AiHistoryDialog.js';
@@ -103,6 +104,7 @@ export function ActivityHistory({ activity, activityScope, onChanged, ...sourceA
           {t('workActivities.recorded', { id: request.id })}
         </p>
         <p className="break-all text-xs text-muted-foreground">{t('workActivities.briefHash', { hash: request.briefHash })}</p>
+        {activityScope && request.attempts.length > 0 && <AssistantDelivery id={request.id} fallback={null} decisionOnly />}
         {request.attempts.length === 0 ? <p className="text-sm text-muted-foreground">{t('workActivities.noAttempts')}</p> :
           <ul className="space-y-2">{request.attempts.map((attempt) => <li className="space-y-1" key={attempt.id}>
             <div className="flex flex-wrap items-center gap-2 text-sm">
@@ -210,7 +212,9 @@ export function WorkActivities({ feed, activityId, onSelect, onOpenTask }: Activ
     }
   } else {
     content = <>
-      {rows.length === 0 ? <p className="py-6 text-sm text-muted-foreground">{t('workActivities.empty')}</p> :
+      <DeliveryInbox key={read.scope + read.generation} empty={rows.length === 0
+        ? <p className="py-6 text-sm text-muted-foreground">{t('workActivities.empty')}</p> : null} />
+      {rows.length > 0 &&
         <Surface as="ul" tone="sheet" className="workspace-rows divide-y">
           {rows.map((row) => <li key={row.id}>
             <Button ref={lastSelected.current === row.id ? selectedRow : undefined}

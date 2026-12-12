@@ -50,7 +50,7 @@ const browserArgs = [
 
 export default defineConfig({
   testDir: './e2e',
-  testMatch: /(?:item23-real-navigation|item23-owner-actions|work-source-continuity|chat-conversation-navigation|harness-dispatch-authorization)\.spec\.ts$/,
+  testMatch: /(?:personal-assistant|assistant-deliveries|work-activities|item23-real-navigation|item23-owner-actions|work-source-continuity|chat-conversation-navigation|harness-dispatch-authorization)\.spec\.ts$/,
   globalSetup: './e2e/stage6-browser-setup.ts',
   fullyParallel: false,
   workers: 1,
@@ -98,7 +98,9 @@ export default defineConfig({
       env: { ...services, MOCK_OPENAI_PORT: mockPort, MOCK_OPENAI_PERSONAL_CAPTURE: '1' },
     },
     {
-      command: 'node e2e/prepare-db.mjs && node --import ./e2e/mock-kimi-code.mjs --import tsx server/src/index.ts',
+      command: databaseFile.startsWith('item23-restart-')
+        ? 'node e2e/prepare-db.mjs && node e2e/assistant-restart.mjs'
+        : 'node e2e/prepare-db.mjs && node --import ./e2e/mock-kimi-code.mjs --import tsx server/src/index.ts',
       url: `http://127.0.0.1:${apiPort}/api/v1/auth/session`,
       reuseExistingServer: false,
       timeout: 120_000,

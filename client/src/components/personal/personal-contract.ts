@@ -19,6 +19,7 @@ export type ReadGrant = {
 };
 
 export type Turn = {
+  delegation?: boolean;
   suggestRemember?: boolean;
   offlineReadable?: boolean;
   grant?: ReadGrant;

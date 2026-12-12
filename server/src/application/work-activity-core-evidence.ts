@@ -1,3 +1,4 @@
+import { deliveryQuestion } from './delivery-question.js';
 import { createHash } from 'node:crypto';
 import type { Prisma } from '@prisma/client';
 import { z } from 'zod';
@@ -186,7 +187,7 @@ export function workActivityCoreEvidence(
     },
     async readResult(tx: Prisma.TransactionClient, scope: ResultScope): Promise<WorkActivityResultEvidence | null> {
       const final = await readFinal(tx, scope);
-      return final ? evidence(final) : null;
+      return final && !deliveryQuestion(final.final.text) ? evidence(final) : null;
     },
     async readArtifact(tx: Prisma.TransactionClient, scope: ResultScope, nativeId: string): Promise<WorkActivityArtifactEvidence | null> {
       const final = await readFinal(tx, scope);

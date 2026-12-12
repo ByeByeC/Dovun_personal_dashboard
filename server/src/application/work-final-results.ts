@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { publishWorkspaceChange } from './workspace-events.js';
 import { prisma } from '../infrastructure/prisma.js';
 
 /**
@@ -65,7 +66,7 @@ export async function recordWorkAttemptFinalResults(
   if (!turnsByCommand.size) return;
   const attempts = await prisma.workAttempt.findMany({
     where: { sessionId, commandId: { in: [...turnsByCommand.keys()] } },
-    select: { id: true, commandId: true, nativeTurnId: true },
+    select: { id: true, commandId: true, nativeTurnId: true, request: { select: { id: true, tracking: true, sourceKind: true } } },
   });
   if (!attempts.length) return;
   const observedAt = new Date().toISOString();
@@ -84,6 +85,11 @@ export async function recordWorkAttemptFinalResults(
         nativeTurnId: turnId, nativeMessageId: message.id, phase: message.phase ?? null, turnStatus: 'completed',
         text: message.text, contentHash, source, observedAt, createdAt: observedAt,
       } });
+      // Wake mounted views without putting the answer or personal source into SSE.
+      const personal = attempt.request?.tracking === 'direct' && attempt.request.sourceKind === 'personal';
+      publishWorkspaceChange(personal
+        ? { kind: 'delivery', deliveryId: attempt.request.id, commandId: attempt.commandId }
+        : { kind: 'delivery' });
     } catch (error) {
       // The unique attempt key makes duplicate snapshots/events harmless.
       if (!(error instanceof Error) || !('code' in error) || (error as { code?: string }).code !== 'P2002') throw error;

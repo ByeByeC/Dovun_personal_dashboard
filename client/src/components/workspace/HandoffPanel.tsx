@@ -82,7 +82,7 @@ export function RunsPage({ mobileDrawer, onOpenTask }: {
     ...(!mobileDrawer ? [{ id: 'sessions', label: t('harness.tab') }] : []),
     { id: 'stats', label: t('runs.tabStats') },
   ];
-  const selectTab = (id: string) => setQuery({ tab: id, sessionId: null, activityId: null, handoffId: null, runId: null });
+  const selectTab = (id: string) => setQuery({ tab: id, delivery: null, sessionId: null, activityId: null, handoffId: null, runId: null });
   const tabStop = tabs.some(({ id }) => id === tab) ? tab : tabs[0].id;
   const focusedActivityTab = useRef(false);
   const tabList = useRef<HTMLDivElement>(null);

@@ -1,3 +1,5 @@
+import { receiptScopeIsCurrent, scopedDispatchRead } from '@/lib/harness-dispatch-receipt.js';
+import { useEditorRuntime } from '@/lib/task-editor-runtime.js';
 import { useEffect, useRef } from 'react';
 import { systemNotify } from '@/lib/desktop-shell.js';
 import { pauseReasonLabels } from '@/components/orchestration/labels.js';
@@ -14,6 +16,7 @@ const COALESCE_MS = 300;
 function scopeOf(message: MessageEvent): readonly string[] | 'all' {
   try {
     const event = JSON.parse(message.data);
+    if (event?.kind === 'delivery') return ['delivery', 'work-request', 'work-activities'];
     if (Array.isArray(event?.affectedTaskIds) && event.affectedTaskIds.length > 0) return typeof event?.syncSeq === 'number' ? [...TASK_SCOPES, 'sync-conflicts'] : TASK_SCOPES;
   } catch { /* 无载荷或无法解析的事件按全量处理。 */ }
   return 'all';
@@ -25,11 +28,30 @@ export function useWorkspaceEvents() {
   const tRef = useRef(t);
   tRef.current = t;
   const client = useQueryClient();
+  const editor = useEditorRuntime();
   useEffect(() => {
     const refresh = () => { if (document.visibilityState === 'visible') void client.invalidateQueries(); };
     const replicaRefresh = (event: Event) => { if ((event as CustomEvent).detail?.rowsChanged !== false) refresh(); };
     const events = new EventSource('/api/v1/events', { withCredentials: true });
     const notified = new Set<string>();
+    const lifetime = new AbortController();
+    // A wake-up contains identifiers only. Re-read the current owner projection before showing any notice.
+    async function attention(id: string, command: string) {
+      const boundary = workspaceReadBoundary.get();
+      if (!editor || boundary.denial || boundary.binding?.bound || boundary.binding?.mode === 'server'
+          || !/^[\w-]{1,200}$/.test(id) || document.visibilityState !== 'visible') return;
+      const read = { generation: boundary.generation, scope: editor.scopeKey };
+      const item = await scopedDispatchRead<{ id: string; commandId: string; phase: string }>(read,
+        '/api/v1/work-requests/' + id + '/delivery', lifetime.signal);
+      const key = 'delivery:' + command;
+      if (item.id !== id || item.commandId !== command || !['decision', 'result'].includes(item.phase) || notified.has(key)) return;
+      notified.add(key);
+      toast.info(tRef.current(item.phase === 'decision' ? 'chat:delivery.decisionNotice' : 'chat:delivery.resultNotice'), {
+        action: { label: tRef.current('chat:delivery.view'), onClick: () => {
+          if (receiptScopeIsCurrent(read)) window.location.hash = '/runs?tab=activities&delivery=' + id;
+        } },
+      });
+    }
     const pending = new Set<string>();
     let pendingAll = false;
     let timer: number | undefined;
@@ -59,6 +81,9 @@ export function useWorkspaceEvents() {
       try {
         const event = JSON.parse(message.data);
         if (event.kind === 'sync-binding') workspaceReadBoundary.invalidate();
+        if (event.kind === 'delivery' && typeof event.deliveryId === 'string' && typeof event.commandId === 'string') {
+          void attention(event.deliveryId, event.commandId).catch(() => { /* Surface remains recoverable from the inbox. */ });
+        }
         const key = `${event.batchId}:${event.status}`;
         if (event.kind === 'orchestration' && event.attention && !notified.has(`orch:${event.orchestrationId}:${event.status}:${event.pauseReason ?? ''}`)) {
           notified.add(`orch:${event.orchestrationId}:${event.status}:${event.pauseReason ?? ''}`);
@@ -103,6 +128,6 @@ export function useWorkspaceEvents() {
     window.addEventListener('focus', refresh);
     window.addEventListener('dovun-replica-change', replicaRefresh);
     document.addEventListener('visibilitychange', refresh);
-    return () => { events.close(); if (timer !== undefined) window.clearTimeout(timer); clearInterval(interval); window.removeEventListener('focus', refresh); window.removeEventListener('dovun-replica-change', replicaRefresh); document.removeEventListener('visibilitychange', refresh); };
-  }, [client]);
+    return () => { lifetime.abort(); events.close(); if (timer !== undefined) window.clearTimeout(timer); clearInterval(interval); window.removeEventListener('focus', refresh); window.removeEventListener('dovun-replica-change', replicaRefresh); document.removeEventListener('visibilitychange', refresh); };
+  }, [client, editor]);
 }

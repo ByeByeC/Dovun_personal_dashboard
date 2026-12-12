@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { publishWorkspaceChange } from './workspace-events.js';
 import { prisma } from '../infrastructure/prisma.js';
 
 /**
@@ -121,6 +122,7 @@ export async function recordWorkAttemptEvidence(
         attempt.nativeTurnId = fact.nativeTurnId;
         await prisma.workAttempt.updateMany({ where: { id: attempt.id }, data: { nativeTurnId: fact.nativeTurnId } });
       }
+      publishWorkspaceChange({ kind: 'delivery' });
     }
   }
 }

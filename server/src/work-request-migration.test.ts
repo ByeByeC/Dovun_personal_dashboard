@@ -154,6 +154,8 @@ describe('work execution additive migration', () => {
         VALUES ('dispatch-row-2', 'dispatch-request', 'local-owner', 'dispatch-conversation', 'dispatch-message',
         '{"nodeId":"dispatch-node"}', 'brief-hash', 'dispatch-start-2', 'dispatch-send-2', '2026-01-05', '2026-01-05', 'op-2')`);
       expect(db.prepare("SELECT count(*) AS count FROM harness_dispatches WHERE work_request_id = 'dispatch-request'").get()).toEqual({ count: 2 });
+      migrate(db, '20261213000000_delivery_response');
+      expect(db.prepare('SELECT count(*) AS count FROM harness_dispatches WHERE response_json IS NULL').get()).toEqual({ count: 2 });
       expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
       const sql = readFileSync(join(migrationRoot, dispatchMigration, 'migration.sql'), 'utf8');
       expect(sql).not.toMatch(/^\s*(?:ALTER|DROP|DELETE|UPDATE)\b/im);

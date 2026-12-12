@@ -1,3 +1,4 @@
+import { personalGuidance, personalRoute } from '../assistant-routing.js';
 import { z } from 'zod';
 import { ModelAdapter } from '../../agent.js';
 import { DomainError } from '../../domain/task.js';
@@ -49,6 +50,13 @@ export function createPersonalIntegration(
       state: 'completed', nextStage: 'settle', output: { kind: 'notify', text: intent.text, sourceRefs: [] },
     };
     const jobInput = 'input' in inspected ? inspected.input : undefined;
+    if ('turn' in inspected && inspected.turn && jobInput?.kind === 'chat' && !jobInput.quoteSeq
+      && work.event.id === work.checkpoint.rootEventId) {
+      const route = personalRoute(inspected.turn.question);
+      if (route !== 'chat') return {
+        state: 'completed', nextStage: 'settle', output: { kind: 'reply', text: personalGuidance[route], sourceRefs: [] },
+      };
+    }
     const target = readTarget(jobInput, intent);
     const selection = jobInput && ('selection' in jobInput) ? jobInput.selection
       : intent?.kind === 'check' ? deviceIntent(intent.question)?.selection : undefined;

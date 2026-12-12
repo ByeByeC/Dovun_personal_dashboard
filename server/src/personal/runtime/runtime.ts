@@ -1,3 +1,4 @@
+import { personalRoute } from '../assistant-routing.js';
 import { randomUUID } from 'node:crypto';
 import type { PersonalInbox, PersonalRuntimeTask, Prisma, PrismaClient } from '@prisma/client';
 import { z } from 'zod';
@@ -108,7 +109,8 @@ export class PersonalRuntime {
       const taskId = randomUUID();
       const turn = await tx.personalTurn.create({
         data: {
-          timelineId: scope.timelineId, runtimeTaskId: taskId, requestKey, inputHash: hash, question, topic: '',
+          timelineId: scope.timelineId, runtimeTaskId: taskId, requestKey, inputHash: hash, question,
+          topic: details.kind === 'chat' && !quoteSeq && ['delegate', 'record'].includes(personalRoute(question)) ? 'delivery:v1' : '',
           kind: details.kind === 'fact' ? 'memory' : details.kind === 'chat' ? 'chat' : 'device', status: 'queued', createdAt: now, updatedAt: now,
         },
       });
