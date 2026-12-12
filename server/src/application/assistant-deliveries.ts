@@ -1,3 +1,5 @@
+import { specialistFor } from '../personal/assistant-routing.js';
+import { deliveryQuestion } from './delivery-question.js';
 import { createHash } from 'node:crypto';
 import type { HarnessDispatch, Prisma, WorkRequest } from '@prisma/client';
 import { z } from 'zod';
@@ -5,9 +7,12 @@ import { DomainError } from '../domain/task.js';
 import { prisma } from '../infrastructure/prisma.js';
 import { commandDigest, runSerializedCommand } from './commands.js';
 import { harnessProjection, queueHarnessCommandInTransaction } from './harness-sessions.js';
+import { publishWorkspaceChange } from './workspace-events.js';
+import { harnessCommandSchema } from '../node-agent/harness-protocol.js';
 import { notifyHarnessNode } from './harness-wake.js';
 import { assertOwner, type Actor } from './security.js';
 import { pickAttemptEvidence } from './work-attempt-evidence.js';
+import { finalResultId } from './work-final-results.js';
 import { finalResultMatches, readStoredFinalResult } from './work-activity-final-result.js';
 import { assertLocalAuthority, assertLocalWorkspace, readWorkActivityExecutionBinding } from './work-activity-results.js';
 import { dispatchCommandIds } from './work-dispatch-ids.js';
@@ -17,25 +22,15 @@ type Db = Prisma.TransactionClient;
 const changed = () => new DomainError('DELIVERY_CHANGED', '交付或原会话已变化，请刷新核对', 409);
 const missing = () => new DomainError('DELIVERY_NOT_FOUND', '这里没有这份交付', 404);
 const id = z.string().min(1).max(200);
-const question = z.object({
-  dovun: z.literal('decision.v1'), question: z.string().trim().min(1).max(500),
-  options: z.array(z.string().trim().min(1).max(100).regex(/^[^\p{Cc}\p{Cf}]+$/u)).min(2).max(6)
-    .refine(values => new Set(values).size === values.length),
-}).strict();
-
-// Only a whole final answer can request a choice. Never execute text supplied by a worker.
-export function deliveryQuestion(text: string) {
-  if (text.length > 4096) return null;
-  try { return question.safeParse(JSON.parse(text)).data ?? null; } catch { return null; }
-}
-
 const response = z.object({
   dispatchId: id, revision: z.string().regex(/^[a-f0-9]{64}$/),
   action: z.enum(['answer', 'followup', 'retry', 'close', 'interrupt']),
   text: z.string().trim().min(1).max(2000).optional(),
 }).strict();
 type Reply = z.infer<typeof response>;
-const storedResponse = response.extend({ at: z.string(), hash: z.string() });
+const storedResponse = response.extend({
+  at: z.string(), hash: z.string(), resultId: z.string().length(64).optional(),
+});
 function decision(dispatch: HarnessDispatch) {
   if (!dispatch.responseJson) return null;
   return storedResponse.parse(JSON.parse(dispatch.responseJson));
@@ -72,42 +67,55 @@ async function readHead(tx: Db, actor: Actor, requestId: string) {
     && createHash('sha256').update(stored.text).digest('hex') === stored.contentHash ? stored : null;
   const ask = result && deliveryQuestion(result.text);
   const prior = decision(dispatch);
+  const interrupt = execution && receipt.status === 'running' ? await tx.harnessCommand.findUnique({
+    where: { sessionId_commandId: { sessionId: execution.sessionId, commandId: 'delivery-stop-' + commandDigest(execution) } },
+  }) : null;
   const phase = prior?.action === 'close' ? 'closed'
     : !command ? dispatch.state === 'failed' ? 'failed' : dispatch.state === 'sent' ? 'unknown' : 'waiting_device'
-    : prior?.action === 'interrupt' && receipt.status === 'running' ? 'stopping'
+    : interrupt && receipt.status === 'running' && ['queued', 'accepted', 'dispatched'].includes(interrupt.status) ? 'stopping'
     : ask ? 'decision' : result ? 'result' : receipt.status === 'completed' ? 'awaiting_result' : receipt.status;
   const revision = commandDigest([dispatch.workspaceId, request.requestHash, dispatch.id, execution, phase, result?.resultId]);
   const actions: Reply['action'][] = [];
   const current = !await tx.workRequest.findFirst({ where: { previousRequestId: request.id }, select: { id: true } });
-  if (current && !prior) {
+  const reviewed = request.tracking === 'activity' && attempt && await tx.workActivityReview.findFirst({ where: { attemptId: attempt.id } });
+  if (current && !prior && !reviewed) {
     if (phase === 'decision') actions.push('answer');
     if (phase === 'result') actions.push('followup');
-    if (['failed', 'expired', 'interrupted'].includes(phase) && (execution || command?.status === 'expired' || command?.status === 'rejected')) actions.push('retry');
-    if (phase === 'running' && execution) actions.push('interrupt');
+    if (['failed', 'expired', 'interrupted'].includes(phase) && (execution || command && ['expired', 'rejected', 'failed'].includes(command.status))) actions.push('retry');
+    if (phase === 'running' && execution && !interrupt && request.tracking === 'direct') actions.push('interrupt');
     if (['decision', 'result', 'failed', 'expired', 'interrupted'].includes(phase)) actions.push('close');
   }
   const target = JSON.parse(request.targetJson);
   const view = {
     id: request.id, requestId: request.requestId, dispatchId: dispatch.id, revision, phase, actions,
-    instruction: String(JSON.parse(request.briefJson).instruction), specialist: 'work' as const,
+    instruction: String(JSON.parse(request.briefJson).instruction), specialist: specialistFor('delegate'),
     worker: { node: String(target.nodeName), path: String(target.path), harness: request.targetHarness, sessionId },
     attempt: attempt?.sequence ?? null, commandId, question: ask,
     result: result && { id: result.resultId, messageId: result.nativeMessageId, hash: result.contentHash, text: result.text, at: result.observedAt },
     updatedAt: prior?.at ?? evidence?.observedAt ?? dispatch.updatedAt,
   };
-  return { request, dispatch, execution, session, attempt, live, view };
+  return { request, dispatch, execution, session, attempt, live, view, command, interrupt };
 }
 
 export async function readDelivery(actor: Actor, requestId: string) {
   return prisma.$transaction(async tx => {
-    const { view } = await readHead(tx, actor, requestId);
+    const { view, dispatch } = await readHead(tx, actor, requestId);
     const history = await tx.harnessDispatch.findMany({
-      where: { ownerId: actor.id, workRequestId: requestId, responseJson: { not: null } },
+      where: { ownerId: actor.id, workspaceId: dispatch.workspaceId, workRequestId: requestId, responseJson: { not: null } },
       orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], take: 20,
     });
+    // Resolve prior answers through immutable IDs, without copying result bodies into the outbox.
+    const previous = history.filter(row => row.id !== dispatch.id && decision(row)?.resultId);
+    const results = previous.length ? await tx.workAttemptFinalResult.findMany({
+      where: { attempt: { requestId }, commandId: { in: previous.map(row => row.sendCommandId) } },
+    }) : [];
     return { ...view, history: history.reverse().map(row => {
-      const { action, text, at } = decision(row)!;
-      return { action, text, at, commandId: row.sendCommandId };
+      const { action, text, at, resultId } = decision(row)!;
+      const result = results.find(item => item.commandId === row.sendCommandId && item.sessionId === row.sessionId
+        && finalResultId(item) === resultId && createHash('sha256').update(item.text).digest('hex') === item.contentHash);
+      const proof = result && { messageId: result.nativeMessageId, hash: result.contentHash,
+        text: deliveryQuestion(result.text)?.question ?? result.text };
+      return { action, text, at, commandId: row.sendCommandId, proof };
     }) };
   });
 }
@@ -139,10 +147,10 @@ export async function deliveryInbox(actor: Actor, raw: unknown) {
   }, { timeout: 10000 });
 }
 
-async function claim(tx: Db, parent: HarnessDispatch, input: Reply, at: string) {
+async function claim(tx: Db, parent: HarnessDispatch, input: Reply, at: string, resultId?: string) {
   const claimed = await tx.harnessDispatch.updateMany({
     where: { id: parent.id, responseJson: null },
-    data: { responseJson: JSON.stringify({ ...input, at, hash: commandDigest(input) }) },
+    data: { responseJson: JSON.stringify({ ...input, at, resultId, hash: commandDigest(input) }) },
   });
   if (!claimed.count) throw changed();
 }
@@ -184,16 +192,31 @@ export async function respondToDelivery(actor: Actor, requestId: string, raw: un
     });
     if (!parent) throw changed();
     if (parent.responseJson && decision(parent)?.hash === commandDigest(input)) return { wakeNodeId: null, replayed: true };
+    // Interrupt already has its own durable, turn-specific command. Keep the response slot
+    // for the eventual outcome, including a final answer that raced the stop.
+    if (input.action === 'interrupt' && !input.text && parent.id === dispatch.id && head.interrupt
+      && input.revision === commandDigest([dispatch.workspaceId, request.requestHash, dispatch.id, execution, 'running', undefined])) {
+      return { wakeNodeId: null, replayed: true };
+    }
     if (parent.id !== dispatch.id || input.revision !== view.revision || !view.actions.includes(input.action)) throw changed();
     if ((input.action === 'answer' || input.action === 'followup') !== !!input.text) throw changed();
     if (input.action === 'answer' && !view.question?.options.includes(input.text!)) throw changed();
     const at = new Date(Math.max(Date.now(), Date.parse(dispatch.createdAt) + 1)).toISOString();
-    await claim(tx, dispatch, input, at);
+    if (input.action !== 'interrupt') await claim(tx, dispatch, input, at, view.result?.id);
     if (input.action === 'close') return { wakeNodeId: null, replayed: false };
     if (!session || !attempt || session.archivedAt || !session.threadId || !live || session.activeNodeId !== session.nodeId
       || session.threadId !== attempt.nativeThreadId || (execution && execution.epoch !== session.epoch)
-      || (execution && live.turn && live.turn.id !== execution.nativeTurnId)) throw changed();
+      || (execution && live.turn?.id !== execution.nativeTurnId)) throw changed();
     const binding = await assertTargetBinding(tx, actor, request, session, null);
+    const previous = head.command && harnessCommandSchema.safeParse(JSON.parse(head.command.payload)).data;
+    if (!previous || previous.operation !== 'send' || previous.commandId !== dispatch.sendCommandId
+      || previous.expectedEpoch !== session.epoch || !dispatch.authorizationId) throw changed();
+    const plan = await tx.harnessDispatchPlan.findUnique({ where: { id: dispatch.authorizationId } });
+    if (!plan?.usedAt || plan.workspaceId !== dispatch.workspaceId || plan.ownerId !== actor.id
+      || plan.operationId !== dispatch.operationId || plan.planHash !== dispatch.authorizationHash) throw changed();
+    const authorized = JSON.parse(plan.inputJson);
+    if (previous.text !== binding.text && (authorized.kind !== 'delivery' || authorized.text !== previous.text
+        || commandDigest(authorized) !== plan.planHash)) throw changed();
     if (input.action === 'interrupt') {
       if (!execution || live.turn?.status !== 'inProgress') throw changed();
       return queueHarnessCommandInTransaction(tx, session.id, {
@@ -202,11 +225,12 @@ export async function respondToDelivery(actor: Actor, requestId: string, raw: un
       });
     }
     if (live.approvals || live.queued || live.turn?.status === 'inProgress') throw changed();
-    const text = input.action === 'retry' ? binding.text
+    const text = input.action === 'retry' ? previous.text
       : input.action === 'answer' ? '本人决定：' + input.text + '。请在原授权范围内继续，不能代替任何工具审批。'
       : input.text!;
     return continueDelivery(tx, request, dispatch, attempt, session, input, text, at);
   });
   if (result.wakeNodeId) notifyHarnessNode(result.wakeNodeId);
+  if (!('replayed' in result && result.replayed)) publishWorkspaceChange({ kind: 'delivery' });
   return { replayed: 'replayed' in result && result.replayed, delivery: await readDelivery(actor, requestId) };
 }

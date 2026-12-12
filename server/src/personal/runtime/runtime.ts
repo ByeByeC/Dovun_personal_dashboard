@@ -110,7 +110,7 @@ export class PersonalRuntime {
       const turn = await tx.personalTurn.create({
         data: {
           timelineId: scope.timelineId, runtimeTaskId: taskId, requestKey, inputHash: hash, question,
-          topic: details.kind === 'chat' && !quoteSeq && personalRoute(question) === 'delegate' ? 'delivery:v1' : '',
+          topic: details.kind === 'chat' && !quoteSeq && ['delegate', 'record'].includes(personalRoute(question)) ? 'delivery:v1' : '',
           kind: details.kind === 'fact' ? 'memory' : details.kind === 'chat' ? 'chat' : 'device', status: 'queued', createdAt: now, updatedAt: now,
         },
       });

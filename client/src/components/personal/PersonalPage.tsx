@@ -372,7 +372,7 @@ function PersonalTimeline({ scope, mobile, openNavigation }: PersonalPageProps) 
         {(cursor || locatedSeq !== undefined) && <Button variant="ghost" className="min-h-11" onClick={() => jump()}>{p('latest')}</Button>}
         {locatedSeq !== undefined && !located && <p role="status">{timeline.focused.error?.message || (unavailable(locatedSeq) ? p('unavailable') : p('loading'))}</p>}
         {rows.map((row) => (
-          <PersonalTurnRow key={row.seq} row={row} acting={acting}
+          <PersonalTurnRow line={line} key={row.seq} row={row} acting={acting}
             readOnly={!v2} suggestRemember={v2 && !cursor && locatedSeq === undefined && row.seq === rows[rows.length - 1]?.seq}
             actOnRead={(row, action) => void actOnRead(row, action)}
             onChoose={(row) => { setError(''); setPickerRow(row); }}

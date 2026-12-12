@@ -1,3 +1,4 @@
+import { PersonalDelegation } from '../workspace/AssistantDelivery.js';
 import { useEffect, useState, type ComponentProps } from 'react';
 import { useTranslation } from 'react-i18next';
 import { intlLocale } from '@/i18n/index.js';
@@ -39,9 +40,10 @@ function readScope(grant: ReadGrant, label: (key: string) => string) {
 }
 
 export function PersonalTurnRow({
-  row, readOnly, acting, suggestRemember, actOnRead, onChoose, onOriginal, onQuote, onRemember, onSource,
+  row, line, readOnly, acting, suggestRemember, actOnRead, onChoose, onOriginal, onQuote, onRemember, onSource,
 }: {
   row: Turn;
+  line?: string;
   readOnly: boolean;
   acting: boolean;
   suggestRemember: boolean;
@@ -85,6 +87,7 @@ export function PersonalTurnRow({
         {row.kind !== 'device' && row.kind !== 'memory' && row.answer && <CitationContext.Provider value={{ sources: row.sources ?? [], onSelect: selectSource }}>
           <MarkdownView content={row.answer} components={privateMarkdown} responsiveTables />
         </CitationContext.Provider>}
+        {line && !readOnly && row.delegation && <PersonalDelegation line={line} seq={row.seq} />}
         {row.kind === 'memory' && row.answer && <p>{row.answer}</p>}
         {grant && (
           <div className="break-words">

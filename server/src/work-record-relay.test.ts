@@ -820,7 +820,7 @@ it('keeps the bound and device relay paths read-only and creates no local work o
   const filesBefore = (await readdir(desktop.dataDir)).sort();
   expect((await request(desktop, requests)).response.status).toBe(200);
   fetchHub.mockClear();
-  const mutations = [requests, requests + '/send', `${requests}/${sameRequest}/attempts`, activities, `${activities}/${sameRequest}/promote`];
+  const mutations = [requests, requests + '/send', requests + '/personal/1/authorize', requests + '/' + sameRequest + '/respond', `${requests}/${sameRequest}/attempts`, activities, `${activities}/${sameRequest}/promote`];
   for (const path of mutations) {
     expect((await request(desktop, path, 'POST', owner(desktop), {})).json.code).toBe('WORK_RECORDS_READ_ONLY');
     expect((await request(hub, relay + path, 'POST', { authorization: `Bearer ${deviceToken}`, [scope]: workspaceId(hub) }, {})).json.code).toBe('SCOPE_DENIED');
@@ -832,6 +832,7 @@ it('keeps the bound and device relay paths read-only and creates no local work o
     ['GET', `${requests}/${sameRequest}/attempts`], ['GET', `${activities}/${sameActivity}/receipt`],
     ['GET', `${requests}/${sameRequest}%2Freceipt`], ['GET', `${requests}/../work-activities`],
     ['GET', `/api/v1/../v1/work-requests`],
+    ['GET', requests + '/personal/1'], ['GET', requests + '/inbox/deliveries'], ['GET', requests + '/' + sameRequest + '/delivery'],
   ]) {
     const paired = await request(hub, relay + path, method, { authorization: `Bearer ${deviceToken}`, [scope]: workspaceId(hub) });
     expect(paired.json.code).toBe('SCOPE_DENIED');

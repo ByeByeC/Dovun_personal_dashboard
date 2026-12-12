@@ -1,9 +1,10 @@
 import { z } from 'zod';
+import { HARNESS_TEXT_LIMIT } from '../node-agent/harness-protocol.js';
 import { DomainError } from '../domain/task.js';
-import { personalRoute } from '../personal/assistant-routing.js';
+import { personalRecord, personalRoute } from '../personal/assistant-routing.js';
 import { assertOwner, type Actor } from './security.js';
 import { assertLocalAuthority, assertLocalWorkspace } from './work-activity-results.js';
-import { commandDigest, runSerializedCommand } from './commands.js';
+import { CommandService, commandDigest, runSerializedCommand } from './commands.js';
 import { matchDispatchTargets, dispatchIntentText } from './work-dispatch.js';
 import { persistFrozenWorkRequest, resolveTarget, workDispatchText, type FrozenBrief } from './work-requests.js';
 
@@ -13,20 +14,32 @@ const expired = () => new DomainError('DELIVERY_CHANGED', '目标或确认内容
 const rule = '只处理本次交代，不得扩大权限。需要本人选择时先停止，将整条最终回复写成 JSON：{"dovun":"decision.v1","question":"问题","options":["选项一","选项二"]}。';
 const acceptance = '完成后说明结果、依据和未完成事项。';
 
-export function personalDelegation(actor: Actor, seq: number, raw: unknown, authorize = false) {
+export async function personalDelegation(actor: Actor, seq: number, raw: unknown, authorize = false) {
   assertOwner(actor);
   assertLocalAuthority();
   const { line } = (authorize ? confirmation : scope).parse(raw);
   const consent = authorize ? confirmation.parse(raw) : null;
-  return runSerializedCommand(async tx => {
+  const result = await runSerializedCommand(async tx => {
     const timeline = await tx.personalTimeline.findFirst({ where: { id: line, ownerId: actor.id } });
     if (!timeline) throw expired();
     const workspaceId = timeline.workspaceId;
     await assertLocalWorkspace(tx, actor, workspaceId);
     const turn = await tx.personalTurn.findFirst({ where: { timelineId: line, seq, kind: 'chat', status: 'completed' } });
-    if (!turn || turn.topic !== 'delivery:v1'
-      || personalRoute(turn.question) !== 'delegate') throw expired();
+    if (!turn || turn.topic !== 'delivery:v1') throw expired();
     const operationId = 'personal-' + commandDigest([workspaceId, line, turn.requestKey]);
+    const record = personalRecord(turn.question);
+    if (record) {
+      const issuedAt = consent?.issuedAt ?? new Date().toISOString();
+      const planHash = commandDigest([actor.id, operationId, record, issuedAt]);
+      const receipt = await tx.requestReceipt.findUnique({ where: { actorId_requestId: { actorId: actor.id, requestId: operationId } } });
+      const age = Date.now() - Date.parse(issuedAt);
+      if (consent && (consent.planHash !== planHash || age < 0 || !receipt && age >= 600000)) throw expired();
+      if (receipt && receipt.requestHash !== commandDigest([record])) throw expired();
+      const changeId = receipt && JSON.parse(receipt.response).result?.changeId;
+      if (receipt && !changeId) throw expired();
+      return { record, operationId, workspaceId, issuedAt, planHash, changeId: changeId as string | null };
+    }
+    if (personalRoute(turn.question) !== 'delegate') throw expired();
     const existing = await tx.workRequest.findUnique({ where: { ownerId_requestId: { ownerId: actor.id, requestId: operationId } } });
     if (existing) {
       if (existing.sourceKind !== 'personal' || (consent && consent.planHash !== existing.requestHash)) throw expired();
@@ -38,6 +51,7 @@ export function personalDelegation(actor: Actor, seq: number, raw: unknown, auth
     if (age < 0 || age >= 600000) throw expired();
     const brief: FrozenBrief = { version: 1, instruction: turn.question, scope: rule, acceptance, attachments: [], truncated: false, capturedAt: issuedAt };
     const sendText = workDispatchText(brief);
+    if (sendText.length > HARNESS_TEXT_LIMIT) throw new DomainError('BRIEF_TOO_LONG', '交代超过 Harness 单次发送上限，请拆分后再派发', 409);
     const { targets, namesLocation } = await matchDispatchTargets(tx, dispatchIntentText(turn.question));
     const eligible = targets.filter(target => target.kind === 'project' || namesLocation(target));
     const offers = [];
@@ -72,4 +86,18 @@ export function personalDelegation(actor: Actor, seq: number, raw: unknown, auth
     if (consent) throw expired();
     return { id: null, sendText, offers, total: eligible.length };
   });
+  if (!result.record) return result;
+  const { record, operationId, workspaceId, issuedAt, planHash } = result;
+  let changeId = result.changeId;
+  if (consent && !changeId) {
+    const saved = await new CommandService().submit(actor, { requestId: operationId, commands: [record] }, {
+      beforePersist: async tx => {
+        await assertLocalWorkspace(tx, actor, workspaceId);
+        const turn = await tx.personalTurn.findFirst({ where: { timelineId: line, seq, topic: 'delivery:v1', status: 'completed' } });
+        if (!turn || commandDigest(personalRecord(turn.question)) !== commandDigest(record)) throw expired();
+      },
+    });
+    changeId = saved.changeId;
+  }
+  return { id: null, offers: [], record: { kind: record.kind, ...record.input, changeId, issuedAt, planHash } };
 }

@@ -1,3 +1,4 @@
+import { AssistantDelivery } from '../workspace/AssistantDelivery.js';
 import { useContext, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
@@ -70,7 +71,7 @@ function HarnessDispatchReceipt({ part, embedded = false }: { part: HarnessDispa
     }
   };
 
-  const content = <>
+  const historical = <>
     {receipt ? <div role="status" className="task-batch-summary">
       <span className="font-medium">{t(`harnessDispatch.status.${receipt.status}`)}</span>
       {receipt.detail && <span> · {receipt.detail}</span>}
@@ -78,6 +79,13 @@ function HarnessDispatchReceipt({ part, embedded = false }: { part: HarnessDispa
     {(!authorized || query.error) && <p role="alert" className="task-batch-summary text-destructive">{t('harnessDispatch.loadFailed')}</p>}
     {receipt?.commandId && <p className="task-batch-summary">{t('harnessDispatch.command', { command: receipt.commandId })}</p>}
     {receipt?.updatedAt && <p className="task-batch-summary">{t('harnessDispatch.updated', { at: new Date(receipt.updatedAt).toLocaleString() })}</p>}
+
+  </>;
+  const status = !part.attemptId && receipt && ['completed', 'failed', 'expired', 'unknown', 'interrupted', 'running'].includes(receipt.status)
+    ? <AssistantDelivery id={part.workRequestId} requestId={part.requestId} fallback={historical} />
+    : historical;
+  const content = <>
+    {status}
     {session && <Button variant="outline" size="sm" disabled={opening} onClick={() => void open()}>{t('harnessDispatch.openSession')}</Button>}
     {openFailed && <p role="alert" className="task-batch-summary text-destructive">{t('harnessDispatch.sessionUnavailable')}</p>}
   </>;
