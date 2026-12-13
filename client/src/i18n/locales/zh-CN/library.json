@@ -352,6 +352,7 @@
       "recovery": "需要恢复草稿"
     },
     "bundleExport": "文档包（含 Markdown / HTML）",
+    "invalidBundleArchive": "无法读取文档包，请选择完整的 Dovun ZIP 文件。",
     "bundleImport": "导入 Dovun 文档包",
     "exporting": "正在导出…",
     "extracted": "提取文字",

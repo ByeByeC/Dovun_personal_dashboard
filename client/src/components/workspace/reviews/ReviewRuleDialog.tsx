@@ -181,7 +181,7 @@ export function ReviewRuleDialog({ mode, rule, seed, initialStep = 1, topics, ar
             </div>
             <div className="flex flex-wrap gap-2">
               {step === 2 && <Button type="button" variant="ghost" disabled={busy} onClick={() => setStep(1)}>{t('reviews.back')}</Button>}
-              <Button type="button" variant="ghost" disabled={busy} onClick={onClose}>{t('reviews.cancel')}</Button>
+              <Button type="button" variant="outline" disabled={busy} onClick={onClose}>{t('reviews.cancel')}</Button>
               {step === 1
                 ? <Button type="button" disabled={!step1Valid} onClick={() => setStep(2)}>{t('reviews.next')}</Button>
                 : <Button type="button" disabled={busy || !step1Valid} onClick={() => { void save(); }}>{busy ? t('reviews.saving') : t('reviews.save')}</Button>}

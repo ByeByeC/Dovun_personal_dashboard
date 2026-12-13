@@ -30,9 +30,10 @@
     background: var(--surface-input-paint); box-shadow: var(--surface-input-shadow); cursor: pointer;
   }
   .surface-choice[data-slot='radio'], .surface-choice[data-shape='round'] { border-radius: 50%; }
-  .surface-choice:checked, .surface-choice:indeterminate { border-color: var(--primary); background-color: var(--primary); background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='m3 8 3 3 7-7' stroke='white' fill='none' stroke-width='2'/%3E%3C/svg%3E"); background-position: center; background-repeat: no-repeat; background-size: 90%; box-shadow: inset 0 1px 0 var(--glass-highlight); }
+  /* A radio group without a selection also matches :indeterminate. Only checkboxes have a mixed mark. */
+  .surface-choice:checked, .surface-choice[data-slot='checkbox']:indeterminate { border-color: var(--primary); background-color: var(--primary); background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='m3 8 3 3 7-7' stroke='white' fill='none' stroke-width='2'/%3E%3C/svg%3E"); background-position: center; background-repeat: no-repeat; background-size: 90%; box-shadow: inset 0 1px 0 var(--glass-highlight); }
   .surface-choice[data-slot='radio']:checked { background-image: radial-gradient(circle, var(--primary-foreground) 0 32%, transparent 36%); }
-  .surface-choice:indeterminate { background-image: linear-gradient(var(--primary-foreground), var(--primary-foreground)); background-size: 60% 2px; }
+  .surface-choice[data-slot='checkbox']:indeterminate { background-image: linear-gradient(var(--primary-foreground), var(--primary-foreground)); background-size: 60% 2px; }
   .surface-choice:focus-visible { outline: 2px solid var(--ring); outline-offset: 3px; }
   .surface-choice:disabled { cursor: not-allowed; opacity: var(--control-disabled-opacity); }
   [data-slot="surface"][data-surface="card"], .surface-action-card { border-radius: var(--surface-card-radius); }
@@ -149,6 +150,14 @@
 .glass-overlay:is([data-slot='dropdown-menu-content'], [data-slot='select-content']) {
   max-width: calc(100vw - 16px);
 }
+.glass-overlay[data-slot='context-menu-content'] { max-width: calc(100vw - 16px); }
+/* A submenu shares the viewport with its parent. Respect the space Radix
+   measures on the open side, including when the parent flips to the left. */
+.glass-overlay:is([data-slot='dropdown-menu-sub-content'], [data-slot='context-menu-sub-content']) {
+  --submenu-space: max(0px, calc(var(--radix-popper-available-width, 100vw) - 6px));
+  min-width: min(11rem, var(--submenu-space));
+  max-width: min(20rem, var(--submenu-space));
+}
 .glass-overlay :is([role^='menuitem'], [data-slot='select-item']) {
   min-height: var(--surface-overlay-height);
   border-radius: var(--surface-button-radius);
@@ -165,6 +174,17 @@
 }
 .glass-overlay [data-slot='select-item-indicator'] { color: var(--link); }
 @media (max-width: 639px), (pointer: coarse) {
+  /* Full actions in page headers, settings and forms share a touch target.
+     Leave dense editor tools, row actions and the composer to their owners. */
+  :is(.dovun-page-header, .workspace-page > header, [data-settings-section], [data-slot='dialog-content'], [data-task-editor], .dovun-task-assistant-footer, .guided-unit, .connections-page)
+    .glass-button[data-size='default'],
+  :is([data-settings-section], .worktree-node) .glass-button[data-size='sm'],
+  :is(.workspace-page > header, .dovun-page-header) .glass-button[data-size^='icon'] {
+    min-height: 44px;
+    min-width: 44px;
+  }
+  .project-settings-card :is([data-slot='input'], [data-slot='select-trigger']),
+  .connections-page [data-slot='native-select'],
   .glass-overlay :is([role^='menuitem'], [data-slot='select-item']),
   .assistant-navigation-sheet .app-sidebar .sidebar-link { min-height: 44px; }
   [data-slot='panel-header'] > button[data-size^='icon'],

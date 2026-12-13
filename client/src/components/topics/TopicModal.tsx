@@ -38,7 +38,7 @@ function TopicCreateDialog({ form, onChange, onClose, onSave, onDelete, busy = f
         </div>
         <div className="mb-4">
           <Label>{t('topicModal.color')}</Label>
-          <div className="flex items-center gap-1.5" role="group" aria-label={t('topicModal.colorGroup')}>{tagColors.map((color) => <Button variant="plain" size="bare" key={color.id} type="button" className="tag-color-swatch" data-color={color.id} aria-label={color.label} aria-pressed={(form.color || 'slate') === color.id} onClick={() => onChange({ ...form, color: color.id })} />)}</div>
+          <div className="tag-palette" role="group" aria-label={t('topicModal.colorGroup')}>{tagColors.map((color) => <Button variant="plain" size="bare" key={color.id} type="button" className="tag-color-swatch" data-color={color.id} aria-label={color.label} aria-pressed={(form.color || 'slate') === color.id} onClick={() => onChange({ ...form, color: color.id })} />)}</div>
         </div>
         <Disclosure className="disclosure mb-4"><DisclosureTrigger className="mb-3 cursor-pointer text-sm text-muted-foreground">{t('topicModal.exploration')}</DisclosureTrigger><div className="mb-4">
           <Label htmlFor="topic-description">{t('topicModal.descriptionLabel')}</Label>
@@ -124,7 +124,7 @@ function TopicEditDialog({ form, onChange, onClose, onSave, onDelete, busy = fal
               </div>
               <div className="topic-edit-field">
                 <div className="topic-edit-label-row text-sm leading-none font-medium" aria-hidden>{t('topicModal.color')}</div>
-                <div className="topic-edit-swatches" role="group" aria-label={t('topicModal.colorGroup')}>{tagColors.map((color) => <Button variant="plain" size="bare" key={color.id} type="button" className="tag-color-swatch" data-color={color.id} aria-label={color.label} aria-pressed={(form.color || 'slate') === color.id} onClick={() => onChange({ ...form, color: color.id })} />)}</div>
+                <div className="tag-palette" role="group" aria-label={t('topicModal.colorGroup')}>{tagColors.map((color) => <Button variant="plain" size="bare" key={color.id} type="button" className="tag-color-swatch" data-color={color.id} aria-label={color.label} aria-pressed={(form.color || 'slate') === color.id} onClick={() => onChange({ ...form, color: color.id })} />)}</div>
               </div>
             </section>
 

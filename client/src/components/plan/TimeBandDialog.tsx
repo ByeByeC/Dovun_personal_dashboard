@@ -246,8 +246,8 @@ export function TimeBandDialog({ open, onOpenChange, returnFocusRef }: { open: b
             </div>
             <div className="flex shrink-0 items-center justify-end" style={{ gap: 8 }}>
               {saveError && <p role="alert" className="mr-auto text-destructive" style={{ fontSize: 12, lineHeight: '16px' }}>{saveError}</p>}
-              <Button type="button" variant="ghost" className="h-10" style={{ height: 40 }} disabled={saving} onClick={close}>{t('shared.cancel')}</Button>
-              <Button type="submit" className="h-10" style={{ height: 40 }} disabled={saving}>{saving ? t('timeBand.saving') : t('timeBand.save')}</Button>
+              <Button type="button" variant="outline" disabled={saving} onClick={close}>{t('shared.cancel')}</Button>
+              <Button type="submit" disabled={saving}>{saving ? t('timeBand.saving') : t('timeBand.save')}</Button>
             </div>
           </fieldset>
         </form>}

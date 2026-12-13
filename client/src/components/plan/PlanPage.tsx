@@ -303,7 +303,7 @@ function CreateScheduledTask({ initial, topics, onClose, onCreate }: { initial: 
       <Input aria-label={t('plan.taskTitle')} autoFocus value={title} disabled={saving} onChange={(event) => setTitle(event.target.value)} onCompositionStart={() => { composing.current = true; }} onCompositionEnd={() => { composing.current = false; }} onKeyDown={(event) => { if (event.key === 'Enter' && (composing.current || isCompositionKey(event.nativeEvent))) event.preventDefault(); }} />
       <label className="block text-sm">{t('plan.list')}<NativeSelect aria-label={t('plan.list')} className="glass-control mt-1 h-9 w-full rounded px-2" value={topicId} disabled={saving} onChange={(event) => setTopicId(event.target.value)}><option value="">{t('plan.inbox')}</option>{topics.filter((topic) => !topic.archivedAt).map((topic) => <option key={topic.id} value={topic.id}>{topic.name}</option>)}</NativeSelect></label>
       <ScheduleFields value={value} onChange={setValue} disabled={saving} />
-      <div className="flex justify-end gap-2"><Button type="button" variant="ghost" disabled={saving} onClick={onClose}>{t('shared.cancel')}</Button><Button type="submit" disabled={saving || !title.trim() || Boolean(scheduleError(value))}>{saving ? t('plan.creating') : t('plan.create')}</Button></div>
+      <div className="flex justify-end gap-2"><Button type="button" variant="outline" disabled={saving} onClick={onClose}>{t('shared.cancel')}</Button><Button type="submit" disabled={saving || !title.trim() || Boolean(scheduleError(value))}>{saving ? t('plan.creating') : t('plan.create')}</Button></div>
     </form>
   </DialogContent></Dialog>;
 }
@@ -730,7 +730,7 @@ export function PlanPage({ topics, onOpen, onToggle, onSave, onCreate, busy, vis
         <DialogHeader><DialogTitle>{t('plan.pickDateTitle')}</DialogTitle></DialogHeader>
         <form className="grid gap-3" onSubmit={(event) => { event.preventDefault(); if (/^\d{4}-\d{2}-\d{2}$/.test(dateDraft)) chooseAnchor(dateDraft); setPickingDate(false); }}>
           <Input type="date" aria-label={t('plan.pickDateTitle')} value={dateDraft} onChange={(event) => setDateDraft(event.target.value)} />
-          <div className="flex justify-end gap-2"><Button type="button" variant="ghost" onClick={() => setPickingDate(false)}>{t('shared.cancel')}</Button><Button type="submit">{t('plan.viewDate')}</Button></div>
+          <div className="flex justify-end gap-2"><Button type="button" variant="outline" onClick={() => setPickingDate(false)}>{t('shared.cancel')}</Button><Button type="submit">{t('plan.viewDate')}</Button></div>
         </form>
       </DialogContent>
     </Dialog>

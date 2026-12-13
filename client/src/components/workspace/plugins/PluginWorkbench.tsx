@@ -105,7 +105,7 @@ export function PluginWorkbench() {
     }
   };
   return (
-    <Surface tone="sheet" className="space-y-3 p-4">
+    <Surface tone="sheet" className="space-y-3 p-4 [overflow-wrap:anywhere]">
       <h2 className="text-lg font-semibold">{t('plugins.title')}</h2>
       {error && (
         <p role="alert" className="text-destructive">
@@ -238,7 +238,7 @@ export function PluginWorkbench() {
           key={c.id}
           variant="row"
           size="bare"
-          className="block"
+          className="block min-h-11 w-full px-2 text-left"
           onClick={() => setReceipt({ id: c.id, status: c.status })}
         >
           {grants.find((g) => g.id === c.grantId)?.title} · {t('plugins.states.' + c.status)} · {c.id.slice(0, 8)}

@@ -84,7 +84,7 @@ export function GuidedSession({ scope, sessionId, lease, onBack, onAskAssistant 
       learningMapId: unit.session.mapId, learningNodeId: unit.nodeId, learningSessionId: sessionId, learningItemId: item.id,
       learningAttemptId: item.draft.activeAttemptId, learningIntent: 'hint', unsaved: !item.draft.submitted }, { prompt: t('askHint') });
   }
-  const content = <section className="mx-auto w-full max-w-3xl space-y-4" data-testid="guided-unit" data-session-id={sessionId} data-phase={unit.phase}>
+  const content = <section className="guided-unit mx-auto w-full max-w-3xl space-y-4" data-testid="guided-unit" data-session-id={sessionId} data-phase={unit.phase}>
   <PanelHeader nav={{ back: { label: t('back'), onClick: onBack } }}><h2 className="font-semibold">{unit.goal}</h2></PanelHeader>
   <p className="text-sm">{t('goalBudget', { minutes: unit.budgetMinutes })} · {unit.endCondition}</p>
   {query.data?.offline && <p role="status">{t('offline')}</p>}

@@ -133,7 +133,7 @@ export function HarnessSettings({ settings, harness, disabled, saving, error, on
         <div className="flex flex-wrap items-center gap-2">
           {!settings.catalogAvailable && <p role="status" className="text-sm text-muted-foreground">{t('harness.settings.catalogUnavailable')}</p>}
           {settings.catalogAvailable && !models.length && <p role="status" className="text-sm text-muted-foreground">{t('harness.settings.catalogEmpty')}</p>}
-          <Button type="button" size="sm" variant="outline" disabled={disabled || saving} onClick={() => onChange({})}>
+          <Button type="button" size="sm" variant="outline" className="max-sm:min-h-11" disabled={disabled || saving} onClick={() => onChange({})}>
             {t('harness.settings.refreshModels')}
           </Button>
         </div>

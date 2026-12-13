@@ -159,8 +159,10 @@ export function LibraryPage({ topics, selectedTopicId = '', onOpenTask }: { topi
     if (!documentScope || importingBundle) return;
     setImportingBundle(true);
     try { const { importResourceBundle } = await import('@/lib/documents/bundle.js'); const imported = await importResourceBundle(file, documentScope, { folderId: snapshot.folderId || null }); await refresh(); openDocument({ resourceId: imported.resourceId }); }
-    catch (error) { toast.error(error instanceof Error ? error.message : t('shared.actionFailed')); }
-    finally { setImportingBundle(false); }
+    catch (error) {
+      const message = error instanceof Error ? error.message : t('shared.actionFailed');
+      toast.error(message === 'INVALID_BUNDLE_ARCHIVE' ? t('document.invalidBundleArchive') : message);
+    } finally { setImportingBundle(false); }
   };
   const onDrop = async (event: DragEvent) => {
     if (event.defaultPrevented || (event.target instanceof Element && event.target.closest('[data-testid="document-workspace"]'))) return;
@@ -646,14 +648,14 @@ function NameDialog({ editor, folders, onClose, onSave }: { editor: Editor; fold
   const fieldLabel = editor.kind === 'tag-rename' ? t('libraryPage.tagName') : editor.kind === 'tag-create' ? t('libraryPage.newTagName') : editor.kind === 'material-rename' ? t('libraryPage.materialName') : editor.kind === 'folder-create' && !editor.parentId ? t('libraryPage.newFolderName') : t('libraryPage.folderName');
   return <Modal workspace className="library-surface" title={label} onClose={onClose}>
     <section>
-      <h2 className="library-name">{label}</h2>
+      <h2 className="text-lg font-semibold leading-snug">{label}</h2>
       {editor.kind === 'folder-move' ? <NativeSelect className="library-select mt-3 w-full" aria-label={t('libraryPage.moveToFolder')} value={value} onChange={(event) => setValue(event.target.value)}>
         <option value="">{t('shared.unfiled')}</option>
         {folders.filter((folder) => !excluded.has(folder.id)).map((folder) => <option key={folder.id} value={folder.id}>{folder.name}</option>)}
       </NativeSelect> : <Input autoFocus className="library-search mt-3 w-full" aria-label={fieldLabel} value={value} onChange={(event) => setValue(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter' && !event.nativeEvent.isComposing) { event.preventDefault(); void onSave(value.trim()); } }} />}
-      <div className="mt-3 flex gap-2">
-        <Button variant="default" size="bare" type="button" className="library-btn library-btn-primary" onClick={() => { void onSave(editor.kind === 'folder-move' ? value : value.trim()); }}>{t('shared.save')}</Button>
-        <Button variant="outline" size="bare" type="button" className="library-btn" onClick={onClose}>{t('shared.cancel')}</Button>
+      <div className="mt-4 flex flex-wrap justify-end gap-2">
+        <Button variant="outline" type="button" onClick={onClose}>{t('shared.cancel')}</Button>
+        <Button type="button" onClick={() => { void onSave(editor.kind === 'folder-move' ? value : value.trim()); }}>{t('shared.save')}</Button>
       </div>
     </section>
   </Modal>;
@@ -726,14 +728,14 @@ function BatchDialog({ mode, ids, topics, folders, tags, onClose, applyBatch }: 
       {mode === 'tasks' && <TaskLinkPicker selectedIds={taskIds} onChange={setTaskIds} />}
       {mode === 'ask' && <>
         <Textarea className="library-search mt-3 h-24 w-full py-2" aria-label={t('libraryPage.askField')} value={question} onChange={(event) => setQuestion(event.target.value)} />
-        <Button variant="default" size="bare" type="button" className="library-btn library-btn-primary mt-2" onClick={() => { void ask().catch((error) => toast.error(error instanceof ApiError ? error.message : t('libraryPage.askFailed'))); }}>{t('libraryPage.ask')}</Button>
+        <Button type="button" className="mt-4 ml-auto flex w-fit" onClick={() => { void ask().catch((error) => toast.error(error instanceof ApiError ? error.message : t('libraryPage.askFailed'))); }}>{t('libraryPage.ask')}</Button>
         {answer?.status === 'model_unavailable' && <p className="library-meta mt-3">{t('libraryPage.modelRequired')}</p>}
         {answer?.status === 'insufficient' && <p className="library-meta mt-3">{t('libraryPage.insufficient')}</p>}
         {answer?.paragraphs.map((paragraph, index) => <BodyText key={index} text={`${paragraph.text} ${paragraph.citationIds.join(' ')}`} className="mt-3" />)}
         {answer?.citations.map((citation) => <Button variant="card" size="bare" key={citation.id} type="button" className="library-quote mt-2 block w-full p-2 text-left" aria-label={`${citation.id} · ${citation.titleSnapshot}`} onClick={() => { patchLibrary({ preview: { materialId: citation.materialId, revision: typeof citation.revision === 'number' ? citation.revision : null, chunkId: citation.chunkId || null } }); onClose(); }}><span className="library-meta">{citation.id} · {citation.titleSnapshot}</span><span className="mt-1 block whitespace-pre-wrap text-sm">{citation.quote}</span></Button>)}
       </>}
       {notice && <p className="library-meta mt-3">{notice}</p>}
-      {mode !== 'ask' && <Button variant="default" size="bare" type="button" className="library-btn library-btn-primary mt-3" disabled={busy} onClick={() => { void apply(); }}>{t('libraryPage.apply')}</Button>}
+      {mode !== 'ask' && <Button type="button" className="mt-4 ml-auto flex w-fit" disabled={busy} onClick={() => { void apply(); }}>{t('libraryPage.apply')}</Button>}
       <p className="sr-only">{topics.length}</p>
     </section>
   </Modal>;

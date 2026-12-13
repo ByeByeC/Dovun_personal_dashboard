@@ -937,6 +937,12 @@ test('desktop and phone open and control the same Harness session', async ({ bro
     await expect(phoneChat.getByText(queuedText, { exact: true })).toBeVisible();
     // 移除排队项，避免打断后它自动成为下一轮。
     await phoneChat.getByRole('button', { name: '操作', exact: true }).click();
+    await phone.getByRole('menuitem', { name: '编辑排队消息' }).click();
+    const queueEditor = phone.getByRole('dialog', { name: '编辑排队消息' });
+    await expect(queueEditor.getByRole('button', { name: '保存', exact: true })).toBeEnabled();
+    await phone.keyboard.press('Escape');
+    await expect(queueEditor).toBeHidden();
+    await phoneChat.getByRole('button', { name: '操作', exact: true }).click();
     await phone.getByRole('menuitem', { name: '移除' }).click();
     await expect(phoneChat.getByText(queuedText, { exact: true })).toHaveCount(0);
     await expect(desktopChat.getByText(queuedText, { exact: true })).toHaveCount(0);

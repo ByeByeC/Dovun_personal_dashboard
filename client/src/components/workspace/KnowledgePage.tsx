@@ -16,7 +16,7 @@ import { useMediaQuery } from '@/hooks/useMediaQuery.js';
 import { Button } from '@/components/ui/button.js';
 import { Input } from '@/components/ui/input.js';
 import { Textarea } from '@/components/ui/textarea.js';
-import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog.js';
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog.js';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu.js';
 import { BodyText } from '@/components/shared/BodyText.js';
 import type { KnowledgeSection } from '@/hooks/useHashRoute.js';
@@ -583,7 +583,7 @@ function ProposalCard({ topicId, proposal }: { topicId: string; proposal: Propos
         <label className="ctx-body">{t('page.proposal.body')}<Textarea aria-label={t('page.proposal.body')} className="ctx-field mt-1" value={content} onChange={(event) => setContent(event.target.value)} /></label>
         <label className="ctx-body">{t('page.proposal.reason')}<Input aria-label={t('page.proposal.reasonLabel')} className="ctx-field mt-1" value={reason} onChange={(event) => setReason(event.target.value)} /></label>
         {error && <p role="alert" className="ctx-error">{error}</p>}
-        <div className="ctx-actions"><Button variant="outline" type="button" className="ctx-btn" onClick={() => setEditing(false)}>{t('page.proposal.cancel')}</Button><Button variant="default" type="button" className="ctx-btn ctx-btn-primary" disabled={busy || !title.trim() || !content.trim()} onClick={() => void saveAndConfirm()}>{t('page.proposal.confirm')}</Button></div>
+        <DialogFooter><Button variant="outline" type="button" className="ctx-btn" onClick={() => setEditing(false)}>{t('page.proposal.cancel')}</Button><Button variant="default" type="button" className="ctx-btn ctx-btn-primary" disabled={busy || !title.trim() || !content.trim()} onClick={() => void saveAndConfirm()}>{t('page.proposal.confirm')}</Button></DialogFooter>
       </DialogContent>
     </Dialog>
   </article>;
@@ -870,7 +870,7 @@ function OrganizationDialog({ topicId, open, onOpenChange }: { topicId: string |
       <div className="work-context work-context-embed ctx-stack">
         <Textarea aria-label={t('page.organize.goal')} className="ctx-field" value={purpose} onChange={(event) => setPurpose(event.target.value)} />
         <NativeSelect aria-label={t('page.organize.method')} className="ctx-select" value={provider} onChange={(event) => setProvider(event.target.value)}><option value="external">{t('page.organize.external')}</option><option value="builtin">{t('page.organize.builtin')}</option></NativeSelect>
-        <div className="ctx-actions"><Button variant="default" className="ctx-btn ctx-btn-primary" disabled={busy || !purpose.trim()} onClick={() => void run(async () => { const request = await api<any>('/api/v1/knowledge/organizations', { method: 'POST', body: json({ topicId, purpose, provider }) }); return provider === 'builtin' ? api(`/api/v1/knowledge/organizations/${request.id}/generate`, { method: 'POST', body: '{}' }) : request; }, provider === 'builtin' ? t('page.organize.generated') : t('page.organize.prepared'))}>{t('page.organize.prepare')}</Button></div>
+        <DialogFooter><Button variant="default" className="ctx-btn ctx-btn-primary" disabled={busy || !purpose.trim()} onClick={() => void run(async () => { const request = await api<any>('/api/v1/knowledge/organizations', { method: 'POST', body: json({ topicId, purpose, provider }) }); return provider === 'builtin' ? api(`/api/v1/knowledge/organizations/${request.id}/generate`, { method: 'POST', body: '{}' }) : request; }, provider === 'builtin' ? t('page.organize.generated') : t('page.organize.prepared'))}>{t('page.organize.prepare')}</Button></DialogFooter>
         {query.data?.map((request) => <article className="space-y-2 border-t pt-3" key={request.id}><p className="ctx-body">{request.purpose}</p><p className="ctx-muted">{request.status} · {new Date(request.createdAt).toLocaleString(intlLocale())}</p>{request.error && <p role="alert" className="ctx-error">{request.error}</p>}{request.result?.summary && <BodyText text={request.result.summary} className="ctx-body" />}{request.provider === 'external' && !['proposed', 'completed'].includes(request.status) && <OrganizationPrompt id={request.id} purpose={request.purpose} />}{request.proposalIds?.length > 0 && <a className="ctx-body underline" href="#/proposals">{t('page.organize.reviewProposals')}</a>}</article>)}
       </div>
     </DialogContent>

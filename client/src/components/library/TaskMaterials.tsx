@@ -193,9 +193,9 @@ export function TaskMaterials({ taskId, topicId, description, readonly, saveText
             <DialogDescription className="sr-only">{t('taskMaterials.citeDescription')}</DialogDescription>
             <PickerBody taskId={taskId} linked={linked} picked={picked} setPicked={setPicked} onPreview={setPreview} />
             <div className="material-picker-footer">
+              <Button variant="outline" size="bare" type="button" className="library-btn" onClick={() => setPicking(false)}>{t('shared.cancel')}</Button>
               <Button variant="outline" size="bare" type="button" className="library-btn" onClick={() => { void linkOnly(); }}>{t('taskMaterials.linkOnly')}</Button>
               <Button variant="default" size="bare" type="button" className="library-btn library-btn-primary" onClick={() => { void cite(); }}>{t('taskMaterials.insertReference')}</Button>
-              <Button variant="outline" size="bare" type="button" className="library-btn" onClick={() => setPicking(false)}>{t('shared.cancel')}</Button>
             </div>
             {preview && <LibraryPreview target={preview} onTargetChange={setPreview} onClose={() => setPreview(null)} onOpenTask={(linkedId) => { void onOpenLinkedTask?.(linkedId); }} />}
           </DialogContent>

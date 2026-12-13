@@ -54,7 +54,7 @@ export function useSaveDocumentAs({ scopeKey, resource, snapshot, session }: { s
       <p className="text-sm" data-testid="document-conversion-loss">{t((source ?? resource).format === 'richdoc-v1' ? format === 'markdown' ? 'document.saveAsRichMarkdownLoss' : 'document.saveAsRichTextLoss' : (source ?? resource).format === 'markdown' ? 'document.saveAsMarkdownTextLoss' : 'document.saveAsTextMarkdownLoss')}</p>
       {locked && <p role="status" className="text-sm">{t('document.saveAsPending')}</p>}
       {error && <p role="alert" className="text-sm">{error}</p>}
-      <div className="flex justify-end gap-2"><Button variant="ghost" disabled={busy} onClick={() => setOpen(false)}>{t('shared.cancel')}</Button><Button disabled={busy || !title.trim()} onClick={() => { void save(); }}>{t(busy ? 'document.saveAsCreating' : locked ? 'document.retry' : 'document.saveAsConfirm')}</Button></div>
+      <div className="flex justify-end gap-2"><Button variant="outline" disabled={busy} onClick={() => setOpen(false)}>{t('shared.cancel')}</Button><Button disabled={busy || !title.trim()} onClick={() => { void save(); }}>{t(busy ? 'document.saveAsCreating' : locked ? 'document.retry' : 'document.saveAsConfirm')}</Button></div>
     </DialogContent></Dialog>;
   const conversionSource = resource.conversionSource ? { revision: resource.conversionSource.revision, open: () => openDocument({ resourceId: resource.conversionSource!.resourceId, revision: resource.conversionSource!.revision }) } : null;
   return { available: true, eligible, show, dialog, conversionSource };

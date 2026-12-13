@@ -270,6 +270,14 @@ test('PDF 搜索和页码、Excel 工作表与定位都可使用', async ({ page
   pdf.addPage([400, 500]).drawText('Second page searchable needle', { x: 30, y: 450, font, size: 16 });
   const file = await upload(request, 'reference.pdf', 'application/pdf', Buffer.from(await pdf.save()));
   await open(page, file.id); await expect(page.locator('.document-pdf-canvas canvas')).toBeVisible();
+  const tools = page.locator('.document-pdf-reader .document-reader-toolbar').first();
+  const target = await page.evaluate(() => matchMedia('(max-width: 639px), (pointer: coarse)').matches ? 44 : 36);
+  for (const control of await tools.locator('input, select, button').all()) {
+    expect((await control.boundingBox())?.height).toBeGreaterThanOrEqual(target);
+  }
+  const field = tools.getByRole('textbox', { name: '搜索文本', exact: true });
+  const search = tools.getByRole('button', { name: '搜索文本', exact: true });
+  expect((await field.boundingBox())!.y).toBeCloseTo((await search.boundingBox())!.y, 0);
   await page.getByRole('textbox', { name: '搜索文本', exact: true }).fill('needle'); await page.getByRole('button', { name: '搜索文本', exact: true }).click();
   await expect(page.getByRole('spinbutton', { name: '页码', exact: true })).toHaveValue('2');
   await page.getByRole('button', { name: '本页文字', exact: true }).click(); await expect(page.locator('.document-pdf-text')).toContainText('needle');

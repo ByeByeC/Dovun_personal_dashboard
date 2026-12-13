@@ -85,3 +85,20 @@
 .document-extracted { display: flex; flex-direction: column; gap: 16px; padding-top: 12px; }
 .document-extracted section { padding: 10px 0; border-bottom: 1px solid var(--workspace-divider); }
 .document-evidence-selected { background: var(--warning-bg); border-radius: 6px; padding: 10px !important; }
+
+/* Keep document actions separate from the dense, horizontally scrolling format controls. */
+@media (max-width: 639px), (pointer: coarse) {
+  .document-workspace-bar > :is(button, select), .document-toolbar > button,
+  .document-text-actions button, .document-find :is(input, button),
+  .document-toolbar-end > button, .document-mode-buttons > button, .document-notice button {
+    min-height: 44px;
+    min-width: 44px;
+  }
+  .document-toolbar > button { height: auto; white-space: normal; flex-shrink: 1; }
+}
+
+@media (max-width: 639px) {
+  .document-conflict-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .document-conflict-actions button { height: auto; white-space: normal; padding-inline: .5rem; }
+  .document-conflict-actions button:first-child:nth-last-child(3) { grid-column: 1 / -1; }
+}

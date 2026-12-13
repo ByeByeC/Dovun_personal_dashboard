@@ -71,7 +71,7 @@ export function PluginReceipt({ id, initial }: { id: string; initial?: Receipt }
     }
   };
   return (
-    <Surface tone="sheet" className="space-y-2 p-3" aria-live="polite">
+    <Surface tone="sheet" className="space-y-3 p-3 [overflow-wrap:anywhere]" aria-live="polite">
       {error && <p role="alert">{error}</p>}
       {row && (
         <>
@@ -104,7 +104,7 @@ export function PluginReceipt({ id, initial }: { id: string; initial?: Receipt }
             </Button>
           )}
           {row.data !== undefined && (
-            <pre className="max-h-72 overflow-auto whitespace-pre-wrap break-words">
+            <pre className="max-h-72 overflow-auto whitespace-pre-wrap rounded-lg bg-muted p-3 text-xs leading-relaxed">
               {JSON.stringify(row.data, null, 2)}
             </pre>
           )}

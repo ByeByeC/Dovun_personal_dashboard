@@ -10,6 +10,7 @@ import { intlLocale, t } from '@/i18n/index.js';
 import { Button } from '@/components/ui/button.js';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog.js';
 import { orchestrationStatusLabels } from './labels.js';
+import './worktrees.css';
 
 type Usage = { orchestrationId: string; taskId: string; status: string; role: 'integration' | 'subtask'; pushed: boolean };
 type Entry = { path: string; name: string; branch: string | null; head: string | null; dirtyCount: number; sizeBytes: number; sizeTruncated: boolean; modifiedAt: string | null; broken: boolean; usage: Usage | null; action: 'remove' | 'blocked'; reason: string | null; warning: string | null };
@@ -38,7 +39,7 @@ export function WorktreesPage() {
       <p className="mt-1 text-sm text-muted-foreground">{tr('worktrees.intro')}</p></div>
     {overview.isLoading && <p className="text-sm text-muted-foreground">{tr('worktrees.loading')}</p>}
     {overview.error && <p role="alert" className="text-sm text-destructive">{(overview.error as Error).message}</p>}
-    {overview.data && !overview.data.length && <p className="text-sm text-muted-foreground">{tr('worktrees.empty')}</p>}
+    {overview.data && !overview.data.length && <p className="workspace-sheet workspace-empty">{tr('worktrees.empty')}</p>}
     {overview.data?.map((view) => <NodeSection key={view.node.id} view={view} />)}
   </div>;
 }
@@ -56,20 +57,20 @@ function NodeSection({ view }: { view: NodeView }) {
   const total = view.worktrees.reduce((sum, entry) => sum + entry.sizeBytes, 0);
   const reported = view.inventoryAt ? tr('worktrees.reported', { time: new Date(view.inventoryAt).toLocaleString(intlLocale()) }) : tr('worktrees.notReported');
   const runs = view.runs ? tr('worktrees.runs', { count: view.runs.count, size: formatBytes(view.runs.sizeBytes) }) : '—';
-  return <Surface as="section" tone="sheet" className="p-4" aria-label={tr('worktrees.nodeSection', { name: view.node.name })}>
+  return <Surface as="section" tone="sheet" className="worktree-node p-4" aria-label={tr('worktrees.nodeSection', { name: view.node.name })}>
     <div className="flex flex-wrap items-center gap-2"><h2 className="font-semibold">{view.node.name}</h2><span className={view.node.online ? 'text-xs text-green-600' : 'text-xs text-muted-foreground'}>{view.node.online ? tr('worktrees.online') : tr('worktrees.offline')}</span>
       <span className="text-xs text-muted-foreground">{tr('worktrees.inventory', { reported, count: view.worktrees.length, total: formatBytes(total), runs, free: formatBytes(view.freeBytes) })}</span>
       <Button size="sm" variant="outline" className="ml-auto" disabled={view.refreshing || refresh.isPending} onClick={() => refresh.mutate()}>{view.refreshing ? tr('worktrees.scanning') : tr('worktrees.refresh')}</Button></div>
     {view.pendingCards.map((item) => <CleanupCardView key={item.id} card={item} />)}
     {view.worktrees.length > 0 && <>
-      <table className="mt-3 w-full text-left text-xs"><thead className="text-muted-foreground"><TableRow><th className="w-6"><Checkbox  aria-label={tr('worktrees.selectAll')} checked={removable.length > 0 && removable.every((entry) => chosen.includes(entry.path))} onChange={(event) => setSelected(event.target.checked ? removable.map((entry) => entry.path) : [])} /></th><th>{tr('worktrees.name')}</th><th>{tr('worktrees.branch')}</th><th>{tr('worktrees.size')}</th><th>{tr('worktrees.state')}</th><th>{tr('worktrees.link')}</th></TableRow></thead>
+      <table className="worktree-list mt-3 w-full text-left text-xs"><thead className="text-muted-foreground"><TableRow><th className="w-6"><Checkbox  aria-label={tr('worktrees.selectAll')} checked={removable.length > 0 && removable.every((entry) => chosen.includes(entry.path))} onChange={(event) => setSelected(event.target.checked ? removable.map((entry) => entry.path) : [])} /></th><th>{tr('worktrees.name')}</th><th>{tr('worktrees.branch')}</th><th>{tr('worktrees.size')}</th><th>{tr('worktrees.state')}</th><th>{tr('worktrees.link')}</th></TableRow></thead>
         <tbody>{view.worktrees.map((entry) => <TableRow key={entry.path} className="border-t align-top">
           <td className="py-1"><Checkbox  aria-label={tr('worktrees.selectEntry', { name: entry.name })} disabled={entry.action === 'blocked'} checked={chosen.includes(entry.path)} onChange={(event) => setSelected(event.target.checked ? [...chosen, entry.path] : chosen.filter((path) => path !== entry.path))} /></td>
           <td className="py-1"><div className="font-medium">{entry.name}</div><code className="break-all text-muted-foreground">{entry.path}</code></td>
-          <td className="py-1"><code className="break-all">{entry.branch ?? '—'}</code>{entry.head && <div className="text-muted-foreground">{entry.head.slice(0, 10)}</div>}</td>
-          <td className="py-1">{formatBytes(entry.sizeBytes)}{entry.sizeTruncated ? '+' : ''}</td>
-          <td className="py-1">{entry.broken ? tr('worktrees.broken') : entry.dirtyCount ? tr('worktrees.dirty', { count: entry.dirtyCount }) : tr('worktrees.clean')}{entry.reason && <div className="text-amber-600">{entry.reason}</div>}{entry.warning && <div className="text-muted-foreground">{entry.warning}</div>}</td>
-          <td className="py-1">{usageLabel(entry.usage)}</td>
+          <td className="py-1"><span className="worktree-field" aria-hidden="true">{tr('worktrees.branch')}</span><code className="break-all">{entry.branch ?? '—'}</code>{entry.head && <div className="text-muted-foreground">{entry.head.slice(0, 10)}</div>}</td>
+          <td className="py-1"><span className="worktree-field" aria-hidden="true">{tr('worktrees.size')}</span>{formatBytes(entry.sizeBytes)}{entry.sizeTruncated ? '+' : ''}</td>
+          <td className="py-1"><span className="worktree-field" aria-hidden="true">{tr('worktrees.state')}</span>{entry.broken ? tr('worktrees.broken') : entry.dirtyCount ? tr('worktrees.dirty', { count: entry.dirtyCount }) : tr('worktrees.clean')}{entry.reason && <div className="text-amber-600">{entry.reason}</div>}{entry.warning && <div className="text-muted-foreground">{entry.warning}</div>}</td>
+          <td className="py-1"><span className="worktree-field" aria-hidden="true">{tr('worktrees.link')}</span>{usageLabel(entry.usage)}</td>
         </TableRow>)}</tbody></table>
       <div className="mt-3 flex flex-wrap items-center gap-3 text-sm">
         <label className="flex items-center gap-2 text-xs"><Checkbox  checked={deleteBranches} onChange={(event) => setDeleteBranches(event.target.checked)} />{tr('worktrees.deleteBranches')}</label>
@@ -91,7 +92,7 @@ function useCleanupActions(card: CleanupCard, onDone?: () => void) {
 function CardBody({ card }: { card: CleanupCard }) {
   const { t: tr } = useTranslation('orchestration');
   return <div className="space-y-2 text-sm">
-    <ul className="space-y-1">{card.items.map((item) => <li key={item.path} className="rounded border px-2 py-1 text-xs"><span className={item.action === 'remove' ? 'font-medium text-destructive' : 'font-medium text-muted-foreground'}>{item.action === 'remove' ? tr('worktrees.remove') : tr('worktrees.keep')}</span> {item.name} <span className="text-muted-foreground">{item.branch ?? ''} · {formatBytes(item.sizeBytes)}</span>{item.reason && <div className="text-amber-600">{item.reason}</div>}{item.warning && <div className="text-muted-foreground">{item.warning}</div>}</li>)}</ul>
+    <ul className="space-y-2 [overflow-wrap:anywhere]">{card.items.map((item) => <li key={item.path} className="rounded-lg border p-2 text-xs leading-relaxed"><span className={item.action === 'remove' ? 'font-medium text-destructive' : 'font-medium text-muted-foreground'}>{item.action === 'remove' ? tr('worktrees.remove') : tr('worktrees.keep')}</span> {item.name} <span className="text-muted-foreground">{item.branch ?? ''} · {formatBytes(item.sizeBytes)}</span>{item.reason && <div className="text-amber-600">{item.reason}</div>}{item.warning && <div className="text-muted-foreground">{item.warning}</div>}</li>)}</ul>
     <p className="text-xs text-muted-foreground">{tr('worktrees.summary', { name: card.nodeName, count: card.removableCount, bytes: formatBytes(card.removableBytes), branches: card.deleteBranches ? tr('worktrees.branchesDelete') : tr('worktrees.branchesKeep'), time: new Date(card.expiresAt).toLocaleTimeString(intlLocale()), source: card.source === 'assistant' ? tr('worktrees.sourceAssistant') : '' })}</p>
   </div>;
 }

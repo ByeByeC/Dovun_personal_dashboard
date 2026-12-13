@@ -18,7 +18,7 @@ export function StatsRangeBar({ mode, from, to, valid, onPreset, onCustom }: {
   const [draftFrom, setDraftFrom] = useState(from);
   const [draftTo, setDraftTo] = useState(to);
   const draftValid = isValidRange(draftFrom, draftTo);
-  const pill = (_selected: boolean) => 'shrink-0 px-3 py-1 text-sm';
+  const pill = (_selected: boolean) => 'min-h-9 shrink-0 px-3 py-1 text-sm max-sm:min-h-11 pointer-coarse:min-h-11';
 
   function commit(nextFrom: string, nextTo: string) {
     setDraftFrom(nextFrom);

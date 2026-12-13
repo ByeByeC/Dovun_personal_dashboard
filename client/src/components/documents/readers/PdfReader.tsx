@@ -67,14 +67,18 @@ export default function PdfReader({ bytes, positionKey }: { bytes: ArrayBuffer; 
   };
   return <div className="document-pdf-reader">
     <div className="document-reader-toolbar">
-      <Button variant="ghost" size="sm" disabled={position.page <= 1} onClick={() => setPosition((value) => ({ ...value, page: value.page - 1 }))}>{t('docsReader.previous')}</Button>
-      <Input aria-label={t('docsReader.page')} type="number" min="1" max={document?.numPages ?? 1} value={position.page} onChange={(event) => setPosition((value) => ({ ...value, page: Math.max(1, Math.min(document?.numPages ?? 1, Number(event.target.value) || 1)) }))} />
-      <span>/ {document?.numPages ?? '…'}</span>
-      <Button variant="ghost" size="sm" disabled={!document || position.page >= document.numPages} onClick={() => setPosition((value) => ({ ...value, page: value.page + 1 }))}>{t('docsReader.next')}</Button>
+      <div className="document-reader-group">
+        <Button variant="ghost" size="sm" disabled={position.page <= 1} onClick={() => setPosition((value) => ({ ...value, page: value.page - 1 }))}>{t('docsReader.previous')}</Button>
+        <Input aria-label={t('docsReader.page')} type="number" min="1" max={document?.numPages ?? 1} value={position.page} onChange={(event) => setPosition((value) => ({ ...value, page: Math.max(1, Math.min(document?.numPages ?? 1, Number(event.target.value) || 1)) }))} />
+        <span>/ {document?.numPages ?? '…'}</span>
+        <Button variant="ghost" size="sm" disabled={!document || position.page >= document.numPages} onClick={() => setPosition((value) => ({ ...value, page: value.page + 1 }))}>{t('docsReader.next')}</Button>
+      </div>
       <NativeSelect aria-label={t('docsReader.zoom')} value={position.scale} onChange={(event) => setPosition((value) => ({ ...value, scale: Number(event.target.value) }))}>{[.5, .75, 1, 1.25, 1.5, 2, 3].map((scale) => <option key={scale} value={scale}>{scale * 100}%</option>)}</NativeSelect>
       {outline.length > 0 && <NativeSelect aria-label={t('docsReader.outline')} value="" onChange={(event) => { void goOutline(Number(event.target.value)); }}><option value="">{t('docsReader.outline')}</option>{outline.map((entry, index) => <option key={index} value={index}>{'\u00a0\u00a0'.repeat(entry.depth)}{entry.title}</option>)}</NativeSelect>}
-      <Input aria-label={t('docsReader.search')} placeholder={t('docsReader.search')} value={query} onChange={(event) => setQuery(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter') void search(); }} />
-      <Button variant="ghost" size="sm" disabled={!document || searching || !query.trim()} onClick={() => { void search(); }}>{t('docsReader.search')}</Button>
+      <div className="document-reader-group">
+        <Input aria-label={t('docsReader.search')} placeholder={t('docsReader.search')} value={query} onChange={(event) => setQuery(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter') void search(); }} />
+        <Button variant="ghost" size="sm" disabled={!document || searching || !query.trim()} onClick={() => { void search(); }}>{t('docsReader.search')}</Button>
+      </div>
       <Button variant="ghost" size="sm" onClick={() => setShowText(!showText)}>{t('docsReader.pageText')}</Button>
     </div>
     {document && document.numPages > 500 && <p>{t('docsReader.searchLimit')}</p>}
