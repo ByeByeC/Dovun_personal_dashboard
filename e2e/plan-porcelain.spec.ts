@@ -11,14 +11,39 @@ test.beforeEach(async ({ page }) => {
 });
 test.afterAll(async () => { await e2eDatabase.$disconnect(); });
 
+test('planning shares the task title row and leaves the date in a separate toolbar', async ({ page }) => {
+  const readHeader = async (route: string, title: string, more: string) => {
+    await page.goto('/#/' + route);
+    const main = page.locator('main[data-page="' + route + '"]');
+    const heading = main.getByRole('heading', { level: 1, name: title, exact: true });
+    const add = main.getByRole('button', { name: '新建任务', exact: true });
+    const menu = main.getByRole('button', { name: more, exact: true });
+    await expect(heading).toBeVisible();
+    const [titleBox, addBox, menuBox] = await Promise.all([heading.boundingBox(), add.boundingBox(), menu.boundingBox()]);
+    return { title: titleBox!, add: addBox!, menu: menuBox! };
+  };
+  const inbox = await readHeader('inbox', '收集箱', '更多');
+  const today = await readHeader('today', '今天', '更多');
+  const plan = await readHeader('plan', '规划', '更多规划操作');
+  expect(plan.title.x).toBeCloseTo(inbox.title.x, 0);
+  expect(plan.title.y).toBeCloseTo(inbox.title.y, 0);
+  expect(plan.title.height).toBeCloseTo(inbox.title.height, 0);
+  expect(plan.add).toEqual(inbox.add);
+  expect(plan.menu).toEqual(inbox.menu);
+  expect(plan.add).toEqual(today.add);
+  expect(plan.menu).toEqual(today.menu);
+  const date = page.getByRole('button', { name: /^选择日期/ });
+  await expect(date).toBeVisible();
+  expect((await date.boundingBox())!.y).toBeGreaterThanOrEqual(plan.add.y + plan.add.height);
+});
+
 test('production planning and task pages share the porcelain preview skin', async ({ page }) => {
-  // v2 title sizes: 26px, and 22px under the phone breakpoint (< 640px).
+  // Planning and Inbox use the shared compact title.
   const titleSize = (page.viewportSize()?.width ?? 1280) < 640 ? '22px' : '26px';
   await page.goto('/#/plan');
   await expect(page.getByRole('button', { name: /^选择日期/ })).toBeVisible();
   await expect(page.locator('main.dovun-main[data-page="plan"]')).toHaveCSS('background-image', /linear-gradient/);
-  // v2 hierarchy: the focus line replaces the serif date title; the period label is plain 13px text.
-  await expect(page.locator('.plan-focus-title')).toHaveCSS('font-size', /^(2[7-9]|[34][0-9])(\.\d+)?px$/);
+  await expect(page.getByRole('heading', { level: 1, name: '规划' })).toHaveCSS('font-size', titleSize);
   expect(await page.locator('html').evaluate(element => getComputedStyle(element).getPropertyValue('--preview-face').trim())).toBe('#fffdf8');
 
   await e2eDatabase.task.create({ data: { id: 'porcelain-later', title: '瓷面稍后' } });
@@ -34,15 +59,16 @@ test('production planning and task pages share the porcelain preview skin', asyn
   expect(await page.locator('html').evaluate(element => getComputedStyle(element).getPropertyValue('--preview-face').trim())).toBe('');
 });
 
-test('the narrow dark planning view uses the v2 phone focus typography', async ({ page }) => {
+test('the narrow dark planning view separates the page title from the date control', async ({ page }) => {
   await page.setViewportSize({ width: 497, height: 868 });
   await page.emulateMedia({ colorScheme: 'dark' });
   await page.goto('/#/plan');
   await expect(page.locator('html')).toHaveClass(/\bdark\b/);
   await page.getByRole('button', { name: '日', exact: true }).click();
   const date = page.getByRole('button', { name: /^选择日期/ });
-  await expect(date).toHaveCSS('font-size', /^(2[7-9]|[34][0-9])(\.\d+)?px$/);
-  await expect(date).toHaveCSS('font-weight', '680');
+  await expect(page.getByRole('heading', { level: 1, name: '规划' })).toHaveCSS('font-size', '22px');
+  await expect(date).toHaveCSS('font-size', '16px');
+  await expect(date).toHaveCSS('font-weight', '650');
   expect(await page.locator('html').evaluate(element => getComputedStyle(element).getPropertyValue('--preview-face').trim())).toBe('');
 });
 

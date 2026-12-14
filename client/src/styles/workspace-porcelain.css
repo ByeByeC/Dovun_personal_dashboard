@@ -25,11 +25,11 @@
   background: var(--porcelain-reading-face);
 }
 
-:root :is(.dovun-task-content, .dovun-main .workspace-page) {
+:root :is(.dovun-task-page-frame, .dovun-main .workspace-page) {
   padding: var(--workspace-top) var(--workspace-gutter) 60px;
 }
 
-:root .dovun-task-content {
+:root .dovun-task-page-frame {
   max-width: 960px;
 }
 
@@ -49,8 +49,8 @@
   letter-spacing: 0.055em;
 }
 
-/* v2 inbox focus: the focus title is the plain sans title, matching the planning focus line. */
-:root .dovun-main[data-page='inbox'] .dovun-page-header h1 {
+/* Compact task pages use the sans title without an eyebrow. */
+:root .dovun-main .dovun-page-header.dovun-compact-page-title h1 {
   font-family: var(--control-font-family, -apple-system, "system-ui", "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif);
   font-size: 26px;
   font-weight: 650;
@@ -58,7 +58,7 @@
 }
 
 @media (max-width: 639px) {
-  :root .dovun-main[data-page='inbox'] .dovun-page-header h1 { font-size: 22px; }
+  :root .dovun-main .dovun-page-header.dovun-compact-page-title h1 { font-size: 22px; }
 }
 
 :root :is(.dovun-page-header, .workspace-page > header, .library-titlebar) {

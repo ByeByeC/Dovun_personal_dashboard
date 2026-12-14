@@ -137,8 +137,9 @@
 .dovun-workspace[data-work-rail-resize] > .dovun-work-rail,
 .dovun-workspace[data-plan-task-resize] > .dovun-work-rail { position: relative; }
 .dovun-workspace[data-plan-task-resize] > .dovun-main { container: dovun-plan / inline-size; }
-.dovun-workspace[data-plan-task-resize] :is(.plan-focus-title, .plan-focus-sub) { overflow-wrap: anywhere; }
 @container dovun-plan (width < 630px) {
+  /* Keep the grid usable at the rail's widest setting while the title stays on the shared inset. */
+  .dovun-workspace[data-plan-task-resize] .plan-layout { margin-inline: min(0px, calc(36px - var(--workspace-gutter))); }
   .dovun-workspace[data-plan-task-resize] .plan-layout[data-tray-open] { grid-template-columns: minmax(0, 1fr); }
 }
 .dovun-work-rail-resize {

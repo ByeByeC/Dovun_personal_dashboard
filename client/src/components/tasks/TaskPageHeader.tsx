@@ -1,0 +1,38 @@
+import type { ReactNode } from 'react';
+import { Plus } from 'lucide-react';
+import { useTranslation } from 'react-i18next';
+import { Button } from '@/components/ui/button.js';
+import { cn } from '@/lib/utils.js';
+
+type Props = {
+  title: string;
+  className?: string;
+  testId?: string;
+  compactTitle?: boolean;
+  wrap?: boolean;
+  navigation?: ReactNode;
+  eyebrow?: ReactNode;
+  titleDetail?: ReactNode;
+  onNewTask?: () => void;
+  more?: ReactNode;
+  children?: ReactNode;
+};
+
+export function TaskPageHeader({ title, className, testId, compactTitle, wrap, navigation, eyebrow, titleDetail, onNewTask, more, children }: Props) {
+  const { t } = useTranslation('tasks');
+  return <header className={cn('dovun-page-header mb-5', compactTitle && 'dovun-compact-page-title', className)} data-testid={testId}>
+    <div className={cn('flex items-start justify-between gap-3', wrap && 'flex-wrap')}>
+      {navigation}
+      <div className="min-w-0 space-y-1">
+        {eyebrow}
+        <h1 className={cn('text-xl font-semibold tracking-tight', !wrap && 'truncate')} title={title}>{title}</h1>
+        {titleDetail}
+      </div>
+      <div className="ml-auto flex shrink-0 items-center gap-1">
+        {onNewTask && <Button onClick={onNewTask}><Plus />{t('listPageHeader.newTask')}</Button>}
+        {more}
+      </div>
+    </div>
+    {children}
+  </header>;
+}

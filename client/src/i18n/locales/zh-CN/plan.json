@@ -167,7 +167,7 @@
     "now": "现在",
     "showBands": "显示时间段背景",
     "moreActions": "更多规划操作",
-    "addTask": "新建任务",
+    "calendarControls": "日历工具栏",
     "viewMode": "视图",
     "weekRange": "{{from}} – {{to}}",
     "focusKicker": "下一项 · 今天 {{date}}",

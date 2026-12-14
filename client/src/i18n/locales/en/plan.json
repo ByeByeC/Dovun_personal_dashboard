@@ -215,7 +215,7 @@
     "now": "now",
     "showBands": "Show time-band backgrounds",
     "moreActions": "More plan actions",
-    "addTask": "New task",
+    "calendarControls": "Calendar controls",
     "viewMode": "View",
     "weekRange": "{{from}} – {{to}}",
     "focusKicker": "Next · Today {{date}}",

@@ -1,5 +1,5 @@
 import { planScrollRegions, type PlanView } from '@/lib/chat-return.js';
-import { GroupedFilterMenu } from '@/components/ui/filter-menu.js';
+import { FilterMenu, GroupedFilterMenu } from '@/components/ui/filter-menu.js';
 import { Surface } from '@/components/ui/surface.js';
 import { Checkbox } from '@/components/ui/checkbox.js';
 import { NativeSelect } from '@/components/ui/native-select.js';
@@ -26,7 +26,7 @@ import { planTimeline, planTimelineMinWidth, PLAN_HOUR_HEIGHT } from '@/lib/plan
 import { TimeBandLayer } from './TimeBandLayer.js';
 import { TimeBandDialog, TimeBandLoadError } from './TimeBandDialog.js';
 import { usePlanTimeBands } from './usePlanTimeBands.js';
-import { CalendarDays, CalendarRange, ChevronLeft, ChevronRight, Clock3, Ellipsis, Inbox, Plus } from 'lucide-react';
+import { CalendarRange, ChevronDown, ChevronLeft, ChevronRight, Clock3, Inbox, Plus } from 'lucide-react';
 import { Badge } from '@/components/ui/badge.js';
 import { oldestOverdue, planAgenda, planFocus } from '@/lib/plan-focus.js';
 import './plan-hierarchy.css';
@@ -34,8 +34,8 @@ import { laneCap, layoutLanes, type LaneMore } from '@/lib/plan-layout.js';
 import { clampPlanDragOverlay, createPlanCollisionDetection, createPlanDragSession, formatPlanDay, planActivatorPoint, planAutoScroll, planDropCandidate, planDropCandidateKey, planFinalDropCandidate, planLaneSource, startPlanDragSession, trackPlanDragIntent, weekdayIdOf, type PlanDropCandidate, type PlanLaneDrop, type PlanLaneSource } from '@/lib/plan-drag.js';
 import { loadPlanLaneOrders, movePlanLaneOrder, planLaneOrderLimit, savePlanLaneOrder, type PlanLaneOrders } from '@/lib/plan-lane-order.js';
 import { PanelHeader, PanelNav } from '@/components/ui/panel-header.js';
-import { ActionMenu, ActionMenuItem } from '@/components/ui/action-menu.js';
-import { DropdownMenuCheckboxItem, DropdownMenuSeparator } from '@/components/ui/dropdown-menu.js';
+import { TaskPageHeader } from '@/components/tasks/TaskPageHeader.js';
+import { DropdownMenuCheckboxItem, DropdownMenuItem, DropdownMenuSeparator } from '@/components/ui/dropdown-menu.js';
 import { MobilePlanDock, MobilePlanNotice, MobilePlanTraySheet } from './MobilePlanTray.js';
 import { addStagedTask, mobileTrayTasks, stagedDropAcknowledged } from '@/lib/plan-staging.js';
 
@@ -664,25 +664,21 @@ export function PlanPage({ topics, onOpen, onToggle, onSave, onCreate, busy, vis
   const overlayDate = dragging ? (preview?.patch.dueDate ?? scheduleDateKey(dragging)) : null;
   const overlayDetail = !dragging ? null : narrow ? (overlayDate ? t('plan.movePreview', { date: formatPlanDay(overlayDate, intlLocale()), weekday: t(`weekday.${weekdayIdOf(overlayDate)}.short`) }) : null) : scheduleLabel({ ...dragging, ...preview?.patch });
   return <DndContext sensors={sensors} autoScroll={planAutoScroll(mode, narrow, dragging)} collisionDetection={collisionDetection} onDragStart={onDragStart} onDragMove={onDragMove} onDragOver={showCandidate} onDragEnd={onDragEnd} onDragCancel={onDragCancel}>
-    <div ref={planRoot} onScrollCapture={recordJourneyScroll} data-testid="plan-page" data-staging={dockVisible || undefined} style={dockVisible ? { '--plan-dock-rows': dockRows } as CSSProperties : undefined} className="plan-page plan-v2 mx-auto">
-      <PanelHeader className="plan-appbar" nav={onReturnToChat ? { back: { className: 'min-h-11 min-w-11', label: t('app:shell.returnToChat'), onClick: onReturnToChat } } : undefined}
-        actions={<div className="plan-focus-actions">
-          <Button aria-label={t('plan.addTask')} onClick={addAtAnchor}><Plus />{t('plan.addTask')}</Button>
-          <ActionMenu open={moreOpen} onOpenChange={setMoreOpen} trigger={<Button ref={moreTrigger} variant="ghost" size="icon" aria-label={t('plan.moreActions')}><Ellipsis /></Button>}>
-            <DropdownMenuCheckboxItem checked={showCompleted} onCheckedChange={(checked) => { const next = checked === true; setShowCompleted(next); localStorage.setItem('dovun.plan.showCompleted', String(next)); }}>{t('shared.showCompleted')}</DropdownMenuCheckboxItem>
-            <DropdownMenuCheckboxItem checked={showBands} onCheckedChange={(checked) => { const next = checked === true; setShowBands(next); localStorage.setItem('dovun.plan.showBands', String(next)); }}>{t('plan.showBands')}</DropdownMenuCheckboxItem>
-            {phoneDay && <DropdownMenuCheckboxItem checked={dayGrid} onCheckedChange={(checked) => chooseDayGrid(checked === true)}>{t('plan.dayGrid')}</DropdownMenuCheckboxItem>}
-            <DropdownMenuSeparator />
-            <ActionMenuItem onSelect={() => openBands(moreTrigger.current)}>{t('timeBand.manage')}</ActionMenuItem>
-          </ActionMenu>
-        </div>}>
-        <span className="plan-app-title"><CalendarDays aria-hidden="true" />{t('plan.title')}</span>
-      </PanelHeader>
-      <header className="plan-focus" data-testid="plan-focus">
+    <div ref={planRoot} onScrollCapture={recordJourneyScroll} data-testid="plan-page" data-staging={dockVisible || undefined} style={dockVisible ? { '--plan-dock-rows': dockRows } as CSSProperties : undefined} className="plan-page plan-v2 dovun-task-page-frame mx-auto">
+      <TaskPageHeader title={t('plan.title')} compactTitle onNewTask={addAtAnchor}
+        navigation={onReturnToChat && <PanelNav back={{ className: 'min-h-11 min-w-11', label: t('app:shell.returnToChat'), onClick: onReturnToChat }} />}
+        more={<FilterMenu label={t('plan.moreActions')} count={0} triggerRef={moreTrigger} open={moreOpen} onOpenChange={setMoreOpen}>
+          <DropdownMenuCheckboxItem checked={showCompleted} onCheckedChange={(checked) => { const next = checked === true; setShowCompleted(next); localStorage.setItem('dovun.plan.showCompleted', String(next)); }}>{t('shared.showCompleted')}</DropdownMenuCheckboxItem>
+          <DropdownMenuCheckboxItem checked={showBands} onCheckedChange={(checked) => { const next = checked === true; setShowBands(next); localStorage.setItem('dovun.plan.showBands', String(next)); }}>{t('plan.showBands')}</DropdownMenuCheckboxItem>
+          {phoneDay && <DropdownMenuCheckboxItem checked={dayGrid} onCheckedChange={(checked) => chooseDayGrid(checked === true)}>{t('plan.dayGrid')}</DropdownMenuCheckboxItem>}
+          <DropdownMenuSeparator />
+          <DropdownMenuItem onSelect={() => openBands(moreTrigger.current)}>{t('timeBand.manage')}</DropdownMenuItem>
+        </FilterMenu>} />
+      <section className="plan-toolbar" data-testid="plan-toolbar" aria-label={t('plan.calendarControls')}>
         <div className="plan-navrow" data-testid="plan-navrow">
           <div className="plan-date">
-            <h1 className="plan-focus-title"><Button variant="plain" size="bare" type="button" ref={dateTrigger} className="plan-nav-label" aria-label={t('plan.pickDate', { current: headerTitle })} onClick={() => { setDateDraft(anchor); setPickingDate(true); }}>{headerTitle}</Button></h1>
-            {mode === 'day' && <span className="plan-weekday">{dateLabel(anchor, { weekday: 'long' })}</span>}
+            <Button variant="row" size="bare" type="button" ref={dateTrigger} className="plan-nav-label" aria-label={t('plan.pickDate', { current: headerTitle })} onClick={() => { setDateDraft(anchor); setPickingDate(true); }}><span>{headerTitle}</span><ChevronDown aria-hidden /></Button>
+            {mode === 'day' && <span className="plan-weekday">{dateLabel(anchor, { weekday: 'short' })}</span>}
           </div>
           <Surface tone="input" className="plan-date-actions">
             <Button variant="row" size="bare" aria-label={t('plan.previous')} onClick={() => chooseAnchor(mode === 'month' ? shiftMonth(anchor, -1) : addDays(anchor, mode === 'week' ? -7 : -1))}><ChevronLeft /></Button>
@@ -699,7 +695,7 @@ export function PlanPage({ topics, onOpen, onToggle, onSave, onCreate, busy, vis
             {(['day', 'week', 'month'] as const).map(item => <Button variant="tab" size="bare" key={item} type="button" data-plan-mode={item} aria-pressed={mode === item} onClick={() => { clearDrag(); chooseMode(item); }}>{t(item === 'day' ? 'plan.spanDay' : item === 'week' ? 'plan.spanWeek' : 'plan.spanMonth')}</Button>)}
           </Surface>
         </div>
-      </header>
+      </section>
       {error ? <p role="alert" className="text-destructive">{error.message}</p> : planned.isLoading || trayQuery.isLoading ? <p className="py-12 text-center text-muted-foreground">{t('shared.loadingTasks')}</p> : <div className="plan-layout" data-tray-open={!narrow && trayOpen || undefined}>
         <div className="min-w-0">
           <TimeBandLoadError />

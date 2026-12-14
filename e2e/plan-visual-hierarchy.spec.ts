@@ -30,22 +30,23 @@ async function openPlan(page: Page, mode: 'day' | 'week') {
 
 test('日期、导航和待安排在日周月共享，锚点跨视图保持', async ({ page }) => {
   await openPlan(page, 'week');
-  const header = page.getByTestId('plan-focus');
-  await expect(header.getByRole('heading', { level: 1 })).toHaveText('10月19日 – 25日');
+  const toolbar = page.getByTestId('plan-toolbar');
+  const date = toolbar.getByRole('button', { name: /^选择日期/ });
+  await expect(date).toHaveText('10月19日 – 25日');
   await expect(page.getByRole('button', { name: '新建任务', exact: true })).toBeVisible();
   await expect(page.getByRole('button', { name: '更多规划操作', exact: true })).toBeVisible();
 
-  await header.getByRole('button', { name: /^选择日期/ }).click();
+  await date.click();
   const picker = page.getByRole('dialog');
   await picker.locator('input[type=date]').fill('2026-11-01');
   await picker.getByRole('button', { name: '查看', exact: true }).click();
-  await header.getByRole('button', { name: '月', exact: true }).click();
+  await toolbar.getByRole('button', { name: '月', exact: true }).click();
   await expect(page.locator('[data-drop-id="cell:2026-11-01"]')).toHaveClass(/plan-month-selected/);
   await expect(page.locator('[data-drop-id="cell:2026-10-31"]')).toHaveClass(/plan-month-outside/);
-  await header.getByRole('button', { name: '日', exact: true }).click();
-  await expect(header.getByRole('heading', { level: 1 })).toHaveText('11月1日');
-  await header.getByRole('button', { name: '今天', exact: true }).click();
-  await expect(header.getByRole('heading', { level: 1 })).toHaveText('10月23日');
+  await toolbar.getByRole('button', { name: '日', exact: true }).click();
+  await expect(date).toHaveText('11月1日');
+  await toolbar.getByRole('button', { name: '今天', exact: true }).click();
+  await expect(date).toHaveText('10月23日');
   await expect(page.getByRole('group', { name: '视图' })).toBeVisible();
 
   const notice = page.getByTestId('plan-notice');
@@ -91,7 +92,7 @@ test('单日以实际分钟布局、没有内层滚动，也能打开清晨和�
   const grid = page.getByTestId('timeline-scroll');
   await expect(grid).toHaveCSS('overflow-y', 'visible');
   await expect(grid).toHaveAttribute('data-hour-height', '72');
-  await expect(page.getByRole('heading', { level: 1 })).toHaveText('10月23日');
+  await expect(page.getByRole('button', { name: /^选择日期/ })).toHaveText('10月23日');
   await expect(page.locator('.plan-axis-now')).toHaveText('13:20 现在');
   const current = page.locator('[data-task-id="v2-current"]');
   const geometry = await current.evaluate(card => {
@@ -123,7 +124,7 @@ test('紧凑月历区分今天和选中日，溢出可进入全天任务', async
   await expect(todayCell.getByRole('button', { name: /^查看.*其余/ })).toBeVisible();
   await page.screenshot({ path: testInfo.outputPath('month-dense-698.png') });
   await todayCell.getByRole('button', { name: /^查看.*其余/ }).click();
-  await expect(page.getByRole('heading', { level: 1 })).toHaveText('10月23日');
+  await expect(page.getByRole('button', { name: /^选择日期/ })).toHaveText('10月23日');
 });
 
 test.describe('phone day agenda (v2 PlanAgenda)', () => {
@@ -195,18 +196,25 @@ for (const width of [320, 390]) {
   test(`phone keeps the time grid and puts title actions on the right at ${width}px`, async ({ page }) => {
     await page.setViewportSize({ width, height: 844 });
     await openPlan(page, 'day');
-    const focus = page.getByTestId('plan-focus');
-    const title = focus.getByRole('heading', { level: 1 });
+    const title = page.getByRole('heading', { level: 1, name: '规划' });
+    const date = page.getByTestId('plan-toolbar').getByRole('button', { name: /^选择日期/ });
     const add = page.getByRole('button', { name: '新建任务', exact: true });
     const more = page.getByRole('button', { name: '更多规划操作', exact: true });
-    await expect(title).toHaveText('10月23日');
+    await expect(date).toHaveText('10月23日');
     await expect(title).toBeVisible();
     await expect(add).toBeVisible();
     await expect(more).toBeVisible();
-    const [heading, addBox, moreBox] = await Promise.all([title.boundingBox(), add.boundingBox(), more.boundingBox()]);
-    expect(addBox!.y + addBox!.height).toBeLessThan(heading!.y);
+    const [heading, dateBox, addBox, moreBox] = await Promise.all([title.boundingBox(), date.boundingBox(), add.boundingBox(), more.boundingBox()]);
+    expect(heading!.x + heading!.width).toBeLessThan(addBox!.x);
+    expect(addBox!.y).toBeCloseTo(heading!.y, 0);
+    expect(addBox!.y + addBox!.height).toBeLessThan(dateBox!.y);
     expect(addBox!.x + addBox!.width).toBeLessThanOrEqual(moreBox!.x + 1);
     expect(moreBox!.x + moreBox!.width).toBeLessThanOrEqual(width);
+    const [dateActions, viewMode] = await Promise.all([
+      page.locator('.plan-date-actions').boundingBox(),
+      page.getByRole('group', { name: '视图' }).boundingBox(),
+    ]);
+    expect(dateActions!.x + dateActions!.width).toBeCloseTo(viewMode!.x + viewMode!.width, 0);
     await expect(page.getByTestId('timeline-scroll')).toHaveCSS('overflow-y', 'visible');
 
     await expect(page.getByTestId('timeline-scroll')).toBeVisible();

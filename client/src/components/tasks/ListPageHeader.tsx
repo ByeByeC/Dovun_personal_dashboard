@@ -1,11 +1,12 @@
 import type { ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
-import { ChevronRight, Library, Plus } from 'lucide-react';
+import { ChevronRight, Library } from 'lucide-react';
 import type { Topic, View } from '@/lib/api.js';
 import { Button } from '@/components/ui/button.js';
 import { intlLocale } from '@/i18n/index.js';
 import { cn } from '@/lib/utils.js';
 import { TaskFilterSummary } from './TaskFilterBar.js';
+import { TaskPageHeader } from './TaskPageHeader.js';
 import type { InboxFocus } from '@/lib/inbox-focus.js';
 
 const plusDays = (date: string, days: number) => new Date(Date.parse(`${date}T00:00:00Z`) + days * 86_400_000).toISOString().slice(0, 10);
@@ -34,18 +35,16 @@ export function ListPageHeader({ page, title, archived, today, detail, briefNote
   const canCreate = !archived && taskHome && (page !== 'board' || Boolean(detail));
   const summary = filterSummary && onClearFilters ? <TaskFilterSummary summary={filterSummary} onClear={onClearFilters} /> : filterSummary ? <p className="text-xs text-muted-foreground">{filterSummary}</p> : null;
   return (
-    <header className={cn('dovun-page-header mb-5', page === 'today' && 'dovun-today-header')} data-testid={page === 'inbox' ? 'inbox-focus' : undefined}>
-      <div className={cn("flex items-start justify-between gap-3", !taskHome && "flex-wrap")}>
-        <div className="min-w-0 space-y-1">
-          {page === 'today' && <p className="dovun-page-date">{new Intl.DateTimeFormat(intlLocale(), { month: 'long', day: 'numeric', weekday: 'long' }).format(new Date(`${today}T12:00:00`))}</p>}
-          <h1 className={cn("text-xl font-semibold tracking-tight", taskHome && "truncate")} title={title}>{title}</h1>
-          {!taskHome && summary}
-        </div>
-        <div className="ml-auto flex shrink-0 items-center gap-1">
-          {canCreate && <Button onClick={onNewTask}><Plus />{t('listPageHeader.newTask')}</Button>}
-          {(page !== 'board' || detail) && filterBar}
-        </div>
-      </div>
+    <TaskPageHeader
+      title={title}
+      className={page === 'today' ? 'dovun-today-header' : undefined}
+      testId={page === 'inbox' ? 'inbox-focus' : undefined}
+      compactTitle={page === 'inbox'}
+      wrap={!taskHome}
+      eyebrow={page === 'today' && <p className="dovun-page-date">{new Intl.DateTimeFormat(intlLocale(), { month: 'long', day: 'numeric', weekday: 'long' }).format(new Date(`${today}T12:00:00`))}</p>}
+      titleDetail={!taskHome && summary}
+      onNewTask={canCreate ? onNewTask : undefined}
+      more={(page !== 'board' || detail) && filterBar}>
       {page === 'inbox' && (inbox?.overdue ? <div className="inbox-overdue-focus mt-2 space-y-1">
         <p className="font-semibold break-words">{t('listPageHeader.inboxFocusTitle', { title: inbox.overdue.title })}</p>
         <p className="inbox-description">{t('listPageHeader.inboxFocusSub', { days: inbox.overdue.days, count: inbox.overdue.days, today: inbox.today, later: inbox.later })}</p>
@@ -58,6 +57,6 @@ export function ListPageHeader({ page, title, archived, today, detail, briefNote
       </div>}
       {taskHome && summary}
       {archived && <p className="text-sm text-muted-foreground">{t('listPageHeader.archivedReadonly')}</p>}
-    </header>
+    </TaskPageHeader>
   );
 }

@@ -1,9 +1,6 @@
 /* V3 mobile planning tray: shared dialog, PanelHeader, surfaces and real PlanPage drag sources. */
 @media (max-width: 639px) {
-  html:root .plan-page.plan-v2 .plan-focus-actions { margin-inline-start: auto; flex-wrap: nowrap; gap: 4px; }
-  .plan-v2 .plan-focus-actions > [data-slot="button"] { min-height: 44px; white-space: nowrap; }
-  .plan-v2 .plan-focus-actions > [data-slot="button"]:last-child { min-width: 44px; }
-  html:root .plan-page.plan-v2 .plan-mobile-notice { margin-block: 0 8px; padding: 0; border: none; border-radius: 0; background: transparent; box-shadow: none; backdrop-filter: none; }
+  html:root .plan-page.plan-v2 .plan-mobile-notice { margin: 0; padding: 0; border: none; border-radius: 0; background: transparent; box-shadow: none; backdrop-filter: none; }
   .plan-mobile-tray-entry { display: flex; gap: 10px; align-items: center; width: 100%; min-height: 44px; padding: 0 5px; text-align: left; font-size: 14px; font-weight: 550; }
   .plan-mobile-tray-entry > :first-child { margin-inline-end: auto; white-space: nowrap; }
   .plan-mobile-hidden-count, .plan-mobile-has-overdue { color: var(--muted-foreground); font-size: 12px; font-weight: 400; white-space: nowrap; }

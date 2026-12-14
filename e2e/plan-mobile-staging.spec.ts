@@ -127,7 +127,7 @@ async function drag(page: Page, id: string, action: 'cancel' | 'invalid' | 'succ
     expect(hitAtTarget).toBe(true);
     let release = target;
     if (action === 'invalid') {
-      const header = await page.getByTestId('plan-focus').boundingBox();
+      const header = await page.getByTestId('plan-toolbar').boundingBox();
       if (!header) throw new Error('Missing invalid drop surface');
       release = { x: header.x + 10, y: header.y + 10 };
       if (touch) await send('touchMove', release); else await page.mouse.move(release.x, release.y, { steps: 5 });
@@ -161,11 +161,12 @@ test.describe('actual mobile route and native touch', () => {
     await openPlan(page);
     await expect(entry(page)).toHaveText('待安排 3 项有逾期');
     await expect(entry(page)).not.toContainText(titles[3]);
-    const header = page.getByTestId('plan-focus');
-    const titleBox = await header.getByRole('heading').boundingBox();
+    const titleBox = await page.getByRole('heading', { level: 1, name: '规划' }).boundingBox();
+    const dateBox = await page.getByTestId('plan-toolbar').getByRole('button', { name: /^选择日期/ }).boundingBox();
     const buttonBox = await page.getByRole('button', { name: '新建任务', exact: true }).boundingBox();
     expect(buttonBox!.x).toBeGreaterThan(titleBox!.x);
-    expect(buttonBox!.y + buttonBox!.height).toBeLessThan(titleBox!.y);
+    expect(buttonBox!.y).toBeCloseTo(titleBox!.y, 0);
+    expect(buttonBox!.y + buttonBox!.height).toBeLessThan(dateBox!.y);
     await stage(page, [0, 1, 2, 3]);
     await expect(dock(page).getByRole('button', { name: '展开暂存区，另有 1 项' })).toBeVisible();
     await dock(page).getByRole('button', { name: '展开暂存区，另有 1 项' }).tap();
