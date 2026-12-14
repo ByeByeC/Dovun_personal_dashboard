@@ -665,7 +665,7 @@ export function PlanPage({ topics, onOpen, onToggle, onSave, onCreate, busy, vis
   const overlayDetail = !dragging ? null : narrow ? (overlayDate ? t('plan.movePreview', { date: formatPlanDay(overlayDate, intlLocale()), weekday: t(`weekday.${weekdayIdOf(overlayDate)}.short`) }) : null) : scheduleLabel({ ...dragging, ...preview?.patch });
   return <DndContext sensors={sensors} autoScroll={planAutoScroll(mode, narrow, dragging)} collisionDetection={collisionDetection} onDragStart={onDragStart} onDragMove={onDragMove} onDragOver={showCandidate} onDragEnd={onDragEnd} onDragCancel={onDragCancel}>
     <div ref={planRoot} onScrollCapture={recordJourneyScroll} data-testid="plan-page" data-staging={dockVisible || undefined} style={dockVisible ? { '--plan-dock-rows': dockRows } as CSSProperties : undefined} className="plan-page plan-v2 dovun-task-page-frame mx-auto">
-      <TaskPageHeader title={t('plan.title')} compactTitle onNewTask={addAtAnchor}
+      <TaskPageHeader title={t('plan.title')} onNewTask={addAtAnchor}
         navigation={onReturnToChat && <PanelNav back={{ className: 'min-h-11 min-w-11', label: t('app:shell.returnToChat'), onClick: onReturnToChat }} />}
         more={<FilterMenu label={t('plan.moreActions')} count={0} triggerRef={moreTrigger} open={moreOpen} onOpenChange={setMoreOpen}>
           <DropdownMenuCheckboxItem checked={showCompleted} onCheckedChange={(checked) => { const next = checked === true; setShowCompleted(next); localStorage.setItem('dovun.plan.showCompleted', String(next)); }}>{t('shared.showCompleted')}</DropdownMenuCheckboxItem>

@@ -19,15 +19,30 @@ test('planning shares the task title row and leaves the date in a separate toolb
     const add = main.getByRole('button', { name: '新建任务', exact: true });
     const menu = main.getByRole('button', { name: more, exact: true });
     await expect(heading).toBeVisible();
+    // The sticky page header animates its title size when a route settles; read the resting type.
+    const readStyle = () => heading.evaluate((node) => {
+      const computed = getComputedStyle(node);
+      return [computed.fontFamily, computed.fontSize, computed.fontWeight, computed.lineHeight, computed.letterSpacing].join('|');
+    });
+    let style = '';
+    for (let attempt = 0; attempt < 20; attempt += 1) {
+      const current = await readStyle();
+      if (current === style) break;
+      style = current;
+      await page.waitForTimeout(80);
+    }
     const [titleBox, addBox, menuBox] = await Promise.all([heading.boundingBox(), add.boundingBox(), menu.boundingBox()]);
-    return { title: titleBox!, add: addBox!, menu: menuBox! };
+    return { title: titleBox!, add: addBox!, menu: menuBox!, style };
   };
   const inbox = await readHeader('inbox', '收集箱', '更多');
   const today = await readHeader('today', '今天', '更多');
   const plan = await readHeader('plan', '规划', '更多规划操作');
-  expect(plan.title.x).toBeCloseTo(inbox.title.x, 0);
+  // Planning uses the shared page heading (same type as Today) without an eyebrow, so its title
+  // starts on the same top edge as Inbox while staying larger than the compact inbox title.
+  expect(plan.style).toBe(today.style);
+  expect(plan.title.x).toBeCloseTo(today.title.x, 0);
   expect(plan.title.y).toBeCloseTo(inbox.title.y, 0);
-  expect(plan.title.height).toBeCloseTo(inbox.title.height, 0);
+  expect(plan.title.height).toBeGreaterThan(inbox.title.height);
   expect(plan.add).toEqual(inbox.add);
   expect(plan.menu).toEqual(inbox.menu);
   expect(plan.add).toEqual(today.add);
@@ -38,17 +53,24 @@ test('planning shares the task title row and leaves the date in a separate toolb
 });
 
 test('production planning and task pages share the porcelain preview skin', async ({ page }) => {
-  // Planning and Inbox use the shared compact title.
-  const titleSize = (page.viewportSize()?.width ?? 1280) < 640 ? '22px' : '26px';
+  const headingStyle = (route: string) => page.locator('main[data-page="' + route + '"]').getByRole('heading', { level: 1 }).evaluate((node) => {
+    const style = getComputedStyle(node);
+    return [style.fontFamily, style.fontSize, style.fontWeight, style.lineHeight, style.letterSpacing].join('|');
+  });
+  await page.goto('/#/today');
+  const todayStyle = await headingStyle('today');
   await page.goto('/#/plan');
   await expect(page.getByRole('button', { name: /^选择日期/ })).toBeVisible();
   await expect(page.locator('main.dovun-main[data-page="plan"]')).toHaveCSS('background-image', /linear-gradient/);
-  await expect(page.getByRole('heading', { level: 1, name: '规划' })).toHaveCSS('font-size', titleSize);
+  // Planning reuses the shared page heading; Inbox keeps its own compact title.
+  expect(await headingStyle('plan')).toBe(todayStyle);
+  await expect(page.getByRole('heading', { level: 1, name: '规划' })).toHaveCSS('font-family', /Songti SC/);
   expect(await page.locator('html').evaluate(element => getComputedStyle(element).getPropertyValue('--preview-face').trim())).toBe('#fffdf8');
 
   await e2eDatabase.task.create({ data: { id: 'porcelain-later', title: '瓷面稍后' } });
   await page.goto('/#/inbox');
   // v2 hierarchy: the inbox focus title is the plain 26px/650 sans title, not the serif page title.
+  const titleSize = (page.viewportSize()?.width ?? 1280) < 640 ? '22px' : '26px';
   await expect(page.locator('.dovun-page-header h1')).toHaveCSS('font-size', titleSize);
   await expect(page.locator('.dovun-page-header h1')).not.toHaveCSS('font-family', /Songti SC/);
   await expect(page.locator('main.dovun-main[data-page="inbox"]')).toHaveCSS('background-image', /linear-gradient/);
@@ -66,7 +88,8 @@ test('the narrow dark planning view separates the page title from the date contr
   await expect(page.locator('html')).toHaveClass(/\bdark\b/);
   await page.getByRole('button', { name: '日', exact: true }).click();
   const date = page.getByRole('button', { name: /^选择日期/ });
-  await expect(page.getByRole('heading', { level: 1, name: '规划' })).toHaveCSS('font-size', '22px');
+  await expect(page.getByRole('heading', { level: 1, name: '规划' })).toHaveCSS('font-size', '28px');
+  await expect(page.getByRole('heading', { level: 1, name: '规划' })).toHaveCSS('font-family', /Songti SC/);
   await expect(date).toHaveCSS('font-size', '16px');
   await expect(date).toHaveCSS('font-weight', '650');
   expect(await page.locator('html').evaluate(element => getComputedStyle(element).getPropertyValue('--preview-face').trim())).toBe('');
@@ -74,8 +97,8 @@ test('the narrow dark planning view separates the page title from the date contr
 
 test('dark workspace pages share the demo heading typography', async ({ page }) => {
   await page.emulateMedia({ colorScheme: 'dark' });
-  // The inbox left this list for the v2 focus title (covered in plan-visual-hierarchy.spec).
-  for (const route of ['today', 'library', 'stats', 'focus']) {
+  // The inbox uses its own compact sans title (covered in plan-visual-hierarchy.spec).
+  for (const route of ['today', 'library', 'stats', 'plan', 'focus']) {
     await page.goto('/#/' + route);
     const heading = page.locator('main[data-page="' + route + '"]').getByRole('heading', { level: 1 });
     await expect(heading).toBeVisible();

@@ -49,7 +49,7 @@
   letter-spacing: 0.055em;
 }
 
-/* Compact task pages use the sans title without an eyebrow. */
+/* Inbox keeps the compact sans title without an eyebrow. Planning reuses the shared page heading. */
 :root .dovun-main .dovun-page-header.dovun-compact-page-title h1 {
   font-family: var(--control-font-family, -apple-system, "system-ui", "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif);
   font-size: 26px;
