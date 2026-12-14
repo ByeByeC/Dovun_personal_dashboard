@@ -16,6 +16,13 @@ import { SessionGate } from './components/workspace/SessionGate.js';
 import { CommandPreviewProvider } from './components/dialogs/CommandPreviewProvider.js';
 import { rememberPushOpen } from './lib/push-open.js';
 import './index.css';
+import { installDesktopEditorFlush, registerLocalEditorFlush } from './lib/editor-flush.js';
+import { EditorRuntime } from './lib/task-editor-runtime.js';
+import { flushDocumentDrafts } from './lib/documents/runtime.js';
+
+registerLocalEditorFlush(() => EditorRuntime.current()?.coordinator.flushLocalWork() ?? true);
+registerLocalEditorFlush(flushDocumentDrafts);
+installDesktopEditorFlush();
 
 async function start() {
   if (preferenceMigrationError) throw preferenceMigrationError;

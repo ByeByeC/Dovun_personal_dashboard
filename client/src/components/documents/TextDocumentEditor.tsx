@@ -9,6 +9,8 @@ import { DocumentMarkdown } from './DocumentMarkdown.js';
 import type { RelativeReference } from '@/lib/documents/markdown-assets.js';
 import { textPageOffsets } from './text-budget.js';
 import { editBudgets, formatBudgetBytes } from './edit-budget.js';
+import { markEditorComposition } from '@/lib/editor-flush.js';
+import { markdownBuffer, markdownHardBreak } from '@/lib/markdown-source.js';
 import { changedRange, revealTextareaCaret } from './caret.js';
 
 export type TextViewMode = 'edit' | 'read' | 'split';
@@ -37,6 +39,9 @@ export function TextDocumentEditor({ value, onChange, format, mode, readOnly, on
   const offsets = useMemo(() => paginate ? textPageOffsets(value) : [0], [value, paginate]);
   const pageCount = Math.max(1, offsets.length - 1);
   const currentPage = Math.min(page, pageCount - 1);
+  const buffer = useMemo(() => format === 'markdown'
+    ? markdownBuffer(value) : { text: value, readOnly: false, restore: (text: string) => text }, [format, value]);
+  const locked = readOnly || buffer.readOnly;
   const language = format === 'markdown' ? 'markdown' : languageForFile(fileName);
   // The split preview re-renders the whole document, so it refreshes after a typing pause and never during composition.
   // The pause grows with the measured cost of the last refresh, so a long text does not stall after every short pause.
@@ -69,10 +74,10 @@ export function TextDocumentEditor({ value, onChange, format, mode, readOnly, on
   }, [mode, paginate, format, markdownWithinBudget, shown, referenceKey, canResolve, language, t]);
   useEffect(() => {
     const caret = carets.get(viewKey);
-    if (caret) editor.current?.setSelectionRange(Math.min(caret.start, value.length), Math.min(caret.end, value.length));
+    if (caret) editor.current?.setSelectionRange(Math.min(caret.start, buffer.text.length), Math.min(caret.end, buffer.text.length));
   }, [viewKey, mode]);
   useEffect(() => { setPage(0); previewCost.current = 0; }, [viewKey]);
-  useEffect(() => () => { if (composingRef.current) { composingRef.current = false; compositionCallback.current(false); } }, [viewKey]);
+  useEffect(() => () => { if (composingRef.current) { composingRef.current = false; markEditorComposition(composingRef, false); compositionCallback.current(false); } }, [viewKey]);
   // Undo and redo replace the whole value. Put the caret where the text changed, not at the end of the field.
   const historyBefore = useRef<string | null>(null);
   useLayoutEffect(() => {
@@ -80,7 +85,7 @@ export function TextDocumentEditor({ value, onChange, format, mode, readOnly, on
     if (before === null || !field) return;
     historyBefore.current = null;
     if (before === value) return;
-    const { to } = changedRange(before, value);
+    const { to } = changedRange(before, buffer.text);
     revealTextareaCaret(field, to);
     carets.set(viewKey, { start: to, end: to });
   }, [value, viewKey]);
@@ -102,8 +107,8 @@ export function TextDocumentEditor({ value, onChange, format, mode, readOnly, on
   const findNext = () => {
     if (!find) return;
     const from = editor.current?.selectionEnd ?? 0;
-    const index = value.indexOf(find, from);
-    const next = index < 0 ? value.indexOf(find) : index;
+    const index = buffer.text.indexOf(find, from);
+    const next = index < 0 ? buffer.text.indexOf(find) : index;
     setMatch(next);
     if (next < 0) return;
     editor.current?.focus();
@@ -111,25 +116,35 @@ export function TextDocumentEditor({ value, onChange, format, mode, readOnly, on
   };
   const replace = () => {
     const field = editor.current;
-    if (!field || !find || readOnly || field.value.slice(field.selectionStart, field.selectionEnd) !== find) { findNext(); return; }
+    if (!field || !find || locked || field.value.slice(field.selectionStart, field.selectionEnd) !== find) { findNext(); return; }
     const index = field.selectionStart;
-    onChange(value.slice(0, index) + replacement + value.slice(field.selectionEnd));
+    onChange(buffer.restore(buffer.text.slice(0, index) + replacement + buffer.text.slice(field.selectionEnd)));
     requestAnimationFrame(() => { field.focus(); field.setSelectionRange(index, index + replacement.length); });
   };
-  const text = <Textarea ref={editor} variant="inline" className="document-source" aria-label={t('document.body')} spellCheck={!language} value={value} readOnly={readOnly}
-    onChange={(event) => onChange(event.target.value)} onSelect={(event) => carets.set(viewKey, { start: event.currentTarget.selectionStart, end: event.currentTarget.selectionEnd })} onCompositionStart={() => { composingRef.current = true; onCompositionChange(true); }} onCompositionEnd={(event) => { onChange(event.currentTarget.value); composingRef.current = false; onCompositionChange(false); setCompositionEnded((count) => count + 1); }}
+  const text = <Textarea ref={editor} variant="inline" className="document-source" aria-label={t('document.body')} spellCheck={!language} value={buffer.text} readOnly={locked}
+    onChange={(event) => onChange(buffer.restore(event.target.value))} onSelect={(event) => carets.set(viewKey, { start: event.currentTarget.selectionStart, end: event.currentTarget.selectionEnd })} onCompositionStart={() => { composingRef.current = true; markEditorComposition(composingRef, true); onCompositionChange(true); }} onCompositionEnd={(event) => { onChange(buffer.restore(event.currentTarget.value)); composingRef.current = false; markEditorComposition(composingRef, false); onCompositionChange(false); setCompositionEnded((count) => count + 1); }}
     onKeyDown={(event) => {
-      if (event.nativeEvent.isComposing) return;
+      if (event.nativeEvent.isComposing || composingRef.current) return;
+      if (!locked && format === 'markdown' && event.shiftKey && event.key === 'Enter') {
+        event.preventDefault();
+        const field = event.currentTarget;
+        const start = field.selectionStart;
+        const end = field.selectionEnd;
+        field.setRangeText(markdownHardBreak(field.value, start, end), start, end, 'end');
+        onChange(buffer.restore(field.value));
+        return;
+      }
       if ((event.metaKey || event.ctrlKey) && event.key === 'f') { event.preventDefault(); setFindOpen(true); }
       const key = event.key.toLowerCase();
       const redo = (event.metaKey || event.ctrlKey) && key === 'z' && event.shiftKey || event.ctrlKey && !event.metaKey && key === 'y';
       const undo = (event.metaKey || event.ctrlKey) && key === 'z' && !event.shiftKey;
-      if (!readOnly && (undo || redo)) {
+      if (!locked && (undo || redo)) {
         event.preventDefault(); historyBefore.current = event.currentTarget.value;
         if ((redo ? onRedo() : onUndo()) === false) historyBefore.current = null;
       }
     }} />;
   return <div className="document-text-editor">
+    {buffer.readOnly && <p role="status">{t('editor:mixedLineEndings')}</p>}
     {mode !== 'read' && <div className="document-text-actions">
       <Button size="sm" variant="ghost" onClick={() => setFindOpen(!findOpen)} aria-expanded={findOpen}>{t('document.findReplace')}</Button>
       <Button size="sm" variant="ghost" onClick={() => { void navigator.clipboard.writeText(value); }}>{t('document.copy')}</Button>
@@ -138,7 +153,7 @@ export function TextDocumentEditor({ value, onChange, format, mode, readOnly, on
     {findOpen && mode !== 'read' && <div className="document-find" role="search">
       <Input autoFocus value={find} aria-label={t('document.find')} placeholder={t('document.find')} onChange={(event) => { setFind(event.target.value); setMatch(null); }} onKeyDown={(event) => { if (event.key === 'Enter' && !event.nativeEvent.isComposing) { event.preventDefault(); findNext(); } }} />
       <Button size="sm" variant="outline" onClick={findNext} disabled={!find}>{t('document.findNext')}</Button>
-      {!readOnly && <><Input value={replacement} aria-label={t('document.replaceWith')} placeholder={t('document.replaceWith')} onChange={(event) => setReplacement(event.target.value)} /><Button size="sm" variant="outline" onClick={replace} disabled={!find}>{t('document.replace')}</Button></>}
+      {!locked && <><Input value={replacement} aria-label={t('document.replaceWith')} placeholder={t('document.replaceWith')} onChange={(event) => setReplacement(event.target.value)} /><Button size="sm" variant="outline" onClick={replace} disabled={!find}>{t('document.replace')}</Button></>}
       {match === -1 && <span role="status" className="library-meta">{t('document.noMatch')}</span>}
       <Button size="sm" variant="ghost" onClick={() => { setFindOpen(false); editor.current?.focus(); }}>{t('shared.close')}</Button>
     </div>}

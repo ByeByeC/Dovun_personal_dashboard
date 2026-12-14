@@ -19,5 +19,11 @@
   "open": "打开",
   "apply": "应用",
   "removeLink": "移除链接",
-  "cancel": "取消"
+  "cancel": "取消",
+  "source": "Markdown 源码",
+  "reading": "阅读预览",
+  "exportSource": "下载 Markdown 原文",
+  "mixedLineEndings": "原文混用了不同换行符。可以下载原文，保留原始换行符。",
+  "recoverNoteDraft": "恢复草稿 {{count}}",
+  "noteDraftOnDevice": "草稿已保存在本机"
 }

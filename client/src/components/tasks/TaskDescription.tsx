@@ -1,91 +1,156 @@
 import { Input } from '@/components/ui/input.js';
-import { useEffect, useRef, useState, type MutableRefObject } from 'react';
+import { useCallback, useEffect, useRef, useState, type MutableRefObject } from 'react';
 import { useTranslation } from 'react-i18next';
-import { ImagePlus } from 'lucide-react';
+import { BookOpen, Download, ImagePlus, Pencil } from 'lucide-react';
 import { toast } from 'sonner';
-import { DescriptionEditor, removeTaskUploadFromEditor, resolveTaskUploadOnEditor, type DescriptionHandle } from './DescriptionEditor.js';
+import { MarkdownSource, type MarkdownSourceHandle } from '@/components/documents/MarkdownSource.js';
+import { MarkdownView } from '@/components/shared/MarkdownView.js';
+import { MaterialReference } from '@/components/library/MaterialReference.js';
 import { ImageZoomDialog } from './ImageZoomDialog.js';
 import { Button } from '@/components/ui/button.js';
-import { t as translate } from '../../i18n/index.js';
-import { cancelUpload, enqueueTaskUpload, listUploads, markUpload, runTaskUpload } from '@/lib/task-editor-runtime.js';
+import { enqueueTaskUpload, markUpload, runTaskUpload } from '@/lib/task-editor-runtime.js';
 import { isTaskImageSrc } from '@/lib/task-description.js';
 import { isRasterImage } from '@/lib/task-image.js';
 import { cn } from '@/lib/utils.js';
+import { materialCitation, materialIdFromHref } from '@/lib/material-citation.js';
+import { canInsertMarkdownReference, downloadMarkdown, markdownBuffer } from '@/lib/markdown-source.js';
 
-export function TaskDescription({ taskId, value, readonly, fill, openDescription, onEdit, onComposeStart, onComposeEnd, onOpenLinkedTask }: {
-  taskId: string;
-  value: string;
-  readonly: boolean;
-  fill: boolean;
+type Bookmark = NonNullable<ReturnType<MarkdownSourceHandle['bookmark']>>;
+const editors = new Map<string, MarkdownSourceHandle>();
+
+export const readTaskBookmark = (taskId: string) => editors.get(taskId)?.bookmark() ?? null;
+
+function remapBookmark(before: Bookmark, after: Bookmark) {
+  if (before.text === after.text) return { from: before.from, to: before.to };
+  let start = 0;
+  const common = Math.min(before.text.length, after.text.length);
+  while (start < common && before.text[start] === after.text[start]) start += 1;
+  let tail = 0;
+  while (tail < common - start && before.text[before.text.length - 1 - tail] === after.text[after.text.length - 1 - tail]) tail += 1;
+  if (before.to < start) return { from: before.from, to: before.to };
+  if (before.from > before.text.length - tail) {
+    const shift = after.text.length - before.text.length;
+    return { from: before.from + shift, to: before.to + shift };
+  }
+  return null;
+}
+
+export function planTaskMaterialReferences(taskId: string, references: { materialId: string; label: string }[], bookmark: Bookmark, source: string) {
+  const editor = editors.get(taskId);
+  const current = editor?.bookmark();
+  const buffer = markdownBuffer(source);
+  if (!editor || !current || !references.length || buffer.readOnly || buffer.text !== current.text) return null;
+  const range = remapBookmark(bookmark, current);
+  if (!range || !canInsertMarkdownReference(current.text, range.from, range.to)) return null;
+  const links = references.map(({ materialId, label }) => materialCitation(materialId, label)).join(' ');
+  const description = buffer.restore(current.text.slice(0, range.from) + links + current.text.slice(range.to));
+  return {
+    description, original: buffer.restore(current.text),
+    apply: () => editors.get(taskId) === editor && editor.bookmark()?.text === current.text
+      && editor.replace(range, links, false) === description,
+  };
+}
+
+export function readDescriptionCaret(node: HTMLElement | null) {
+  return node instanceof HTMLTextAreaElement && node.matches('[data-task-source]')
+    ? { start: node.selectionStart, end: node.selectionEnd } : null;
+}
+
+export function placeDescriptionCaret(node: HTMLElement | null, start: number, end: number) {
+  if (!(node instanceof HTMLTextAreaElement) || node.readOnly || !node.matches('[data-task-source]')) return false;
+  node.focus();
+  node.setSelectionRange(start, end);
+  return document.activeElement === node;
+}
+
+export function TaskDescription({ taskId, value, readonly, fill, openDescription, onEdit, onComposeStart, onComposeEnd }: {
+  taskId: string; value: string; readonly: boolean; fill: boolean;
   openDescription: MutableRefObject<() => void>;
-  onEdit: (description: string) => void;
-  onComposeStart: () => void;
-  onComposeEnd: () => void;
+  onEdit: (description: string) => void; onComposeStart: () => void; onComposeEnd: () => void;
   onOpenLinkedTask?: (taskId: string) => void;
 }) {
   const { t } = useTranslation('tasks');
+  const [reading, setReading] = useState(false);
+  const [composing, setComposing] = useState(false);
   const [zoomed, setZoomed] = useState<string | null>(null);
+  const [uploading, setUploading] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
-  const editorRef = useRef<DescriptionHandle>(null);
-  const taskIdRef = useRef(taskId);
-  taskIdRef.current = taskId;
+  const readonlySource = readonly || markdownBuffer(value).readOnly;
 
-  // 上传取消事件来自编辑器装饰的取消按钮。
   useEffect(() => {
-    const onCancel = (event: Event) => {
-      const uploadId = (event as CustomEvent<{ uploadId: string }>).detail?.uploadId;
-      if (!uploadId) return;
-      const entry = listUploads().find((upload) => upload.uploadId === uploadId);
-      if (!entry || entry.taskId !== taskIdRef.current) return;
-      cancelUpload(uploadId);
-      removeTaskUploadFromEditor(taskIdRef.current, uploadId);
+    openDescription.current = () => {
+      setReading(false);
+      requestAnimationFrame(() => editors.get(taskId)?.focus());
     };
-    window.addEventListener('dovun-cancel-upload', onCancel);
-    return () => window.removeEventListener('dovun-cancel-upload', onCancel);
-  }, []);
+    return () => { openDescription.current = () => {}; };
+  }, [taskId, openDescription]);
 
-  const addImages = (files: File[]) => {
+  const addImages = async (files: File[]) => {
+    const editor = editors.get(taskId);
+    const initial = editor?.bookmark();
+    if (!editor || !initial || readonlySource || uploading) return;
     const accepted = files.filter(isRasterImage);
-    if (!accepted.length) {
-      toast.error(t('taskDescription.imagesOnly'));
-      return;
-    }
-    for (const file of accepted) {
-      // 捕获当前 taskId；上传完成后只操作这个任务的文档。
-      const capturedTask = taskIdRef.current;
-      const uploadId = enqueueTaskUpload(capturedTask, file);
-      editorRef.current?.addUpload(uploadId, file.name);
-      void runTaskUpload(capturedTask, uploadId, file)
-        .then((url) => {
-          // 装饰被用户删除时不再插入；详情已切换时不插入新任务。
-          resolveTaskUploadOnEditor(capturedTask, uploadId, url);
-        })
-        .catch((error) => {
-          markUpload(uploadId, { state: 'failed', error: error instanceof Error ? error.message : translate('tasks:taskDescription.uploadFailed') });
-          removeTaskUploadFromEditor(capturedTask, uploadId);
-          toast.error(error instanceof Error ? error.message : translate('tasks:taskDescription.insertFailed'));
-        });
-    }
+    if (!accepted.length) { toast.error(t('taskDescription.imagesOnly')); return; }
+    let bookmark = initial;
+    setUploading(true);
+    try {
+      for (const file of accepted) {
+        const uploadId = enqueueTaskUpload(taskId, file);
+        try {
+          const src = await runTaskUpload(taskId, uploadId, file);
+          if (editors.get(taskId) !== editor || !isTaskImageSrc(taskId, src)) { toast.error(t('taskDescription.insertFailed')); break; }
+          const current = editor.bookmark();
+          const range = current && remapBookmark(bookmark, current);
+          if (!range || editor.replace(range, `\n\n![](${src})\n\n`) == null) {
+            toast.error(t('taskDescription.insertFailed'));
+            break;
+          }
+          bookmark = editor.bookmark() ?? bookmark;
+        } catch (error) {
+          markUpload(uploadId, { state: 'failed', error: String(error) });
+          toast.error(t('taskDescription.insertFailed'));
+        }
+      }
+    } finally { setUploading(false); }
   };
 
-  return <div className={cn(fill && 'task-description-fill')} onDragOver={(event) => { if (!readonly && [...event.dataTransfer.items].some((item) => item.kind === 'file')) event.preventDefault(); }} onDrop={(event) => {
-    // 编辑器已处理的拖放带 defaultPrevented。
-    if (readonly || event.defaultPrevented) return;
-    const images = [...(event.dataTransfer?.files ?? [])].filter(isRasterImage);
-    if (!images.length) return;
+  const attachEditor = useCallback((handle: MarkdownSourceHandle | null) => {
+    if (handle) editors.set(taskId, handle);
+    else editors.delete(taskId);
+  }, [taskId]);
+  return <div data-task-editor className={cn(fill && 'task-description-fill')} onDragOver={(event) => {
+    if (!readonlySource && !reading && [...event.dataTransfer.items].some((item) => item.kind === 'file')) event.preventDefault();
+  }} onDrop={(event) => {
+    if (readonlySource || reading || !event.dataTransfer.files.length) return;
     event.preventDefault();
     event.stopPropagation();
-    addImages(images);
+    void addImages([...event.dataTransfer.files]);
   }}>
-    {!readonly && <div data-description-tools data-task-editor className="mt-1 flex flex-wrap gap-1">
-      <Button type="button" variant="ghost" size="sm" aria-label={t('taskDescription.insertImage')} onMouseDown={(event) => event.preventDefault()} onClick={() => fileRef.current?.click()}><ImagePlus />{t('taskDescription.image')}</Button>
-      <Input variant="inline" ref={fileRef} type="file" accept="image/png,image/jpeg,image/webp,image/gif" className="sr-only" aria-label={t('taskDescription.chooseImage')} onChange={(event) => { const files = [...(event.target.files ?? [])]; event.target.value = ''; if (files.length) addImages(files); }} />
-    </div>}
-    <DescriptionEditor ref={editorRef} value={value} taskId={taskId} readonly={readonly} fill={fill} openDescription={openDescription} onEdit={onEdit}
-      onComposeStart={onComposeStart} onComposeEnd={onComposeEnd}
-      onPasteImages={addImages}
-      onZoom={(src) => { if (!isTaskImageSrc(taskId, src)) return; editorRef.current?.blur(); setZoomed(src); }}
-      onOpenLinkedTask={onOpenLinkedTask} />
+    <div data-description-tools data-task-editor className="mt-1 flex flex-wrap gap-1">
+      <Button variant="ghost" size="sm" disabled={composing} onClick={() => setReading(!reading)}>{reading ? <Pencil /> : <BookOpen />}{t(reading ? 'editor:source' : 'editor:reading')}</Button>
+      <Button variant="ghost" size="sm" onClick={() => downloadMarkdown(value, 'task.md')}><Download />{t('editor:exportSource')}</Button>
+      {!readonlySource && !reading && <>
+        <Button type="button" variant="ghost" size="sm" disabled={uploading || composing} onMouseDown={(event) => event.preventDefault()} onClick={() => fileRef.current?.click()}><ImagePlus />{t('taskDescription.image')}</Button>
+        <Input variant="inline" ref={fileRef} type="file" accept="image/png,image/jpeg,image/webp,image/gif" className="sr-only" aria-label={t('taskDescription.chooseImage')} onChange={(event) => { const files = [...(event.target.files ?? [])]; event.target.value = ''; void addImages(files); }} />
+      </>}
+    </div>
+    {markdownBuffer(value).readOnly && <p role="status">{t('editor:mixedLineEndings')}</p>}
+    <div hidden={reading} className={fill && !reading ? 'task-description-source-fill' : undefined}>
+      <MarkdownSource ref={attachEditor} fieldRef={markTaskSource} className="task-description-source" label={t('descriptionEditor.detailsLabel')} readOnly={readonlySource || reading}
+        value={value} onChange={onEdit} onPasteFiles={(files) => void addImages(files)}
+        onCompositionChange={(active) => { setComposing(active); if (active) onComposeStart(); else onComposeEnd(); }} />
+    </div>
+    {reading && <MarkdownView content={value} editorReading allowMaterialLinks components={{
+      a: ({ href, children }) => {
+        const id = materialIdFromHref(href ?? '');
+        return id ? <MaterialReference materialId={id} fallback={String(children)} /> : <a href={href} target="_blank" rel="noreferrer">{children}</a>;
+      },
+      img: ({ src, alt }) => isTaskImageSrc(taskId, src ?? '') ? <Button variant="ghost" onClick={() => setZoomed(src ?? null)}><img src={src} alt={alt} /></Button> : <img src={src} alt={alt} />,
+    }} />}
     <ImageZoomDialog src={zoomed} onClose={() => setZoomed(null)} />
   </div>;
+}
+
+function markTaskSource(field: HTMLTextAreaElement | null) {
+  if (field) { field.dataset.taskSource = ''; field.dataset.taskEditorProse = ''; }
 }

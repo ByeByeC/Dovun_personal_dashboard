@@ -16,7 +16,7 @@ test.afterAll(async () => {
   await e2eDatabase.$disconnect();
 });
 
-test('打开和聚焦带格式正文不产生写入，也不显示源码', async ({ page, request }) => {
+test('源码聚焦及切换阅读预览不产生内容写入', async ({ page, request }) => {
   const created = await request.post(`${api}/api/tasks`, {
     data: {
       title: '格式任务',
@@ -42,14 +42,16 @@ test('打开和聚焦带格式正文不产生写入，也不显示源码', async
   const body = page.getByRole('textbox', {
     name: '详情', exact: true,
   });
-  await expect(body.locator('strong')).toHaveText('hello');
+  await expect(body).toHaveValue('**hello**');
 
   await page.clock.install();
-  await body.locator('strong').click();
+  await body.click();
+  await page.getByRole('button', { name: '阅读预览', exact: true }).click();
   await page.clock.fastForward(1600);
 
-  await expect(body.locator('strong')).toHaveText('hello');
-  await expect(body).not.toContainText('**');
+  await expect(page.locator('.dovun-detail-writing strong')).toHaveText('hello');
+  await page.getByRole('button', { name: 'Markdown 源码', exact: true }).click();
+  await expect(body).toHaveValue('**hello**');
   expect(writes).toEqual([]);
 
   const after = (await (
@@ -120,13 +122,12 @@ test('勾选正文中的勾选项只更新正文，不创建子任务', async ({
   await page.getByTestId(`task-row-${task.id}`).click();
   const detail = page.getByRole('dialog', { name: '任务详情', exact: true });
 
-  const checkbox = detail.locator('ul[data-type="taskList"] input[type="checkbox"]').first();
-  await checkbox.click();
+  await detail.getByRole('textbox', { name: '详情', exact: true }).fill('- [x] 未完成事项\n');
 
   await expect.poll(async () => {
     const response = await request.get(`${api}/api/tasks/${task.id}`);
     return (await response.json()).data.description;
-  }).toBe('- [x] 未完成事项');
+  }).toBe('- [x] 未完成事项\n');
 });
 
 const longDescription = [

@@ -26,6 +26,7 @@ import { FormDialog } from '@/components/dialogs/FormDialog.js';
 import { ConfirmDialog } from '@/components/dialogs/ConfirmDialog.js';
 import type { ViewState, ChartCommand } from './MapChart.js';
 import { LearningOutline } from './LearningOutline.js';
+import { flushNoteBeforeNavigation } from './note-draft.js';
 import { LearningNote } from './LearningNote.js';
 import { LearningKnowledgeMap } from './LearningKnowledgeMap.js';
 import { MasteryLegend, MasteryBadge } from './MasteryDisplay.js';
@@ -112,7 +113,7 @@ function LearningPageContent({scope,onAskAssistant}:{scope:string;onAskAssistant
   usePageContext('learning', { pageState: { selectedId: location.sessionId?undefined:selectedNode?.id } });
   function rememberScroll(){const main=root.current?.closest('main');if(main&&!scrollRestore.current)writeLearningPreference(scope,`scroll:${learningHash(locationRef.current)}`,main.scrollTop);writeLearningPreference(scope,'chart-views',views.current);}
   function prepareScroll(next:LearningLocation){const key=learningHash(next);scrollRestore.current={key,top:readLearningPreference(scope,`scroll:${key}`,0)};}
-  function navigate(next:LearningLocation,replace=false){if(learningHash(next)===learningHash(locationRef.current))return;rememberScroll();prepareScroll(next);setLocation(next);writeLearningPreference(scope,'location',next);const hash=learningHash(next);if(replace){history.replaceState(null,'',`${window.location.pathname}${window.location.search}${hash}`);}else if(window.location.hash!==hash){internalHash.current=hash;window.location.hash=hash;}}
+  function navigate(next:LearningLocation,replace=false){if(learningHash(next)===learningHash(locationRef.current)||!flushNoteBeforeNavigation(scope))return;rememberScroll();prepareScroll(next);setLocation(next);writeLearningPreference(scope,'location',next);const hash=learningHash(next);if(replace){history.replaceState(null,'',`${window.location.pathname}${window.location.search}${hash}`);}else if(window.location.hash!==hash){internalHash.current=hash;window.location.hash=hash;}}
   useEffect(()=>{const previous=history.scrollRestoration;history.scrollRestoration='manual';return()=>{history.scrollRestoration=previous;};},[]);
   useEffect(()=>{const listener=(event:HashChangeEvent)=>{const hash=window.location.hash;if(new URL(event.newURL).hash!==hash)return;if(internalHash.current===hash){internalHash.current=null;return;}if(!/^#\/?learning(?:\?|$)/.test(hash))return;rememberScroll();const next=readLearningLocation(hash);prepareScroll(next);setLocation(next);writeLearningPreference(scope,'location',next);};window.addEventListener('hashchange',listener);window.addEventListener('pagehide',rememberScroll);return()=>{window.removeEventListener('hashchange',listener);window.removeEventListener('pagehide',rememberScroll);};},[scope]);
   useEffect(()=>{const main=root.current?.closest('main');if(!main)return;let timer:number|undefined;

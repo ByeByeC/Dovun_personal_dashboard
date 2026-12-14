@@ -19,6 +19,13 @@ function documentDeviceId() {
   return deviceId;
 }
 
+export async function flushDocumentDrafts() {
+  const registry = current?.registry;
+  if (!registry) return true;
+  const saved = await Promise.all(registry.list().map(session => session.isComposing() ? false : session.flushLocal()));
+  return saved.every(Boolean) && !registry.hasUnpersistedChanges();
+}
+
 export function disposeDocumentRegistry() { current?.dispose(); current = null; }
 
 /** Takes the authenticated task runtime's exact scope; never infers a user from an origin alone. */

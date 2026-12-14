@@ -43,7 +43,7 @@ function MappedImage({ reference, alt }: { reference: RelativeReference; alt: st
 export function DocumentMarkdown({ content, references = [], onResolveMissing, components }: { content: string; references?: RelativeReference[]; onResolveMissing?: (path: string) => void; components?: Components }) {
   const { t } = useTranslation('library'); const mapped = new Map(references.map((reference) => [reference.path, reference]));
   const missing = (path: string) => <span className="document-missing-reference" role="status">{t('document.missingRelative', { path })}{onResolveMissing && <Button size="sm" variant="ghost" onClick={() => onResolveMissing(path)}>{t('document.supplyRelative')}</Button>}</span>;
-  return <MarkdownView content={content} diagrams allowMaterialLinks components={{
+  return <MarkdownView content={content} editorReading diagrams allowMaterialLinks components={{
     ...components,
     img: ({ src, alt }) => {
       const path = relativeAssetPath(src ?? '');

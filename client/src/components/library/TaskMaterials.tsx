@@ -13,7 +13,7 @@ import { api, ApiError, type Task } from '@/lib/api.js';
 import { queryKeys } from '@/lib/todo.js';
 import { useEditorRuntime } from '@/lib/task-editor-runtime.js';
 import { descriptionCitesMaterial } from '@/lib/material-citation.js';
-import { insertMaterialReferencesIntoTask, readTaskBookmark } from '@/components/tasks/DescriptionEditor.js';
+import { planTaskMaterialReferences, readTaskBookmark } from '@/components/tasks/TaskDescription.js';
 import { Dialog, DialogContent, DialogDescription, DialogTitle, DialogTrigger } from '@/components/ui/dialog.js';
 import { LibraryPreview } from './LibraryPreview.js';
 import { openDocument } from '@/components/documents/open.js';
@@ -24,7 +24,7 @@ export function TaskMaterials({ taskId, topicId, description, readonly, saveText
   const { t } = useTranslation('library');
   const client = useQueryClient();
   const runtime = useEditorRuntime();
-  const bookmarkRef = useRef<{ from: number; to: number } | null>(null);
+  const bookmarkRef = useRef<ReturnType<typeof readTaskBookmark>>(null);
   const [over, setOver] = useState(false);
   const [picking, setPicking] = useState(false);
   const [picked, setPicked] = useState<string[]>([]);
@@ -76,17 +76,14 @@ export function TaskMaterials({ taskId, topicId, description, readonly, saveText
       toast.error(t('taskMaterials.editorUnavailable'));
       return;
     }
-    const range = captured ?? { from: Math.min(live.anchor, live.head), to: Math.max(live.anchor, live.head) };
-    if (range.from > live.docSize || range.to > live.docSize || range.from < 0) {
-      toast.error(t('taskMaterials.insertPositionStale'));
-      return;
-    }
+    const bookmark = captured ?? live;
     try {
       const selected = await Promise.all(picked.map((itemId) => api<MaterialDetail>(`/api/v1/library/materials/${itemId}`)));
       const references = selected.map((item) => ({ materialId: item.id, label: item.title }));
-      const nextDescription = insertMaterialReferencesIntoTask(taskId, references, range);
-      if (nextDescription == null) {
-        toast.error(t('taskMaterials.editorUnavailable'));
+      const record = coordinator?.getRecord(taskId);
+      const plan = record && planTaskMaterialReferences(taskId, references, bookmark, record.draft.description);
+      if (!plan || record.base.revision !== revision) {
+        toast.error(t('taskMaterials.insertPositionStale'));
         return;
       }
       const command = {
@@ -95,13 +92,13 @@ export function TaskMaterials({ taskId, topicId, description, readonly, saveText
         expectedRevision: revision,
         input: {
           materialIds: selected.map((item) => item.id),
-          description: nextDescription,
+          description: plan.description,
           expectedMaterialRevisions: Object.fromEntries(selected.map((item) => [item.id, item.revision])),
           expectedOrganizationRevisions: Object.fromEntries(selected.map((item) => [item.id, item.organizationRevision])),
         },
       };
       const sent = coordinator
-        ? await coordinator.sendReference(taskId, command, nextDescription)
+        ? await coordinator.sendReference(taskId, command, plan, revision)
         : false;
       if (!sent) {
         if (coordinator?.getRecord(taskId)?.blockedReason === 'reference-conflict') {
@@ -187,7 +184,7 @@ export function TaskMaterials({ taskId, topicId, description, readonly, saveText
         <Dialog open={picking} onOpenChange={(open) => { setPicking(open); if (!open) setPreview(null); }}>
           <DialogTrigger asChild><Button variant="outline" size="bare" type="button" className="library-btn" onMouseDown={() => { bookmarkRef.current = null; }} onClick={() => {
             const bookmark = readTaskBookmark(taskId);
-            bookmarkRef.current = bookmark ? { from: Math.min(bookmark.anchor, bookmark.head), to: Math.max(bookmark.anchor, bookmark.head) } : null;
+            bookmarkRef.current = bookmark;
           }}>{t('taskMaterials.citeExisting')}</Button></DialogTrigger>
           <DialogContent className="library-surface material-picker" showCloseButton={false}>
             <DialogDescription className="sr-only">{t('taskMaterials.citeDescription')}</DialogDescription>

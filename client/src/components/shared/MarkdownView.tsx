@@ -15,6 +15,7 @@ import { MermaidBlock } from './MermaidBlock.js';
 import { isSvgFence } from '@/lib/svg-fence.js';
 import { SvgBlock } from './SvgBlock.js';
 import { HighlightedCode } from './HighlightedCode.js';
+import { editorReadingBreaks } from '@/lib/markdown-source.js';
 import { ResponsiveMarkdownTable } from './ResponsiveMarkdownTable.js';
 
 function fenceText(children: ReactNode): string {
@@ -100,9 +101,9 @@ const arrivalSpan: Components['span'] = ({ node, children, ...props }) =>
   <span key={String(node?.properties.dataArrivalOffset ?? '')} {...props}>{children}</span>;
 
 export function MarkdownView({ content, components, allowMaterialLinks = false, diagrams = false, chatSvg = diagrams === 'chat',
-  responsiveTables = false, streaming = false, revealAdditions = false, className }: {
+  responsiveTables = false, editorReading = false, streaming = false, revealAdditions = false, className }: {
   content: string; components?: Components; allowMaterialLinks?: boolean; diagrams?: boolean | 'chat'; chatSvg?: boolean;
-  responsiveTables?: boolean; streaming?: boolean; revealAdditions?: boolean; className?: string;
+  responsiveTables?: boolean; editorReading?: boolean; streaming?: boolean; revealAdditions?: boolean; className?: string;
 }) {
   const animate = streaming && revealAdditions;
   const committed = useRef(content);
@@ -131,7 +132,7 @@ export function MarkdownView({ content, components, allowMaterialLinks = false, 
   const rendered = useMemo(() => markdownComponents(diagrams, responsiveTables, chatSvg), [diagrams, responsiveTables, chatSvg]);
   return (
     <div className={cn('markdown-body min-w-0 max-w-full break-words', className ?? 'text-[13.5px] leading-relaxed')}>
-      <ReactMarkdown remarkPlugins={streaming ? [remarkGfm, remarkCjkFriendly, holdIncompleteFences] : [remarkGfm, remarkCjkFriendly]} rehypePlugins={arrivals} components={{ ...rendered, ...(animate ? { span: arrivalSpan } : {}), ...components, ...citationComponents }} urlTransform={urlTransform}>
+      <ReactMarkdown remarkPlugins={streaming ? [remarkGfm, remarkCjkFriendly, holdIncompleteFences] : [remarkGfm, remarkCjkFriendly, ...(editorReading ? [editorReadingBreaks] : [])]} rehypePlugins={arrivals} components={{ ...rendered, ...(animate ? { span: arrivalSpan } : {}), ...components, ...citationComponents }} urlTransform={urlTransform}>
         {content}
       </ReactMarkdown>
     </div>

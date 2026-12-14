@@ -31,7 +31,7 @@ import { TaskActivityDialog } from './TaskActivityDialog.js';
 import { TaskMenu, type TaskActionProps } from './TaskActionsMenu.js';
 import { OrchestrationButton } from '@/components/orchestration/OrchestrationPanel.js';
 import { AiHistoryDialog } from '@/components/orchestration/AiHistoryDialog.js';
-import { placeDescriptionCaret, readDescriptionCaret } from './DescriptionEditor.js';
+import { placeDescriptionCaret, readDescriptionCaret } from './TaskDescription.js';
 import { TaskMaterials } from '@/components/library/TaskMaterials.js';
 import { TaskDescription } from './TaskDescription.js';
 import { SubtasksSection } from './TaskSubtasks.js';

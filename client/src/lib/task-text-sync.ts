@@ -620,9 +620,9 @@ export class TaskTextSyncCoordinator {
 
   /**
    * 资料引用的整篇正文提交：命令与目标正文写入持久化 outbox 后经统一通道发送。
-   * 本地富文本事务已在调用方应用；这里只负责网络与确认。
+   * 等待可信基线后再应用同一个原文事务，引用命令先于普通自动保存。
    */
-  async sendReference(taskId: string, command: unknown, newDescription: string): Promise<boolean> {
+  async sendReference(taskId: string, command: unknown, plan: { original: string; description: string; apply: () => boolean }, revision: number): Promise<boolean> {
     await this.waitComposition(taskId);
     this.cancelDebounce(taskId);
     const key = this.key(taskId);
@@ -632,6 +632,8 @@ export class TaskTextSyncCoordinator {
     const current = this.records.get(key);
     if (!current || current.outbox) return false;
     if (!(await this.waitForPersist(taskId))) return false;
+    if (this.records.get(key) !== current || current.outbox || current.base.revision !== revision
+        || current.draft.description !== plan.original || this.composing.has(taskId) || !plan.apply()) return false;
     const requestId = this.deps.newRequestId();
     const body = { requestId, commands: [command] };
     const pending: NonNullable<TaskTextDraftV1['outbox']> = {
@@ -641,20 +643,23 @@ export class TaskTextSyncCoordinator {
       path: '/api/v1/commands',
       bodyJson: JSON.stringify(body),
       base: { ...current.base },
-      sentText: { ...current.draft },
-      sentEditSeq: current.editSeq,
+      sentText: { ...current.draft, description: plan.description },
+      sentEditSeq: current.editSeq + 1,
       createdAt: this.deps.now(),
     };
-    current.draft = { ...current.draft, description: newDescription };
+    current.draft = { ...current.draft, description: plan.description };
     current.editSeq += 1;
     current.outbox = pending;
     current.blockedReason = null;
     current.recordVersion += 1;
     await this.persist(taskId, current);
     if (this.storageFailed.has(key)) {
+      if (current.draft.description === plan.description) current.draft = { ...current.draft, description: plan.original };
       current.outbox = null;
+      this.emit(taskId);
       return false;
     }
+    this.emit(taskId);
     await this.deps.enqueue([taskId], async () => {
       if (this.disposed) return;
       await this.deliver(taskId, pending);
@@ -842,6 +847,13 @@ export class TaskTextSyncCoordinator {
     if (textEqual(record.draft, record.base) && !record.outbox) return true;
     this.emit(taskId);
     return false;
+  }
+
+  async flushLocalWork() {
+    if (this.composing.size) return false;
+    const ids = [...new Set([...this.records.keys()].map(key => key.split('\u0000')[0]))];
+    const saved = await Promise.all(ids.map(id => this.waitForPersist(id)));
+    return saved.every(Boolean) && !this.hasUnpersistedWork() && !this.composing.size;
   }
 
   /** 所有当前文字已获服务端确认、无冲突且无待发请求才返回 true。 */

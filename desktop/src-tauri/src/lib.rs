@@ -6,7 +6,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
@@ -52,6 +52,41 @@ impl LauncherConfig {
 static LAUNCH_CONFIRMED: AtomicBool = AtomicBool::new(false);
 /// The bundled splash page URL, captured before the window navigates anywhere else.
 static SPLASH_URL: OnceLock<Url> = OnceLock::new();
+static EXIT_SEQUENCE: AtomicU64 = AtomicU64::new(1);
+static EXIT_READY: AtomicBool = AtomicBool::new(false);
+static EXIT_REQUEST: Mutex<Option<u64>> = Mutex::new(None);
+
+fn report_exit_blocked(app: &AppHandle) {
+    app.dialog().message(tr!(
+        "编辑内容尚未确认落盘。请返回编辑器结束输入并重试退出。",
+        "Editor drafts have not finished saving. Return to the editor, finish typing, and try quitting again."
+    )).title("Dovun").show(|_| {});
+}
+
+fn request_editor_flush(app: &AppHandle) {
+    let Some(window) = app.get_webview_window("main") else { return; };
+    let request = EXIT_SEQUENCE.fetch_add(1, Ordering::SeqCst);
+    {
+        let Ok(mut pending) = EXIT_REQUEST.lock() else { return; };
+        if pending.is_some() { return; }
+        *pending = Some(request);
+    }
+    let script = format!(
+        "window.dispatchEvent(new CustomEvent('dovun-exit-flush', {{detail:'{request}'}}))"
+    );
+    let _ = window.show();
+    let _ = window.eval(script);
+    let handle = app.clone();
+    thread::spawn(move || {
+        thread::sleep(Duration::from_secs(8));
+        let timed_out = EXIT_REQUEST.lock().is_ok_and(|mut pending| {
+            if *pending != Some(request) { return false; }
+            pending.take();
+            true
+        });
+        if timed_out { report_exit_blocked(&handle); }
+    });
+}
 
 pub fn run() {
     tauri::Builder::default()
@@ -77,6 +112,27 @@ pub fn run() {
                         return false;
                     }
                     // Sentinels used by the workspace (local or remote origin); none of them reaches a server.
+                    if path == "/dovun-exit-flush-result" {
+                        let source_matches = webview.label() == "main" && webview.url().is_ok_and(|current| current.origin() == url.origin());
+                        let request = query_value(url, "request").and_then(|value| value.parse::<u64>().ok());
+                        let accepted = source_matches && request.is_some() && EXIT_REQUEST.lock().is_ok_and(|mut pending| {
+                            if *pending != request { return false; }
+                            pending.take();
+                            true
+                        });
+                        if accepted {
+                            let app = webview.app_handle().clone();
+                            let ok = query_value(url, "ok").as_deref() == Some("1");
+                            let _ = app.clone().run_on_main_thread(move || {
+                                if ok {
+                                    eprintln!("[editor] durable quit acknowledgement {}", request.unwrap_or_default());
+                                    EXIT_READY.store(true, Ordering::SeqCst);
+                                    app.exit(0);
+                                } else { report_exit_blocked(&app); }
+                            });
+                        }
+                        return false;
+                    }
                     if path == "/dovun-notify" {
                         let title = query_value(url, "title").unwrap_or_default();
                         let body = query_value(url, "body").unwrap_or_default();
@@ -154,6 +210,14 @@ pub fn run() {
         .build(tauri::generate_context!())
         .unwrap_or_else(|error| panic!("{}: {error}", tr!("启动 Dovun 失败", "Failed to start Dovun")))
         .run(|app, event| match event {
+            RunEvent::ExitRequested { api, code, .. } => {
+                let on_splash = app.get_webview_window("main").and_then(|window| window.url().ok())
+                    .is_some_and(|url| SPLASH_URL.get() == Some(&url));
+                if !on_splash && !EXIT_READY.load(Ordering::SeqCst) && !matches!(code, Some(code) if code != 0) {
+                    api.prevent_exit();
+                    request_editor_flush(app);
+                }
+            }
             RunEvent::Exit => {
                 stop_node_agent(app);
                 stop_server(app);

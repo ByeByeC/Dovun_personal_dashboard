@@ -448,6 +448,8 @@ export class DocumentSession {
     }
   }
 
+  isComposing() { return this.composing; }
+
   setComposing(value: boolean) {
     if (value && !this.composing) {
       // The whole composition joins one undo step; whether it starts a new one depends on the pause before it.
