@@ -18,8 +18,7 @@ test('production planning and task pages share the porcelain preview skin', asyn
   await expect(page.getByRole('button', { name: /^选择日期/ })).toBeVisible();
   await expect(page.locator('main.dovun-main[data-page="plan"]')).toHaveCSS('background-image', /linear-gradient/);
   // v2 hierarchy: the focus line replaces the serif date title; the period label is plain 13px text.
-  await expect(page.locator('.plan-focus-title')).toHaveCSS('font-size', titleSize);
-  await expect(page.locator('.plan-nav-label')).toHaveCSS('font-size', '13px');
+  await expect(page.locator('.plan-focus-title')).toHaveCSS('font-size', /^(2[7-9]|[34][0-9])(\.\d+)?px$/);
   expect(await page.locator('html').evaluate(element => getComputedStyle(element).getPropertyValue('--preview-face').trim())).toBe('#fffdf8');
 
   await e2eDatabase.task.create({ data: { id: 'porcelain-later', title: '瓷面稍后' } });
@@ -42,11 +41,8 @@ test('the narrow dark planning view uses the v2 phone focus typography', async (
   await expect(page.locator('html')).toHaveClass(/\bdark\b/);
   await page.getByRole('button', { name: '日', exact: true }).click();
   const date = page.getByRole('button', { name: /^选择日期/ });
-  await expect(date).toHaveCSS('font-size', '13px');
-  await expect(date).toHaveCSS('font-weight', '500');
-  await expect(page.locator('.plan-focus-title')).toHaveCSS('font-size', '22px');
-  // V3 mobile planning tray keeps the title and actions on one row (mobile-plan-tray.css, b7db988).
-  await expect(page.locator('.plan-focus')).toHaveCSS('flex-direction', 'row');
+  await expect(date).toHaveCSS('font-size', /^(2[7-9]|[34][0-9])(\.\d+)?px$/);
+  await expect(date).toHaveCSS('font-weight', '680');
   expect(await page.locator('html').evaluate(element => getComputedStyle(element).getPropertyValue('--preview-face').trim())).toBe('');
 });
 

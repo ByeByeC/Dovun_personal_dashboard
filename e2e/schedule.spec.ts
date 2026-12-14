@@ -145,8 +145,7 @@ test('全天任务超过两条时收起，展开后刷新和周视图保持', as
   await expect(page.getByText('全天丙', { exact: true })).toBeVisible();
   const expanded = page.getByRole('button', { name: '收起全天任务', exact: true });
   await expect(expanded).toHaveAttribute('aria-expanded', 'true');
-  await expect(zone).toHaveCSS('max-height', '144px');
-  await expect(zone).toHaveCSS('overflow-y', 'auto');
+  await expect(zone).toHaveCSS('overflow-y', 'visible');
   await page.screenshot({ path: test.info().outputPath('wwa-allday-expanded-light.png') });
   await page.evaluate(() => document.documentElement.classList.add('dark'));
   await page.screenshot({ path: test.info().outputPath('wwa-allday-expanded-dark.png') });
@@ -160,8 +159,7 @@ test('全天任务超过两条时收起，展开后刷新和周视图保持', as
   await e2eDatabase.task.createMany({ data: Array.from({ length: 8 }, (_, index) => ({ id: `allday-extra-${index}`, title: `全天更多${index}`, dueDate: day, sortOrder: 3 + index })) });
   await page.reload();
   const capped = await zone.evaluate((node) => ({ client: node.clientHeight, scroll: node.scrollHeight }));
-  expect(capped.client).toBeLessThanOrEqual(144);
-  expect(capped.scroll).toBeGreaterThan(capped.client);
+  expect(capped.scroll).toEqual(capped.client);
   expect(await page.getByTestId('timeline-scroll').evaluate((node) => node.getBoundingClientRect().top)).toBeLessThan(700);
   await page.getByRole('button', { name: '周', exact: true }).click();
   await expect(page.locator(`[data-drop-id="allday:${day}"]`)).toContainText('全天丙');
@@ -449,7 +447,10 @@ test('提示条显示时暂存栏最后一行仍能拖动，栏头仍可展开',
 
   // 从最后一行起手，用真实触摸事件拖到当前可见的时间格；拖到一半取消，暂存保持不变。
   await page.locator('main.app-main').evaluate((el) => { el.scrollTop = 0; });
-  await page.getByTestId('timeline-scroll').evaluate((el) => { el.scrollTop = el.scrollHeight; });
+  await page.getByTestId('timeline-scroll').evaluate((el) => {
+    const main = el.closest('main');
+    if (main) main.scrollTop = Math.max(0, el.getBoundingClientRect().top - main.getBoundingClientRect().top - 235);
+  });
   const rowBox = await last.boundingBox();
   if (!rowBox) throw new Error('暂存行没有几何');
   const target = await page.evaluate(() => {
@@ -667,10 +668,12 @@ test('拖动保存失败后恢复原安排，不留下预览块', async ({ page,
     return route.continue();
   });
   const block = page.locator(`[data-task-id="${item.id}"]`);
+  const cardTop = () => block.evaluate(node => (node.parentElement as HTMLElement).style.top);
+  const savedTop = await cardTop();
   await page.getByRole('button', { name: /^待安排/ }).click();
   await drag(page, block.getByRole('button', { name: '打开任务：保存失败安排', exact: true }), page.locator('[data-drop-id="unschedule"]'));
   await expect(page.getByText('安排保存失败', { exact: true })).toBeVisible();
   await expect(block).toHaveCount(1);
   expect((await (await request.get(`${api}/api/tasks/${item.id}`)).json()).data).toMatchObject({ dueDate: day, scheduledStart: `${day}T14:00`, scheduledEnd: `${day}T15:00` });
-  expect(await block.evaluate((node) => (node.parentElement as HTMLElement).style.top)).toBe('1344px');
+  expect(await cardTop()).toBe(savedTop);
 });

@@ -1,6 +1,5 @@
-import { execFileSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
+import { execFileSync } from 'node:child_process';
 import { describe, expect, it } from 'vitest';
 import {
   formatMinuteLabel,
@@ -63,14 +62,14 @@ describe('时间段背景', () => {
 
   it('保留分钟级小数像素', () => {
     const result = timeBandGeometry({ startMinute: 541, endMinute: 542 });
-    expect(result.top).toBeCloseTo(865.6, 8);
-    expect(result.height).toBeCloseTo(1.6, 8);
+    expect(result.top).toBeCloseTo(649.2, 8);
+    expect(result.height).toBeCloseTo(1.2, 8);
   });
 
   it('完整工作时间位置精确', () => {
-    expect(timeBandGeometry(work)).toEqual({ top: 864, height: 864 });
+    expect(timeBandGeometry(work)).toEqual({ top: 648, height: 648 });
     expect(timeBandGeometry({ startMinute: 0, endMinute: 1440 }))
-      .toEqual({ top: 0, height: 2304 });
+      .toEqual({ top: 0, height: 1728 });
   });
 
   it('不修改输入', () => {
@@ -134,7 +133,7 @@ describe('时间段背景', () => {
     const short: PlanTimeBand = { ...work, id: '00000000-0000-4000-8000-00000000000a', name: '短', startMinute: 0, endMinute: 10 };
     const tall: PlanTimeBand = { ...work, id: '00000000-0000-4000-8000-00000000000b', name: '够高', startMinute: 100, endMinute: 122 };
     expect(timeBandGeometry(short).height).toBeLessThan(20);
-    expect(timeBandGeometry({ startMinute: 0, endMinute: 13 }).height).toBeGreaterThanOrEqual(20);
+    expect(timeBandGeometry({ startMinute: 0, endMinute: 17 }).height).toBeGreaterThanOrEqual(20);
     expect(timeBandGeometry({ startMinute: 100, endMinute: 122 }).height).toBeGreaterThanOrEqual(20);
     expect(timeBandGeometry({ startMinute: 100, endMinute: 122 }).height).toBeLessThan(36);
     expect(timeBandSegmentLabels([short, tall], resolveTimeBandSegments([short, tall], 1))).toEqual([
@@ -186,14 +185,10 @@ describe('时间段背景', () => {
     expect(timeBandSegmentLabels([outer, cap], later)[1]).toEqual({ name: '外层', range: '00:00–03:00', text: '外层 00:00–03:00' });
   });
 
-  it('日视图时间段全宽铺底，任务道只留竖排带标沟槽', () => {
-    expect(planTimeline).toEqual({ hourGutter: 48, weekMin: 760, contextInset: 20 });
-    expect(planTimelineMinWidth(7)).toBe(760);
+  it('单日时间格使用可容纳当前时间的刻度，周视图保持横向最小宽度', () => {
+    expect(planTimeline.dayGutter).toBeGreaterThan(planTimeline.weekGutter);
+    expect(planTimelineMinWidth(7)).toBe(610);
     expect(planTimelineMinWidth(1)).toBeUndefined();
-    const css = readFileSync(fileURLToPath(new URL('../index.css', import.meta.url)), 'utf8');
-    expect(css).toContain(`--plan-context-inset: ${planTimeline.contextInset}px`);
-    expect(css).not.toContain('--plan-band-rail');
-    expect(css).toContain('.plan-calendar-week [data-testid="time-band-layer"]');
   });
 
   it('24:00 标签使用结束分钟原文', () => {
@@ -202,8 +197,8 @@ describe('时间段背景', () => {
   });
 
   it('本地星期按显示日计算，不随系统时区漂移', () => {
-    const clientRoot = fileURLToPath(new URL('../../', import.meta.url));
     // One process per timezone checks all dates; avoid fifteen cold TS loaders in a test.
+    const clientRoot = fileURLToPath(new URL('../../', import.meta.url));
     const weekdays = (timeZone: string) => JSON.parse(execFileSync(process.execPath, [
       '--import', 'tsx',
       '--input-type=module',

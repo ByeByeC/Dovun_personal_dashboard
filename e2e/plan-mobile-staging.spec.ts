@@ -53,9 +53,17 @@ async function stage(page: Page, indices: number[]) {
   await expect(dock(page)).toBeVisible();
   await expect.poll(() => visibleIds(page)).toEqual(indices.slice(0, 3).map(i => ids[i]));
 }
-async function position(page: Page, y = 816) {
+async function position(page: Page) {
   await page.locator('main.app-main').evaluate(el => { el.scrollTop = 0; });
-  await page.getByTestId('timeline-scroll').evaluate((el, top) => { el.scrollTop = top; }, y);
+  // On an otherwise empty evening, disclose the earlier hours before testing a morning drop.
+  const grid = page.getByTestId('timeline-scroll');
+  if (Number(await grid.getAttribute('data-start-minute')) > 10 * 60) {
+    await page.getByRole('button', { name: '显示更早时段' }).click();
+    await page.locator(`[data-drop-id="slot:${day}:10:00"]`).evaluate(node => {
+      const main = node.closest('main');
+      if (main) main.scrollTop = node.getBoundingClientRect().top - main.getBoundingClientRect().top + main.scrollTop - 260;
+    });
+  }
 }
 async function snapshot(page: Page) {
   return page.evaluate(() => ({
@@ -155,9 +163,9 @@ test.describe('actual mobile route and native touch', () => {
     await expect(entry(page)).not.toContainText(titles[3]);
     const header = page.getByTestId('plan-focus');
     const titleBox = await header.getByRole('heading').boundingBox();
-    const buttonBox = await header.getByRole('button', { name: '新建任务', exact: true }).boundingBox();
+    const buttonBox = await page.getByRole('button', { name: '新建任务', exact: true }).boundingBox();
     expect(buttonBox!.x).toBeGreaterThan(titleBox!.x);
-    expect(buttonBox!.y).toBeLessThan(titleBox!.y + titleBox!.height);
+    expect(buttonBox!.y + buttonBox!.height).toBeLessThan(titleBox!.y);
     await stage(page, [0, 1, 2, 3]);
     await expect(dock(page).getByRole('button', { name: '展开暂存区，另有 1 项' })).toBeVisible();
     await dock(page).getByRole('button', { name: '展开暂存区，另有 1 项' }).tap();
@@ -170,9 +178,15 @@ test.describe('actual mobile route and native touch', () => {
     // A non-today selection catches a reset to the current date.
     await page.getByRole('button', { name: '下一段', exact: true }).tap();
     await expect(block(page, 'staging-tomorrow')).toBeVisible();
-    await position(page, 420);
+    await position(page);
     const dateBefore = await snapshot(page);
-    const height = () => page.getByTestId('timeline-scroll').evaluate(el => el.clientHeight);
+    const height = () => page.getByTestId('timeline-scroll').evaluate(el => {
+      const grid = el.getBoundingClientRect();
+      const bottom = document.querySelector('[data-testid="staging-dock"], .mobile-global-nav');
+      const dock = document.querySelector('[data-testid="staging-dock"]');
+      const limit = dock?.getBoundingClientRect().top ?? bottom?.getBoundingClientRect().top ?? innerHeight;
+      return Math.max(0, Math.min(grid.bottom, limit) - Math.max(0, grid.top));
+    });
     const collapsedHeight = await height();
     await shot(page, testInfo, 'collapsed');
     const hide = dock(page).getByRole('button', { name: '隐藏底部暂存栏' });

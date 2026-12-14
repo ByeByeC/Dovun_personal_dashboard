@@ -8,18 +8,19 @@ test.beforeEach(async ({ page }) => {
 });
 test.afterAll(async () => { await e2eDatabase.$disconnect(); });
 
-test('默认七天今天列更宽，周末能创建任务，待安排面板按需展开', async ({ page }, testInfo) => {
+test('默认七天等宽，今天有标记，周末能创建任务，待安排面板按需展开', async ({ page }, testInfo) => {
   await e2eDatabase.task.create({ data: { id: 'waiting', title: '等待周末安排' } });
   await page.goto('/#/plan');
   await expect(page.locator('[data-plan-mode="week"]')).toHaveAttribute('aria-pressed', 'true');
   await expect(page.getByTestId('time-band-day')).toHaveCount(7);
   await expect(page.getByRole('complementary', { name: '待安排任务' })).toBeHidden();
   const widths = await page.getByTestId('time-band-day').evaluateAll((nodes) => nodes.map((node) => ({ date: (node as HTMLElement).dataset.date, width: node.getBoundingClientRect().width })));
-  // v2 week: the today column is 1.8× the other days; the remaining six stay equal.
+  // The current date has a marker without changing the seven aligned widths.
   const todayWidth = widths.find((day) => day.date === '2026-10-16')!.width;
   const otherWidths = widths.filter((day) => day.date !== '2026-10-16').map((day) => day.width);
   expect(Math.max(...otherWidths) - Math.min(...otherWidths)).toBeLessThan(1);
-  expect(todayWidth / otherWidths[0]).toBeCloseTo(1.8, 3);
+  expect(Math.abs(todayWidth - otherWidths[0])).toBeLessThan(1);
+  await expect(page.locator('.plan-day-heading [aria-current=date] .plan-day-number')).toHaveText('16');
   await page.getByRole('button', { name: /^待安排/ }).click();
   if (page.viewportSize()!.width <= 639) {
     const sheet = page.getByRole('dialog', { name: '待安排', exact: true });
@@ -84,7 +85,7 @@ test('重叠任务在周视图并排成泳道，每项可打开、完成，并�
   await expect(page.getByRole('button', { name: '安排时间', exact: true })).toContainText('14:30');
 });
 
-test('日视图一个用整卡，重叠的按泳道并排，列太窄时多出的收进 +N', async ({ page }, testInfo) => {
+test('日视图一个用整卡，重叠的按泳道并排，列太窄时多出的收进 +N', async ({ page }) => {
   await e2eDatabase.task.createMany({ data: [
     { id: 'solo', title: '独自整理', scheduledStart: '2026-10-16T10:00', scheduledEnd: '2026-10-16T11:00', dueDate: '2026-10-16' },
     { id: 'pair-a', title: '并排甲', scheduledStart: '2026-10-16T11:00', scheduledEnd: '2026-10-16T12:00', dueDate: '2026-10-16' },
@@ -120,8 +121,8 @@ test('日视图一个用整卡，重叠的按泳道并排，列太窄时多出�
   const week = page.locator('[data-testid="time-band-day"][data-date="2026-10-16"]');
   const more = week.getByTestId('plan-lane-more');
   await more.scrollIntoViewIfNeeded();
-  // Desktop Chrome's 1280px week fits three lanes; Pixel 7 keeps the 760px grid's two-lane floor.
-  await expect(more).toHaveText(testInfo.project.name === 'mobile' ? '+3' : '+2');
+  // At the default widths, the week keeps one task and an overflow lane in the dense column.
+  await expect(more).toHaveText('+3');
   await more.click();
   const dialog = page.getByRole('dialog', { name: '重叠任务' });
   await expect(dialog).toContainText('叠行丁');

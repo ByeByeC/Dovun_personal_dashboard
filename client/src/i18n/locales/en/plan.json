@@ -149,6 +149,13 @@
     "unscheduled": "Unscheduled"
   },
   "plan": {
+    "emptyAllDay": "No items",
+    "addShort": "Add",
+    "showEarlier": "Show earlier hours",
+    "hideEarlier": "Hide earlier hours",
+    "showLater": "Show later hours",
+    "hideLater": "Hide later hours",
+    "trayEntry": "Unscheduled",
     "title": "Plan",
     "toSchedule": "To schedule",
     "previous": "Previous",

@@ -13,6 +13,7 @@ import type { PlanTimeBand } from '@/lib/api.js';
 import { cn } from '@/lib/utils.js';
 import { LayerStage, type LayerSpec, type LayerTone } from './layer-map/LayerStage';
 import '../index.css';
+import '../components/plan/plan-hierarchy.css';
 import './day-view-layers-demo.css';
 
 // Isolated visual fixture: no app bootstrap, API calls, migrations or preference writes.
@@ -21,7 +22,7 @@ import './day-view-layers-demo.css';
 // 任务卡片沿用 PlanPage.tsx 里 TimedTask 的结构和 class（那个组件依赖拖拽上下文，不能直接渲染）；
 // 时间段直接用真实的 TimeBandLayer；按钮、勾选框、材质都来自 components/ui。
 
-const W = 390, H = 640, HEADER = 172, GUTTER = planTimeline.hourGutter;
+const W = 390, H = 640, HEADER = 172, GUTTER = planTimeline.dayGutter;
 const START_MIN = 10 * 60;
 const px = (minute: number) => minute / 60 * PLAN_HOUR_HEIGHT;
 const clock = (minute: number) => `${String(Math.floor(minute / 60)).padStart(2, '0')}:${String(minute % 60).padStart(2, '0')}`;

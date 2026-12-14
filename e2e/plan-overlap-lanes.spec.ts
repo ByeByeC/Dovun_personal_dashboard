@@ -1,3 +1,4 @@
+import { positionTimeGrid } from './plan-grid-scroll.js';
 import { test, expect, type Locator, type Page } from './fixtures.js';
 import { e2eDatabase, resetE2eDatabase } from './database.js';
 
@@ -27,10 +28,6 @@ const card = (scope: Locator, id: string) => scope.locator(`[data-testid="task-b
 async function lanes(scope: Locator, id: string) {
   const node = card(scope, id);
   return { lane: Number(await node.getAttribute('data-lane')), count: Number(await node.getAttribute('data-lane-count')) };
-}
-async function scrollTo(page: Page, hour: number) {
-  // PLAN_HOUR_HEIGHT in client/src/lib/plan-time-bands.ts is 96px.
-  await page.getByTestId('timeline-scroll').evaluate((node, value) => { node.scrollTop = value * 96; }, hour);
 }
 /** "显示已完成" lives in the「更多」menu; selecting it closes the menu so it does not cover the grid. */
 async function showCompleted(page: Page, on: boolean) {
@@ -65,7 +62,7 @@ test('截图场景：三条分成两条泳道，完成状态不改变既有左�
   await openDay(page);
   await showCompleted(page, true);
   const col = column(page);
-  await scrollTo(page, 13);
+  await positionTimeGrid(page, 13);
   await expect(page.getByTestId('plan-stack')).toHaveCount(0);
   await expect(card(col, 'qps')).toBeVisible();
   expect(await lanes(col, 'alipay')).toEqual({ lane: 0, count: 2 });
@@ -98,11 +95,11 @@ test('链式重叠复用泳道，五条以上并排，窄列出现 +N 并能用�
   ] });
   await openDay(page);
   const col = column(page);
-  await scrollTo(page, 8.5);
+  await positionTimeGrid(page, 8.5);
   expect(await lanes(col, 'chain-a')).toEqual({ lane: 0, count: 2 });
   expect(await lanes(col, 'chain-b')).toEqual({ lane: 1, count: 2 });
   expect(await lanes(col, 'chain-c')).toEqual({ lane: 0, count: 2 });
-  await scrollTo(page, 13.5);
+  await positionTimeGrid(page, 13.5);
   if (testInfo.project.name === 'mobile') {
     await expect(col.getByTestId('plan-lane-more')).toHaveText('+2');
   } else {
@@ -113,12 +110,12 @@ test('链式重叠复用泳道，五条以上并排，窄列出现 +N 并能用�
 
   await page.getByRole('button', { name: '周', exact: true }).click();
   const week = column(page);
-  await scrollTo(page, 13.5);
+  await positionTimeGrid(page, 13.5);
   const more = week.getByTestId('plan-lane-more');
   await expect(more).toHaveCount(1);
   await more.scrollIntoViewIfNeeded();
-  // Fixed project viewports: desktop fits three lanes, mobile's 760px grid fits two.
-  const initialMore = testInfo.project.name === 'mobile' ? 5 : 4;
+  // Equal-width week columns at both default project sizes preserve one visible lane and an overflow entry.
+  const initialMore = 5;
   await expect(more).toHaveText(`+${initialMore}`);
   await expect(more).toHaveAttribute('aria-label', new RegExp(`^还有 ${initialMore} 个重叠任务，14:00–15:30`));
   await expectNoCollisions(week);
@@ -149,13 +146,13 @@ test('1024 宽并打开 AI 助手时日、周视图卡片不重叠、不溢出',
   await expect(page.locator('[data-assistant-open]')).toHaveCount(1);
   for (const span of ['日', '周'] as const) {
     await page.getByRole('button', { name: span, exact: true }).click();
-    await scrollTo(page, 13.5);
+    await positionTimeGrid(page, 13.5);
     const col = column(page);
     await expect(card(col, 'alipay')).toBeVisible();
     await expectNoCollisions(col);
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(1025);
   }
-  // Week columns sit at the 760px minimum here: two lanes are kept, so both chained tasks stay visible.
+  // Two lanes remain available in the narrow week columns.
   expect((await lanes(column(page), 'alipay')).count).toBe(2);
 });
 
@@ -167,11 +164,11 @@ test('拖动泳道里的任务只改时间，拖进拥挤时段不会中断，�
     { id: 'busy-a', title: '拥挤甲', scheduledStart: at('14:00'), scheduledEnd: at('16:00'), dueDate: day },
     { id: 'busy-b', title: '拥挤乙', scheduledStart: at('14:00'), scheduledEnd: at('16:00'), dueDate: day },
   ] });
-  // At 96px per hour both drop slots must stay clear of the bottom edge, where dragging auto-scrolls.
+  // Both drop slots must stay clear of the bottom edge, where dragging auto-scrolls.
   await page.setViewportSize({ width: 1280, height: 1100 });
-  await page.goto('/#/plan');
+  await openDay(page);
   const col = column(page);
-  await scrollTo(page, 9.5);
+  await positionTimeGrid(page, 9.5);
   expect(await lanes(col, 'pair-b')).toEqual({ lane: 1, count: 2 });
   const drag = async (id: string, slot: string) => {
     const from = (await card(col, id).locator('article').getByRole('button', { name: /^打开任务/ }).boundingBox())!;
@@ -193,7 +190,7 @@ test('拖动泳道里的任务只改时间，拖进拥挤时段不会中断，�
     await drag('pair-a', '14:00');
     await expect.poll(async () => (await (await page.request.get(`${apiUrl}/api/tasks/pair-a`)).json()).data.scheduledStart, { timeout: 2000 }).toBe(`${day}T14:00`);
   }).toPass({ timeout: 15_000 });
-  // At the fixed 1280px viewport the 1.8fr today column fits all three lanes.
+  // The day column fits all three lanes.
   await expect(col.getByTestId('plan-lane-more')).toHaveCount(0);
   for (const id of ['busy-a', 'busy-b', 'pair-a']) await expect(col.locator(`[data-task-id="${id}"]`)).toHaveCount(1);
   await expectNoCollisions(col);
@@ -210,7 +207,7 @@ test('父子默认相邻，水平换列持久化且不改排期或清单顺序',
   await openDay(page);
   await showCompleted(page, true);
   const col = column(page);
-  await scrollTo(page, 9.5);
+  await positionTimeGrid(page, 9.5);
   expect(await lanes(col, 'a-parent')).toEqual({ lane: 0, count: 3 });
   expect(await lanes(col, 'b-child')).toEqual({ lane: 1, count: 3 });
   expect(await lanes(col, 'z-other')).toEqual({ lane: 2, count: 3 });

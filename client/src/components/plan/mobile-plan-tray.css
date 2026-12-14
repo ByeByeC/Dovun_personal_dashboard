@@ -1,7 +1,5 @@
 /* V3 mobile planning tray: shared dialog, PanelHeader, surfaces and real PlanPage drag sources. */
 @media (max-width: 639px) {
-  html:root .plan-page.plan-v2 .plan-focus { flex-direction: row; align-items: flex-start; gap: 8px; }
-  html:root .plan-page.plan-v2 .plan-focus-title { overflow-wrap: anywhere; }
   html:root .plan-page.plan-v2 .plan-focus-actions { margin-inline-start: auto; flex-wrap: nowrap; gap: 4px; }
   .plan-v2 .plan-focus-actions > [data-slot="button"] { min-height: 44px; white-space: nowrap; }
   .plan-v2 .plan-focus-actions > [data-slot="button"]:last-child { min-width: 44px; }
@@ -13,7 +11,7 @@
 
   /* Shell nav and assistant already reserve their own bottom floating row. Keep both reachable. */
   html:root .plan-page.plan-v2[data-staging] { --plan-dock-clearance: calc(64px + var(--plan-dock-rows, 0) * 45px); padding-bottom: calc(24px + var(--plan-dock-clearance)); }
-  html:root .plan-v2[data-staging] .plan-calendar [data-testid="timeline-scroll"] { max-height: min(65vh, max(180px, calc(100dvh - 300px - var(--plan-dock-clearance) - var(--dovun-float-clearance, 0px)))); }
+  html:root .plan-v2[data-staging] .plan-calendar-week [data-testid="timeline-scroll"] { max-height: min(65vh, max(180px, calc(100dvh - 300px - var(--plan-dock-clearance) - var(--dovun-float-clearance, 0px)))); }
   .plan-mobile-dock { position: fixed; bottom: var(--dovun-float-clearance, 0px); inset-inline: 0; z-index: var(--layer-float); max-width: 560px; margin-inline: auto; border-radius: 18px 18px 0 0; padding: 6px 16px 8px; background: var(--card); box-shadow: var(--surface-float-shadow); }
   .dovun-workspace:has(> .dovun-main:is([data-under-sheet], .hidden)) > .plan-mobile-dock { visibility: hidden; pointer-events: none; }
   .plan-mobile-dock-header { min-height: 44px; padding-bottom: 3px; }

@@ -1,10 +1,11 @@
+import { positionTimeGrid } from './plan-grid-scroll.js';
 import { test, expect, type Locator, type Page } from './fixtures.js';
 import { e2eDatabase, resetE2eDatabase } from './database.js';
 
 // Synthetic data only. Drags near the lane/slot intent threshold must not flicker, and the release commits what was last shown.
 const apiUrl = process.env.E2E_API_URL ?? 'http://127.0.0.1:3015';
 const day = '2026-10-16';
-const hourHeight = 96; // PLAN_HOUR_HEIGHT
+
 
 test.use({ timezoneId: 'Asia/Shanghai' });
 test.beforeEach(async ({ page }, testInfo) => {
@@ -31,7 +32,7 @@ async function openDay(page: Page, width: number, topHour: number) {
   await page.goto('/#/plan');
   await page.getByRole('button', { name: '日', exact: true }).click();
   await expect(page.locator('[data-plan-mode="day"]')).toHaveAttribute('aria-pressed', 'true');
-  await page.getByTestId('timeline-scroll').evaluate((node, top) => { node.scrollTop = top; }, topHour * hourHeight);
+  await positionTimeGrid(page, topHour);
 }
 
 /** Samples drag state every animation frame until stopped. The phase label is set from the test. */
@@ -54,7 +55,7 @@ async function startSampler(page: Page) {
         card: rect ? `${Math.round(rect.left)},${Math.round(rect.top - base.top)},${Math.round(rect.width)},${Math.round(rect.height)}` : '',
         cardTop: rect ? rect.top - base.top : null,
         overlay: document.querySelector('[data-testid="plan-drag-overlay"]')?.textContent ?? '',
-        scrollTop: Math.round(scroller.scrollTop),
+        scrollTop: Math.round(scroller.closest('main')?.scrollTop ?? 0),
       });
       requestAnimationFrame(tick);
     };
@@ -184,7 +185,10 @@ test('纵向带横向抖动拖到重叠卡下方空槽并停半秒，预览时�
   expect(samples.filter((sample) => sample.phase === 'jitter').some((sample) => sample.laneDrop), '纵向拖动不应出现换列提示').toBe(false);
   expect(last.over).toBe(`slot:${day}:12:30`);
   expect(last.cardTop).not.toBeNull();
-  const shownMinutes = Math.round(last.cardTop! / hourHeight * 60);
+  const grid = page.getByTestId('timeline-scroll');
+  const height = Number(await grid.getAttribute('data-hour-height'));
+  const gridStart = Number(await grid.getAttribute('data-start-minute'));
+  const shownMinutes = Math.round(last.cardTop! / height * 60 + gridStart);
   const shown = `${day}T${String(Math.floor(shownMinutes / 60)).padStart(2, '0')}:${String(shownMinutes % 60).padStart(2, '0')}`;
   expect(shown).toBe(at('12:30'));
   await expect.poll(async () => (await fetchTask(page, 'slot-b')).scheduledStart).toBe(shown);

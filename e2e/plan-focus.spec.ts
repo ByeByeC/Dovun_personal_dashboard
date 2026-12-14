@@ -91,8 +91,9 @@ test('规划页保持路由，并按公式摆放 14:00 时间块', async ({ page
     const parent = node.parentElement as HTMLElement;
     return { top: parent.style.top, height: parent.style.height };
   });
-  expect(style.top).toBe('1344px');
-  expect(style.height).toBe('142px');
+  const startMinute = Number(await page.getByTestId('timeline-scroll').getAttribute('data-start-minute'));
+  expect(parseFloat(style.top)).toBe((14 * 60 - startMinute) * 72 / 60);
+  expect(style.height).toBe('108px');
 
   await page.getByRole('button', { name: '周', exact: true }).click();
   await expect(page.locator('[data-plan-mode="week"]')).toHaveAttribute('aria-pressed', 'true');
@@ -155,8 +156,8 @@ test('暗色模式下规划页和专注页使用主题色', async ({ page }, tes
   const darkTone = await page.getByRole('button', { name: /^选择日期/ }).evaluate((node) => getComputedStyle(node).color);
   const darkChannels = darkTone.match(/\d+/g)!.map(Number);
   expect((darkChannels[0] + darkChannels[1] + darkChannels[2]) / 3).toBeGreaterThan(160);
-  // v2: "Today" is a ghost button in muted text, the same tone as the focus kicker.
-  const mutedTone = await page.locator('.plan-focus-kicker').evaluate((node) => getComputedStyle(node).color);
+  // Date-adjacent controls use the same subdued foreground as the weekday.
+  const mutedTone = await page.locator('.plan-weekday').evaluate((node) => getComputedStyle(node).color);
   await expect(page.getByTestId('plan-page').getByRole('button', { name: '今天', exact: true })).toHaveCSS('color', mutedTone);
   const lightFills = await page.getByTestId('plan-page').locator('*').evaluateAll((nodes) => nodes.map((node) => getComputedStyle(node).backgroundColor).filter((color) => color === 'rgb(255, 255, 255)'));
   expect(lightFills).toEqual([]);
@@ -173,7 +174,7 @@ test('375px 周视图可横滑，专注芯片在悬浮按钮上方', async ({ pa
   await expect(page.getByRole('button', { name: '主导航', exact: true })).toBeVisible();
   await page.getByRole('button', { name: '周', exact: true }).click();
   const scroll = await page.getByTestId('calendar-horizontal-scroll').evaluate((node) => ({ scrollWidth: node.scrollWidth, clientWidth: node.clientWidth, pageWidth: document.documentElement.scrollWidth }));
-  expect(scroll.scrollWidth).toBeGreaterThanOrEqual(720);
+  expect(scroll.scrollWidth).toBeGreaterThanOrEqual(610);
   expect(scroll.clientWidth).toBeLessThanOrEqual(375);
   expect(scroll.pageWidth).toBeLessThanOrEqual(375);
   await page.goto('/#/focus');

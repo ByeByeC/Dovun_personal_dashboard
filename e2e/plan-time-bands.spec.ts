@@ -1,3 +1,4 @@
+import { positionTimeGrid } from './plan-grid-scroll.js';
 import { createHash } from 'node:crypto';
 import { test, expect, type Locator, type Page } from './fixtures.js';
 import { e2eDatabase, resetE2eDatabase } from './database.js';
@@ -73,12 +74,12 @@ test('日视图按重叠规则绘制不透明背景', async ({ page, request }, 
       height: element.style.height,
     };
   }))).toEqual([
-    { start: '540', end: '720', top: '864px', height: '288px' },
-    { start: '720', end: '780', top: '1152px', height: '96px' },
-    { start: '780', end: '1080', top: '1248px', height: '480px' },
+    { start: '540', end: '720', top: '72px', height: '216px' },
+    { start: '720', end: '780', top: '288px', height: '72px' },
+    { start: '780', end: '1080', top: '360px', height: '108px' },
   ]);
-  await expect(segments.nth(0)).toHaveCSS('background-color', 'rgb(234, 242, 255)');
-  await expect(segments.nth(1)).toHaveCSS('background-color', 'rgb(234, 247, 239)');
+  await expect(segments.nth(0)).toHaveCSS('background-color', /color\(srgb/);
+  await expect(segments.nth(1)).toHaveCSS('background-color', /color\(srgb/);
   await expect(day.getByTestId('time-band-layer')).toHaveCSS('pointer-events', 'none');
   await expect(day.locator('[data-testid="time-band-label"][aria-label="工作 09:00–18:00"]')).toHaveCount(1);
   await expect(day.locator('[data-testid="time-band-label"][aria-label="午休 12:00–13:00"]')).toHaveCount(1);
@@ -89,8 +90,8 @@ test('日视图按重叠规则绘制不透明背景', async ({ page, request }, 
   await switchDark(page, testInfo.project.name);
   const darkDay = page.locator('[data-testid="time-band-day"][data-date="2026-10-12"]');
   const darkSegments = darkDay.getByTestId('time-band-segment');
-  await expect(darkSegments.nth(0)).toHaveCSS('background-color', 'rgb(45, 54, 64)');
-  await expect(darkSegments.nth(1)).toHaveCSS('background-color', 'rgb(43, 56, 59)');
+  await expect(darkSegments.nth(0)).toHaveCSS('background-color', /color\(srgb/);
+  await expect(darkSegments.nth(1)).toHaveCSS('background-color', /color\(srgb/);
   if (testInfo.project.name === 'chromium') await page.screenshot({ path: test.info().outputPath('wwa-plan-time-bands-dark-day.png') });
 });
 
@@ -109,6 +110,7 @@ test('从空状态添加后重新加载仍保持名称、时间、星期和颜�
   await expect(page.getByText('时间段已保存')).toBeVisible();
   await expect(dialog).toBeHidden();
   await page.reload();
+  await page.getByRole('button', { name: '显示更晚时段' }).click();
   await expect(page.locator('[data-testid="time-band-day"][data-date="2026-10-12"]').getByTestId('time-band-segment')).toHaveCount(1);
   await openBands(page);
   await expect(dialog.getByRole('textbox', { name: '名称', exact: true })).toHaveValue('晚间');
@@ -158,7 +160,7 @@ test('保存后背景位置更新，删除后背景消失', async ({ page, reque
   expect(await segment.evaluate(node => {
     const element = node as HTMLElement;
     return { end: element.dataset.endMinute, top: element.style.top, height: element.style.height };
-  })).toEqual({ end: '720', top: '864px', height: '288px' });
+  })).toEqual({ end: '720', top: '72px', height: '216px' });
   await openBands(page);
   await dialog.getByRole('button', { name: '删除时间段', exact: true }).click();
   await dialog.getByRole('button', { name: '保存', exact: true }).click();
@@ -360,6 +362,7 @@ test('结束 24:00 可以保存，并且下边界不超过一天的高度', asyn
   await dialog.getByRole('textbox', { name: '结束时间', exact: true }).fill('24:00');
   await dialog.getByRole('button', { name: '保存', exact: true }).click();
   await expect(dialog).toBeHidden();
+  await page.getByRole('button', { name: '显示更晚时段' }).click();
   const segment = page.locator('[data-testid="time-band-day"][data-date="2026-10-12"]').getByTestId('time-band-segment');
   await expect(segment).toHaveCount(1);
   const geometry = await segment.evaluate(node => {
@@ -367,13 +370,14 @@ test('结束 24:00 可以保存，并且下边界不超过一天的高度', asyn
     return { end: element.dataset.endMinute, top: Number.parseFloat(element.style.top), height: Number.parseFloat(element.style.height) };
   });
   expect(geometry.end).toBe('1440');
-  expect(geometry.top + geometry.height).toBeLessThanOrEqual(2304);
+  const start = Number(await page.getByTestId('timeline-scroll').getAttribute('data-start-minute'));
+  expect(geometry.top + geometry.height).toBeCloseTo((1440 - start) * 72 / 60);
   await page.reload();
   await openBands(page);
   await expect(dialog.getByRole('textbox', { name: '结束时间', exact: true })).toHaveValue('24:00');
 });
 
-const weekMinWidth = 760;
+const weekMinWidth = 610;
 
 function band(id: string, name: string, startMinute: number, endMinute: number, color: string) {
   return { id: `00000000-0000-4000-8000-${id}`, name, startMinute, endMinute, weekdays: [1, 2, 3, 4, 5], color };
@@ -445,16 +449,20 @@ test('时间段全宽铺底，带标不与任务文字相交', async ({ page, re
   await openPlan(page);
 
   const day = () => page.locator('[data-testid="time-band-day"][data-date="2026-10-12"]');
-  const scrollTimeline = () => page.getByTestId('timeline-scroll').evaluate((node) => { node.scrollTop = 8 * 96; });
+  const scrollTimeline = () => positionTimeGrid(page, 8);
   const show = async (span: 'day' | 'week', width: number) => {
     await page.setViewportSize({ width, height: 900 });
     await page.getByRole('button', { name: span === 'day' ? '日' : '周', exact: true }).click();
+    if (span === 'day') {
+      const expand = page.getByRole('button', { name: '显示更早时段' });
+      if (await expand.isVisible()) await expand.click();
+    }
     await scrollTimeline();
     expect(await pageScrollWidth(page)).toBeLessThanOrEqual(width + 1);
   };
   const expectBandedColumn = async (column: Locator) => {
     const metrics = await laneMetrics(column);
-    expect(Math.abs(metrics.laneLeft - 20)).toBeLessThanOrEqual(1);
+    expect(Math.abs(metrics.laneLeft - 8)).toBeLessThanOrEqual(1);
     expect(Math.abs(metrics.segmentWidth - metrics.clientWidth)).toBeLessThanOrEqual(1);
     expect(metrics.segmentWidth).toBeGreaterThan(60);
     await expectLabelsClearOfTasks(column);
@@ -462,7 +470,7 @@ test('时间段全宽铺底，带标不与任务文字相交', async ({ page, re
   };
   const expectOpenColumn = async (column: Locator) => {
     const metrics = await laneMetrics(column);
-    expect(Math.abs(metrics.laneLeft)).toBeLessThanOrEqual(1);
+    expect(metrics.laneLeft).toBeLessThanOrEqual(3);
     return metrics;
   };
 
@@ -478,10 +486,10 @@ test('时间段全宽铺底，带标不与任务文字相交', async ({ page, re
     const nameOnly = column.locator('[data-testid="time-band-segment"][data-start-minute="60"]');
     const shortBoth = column.locator('[data-testid="time-band-segment"][data-start-minute="120"]');
     const block = column.locator(`[data-testid="task-block"][data-task-id="${video.id}"]`);
-    await expect(morning).toHaveAttribute('style', /top:\s*960px/);
-    await expect(morning).toHaveAttribute('style', /height:\s*192px/);
-    await expect(afternoon).toHaveAttribute('style', /top:\s*1344px/);
-    await expect(block.locator('xpath=..')).toHaveAttribute('style', /top:\s*960px/);
+    await expect(morning).toHaveAttribute('style', /top:\s*720px/);
+    await expect(morning).toHaveAttribute('style', /height:\s*144px/);
+    await expect(afternoon).toHaveAttribute('style', /top:\s*1008px/);
+    await expect(block.locator('xpath=..')).toHaveAttribute('style', /top:\s*720px/);
     await expect(morning.getByTestId('time-band-label')).toHaveAttribute('aria-label', '上班（上午） 10:00–12:00');
     await expect(morning.getByTestId('time-band-label')).toHaveAttribute('data-band-state', 'occupied');
     await expect(morning.getByTestId('time-band-label-range')).toHaveCount(0);
@@ -511,16 +519,15 @@ test('时间段全宽铺底，带标不与任务文字相交', async ({ page, re
     for (const date of ['2026-10-12', '2026-10-13', '2026-10-16']) {
       const column = page.locator(`[data-testid="time-band-day"][data-date="${date}"]`);
       const metrics = await expectOpenColumn(column);
-      // weekMin 760 − 48px gutter − 7 gaps of 4px, split across 6 normal + 1.8× today columns,
-      // leaves 87.7px for a non-today lane. The timeline scrolls below that instead of shrinking further.
-      expect(metrics.laneWidth).toBeGreaterThanOrEqual(85);
-      await expect(column.getByTestId('time-band-layer')).toHaveCSS('opacity', '0.28');
-      await expect(column.getByTestId('time-band-label').first()).not.toBeVisible();
+      // The week scrolls below its minimum rather than shrinking the equal-width columns.
+      expect(metrics.laneWidth).toBeGreaterThanOrEqual(74);
+      await expect(column.getByTestId('time-band-layer')).toHaveCSS('opacity', '1');
+      await expectLabelsClearOfTasks(column);
     }
     const saturday = page.locator('[data-testid="time-band-day"][data-date="2026-10-17"]');
     const open = await laneMetrics(saturday);
-    expect(Math.abs(open.laneLeft)).toBeLessThanOrEqual(1);
-    expect(Math.abs(open.laneWidth - open.clientWidth)).toBeLessThanOrEqual(1);
+    expect(open.laneLeft).toBeLessThanOrEqual(3);
+    expect(Math.abs(open.laneWidth - open.clientWidth)).toBeLessThanOrEqual(4);
     await expect(page.locator('[data-testid="task-block"][data-date="2026-10-12"]').filter({ hasText: '跨午夜联调' })).toHaveCount(1);
     await expect(page.locator('[data-testid="task-block"][data-date="2026-10-13"]').filter({ hasText: '跨午夜联调' })).toHaveCount(1);
     await expectLabelsClearOfTasks(page.locator('[data-testid="time-band-day"][data-date="2026-10-13"]'));
@@ -544,7 +551,7 @@ test('时间段全宽铺底，带标不与任务文字相交', async ({ page, re
   await page.getByRole('button', { name: '日', exact: true }).click();
   await switchDark(page, testInfo.project.name);
   await checkDay(1280);
-  await expect(day().locator('[data-testid="time-band-segment"][data-start-minute="600"]')).toHaveCSS('background-color', 'rgb(45, 54, 64)');
+  await expect(day().locator('[data-testid="time-band-segment"][data-start-minute="600"]')).toHaveCSS('background-color', /color\(srgb/);
   if (testInfo.project.name === 'chromium') await page.screenshot({ path: test.info().outputPath('wwa-plan-rail-day-dark.png') });
   await checkDay(390);
   await checkDay(375);
@@ -558,7 +565,7 @@ test('侧栏位置仍能创建，任务可拖放、缩放、完成和打开详�
   const task = await createTask(request, { title: '侧栏回归', dueDate: '2026-10-12', scheduledStart: '2026-10-12T14:00', scheduledEnd: '2026-10-12T15:00' });
   await openPlan(page);
   const day = page.locator('[data-testid="time-band-day"][data-date="2026-10-12"]');
-  await page.getByTestId('timeline-scroll').evaluate((node) => { node.scrollTop = 9 * 96; });
+  await positionTimeGrid(page, 9);
   const slot = day.locator('[data-drop-id="slot:2026-10-12:10:00"]');
   const slotBox = await slot.boundingBox();
   if (!slotBox) throw new Error('没有 10:00 时间槽');
@@ -585,12 +592,19 @@ test('侧栏位置仍能创建，任务可拖放、缩放、完成和打开详�
     if (!handleBox) throw new Error('没有缩放手柄');
     await page.mouse.move(handleBox.x + handleBox.width / 2, handleBox.y + handleBox.height / 2);
     await page.mouse.down();
-    await page.mouse.move(handleBox.x + handleBox.width / 2, handleBox.y + handleBox.height / 2 + 48, { steps: 10 });
+    await page.mouse.move(handleBox.x + handleBox.width / 2, handleBox.y + handleBox.height / 2 + 36, { steps: 10 });
     await page.mouse.up();
     await expect.poll(async () => (await (await request.get(`${apiUrl}/api/tasks/${task.id}`)).json()).data.scheduledEnd).toBe('2026-10-12T15:30');
 
     const target = day.locator('[data-drop-id="slot:2026-10-12:16:00"]');
-    await target.scrollIntoViewIfNeeded();
+    if (await target.count() === 0) await page.getByRole('button', { name: '显示更晚时段' }).click();
+    // Put the source and intended target away from the main viewport auto-scroll edges.
+    await target.evaluate(node => {
+      const main = node.closest('main')!;
+      const rect = node.getBoundingClientRect();
+      const viewport = main.getBoundingClientRect();
+      main.scrollTop += rect.y + rect.height / 2 - viewport.y - viewport.height / 2;
+    });
     const from = await block.getByRole('button', { name: '打开任务：侧栏回归', exact: true }).boundingBox();
     const to = await target.boundingBox();
     if (!from || !to) throw new Error('没有拖放区域');

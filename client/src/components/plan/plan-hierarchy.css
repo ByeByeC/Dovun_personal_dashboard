@@ -1,95 +1,178 @@
-/* Planning page hierarchy, ported from the locked reference page-visual-hierarchy-v2 (variant "new").
-   Values are copied from page-visual-hierarchy-v2.css (.pvh-focus, .pvh-navrow, .pvh-notice, .pvh-grid-new …).
-   Rule from the reference: no left borders, left color bars, vertical rules or left inset shadows;
-   separation only by horizontal hairlines, spacing and full outlines.
-   `html:root .plan-page.plan-v2` outranks the porcelain skin's `:root:not(.dark) .plan-page …` rules. */
+/* The planning surfaces share the app palette. The hour scale lives in plan-time-bands.ts. */
+html:root .plan-page.plan-v2 {
+  --plan-inset: clamp(20px, 4.2vw, 36px);
+  --plan-rule: var(--workspace-divider);
+  --plan-paper: var(--card);
+  --plan-tint: color-mix(in srgb, var(--selected) 84%, var(--plan-paper));
+  --plan-edge: color-mix(in srgb, var(--foreground) 16%, var(--plan-paper));
+  --plan-selection: color-mix(in srgb, var(--primary) 42%, var(--plan-edge));
+  width: 100%;
+  max-width: 1150px;
+  padding: 0 var(--plan-inset) 28px;
+  color: var(--foreground);
+}
+html:root .plan-v2 .plan-appbar { min-height: 66px; padding-block: 10px; border-bottom: 1px solid var(--plan-rule); }
+.plan-app-title, .plan-focus-actions { display: flex; align-items: center; gap: 8px; }
+.plan-app-title { font-weight: 650; }
+.plan-app-title svg { width: 17px; height: 17px; color: var(--link); }
+.plan-focus-actions { flex: none; }
+html:root .plan-v2 .plan-focus-actions [data-variant="default"] { background: var(--primary); border: 1px solid transparent; box-shadow: none; }
+html:root .plan-v2 .plan-focus-actions [data-variant="default"]:hover { background: color-mix(in srgb, var(--primary) 88%, var(--foreground)); }
+.plan-focus { padding: 23px 0 12px; }
+.plan-navrow, .plan-period-tools { display: flex; align-items: center; justify-content: space-between; gap: 8px 12px; }
+.plan-navrow { min-height: 55px; flex-wrap: wrap; }
+.plan-period-tools { min-height: 46px; margin-top: 5px; }
+.plan-date { display: flex; flex: 1 1 auto; min-width: 0; align-items: baseline; flex-wrap: wrap; gap: 0 12px; }
+.plan-focus-title { min-width: 0; margin: 0; font-size: clamp(27px, 5.6vw, 40px); line-height: 1.16; font-weight: 680; letter-spacing: -.06em; }
+.plan-nav-label { text-align: left; }
+.plan-weekday { color: var(--muted-foreground); font-size: 13px; white-space: nowrap; }
+html:root .plan-v2 :is(.plan-date-actions, .plan-view-switch) { display: inline-flex; flex: none; align-items: center; gap: 2px; padding: 2px; background: var(--plan-paper); border: 1px solid var(--plan-edge); border-radius: 9px; box-shadow: none; }
+.plan-date-actions button, .plan-view-switch button { display: inline-flex; align-items: center; justify-content: center; min-height: 32px; min-width: 32px; border-radius: 6px; padding-inline: 8px; color: var(--muted-foreground); font-size: 13px; white-space: nowrap; }
+.plan-date-actions svg { width: 15px; height: 15px; }
+html:root .plan-v2 .plan-view-switch button[aria-pressed="true"] { background: var(--plan-tint); color: var(--foreground); font-weight: 650; box-shadow: none; }
+.plan-notice { min-width: 0; display: flex; gap: 6px 10px; align-items: center; flex-wrap: wrap; }
+.plan-queue-button, .plan-quiet-button { display: inline-flex; align-items: center; gap: 6px; min-height: 34px; padding-inline: 7px; border-radius: 6px; white-space: nowrap; color: var(--link); font-size: 13px; }
+.plan-queue-button svg, .plan-quiet-button svg, .plan-axis-caption svg { width: 15px; height: 15px; }
+.plan-notice-overdue { display: inline-flex; align-items: center; gap: 6px; min-width: 0; font-size: 12px; color: var(--muted-foreground); }
+.plan-notice-overdue [data-slot="badge"] { flex: none; }
 
-html:root .plan-page.plan-v2 { padding: 0 0 28px; }
+html:root .plan-v2 :is(.plan-calendar, .plan-month-scroll, .plan-task-tray, .plan-agenda) {
+  background: var(--plan-paper);
+  border: 1px solid var(--plan-edge);
+  border-radius: 14px;
+  box-shadow: none;
+}
+html:root .plan-v2 .plan-calendar[data-plan-span="day"] { overflow: clip; }
+.plan-v2 [data-drop-id][data-over] { outline-offset: -2px; }
+.plan-grid-head { border-bottom: 1px solid var(--plan-rule); }
+.plan-axis-caption { display: flex; justify-content: flex-end; align-items: center; padding-inline-end: 12px; color: var(--muted-foreground); font-size: 12px; white-space: nowrap; }
+.plan-axis-caption button { display: inline-flex; align-items: center; gap: 3px; min-height: 36px; }
+.plan-axis-caption .disclosure-chevron { width: 6px; height: 6px; }
+html:root .plan-v2 .plan-day-heading { color: var(--muted-foreground); border-bottom: 1px solid var(--plan-rule); min-width: 0; }
+.plan-week-spacer { border-bottom: 1px solid var(--plan-rule); }
+.plan-day-heading button { display: flex; width: 100%; min-height: 46px; align-items: center; justify-content: center; gap: 5px; white-space: nowrap; font-size: 12px; }
+.plan-day-number { display: inline-grid; place-items: center; width: 25px; height: 25px; border-radius: 6px; font-weight: 650; font-variant-numeric: tabular-nums; }
+.plan-v2 .plan-day-heading button[aria-current="date"] { color: var(--link); }
+.plan-day-heading [aria-current="date"] .plan-day-number, .plan-v2 .plan-month-number[aria-current="date"] { color: var(--primary-foreground); background: var(--primary); }
+.plan-day-heading [data-selected] { background: var(--plan-tint); }
+.plan-all-day-target { min-width: 0; min-height: 44px; display: flex; align-items: center; justify-content: space-between; gap: 4px; padding: 4px 12px 4px 9px; }
+.plan-all-day-items { display: flex; align-items: center; flex-wrap: wrap; min-width: 0; gap: 4px; }
+.plan-all-day-items > * { max-width: 100%; min-width: 0; }
+.plan-all-day-empty { font-size: 12px; color: var(--muted-foreground); }
+.plan-allday-item { display: flex; align-items: center; gap: 5px; border: 1px solid var(--plan-rule); border-radius: 6px; padding: 3px 5px; background: var(--plan-tint); }
+.plan-allday-item button { min-height: 23px; font-size: 12px; }
+.plan-allday-item[data-done] { color: var(--muted-foreground); text-decoration: line-through; }
+.plan-calendar-week .plan-all-day-target { align-items: flex-start; padding: 3px 4px; border-inline-start: 1px solid var(--plan-rule); }
+.plan-calendar-week .plan-all-day-items { width: 100%; flex-direction: column; align-items: stretch; }
 
-/* ---------- Focus line (.pvh-focus) ---------- */
-html:root .plan-v2 .plan-focus { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; padding: 28px 28px 0; }
-html:root .plan-v2 .plan-focus-kicker { margin: 0; font-size: 13px; font-weight: 500; color: var(--muted-foreground); }
-html:root .plan-v2 .plan-focus-title { margin: 2px 0 4px; font-family: inherit; font-size: 26px; font-style: normal; line-height: 1.25; font-weight: 650; letter-spacing: -0.01em; color: var(--foreground); }
-html:root .plan-v2 .plan-focus-sub { margin: 0; font-size: 14px; color: var(--muted-foreground); }
-html:root .plan-v2 .plan-focus-sub strong { color: var(--foreground); font-weight: 600; }
-html:root .plan-v2 .plan-focus-actions { display: flex; flex: none; flex-wrap: wrap; align-items: center; gap: 6px; }
+.plan-time-toolbar { display: grid; grid-template-columns: var(--plan-gutter) minmax(0, 1fr); margin-block-end: 9px; }
+.plan-time-actions { display: flex; flex-wrap: wrap; align-items: center; padding: 2px 12px 2px 3px; gap: 2px; }
+.plan-time-edit { margin-inline-start: auto; }
+.plan-time-tail { padding: 11px 12px 6px calc(var(--plan-gutter) + 3px); }
+.plan-quiet-button { color: var(--muted-foreground); font-size: 12px; }
+html:root .plan-v2 .plan-calendar[data-plan-span="day"] .plan-time-scroll { max-height: none; overflow: visible; }
+html:root .plan-v2 .plan-calendar-week .plan-time-scroll { max-height: min(64dvh, max(260px, calc(100dvh - 265px))); overflow-y: auto; }
+.plan-calendar-week :is(.plan-grid-head, .plan-time-scroll) { scrollbar-gutter: stable; }
+.plan-calendar-week .plan-grid-head { overflow: hidden; }
+.plan-grid-body { position: relative; }
+.plan-time-axis { position: relative; z-index: 1; pointer-events: none; }
+.plan-time-axis time, .plan-axis-now { position: absolute; inset-inline-end: 10px; transform: translateY(-50%); font-size: 11px; color: var(--muted-foreground); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.plan-time-axis time[data-near-now] { visibility: hidden; }
+.plan-calendar-week .plan-time-axis time:first-child { transform: none; }
+.plan-axis-now { inset-inline-end: 5px; background: var(--primary); color: var(--primary-foreground); border-radius: 5px; padding: 2px 5px; font-weight: 650; }
+.plan-hour-rule { position: absolute; inset-inline: 0; border-top: 1px solid var(--plan-rule); pointer-events: none; }
+.plan-v2 .plan-now-line { border-top: 1px solid color-mix(in srgb, var(--primary) 75%, var(--plan-paper)); z-index: 1; }
+.plan-v2 .plan-now-line::before { display: none; }
+html:root .plan-v2 .plan-calendar [data-testid="time-band-day"] { background: transparent; }
+.plan-calendar-week [data-testid="time-band-day"] { border-inline-start: 1px solid var(--plan-rule); }
+.plan-time-band { position: absolute; inset-inline: 0; }
+.plan-band-label { position: absolute; inset-inline-start: 10px; top: 4px; display: flex; align-items: baseline; gap: 6px; max-width: min(310px, calc(100% - 19px)); color: var(--muted-foreground); font-size: 11px; line-height: 15px; }
+.plan-band-label-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+.plan-band-label-range { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.plan-band-label[data-on-axis] { inset-inline-start: auto; inset-inline-end: calc(100% + 7px); top: 9px; max-width: calc(var(--plan-gutter) - 14px); }
+html:root .plan-v2 .plan-calendar-week [data-testid="time-band-layer"] { opacity: 1; }
+html:root .plan-v2 .plan-calendar-week .plan-band-label:not([data-on-axis]) { display: flex; }
+.plan-calendar-week .plan-band-label-range { display: none; }
+.plan-lanes { left: 8px; right: 10px; }
+.plan-calendar-week .plan-lanes { left: 1px; right: 2px; }
 
-/* ---------- Navigation row (.pvh-navrow) ---------- */
-html:root .plan-v2 .plan-navrow { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; padding: 24px 28px 10px; font-size: 13px; color: var(--muted-foreground); }
-html:root .plan-v2 .plan-nav-label { margin: 0 6px; font-size: 13px; font-weight: 500; color: var(--foreground); border-radius: var(--radius-sm); }
-html:root .plan-v2 .plan-nav-label:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
-html:root .plan-v2 .plan-spacer { flex: 1; }
-
-/* ---------- Notice (.pvh-notice) ---------- */
-html:root .plan-v2 .plan-notice { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin: 4px 28px 16px; padding: 8px 10px 8px 14px; border-radius: 12px; font-size: 13px; }
-html:root .plan-v2 .plan-notice-title { font-weight: 600; color: var(--foreground); }
-
-/* ---------- Body (.pvh-plan-body) ---------- */
-html:root .plan-v2 > .plan-layout,
-html:root .plan-v2 > [role='alert'],
-html:root .plan-v2 > p { margin-inline: 28px; }
-
-/* ---------- Day headings: today by weight and size, no filled circle ---------- */
-html:root .plan-v2 .plan-day-heading { background: transparent; border-bottom: 0; color: var(--muted-foreground); }
-html:root .plan-v2 .plan-day-heading .plan-day-number { font-size: 13px; font-weight: inherit; }
-html:root .plan-v2 .plan-day-column-head[data-today] .plan-day-heading,
-html:root .plan-v2 .plan-day-column-head[data-today] .plan-day-weekday { color: var(--foreground); font-weight: 650; }
-html:root .plan-v2 .plan-day-column-head[data-today] .plan-day-number { font-size: 16px; font-weight: 650; }
-
-/* All-day items (.pvh-allday-item, new variant). */
-html:root .plan-v2 .plan-allday-item { border: 1px solid var(--workspace-divider); background: transparent; color: var(--muted-foreground); }
-html:root .plan-v2 .plan-day-column-head[data-today] .plan-allday-item { border-color: var(--border); color: var(--foreground); font-weight: 500; }
-
-/* Focus flags inside cards (.pvh-ev-flag). */
-html:root .plan-v2 .plan-task-flag { font-size: 10.5px; font-weight: 650; color: var(--foreground); white-space: nowrap; }
-
-/* ---------- Week grid (.pvh-grid-new) ---------- */
-html:root .plan-v2 .plan-calendar-week { border: 0; border-radius: 0; background: transparent; box-shadow: none; }
-html:root .plan-v2 .plan-calendar-week :is(.plan-grid-head, .plan-grid-body) { column-gap: 4px; }
-html:root .plan-v2 .plan-calendar-week [data-testid='timeline-scroll'] { margin-top: 4px; border-top: 0; }
-html:root .plan-v2 .plan-calendar-week [data-testid='time-band-day'] { border-radius: 8px; background-color: color-mix(in srgb, var(--foreground) 3%, transparent); }
-html:root .plan-v2 .plan-calendar-week [data-testid='time-band-day'][data-today] { background-color: var(--card); box-shadow: 0 0 0 1px var(--workspace-divider); }
-
-/* Cards: other days step back, today's cards come forward. */
-html:root .plan-v2 .plan-calendar-week .plan-timed-task { border: 1px solid var(--workspace-divider); background: transparent; box-shadow: none; color: var(--muted-foreground); }
-html:root .plan-v2 .plan-calendar-week .plan-timed-task .plan-task-title { font-weight: 500; color: inherit; }
-html:root .plan-v2 .plan-calendar-week [data-today] .plan-timed-task { border-color: var(--border); background: var(--card); color: var(--foreground); }
-html:root .plan-v2 .plan-calendar-week [data-today] .plan-timed-task .plan-task-title { font-weight: 600; }
-html:root .plan-v2 .plan-calendar-week [data-today] .plan-timed-task[data-focus='current'] { background: var(--selected); }
-html:root .plan-v2 .plan-calendar-week [data-today] .plan-timed-task[data-focus='next'] { border: 1.5px solid var(--foreground); }
-html:root .plan-v2 .plan-calendar-week .plan-timed-task[data-done] { border-style: dashed; color: var(--muted-foreground); text-decoration: line-through; }
-html:root .plan-v2 .plan-calendar-week [data-today] .plan-timed-task[data-done] { color: var(--muted-foreground); }
-html:root .plan-v2 .plan-calendar-week [data-today] .plan-timed-task[data-done] .plan-task-title { font-weight: 450; }
-
-/* Now line: primary, time only, label on the card paper (.pvh-grid-new .pvh-now). */
-html:root .plan-v2 .plan-calendar-week .plan-now-line { border-top: 2px solid var(--primary); }
-html:root .plan-v2 .plan-calendar-week .plan-now-line::before { display: none; }
-html:root .plan-v2 .plan-calendar-week .plan-now-label { display: inline; right: 4px; top: -16px; padding: 0 3px; border-radius: 0; background: var(--card); color: var(--primary); font-size: 10px; font-weight: 650; }
-
-/* ---------- Phone day agenda (.pvh-agenda) ---------- */
-html:root .plan-v2 .plan-agenda { display: flex; flex-direction: column; padding: 4px 14px; }
-html:root .plan-v2 .plan-agenda-row { display: flex; align-items: flex-start; gap: 12px; width: 100%; min-height: 0; padding: 11px 0; text-align: left; white-space: normal; }
-html:root .plan-v2 .plan-agenda-time { flex: none; width: 44px; padding-top: 1px; font-size: 13px; color: var(--muted-foreground); font-variant-numeric: tabular-nums; }
-html:root .plan-v2 .plan-agenda-body { flex: 1; min-width: 0; }
-html:root .plan-v2 .plan-agenda-title { display: block; font-size: 15px; font-weight: 500; color: var(--foreground); overflow-wrap: anywhere; }
-html:root .plan-v2 .plan-agenda-meta { display: block; font-size: 12px; color: var(--muted-foreground); }
-html:root .plan-v2 .plan-agenda-row[data-next] .plan-agenda-title { font-size: 16px; font-weight: 650; }
-html:root .plan-v2 .plan-agenda-row[data-next] .plan-agenda-meta { color: var(--foreground); }
-html:root .plan-v2 .plan-agenda-row[data-done] .plan-agenda-title { font-weight: 450; color: var(--muted-foreground); text-decoration: line-through; }
-html:root .plan-v2 .plan-agenda-now { display: flex; align-items: center; gap: 8px; padding: 6px 0 2px; font-size: 11px; font-weight: 650; color: var(--primary); }
-html:root .plan-v2 .plan-agenda-now::after { content: ''; flex: 1; border-top: 2px solid var(--primary); }
-html:root .plan-v2 .plan-agenda-empty { margin: 0; padding: 18px 0; font-size: 13px; color: var(--muted-foreground); }
-html:root .plan-v2 .plan-agenda-grid { margin-top: 8px; }
-
-/* ---------- Phone ([data-device='phone'] in the reference) ---------- */
+html:root .plan-v2 .plan-timed-task { background: var(--plan-paper); color: var(--foreground); border: 1px solid var(--plan-edge); border-radius: 8px; box-shadow: none; }
+html:root .plan-v2 .plan-timed-task[data-focus="current"] { background: var(--plan-tint); border-color: var(--plan-selection); }
+html:root .plan-v2 .plan-timed-task[data-focus="next"] { border-color: var(--plan-selection); }
+html:root .plan-v2 :is(.plan-timed-task[data-done], .plan-month-task[data-done]) { color: var(--muted-foreground); background: var(--secondary); }
+.plan-timed-task[data-done] .plan-task-title, .plan-month-task[data-done] { text-decoration: line-through; }
+html:root .plan-v2 .plan-timed-task .plan-task-open { color: inherit; padding: 6px 8px; justify-content: flex-start; gap: 0; }
+html:root .plan-v2 .plan-timed-task:has(> .plan-task-check) .plan-task-open { padding-inline-end: 46px; }
+html:root .plan-v2 .plan-timed-task .plan-task-open:hover { background: color-mix(in srgb, var(--primary) 5%, transparent); }
+html:root .plan-v2 .plan-task-title { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 13px; line-height: 18px; font-weight: 630; }
+.plan-task-heading { display: flex; align-items: center; min-width: 0; width: 100%; gap: 5px; }
+.plan-v2 .plan-task-flag { flex: none; padding-inline: 4px; border-radius: 4px; background: var(--plan-tint); color: var(--link); font-size: 10px; line-height: 13px; font-weight: 650; overflow: hidden; text-overflow: ellipsis; }
+html:root .plan-v2 .plan-timed-when { color: var(--muted-foreground); font-size: 11px; line-height: 14px; }
+html:root .plan-v2 .plan-timed-task .plan-task-check { top: 0; bottom: auto; justify-content: center; padding: 0; border-radius: 6px; }
+html:root .plan-v2 .plan-timed-task[data-tier="compact"] .plan-task-open { justify-content: center; }
+html:root .plan-v2 .plan-timed-task[data-tier="compact"] .plan-timed-when { position: absolute; inset-inline-end: 46px; width: auto; }
+html:root .plan-v2 .plan-timed-task[data-tier="compact"] .plan-task-heading { padding-inline-end: 83px; }
+html:root .plan-v2 .plan-timed-task:is([data-tier="micro"],[data-tier="point"]) .plan-task-open { justify-content: center; padding-block: 0; }
+.plan-calendar-week .plan-timed-task { border-radius: 6px; }
+.plan-calendar-week .plan-timed-task .plan-task-check { width: 32px; }
+html:root .plan-v2 .plan-calendar-week .plan-timed-task .plan-task-open { padding-inline-start: 4px; }
+html:root .plan-v2 .plan-calendar-week .plan-timed-task:has(> .plan-task-check) .plan-task-open { padding-inline-end: 35px; }
+html:root .plan-v2 .plan-calendar-week .plan-timed-task .plan-task-title { font-size: 11px; line-height: 15px; }
+html:root .plan-v2 .plan-calendar-week .plan-timed-task .plan-task-open { padding-block-start: 3px; }
+@container plan-card (max-width: 220px) {
+  html:root .plan-v2 .plan-timed-task[data-tier="compact"] .plan-task-heading { padding-inline-end: 0; }
+  html:root .plan-v2 .plan-timed-task[data-tier="compact"] .plan-timed-when { display: none; }
+}
+@container plan-card (max-width: 155px) {
+  .plan-v2 .plan-task-flag { display: none; }
+}
+@container plan-card (max-width: 95px) {
+  html:root .plan-v2 .plan-calendar .plan-timed-task:has(> .plan-task-check) .plan-task-open { padding-inline-end: 4px; }
+  html:root .plan-v2 .plan-timed-task .plan-task-check { display: none; }
+}
+.plan-month-weekdays { min-height: 40px; align-items: center; text-align: center; color: var(--muted-foreground); font-size: 12px; }
+html:root .plan-v2 .plan-month-cell { min-width: 0; min-height: 115px; padding: 4px 6px; border-block-start: 1px solid var(--plan-rule); border-inline-end: 1px solid var(--plan-rule); background: transparent; }
+html:root .plan-v2 .plan-month-cell:nth-child(7n) { border-inline-end: none; }
+html:root .plan-v2 .plan-month-outside { background: color-mix(in srgb, var(--secondary) 55%, var(--plan-paper)); }
+.plan-month-outside .plan-month-number { color: var(--muted-foreground); }
+html:root .plan-v2 .plan-month-selected { background: var(--plan-tint); box-shadow: inset 0 0 0 1px var(--plan-selection); }
+.plan-month-date { display: flex; justify-content: space-between; align-items: center; margin-block-end: 4px; }
+@media (hover: hover) {
+  .plan-month-cell:not(:hover):not(:focus-within) .plan-month-add { opacity: 0; }
+}
+.plan-month-number { display: inline-grid; place-items: center; width: 28px; height: 28px; border-radius: 6px; font-size: 13px; font-weight: 630; font-variant-numeric: tabular-nums; }
+html:root .plan-v2 .plan-month-task { display: flex; align-items: center; gap: 4px; width: 100%; min-width: 0; margin-block-end: 3px; padding: 0 4px; min-height: 20px; border: 1px solid var(--plan-rule); border-radius: 5px; background: var(--plan-paper); text-align: start; font-size: 11px; }
+html:root .plan-v2 .plan-month-task:is([data-focus="current"], [data-focus="next"]) { border-color: var(--plan-selection); }
+html:root .plan-v2 .plan-month-task[data-focus="current"] { background: var(--plan-tint); }
+.plan-month-more { min-height: 21px; padding-inline: 4px; color: var(--link); font-size: 11px; }
+.plan-v2 .plan-tray-items { max-height: min(44dvh, 390px); overflow-y: auto; }
+@media (min-width: 640px) and (max-width: 1023px) {
+  html:root .plan-v2 .plan-layout[data-tray-open] { grid-template-columns: minmax(0, 1fr) minmax(184px, 32%); }
+  html:root .plan-v2 .plan-task-tray { grid-row: auto; padding: 10px; }
+  .plan-tray-heading [data-slot="panel-header-actions"] > div > span { display: none; }
+  .plan-v2 .plan-task-tray .plan-day-stats { padding: 8px; gap: 6px; }
+}
+.plan-agenda { display: flex; flex-direction: column; padding: 4px 14px; }
+.plan-v2 .plan-agenda-row { display: flex; align-items: flex-start; gap: 10px; width: 100%; min-height: 44px; padding: 10px 0; text-align: start; white-space: normal; }
+.plan-agenda-time { flex: none; width: 44px; padding-top: 1px; font-size: 13px; color: var(--muted-foreground); font-variant-numeric: tabular-nums; }
+.plan-agenda-body { flex: 1; min-width: 0; }
+.plan-agenda-title { display: block; font-size: 14px; font-weight: 600; overflow-wrap: anywhere; }
+.plan-agenda-meta { display: block; font-size: 12px; color: var(--muted-foreground); }
+.plan-agenda-row[data-next] .plan-agenda-title { font-size: 16px; font-weight: 650; }
+.plan-agenda-row[data-done] .plan-agenda-title { color: var(--muted-foreground); font-weight: 450; text-decoration: line-through; }
+.plan-agenda-now { display: flex; align-items: center; gap: 8px; padding: 5px 0 3px; font-size: 11px; font-weight: 650; color: var(--link); }
+.plan-agenda-now::after { content: ''; flex: 1; border-top: 1px solid var(--primary); }
+.plan-agenda-empty { padding: 16px 0; font-size: 13px; color: var(--muted-foreground); }
+.plan-agenda-grid { margin-top: 8px; }
 @media (max-width: 639px) {
-  html:root .plan-v2 .plan-focus { flex-direction: column; gap: 14px; padding: 20px 16px 0; }
-  html:root .plan-v2 .plan-focus-title { font-size: 22px; }
-  html:root .plan-v2 .plan-focus-sub { font-size: 13.5px; }
-  html:root .plan-v2 .plan-navrow { padding: 18px 12px 8px; }
-  html:root .plan-v2 .plan-notice { margin: 4px 16px 16px; }
-  html:root .plan-v2 > .plan-layout,
-  html:root .plan-v2 > [role='alert'],
-  html:root .plan-v2 > p { margin-inline: 16px; }
-  html:root .plan-page.plan-v2 { padding-bottom: 24px; }
+  html:root .plan-page.plan-v2 { --plan-inset: 16px; }
+  .plan-period-tools { align-items: center; }
+  .plan-period-tools .plan-mobile-notice { flex: 1; }
+  .plan-period-tools .plan-view-switch { margin-inline-start: auto; }
+  .plan-v2 .plan-mobile-tray-entry { gap: 4px; font-size: 12px; }
+  .plan-v2 .plan-mobile-has-overdue { font-size: 10px; }
+  .plan-v2 .plan-date-actions button, .plan-v2 .plan-view-switch button { min-height: 44px; min-width: 36px; }
+  html:root .plan-v2 .plan-month-cell { min-height: 90px; padding-inline: 2px; }
+  html:root .plan-v2 .plan-month-task { padding-inline: 2px; min-height: 16px; font-size: 10px; }
+  .plan-month-number { width: 25px; }
 }

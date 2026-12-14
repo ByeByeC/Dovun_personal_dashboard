@@ -104,6 +104,13 @@
     "unscheduled": "未安排"
   },
   "plan": {
+    "emptyAllDay": "暂无事项",
+    "addShort": "添加",
+    "showEarlier": "显示更早时段",
+    "hideEarlier": "收起更早时段",
+    "showLater": "显示更晚时段",
+    "hideLater": "收起更晚时段",
+    "trayEntry": "待安排",
     "title": "规划",
     "toSchedule": "待安排",
     "previous": "上一段",

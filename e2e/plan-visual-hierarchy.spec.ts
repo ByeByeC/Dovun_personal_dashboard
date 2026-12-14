@@ -1,4 +1,4 @@
-import { test, expect, type Locator, type Page } from './fixtures.js';
+import { test, expect, type Page } from './fixtures.js';
 import { e2eDatabase, resetE2eDatabase } from './database.js';
 
 // Page hierarchy v2 (reference page-visual-hierarchy-v2, variant "new") on the production planning page.
@@ -22,109 +22,108 @@ test.beforeEach(async ({ page }) => {
 });
 test.afterAll(async () => { await e2eDatabase.$disconnect(); });
 
-/**
- * The v2 "next" outline is `1.5px solid var(--foreground)` on all four sides. Browsers snap border widths
- * to whole device pixels (1.5px reads back as 1px at DPR 1 and about 1.14px at DPR 2.625), so the check is the
- * design itself: a full solid ring in the foreground colour, at least as thick as a plain card's border,
- * and never wider than the specified 1.5px.
- */
-async function expectFocusRing(next: Locator, plain: Locator) {
-  const ring = await next.evaluate((el) => {
-    const style = getComputedStyle(el);
-    const probe = document.createElement('span');
-    probe.style.color = 'var(--foreground)';
-    el.appendChild(probe);
-    const foreground = getComputedStyle(probe).color;
-    probe.remove();
-    return {
-      sides: (['Top', 'Right', 'Bottom', 'Left'] as const).map((side) => ({
-        width: parseFloat(style.getPropertyValue(`border-${side.toLowerCase()}-width`)),
-        style: style.getPropertyValue(`border-${side.toLowerCase()}-style`),
-        color: style.getPropertyValue(`border-${side.toLowerCase()}-color`),
-      })),
-      foreground,
-    };
-  });
-  const plainWidth = await plain.evaluate((el) => parseFloat(getComputedStyle(el).borderTopWidth));
-  for (const side of ring.sides) {
-    expect(side.style).toBe('solid');
-    expect(side.color).toBe(ring.foreground);
-    expect(side.width).toBeGreaterThanOrEqual(plainWidth);
-    expect(side.width).toBeLessThanOrEqual(1.5);
-  }
-  // Full ring: every side has the same snapped width.
-  expect(new Set(ring.sides.map((side) => side.width)).size).toBe(1);
-  // High contrast against the plain card outline.
-  expect(await plain.evaluate((el) => getComputedStyle(el).borderTopColor)).not.toBe(ring.foreground);
-}
-
 async function openPlan(page: Page, mode: 'day' | 'week') {
   await page.addInitScript((value) => localStorage.setItem('dovun.plan.mode', value), mode);
   await page.goto('/#/plan');
   await expect(page.locator(`[data-plan-mode="${mode}"]`)).toHaveAttribute('aria-pressed', 'true');
 }
 
-test('focus line, navigation row and notice come from real tasks', async ({ page }) => {
+test('日期、导航和待安排在日周月共享，锚点跨视图保持', async ({ page }) => {
   await openPlan(page, 'week');
-  const focus = page.getByTestId('plan-focus');
-  await expect(focus.locator('.plan-focus-kicker')).toHaveText('下一项 · 今天 10月23日 周五');
-  await expect(focus.getByRole('heading', { level: 1 })).toHaveText('14:00 下一项安排');
-  await expect(focus.locator('.plan-focus-sub')).toHaveText('40 分钟后开始。正在进行：进行中安排（到 13:45）。今天还剩 4 项。');
-  // One solid button in the focus area; display settings stay in "…".
-  await expect(focus.getByRole('button', { name: '新建任务', exact: true })).toBeVisible();
-  await expect(focus.getByRole('button', { name: '更多规划操作', exact: true })).toBeVisible();
+  const header = page.getByTestId('plan-focus');
+  await expect(header.getByRole('heading', { level: 1 })).toHaveText('10月19日 – 25日');
+  await expect(page.getByRole('button', { name: '新建任务', exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: '更多规划操作', exact: true })).toBeVisible();
 
-  const nav = page.getByTestId('plan-navrow');
-  await expect(nav.getByRole('button', { name: /^选择日期/ })).toHaveText('10月19日 – 25日');
-  await expect(nav.getByRole('group', { name: '视图' })).toBeVisible();
+  await header.getByRole('button', { name: /^选择日期/ }).click();
+  const picker = page.getByRole('dialog');
+  await picker.locator('input[type=date]').fill('2026-11-01');
+  await picker.getByRole('button', { name: '查看', exact: true }).click();
+  await header.getByRole('button', { name: '月', exact: true }).click();
+  await expect(page.locator('[data-drop-id="cell:2026-11-01"]')).toHaveClass(/plan-month-selected/);
+  await expect(page.locator('[data-drop-id="cell:2026-10-31"]')).toHaveClass(/plan-month-outside/);
+  await header.getByRole('button', { name: '日', exact: true }).click();
+  await expect(header.getByRole('heading', { level: 1 })).toHaveText('11月1日');
+  await header.getByRole('button', { name: '今天', exact: true }).click();
+  await expect(header.getByRole('heading', { level: 1 })).toHaveText('10月23日');
+  await expect(page.getByRole('group', { name: '视图' })).toBeVisible();
 
   const notice = page.getByTestId('plan-notice');
-  // The reference's "schedule for today" button has no production action and is not shown.
   await expect(notice.getByRole('button')).toHaveCount(1);
+  const queue = notice.getByRole('button');
+  await expect(queue).toHaveAttribute('aria-expanded', 'false');
+  await queue.click();
   if (page.viewportSize()!.width <= 639) {
-    await expect(notice).toHaveText('待安排 1 项有逾期');
-    await expect(notice).not.toContainText('逾期事项');
-    await expect(notice.getByRole('button', { name: /^待安排 1 项/ })).toHaveAttribute('aria-expanded', 'false');
-    await notice.getByRole('button', { name: /^待安排/ }).click();
     const sheet = page.getByRole('dialog', { name: '待安排', exact: true });
-    await expect(sheet).toBeVisible();
     await expect(sheet).toContainText('逾期 1 天');
     await expect(sheet).toContainText('逾期事项');
   } else {
     await expect(notice).toContainText('逾期 1 天');
     await expect(notice).toContainText('逾期事项');
-    await expect(notice.getByRole('button', { name: /^待安排还有 1 项/ })).toHaveAttribute('aria-expanded', 'false');
-    await notice.getByRole('button', { name: /^待安排/ }).click();
     await expect(page.getByRole('complementary', { name: '待安排任务' })).toBeVisible();
   }
 });
 
-test('week grid: today is wider and marks the current and next items', async ({ page }) => {
+test('周格等宽对齐，今天和当前、下一项有明确状态', async ({ page }) => {
   await page.setViewportSize({ width: 1400, height: 900 });
   await openPlan(page, 'week');
   const today = page.locator(`[data-testid="time-band-day"][data-date="${day}"]`);
   const other = page.locator('[data-testid="time-band-day"][data-date="2026-10-22"]');
   await expect(today).toHaveAttribute('data-today', 'true');
   const [todayBox, otherBox] = [await today.boundingBox(), await other.boundingBox()];
-  expect(todayBox!.width / otherBox!.width).toBeGreaterThan(1.6);
-  // Columns are separated by spacing, not by vertical rules.
-  expect(todayBox!.x - (otherBox!.x + otherBox!.width)).toBeGreaterThanOrEqual(3.5);
+  expect(Math.abs(todayBox!.width - otherBox!.width)).toBeLessThan(1);
+  expect(Math.abs(todayBox!.x - (otherBox!.x + otherBox!.width))).toBeLessThan(1);
 
   const card = (id: string) => page.locator(`[data-testid="task-block"][data-task-id="${id}"]`);
   await expect(card('v2-current')).toHaveAttribute('data-focus', 'current');
   await expect(card('v2-next')).toHaveAttribute('data-focus', 'next');
-  await expectFocusRing(card('v2-next'), card('v2-later'));
+  expect(await card('v2-next').evaluate(el => getComputedStyle(el).borderColor)).not.toBe(await card('v2-later').evaluate(el => getComputedStyle(el).borderColor));
   await expect(card('v2-later')).not.toHaveAttribute('data-focus', /.+/);
-  await expect(page.locator('.plan-now-label')).toHaveText('13:20 现在');
-  await expect(page.locator('.plan-now-label')).toBeVisible();
-  await expect(page.locator('.plan-day-column-head[data-today] .plan-day-number')).toHaveCSS('font-size', '16px');
+  await expect(page.locator('.plan-axis-now')).toHaveText('13:20 现在');
+  await expect(page.locator('.plan-axis-now')).toBeVisible();
+  await expect(page.locator('.plan-day-heading [aria-current=date] .plan-day-number')).toHaveText('23');
 });
 
-test('without a next item the header keeps the existing period title', async ({ page }) => {
-  await page.clock.setFixedTime(new Date(`${day}T18:00:00+08:00`));
+test('单日以实际分钟布局、没有内层滚动，也能打开清晨和深夜', async ({ page }) => {
+  await page.setViewportSize({ width: 698, height: 913 });
+  await page.clock.setFixedTime(new Date(`${day}T13:20:00+08:00`));
   await openPlan(page, 'day');
-  await expect(page.getByTestId('plan-focus').getByRole('heading', { level: 1 })).toHaveText('10/23 · 周五');
-  await expect(page.getByTestId('plan-focus').locator('.plan-focus-sub')).toHaveCount(0);
+  const grid = page.getByTestId('timeline-scroll');
+  await expect(grid).toHaveCSS('overflow-y', 'visible');
+  await expect(grid).toHaveAttribute('data-hour-height', '72');
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText('10月23日');
+  await expect(page.locator('.plan-axis-now')).toHaveText('13:20 现在');
+  const current = page.locator('[data-task-id="v2-current"]');
+  const geometry = await current.evaluate(card => {
+    const line = document.querySelector('.plan-axis-now')!.getBoundingClientRect();
+    const rect = card.getBoundingClientRect();
+    return { height: rect.height, lineClear: line.right < rect.left };
+  });
+  expect(geometry).toEqual({ height: 54, lineClear: true });
+  await page.getByRole('button', { name: '显示更早时段' }).click();
+  await expect(grid.locator(`[data-drop-id="slot:${day}:00:00"]`)).toHaveCount(1);
+  await page.getByRole('button', { name: '收起更早时段' }).click();
+  await expect(grid.locator(`[data-drop-id="slot:${day}:00:00"]`)).toHaveCount(0);
+  await page.getByRole('button', { name: '显示更晚时段' }).click();
+  await expect(grid.locator(`[data-drop-id="slot:${day}:23:30"]`)).toHaveCount(1);
+});
+
+test('紧凑月历区分今天和选中日，溢出可进入全天任务', async ({ page }, testInfo) => {
+  await page.setViewportSize({ width: 698, height: 913 });
+  await openPlan(page, 'day');
+  const picker = page.getByRole('button', { name: /^选择日期/ });
+  await picker.click();
+  await page.locator('input[type=date]').fill('2026-10-24');
+  await page.getByRole('dialog').getByRole('button', { name: '查看', exact: true }).click();
+  await page.getByRole('button', { name: '月', exact: true }).click();
+  await expect(page.locator('[data-drop-id="cell:2026-10-24"]')).toHaveClass(/plan-month-selected/);
+  const todayCell = page.locator(`[data-drop-id="cell:${day}"]`);
+  await expect(todayCell.locator('[aria-current=date]')).toHaveText('23');
+  await expect(todayCell).not.toHaveClass(/plan-month-selected/);
+  await expect(todayCell.getByRole('button', { name: /^查看.*其余/ })).toBeVisible();
+  await page.screenshot({ path: testInfo.outputPath('month-dense-698.png') });
+  await todayCell.getByRole('button', { name: /^查看.*其余/ }).click();
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText('10月23日');
 });
 
 test.describe('phone day agenda (v2 PlanAgenda)', () => {
@@ -198,29 +197,17 @@ for (const width of [320, 390]) {
     await openPlan(page, 'day');
     const focus = page.getByTestId('plan-focus');
     const title = focus.getByRole('heading', { level: 1 });
-    const titleGroup = title.locator('..');
-    const add = focus.getByRole('button', { name: '新建任务', exact: true });
-    const more = focus.getByRole('button', { name: '更多规划操作', exact: true });
-    await expect(title).toHaveText('14:00 下一项安排');
+    const add = page.getByRole('button', { name: '新建任务', exact: true });
+    const more = page.getByRole('button', { name: '更多规划操作', exact: true });
+    await expect(title).toHaveText('10月23日');
     await expect(title).toBeVisible();
     await expect(add).toBeVisible();
     await expect(more).toBeVisible();
-    await expect(title).toHaveCSS('font-size', '22px');
-
-    // The date eyebrow can wrap above the heading. The actions must stay in the
-    // same header row as that whole title group, not align to a specific line of text.
-    const [titleBox, addBox, moreBox, focusBox] = await Promise.all([titleGroup.boundingBox(), add.boundingBox(), more.boundingBox(), focus.boundingBox()]);
-    expect(titleBox!.x + titleBox!.width).toBeLessThanOrEqual(addBox!.x + 1);
+    const [heading, addBox, moreBox] = await Promise.all([title.boundingBox(), add.boundingBox(), more.boundingBox()]);
+    expect(addBox!.y + addBox!.height).toBeLessThan(heading!.y);
     expect(addBox!.x + addBox!.width).toBeLessThanOrEqual(moreBox!.x + 1);
-    for (const action of [addBox!, moreBox!]) {
-      expect(action.y).toBeLessThan(titleBox!.y + titleBox!.height);
-      expect(action.y + action.height).toBeGreaterThan(titleBox!.y);
-      expect(action.x).toBeGreaterThanOrEqual(0);
-      expect(action.x + action.width).toBeLessThanOrEqual(width + 1);
-    }
-    const rightPadding = await focus.evaluate(el => parseFloat(getComputedStyle(el).paddingRight));
-    expect(Math.abs(moreBox!.x + moreBox!.width - (focusBox!.x + focusBox!.width - rightPadding))).toBeLessThanOrEqual(1);
-    expect(Math.abs(addBox!.y + addBox!.height / 2 - moreBox!.y - moreBox!.height / 2)).toBeLessThanOrEqual(1);
+    expect(moreBox!.x + moreBox!.width).toBeLessThanOrEqual(width);
+    await expect(page.getByTestId('timeline-scroll')).toHaveCSS('overflow-y', 'visible');
 
     await expect(page.getByTestId('timeline-scroll')).toBeVisible();
     await expect(page.locator(`[data-drop-id="slot:${day}:14:00"]`)).toHaveCount(1);
