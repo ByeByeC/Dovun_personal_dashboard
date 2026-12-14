@@ -73,7 +73,7 @@ export function openNoteDraft(scope: string, node: LearningNode) {
   };
 }
 
-export function persistNoteBranch(key: string, draft: NoteDraft, legacy?: { key: string; raw: string } | null) {
+export function persistNoteBranch(key: string, draft: NoteDraft, legacy?: { key: string; raw: string } | null, adopted?: StoredBranch) {
   try {
     if (draftDirty(draft) || draft.pending) localStorage.setItem(key, JSON.stringify(draft));
     else localStorage.removeItem(key);
@@ -83,13 +83,13 @@ export function persistNoteBranch(key: string, draft: NoteDraft, legacy?: { key:
     try { if (sessionStorage.getItem(legacy.key) === legacy.raw) sessionStorage.removeItem(legacy.key); }
     catch { /* The durable copy is authoritative; a stale legacy copy can be retried. */ }
   }
+  // A reopened note takes over an unchanged recovery snapshot only after saving
+  // its own copy. An intervening edit from another window remains a real branch.
+  if (adopted && adopted.key !== key) {
+    try { if (localStorage.getItem(adopted.key) === adopted.raw) localStorage.removeItem(adopted.key); }
+    catch { /* Keeping the additional recovery copy is safe. */ }
+  }
   return true;
-}
-
-export function removeAdoptedNoteBranch(branch?: StoredBranch) {
-  if (!branch) return;
-  try { if (localStorage.getItem(branch.key) === branch.raw) localStorage.removeItem(branch.key); }
-  catch { /* Keeping the additional recovery copy is safe. */ }
 }
 
 const activeNoteFlush = new Map<string, () => boolean>();

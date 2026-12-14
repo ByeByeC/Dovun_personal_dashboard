@@ -18,7 +18,7 @@ import { learningKey, learningWrite } from '@/lib/learning-api.js';
 import { EditorRuntime } from '@/lib/task-editor-runtime.js';
 import type { LearningNode, LearningMap } from './learning-model.js';
 import { masteryStates } from './learning-model.js';
-import { draftDirty, freshDraft, NOTE_DETAIL_LIMIT, noteFields, openNoteDraft, persistNoteBranch, rebaseDraft, registerNoteFlush, removeAdoptedNoteBranch, type NoteDraft, type NoteFields } from './note-draft.js';
+import { draftDirty, freshDraft, NOTE_DETAIL_LIMIT, noteFields, openNoteDraft, persistNoteBranch, rebaseDraft, registerNoteFlush, type NoteDraft, type NoteFields } from './note-draft.js';
 
 export function LearningNote({ node, map, scope, onBack, onDelete, onAskAssistant, onPractice, path }: {
   node: LearningNode; map: LearningMap; scope: string; onBack: () => void; onDelete: () => void; onAskAssistant?: () => boolean | void;
@@ -41,7 +41,8 @@ export function LearningNote({ node, map, scope, onBack, onDelete, onAskAssistan
   const opened = useRef(false);
   const adopted = useRef(recovery.adopted);
   const persist = (next: NoteDraft) => {
-    const saved = persistNoteBranch(recovery.key, next, recovery.legacy);
+    const saved = persistNoteBranch(recovery.key, next, recovery.legacy, adopted.current);
+    if (saved) adopted.current = undefined;
     setStorageFailed(!saved);
     return saved;
   };
@@ -86,10 +87,7 @@ export function LearningNote({ node, map, scope, onBack, onDelete, onAskAssistan
       if (result.status !== 'applied') throw new Error(t('savePending'));
       const saved = result.results?.[0] as LearningNode | undefined;
       const clean = saved ? freshDraft(saved) : { ...freshDraft(node), ...noteFields(draft), base: noteFields(draft), revision: draft.revision + 1 };
-      if (applyDraft(clean)) {
-        removeAdoptedNoteBranch(adopted.current);
-        adopted.current = undefined;
-      }
+      applyDraft(clean);
       await client.invalidateQueries({ queryKey: ['learning-map', map.id] });
       await client.invalidateQueries({ queryKey: ['learning-maps'] });
       toast.success(t('saved'));
@@ -137,6 +135,6 @@ export function LearningNote({ node, map, scope, onBack, onDelete, onAskAssistan
       <Button variant="ghost" className="min-h-11" disabled={saving || !dirty && !pending} onClick={() => setDiscard(true)}>{t('discard')}</Button>
       <Button variant="ghost" className="min-h-11 text-destructive" disabled={saving} onClick={onDelete}><Trash2 />{t('deleteNode')}</Button>
     </footer>
-    {discard && <ConfirmDialog title={t('discard')} itemName={draft.title} description={t('discardHint')} onCancel={() => setDiscard(false)} onConfirm={() => { if (applyDraft(freshDraft(node))) { removeAdoptedNoteBranch(adopted.current); adopted.current = undefined; setDiscard(false); } }} />}
+    {discard && <ConfirmDialog title={t('discard')} itemName={draft.title} description={t('discardHint')} onCancel={() => setDiscard(false)} onConfirm={() => { if (applyDraft(freshDraft(node))) setDiscard(false); }} />}
   </section>;
 }

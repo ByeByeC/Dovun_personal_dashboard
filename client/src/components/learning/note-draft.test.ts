@@ -58,4 +58,29 @@ describe('note draft recovery', () => {
     expect(persistNoteBranch(first.key, { ...draft, detail: 'base', pending: undefined })).toBe(true);
     expect(noteDraftBranches('owner', node).map(branch => branch.draft.detail)).toEqual(['other branch']);
   });
+
+  it('restores the last edit on a second reopen without retaining a stale copy', () => {
+    const first = openNoteDraft('owner', node);
+    const original = { ...draft, pending: undefined };
+    expect(persistNoteBranch(first.key, original)).toBe(true);
+    const second = openNoteDraft('owner', node);
+    expect(second.draft).toEqual(original);
+    expect(persistNoteBranch(second.key, second.draft, second.legacy, second.adopted)).toBe(true);
+    const edited = { ...original, detail: 'edited after reopening\n\n' };
+    expect(persistNoteBranch(second.key, edited)).toBe(true);
+    expect(openNoteDraft('owner', node).draft).toEqual(edited);
+  });
+
+  it('keeps a recovery snapshot if takeover fails or another window updated it', () => {
+    const first = openNoteDraft('owner', node);
+    expect(persistNoteBranch(first.key, draft)).toBe(true);
+    const second = openNoteDraft('owner', node);
+    const write = vi.spyOn(localStorage, 'setItem').mockImplementationOnce(() => { throw new Error('quota'); });
+    expect(persistNoteBranch(second.key, second.draft, second.legacy, second.adopted)).toBe(false);
+    expect(noteDraftBranches('owner', node)).toHaveLength(1);
+    write.mockRestore();
+    expect(persistNoteBranch(first.key, { ...draft, detail: 'changed in another window' })).toBe(true);
+    expect(persistNoteBranch(second.key, second.draft, second.legacy, second.adopted)).toBe(true);
+    expect(noteDraftBranches('owner', node).map(item => item.draft.detail)).toEqual(['changed in another window', draft.detail]);
+  });
 });

@@ -56,6 +56,31 @@ static EXIT_SEQUENCE: AtomicU64 = AtomicU64::new(1);
 static EXIT_READY: AtomicBool = AtomicBool::new(false);
 static EXIT_REQUEST: Mutex<Option<u64>> = Mutex::new(None);
 
+#[cfg(target_os = "macos")]
+fn install_safe_quit_menu(app: &tauri::App) -> tauri::Result<()> {
+    use tauri::menu::{Menu, MenuItem};
+
+    let menu = Menu::default(app.handle())?;
+    // Tauri's default macOS application submenu ends in the predefined Quit
+    // item. It sends terminate: directly, bypassing AppHandle::exit.
+    if let Some(application) = menu.items()?.first().and_then(|item| item.as_submenu()) {
+        if let Some(index) = application.items()?.len().checked_sub(1) {
+            application.remove_at(index)?;
+            application.insert(
+                &MenuItem::with_id(app, "dovun-safe-quit", tr!("退出 Dovun", "Quit Dovun"), true, Some("Cmd+Q"))?,
+                index,
+            )?;
+        }
+    }
+    app.set_menu(menu)?;
+    app.on_menu_event(|app, event| {
+        if event.id().as_ref() == "dovun-safe-quit" {
+            app.exit(0);
+        }
+    });
+    Ok(())
+}
+
 fn report_exit_blocked(app: &AppHandle) {
     app.dialog().message(tr!(
         "编辑内容尚未确认落盘。请返回编辑器结束输入并重试退出。",
@@ -183,6 +208,8 @@ pub fn run() {
                     .with_state_flags(StateFlags::SIZE | StateFlags::POSITION | StateFlags::MAXIMIZED | StateFlags::DECORATIONS | StateFlags::FULLSCREEN)
                     .build(),
             )?;
+            #[cfg(target_os = "macos")]
+            install_safe_quit_menu(app)?;
             tauri::WebviewWindowBuilder::from_config(app, &app.config().app.windows[0])?.build()?;
             if let Some(window) = app.get_webview_window("main") {
                 let _ = window.set_min_size(Some(LogicalSize::new(578.0, 640.0)));
