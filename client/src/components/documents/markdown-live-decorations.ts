@@ -272,6 +272,8 @@ function ranges(state: EditorState, blocks: readonly SyntaxNode[]): Range<Decora
         );
       }
       if (!isLineSelected(last)) hide(last.from, last.to);
+      // The children beyond the fence markers belong to the code parser.
+      return false;
     }
   }
   for (const block of blocks) walk(block);
@@ -317,7 +319,10 @@ const decorations = StateField.define({
       // Only reuse surrounding blocks for plain text within a paragraph or
       // a proven interior code line. Markdown structure edits rebuild.
       let local = true;
+      let plainBlock: SyntaxNode | undefined;
+      let edits = 0;
       tr.changes.iterChanges((a, b, c, d, insert) => {
+        edits += 1;
         const previous = blocksBetween(before, a, b),
           current = blocksBetween(after, c, d);
         const block = previous[0],
@@ -343,9 +348,22 @@ const decorations = StateField.define({
           !/^[\p{L}\p{N}]*$/u.test(before.doc.sliceString(a, b))
         )
           local = false;
-        add(c, d);
+        if (local && block.name === 'Paragraph' && !block.firstChild && !next.firstChild) {
+          plainBlock = next;
+        }
+        for (const node of current) dirty.set(node.from, node);
       });
       if (!local) return decorate(after);
+      const unchangedPlainBlock = edits === 1 ? plainBlock : undefined;
+      if (unchangedPlainBlock) {
+        // A text-only paragraph has no Markdown decorations. If both
+        // selections stay inside it, no other block needs to be revealed.
+        const inside = (from: number, to: number) => from > unchangedPlainBlock.from && to <= unchangedPlainBlock.to;
+        const beforeInside = before.selection.ranges.every(selection =>
+          inside(tr.changes.mapPos(selection.from, -1), tr.changes.mapPos(selection.to, 1)));
+        const afterInside = after.selection.ranges.every(selection => inside(selection.from, selection.to));
+        if (beforeInside && afterInside) return old.map(tr.changes);
+      }
     }
     for (const selection of before.selection.ranges)
       add(tr.changes.mapPos(selection.from, -1), tr.changes.mapPos(selection.to, 1));

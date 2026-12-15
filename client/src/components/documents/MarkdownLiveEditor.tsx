@@ -1,6 +1,7 @@
 import { useLayoutEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Compartment, EditorState, Prec, Transaction } from '@codemirror/state';
+import type { Text } from '@codemirror/state';
 import { drawSelection, EditorView, keymap } from '@codemirror/view';
 import { defaultKeymap, history, historyKeymap, isolateHistory } from '@codemirror/commands';
 import { HighlightStyle, syntaxHighlighting } from '@codemirror/language';
@@ -64,6 +65,7 @@ export default function MarkdownLiveEditor({
     const makeParser = () =>
       markdown({ base: markdownLanguage, codeLanguages: fenceLanguages, completeHTMLTags: false });
     let lastViewBody = String(snapshot().content);
+    let lastViewDoc: Text | undefined;
     let format = markdownBuffer(lastViewBody);
     let composing = false;
     let pendingPaste = '';
@@ -74,11 +76,15 @@ export default function MarkdownLiveEditor({
     let objectUrls: string[] = [];
     let bindingsKey = '';
     let locked = false;
+    let shownLanguage = '';
     const viewAccess = () => [EditorState.readOnly.of(locked), EditorView.editable.of(!locked)];
 
     function transfer(view: EditorView) {
-      const raw = format.restore(view.state.doc.toString());
-      lastViewBody = raw;
+      if (lastViewDoc !== view.state.doc) {
+        lastViewDoc = view.state.doc;
+        lastViewBody = format.restore(lastViewDoc.toString());
+      }
+      const raw = lastViewBody;
       if (snapshot().content === raw) return true;
       transferring = true;
       try {
@@ -121,9 +127,10 @@ export default function MarkdownLiveEditor({
       setLarge(oversized);
       setMixed(format.readOnly);
       setSyntaxVisible(false);
-      setLanguage('');
+      shownLanguage = '';
+      setLanguage(shownLanguage);
       locked = readOnly || snapshot().readOnly || Boolean(snapshot().staleBranches.length) || format.readOnly;
-      return EditorState.create({
+      const state = EditorState.create({
         doc: format.text,
         extensions: [
           permissions.of(viewAccess()),
@@ -192,11 +199,17 @@ export default function MarkdownLiveEditor({
               update.transactions.some((transaction) => transaction.effects.length)
             ) {
               const activeFence = fenceFor(update.state);
-              setLanguage(activeFence ? normalizeCodeLanguage(activeFence.token) || 'plain' : '');
+              const nextLanguage = activeFence ? normalizeCodeLanguage(activeFence.token) || 'plain' : '';
+              if (nextLanguage !== shownLanguage) {
+                shownLanguage = nextLanguage;
+                setLanguage(nextLanguage);
+              }
             }
           }),
         ],
       });
+      lastViewDoc = state.doc;
+      return state;
     }
     const view = new EditorView({ state: createState(String(snapshot().content)), parent: host.current! });
     instance.current = view;

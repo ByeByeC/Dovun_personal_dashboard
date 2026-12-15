@@ -5,8 +5,10 @@ export const textEditBudgetBytes = defaultEditBudgets.text;
 export const textReadingPageSize = 10_000;
 
 export function withinTextEditBudget(value: string, limit = editBudgets().text) {
-  // Every UTF-16 unit costs at least one UTF-8 byte, so bound the allocation first.
-  return value.length <= limit && new TextEncoder().encode(value).byteLength <= limit;
+  // Each UTF-16 unit takes one to three UTF-8 bytes, including the replacement
+  // character for an unpaired surrogate. Measure only in the uncertain range.
+  return value.length <= Math.floor(limit / 3)
+    || (value.length <= limit && new TextEncoder().encode(value).byteLength <= limit);
 }
 
 /** UTF-16 boundaries without splitting surrogate pairs or allocating a copy of all characters. */

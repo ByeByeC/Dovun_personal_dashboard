@@ -2,6 +2,12 @@ import { describe, expect, it } from 'vitest';
 import { textEditBudgetBytes, textPageOffsets, withinTextEditBudget } from './text-budget.js';
 
 describe('plain text and Markdown browser budget', () => {
+  it('keeps exact UTF-8 boundaries for emoji and unpaired UTF-16 surrogates', () => {
+    expect(withinTextEditBudget('😀', 4)).toBe(true);
+    expect(withinTextEditBudget('😀', 3)).toBe(false);
+    expect(withinTextEditBudget('\uD800', 3)).toBe(true);
+    expect(withinTextEditBudget('\uD800', 2)).toBe(false);
+  });
   it('checks actual UTF-8 bytes and allows the exact limit', () => {
     expect(withinTextEditBudget('a'.repeat(textEditBudgetBytes))).toBe(true);
     expect(withinTextEditBudget('a'.repeat(textEditBudgetBytes + 1))).toBe(false);
