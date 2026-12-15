@@ -586,14 +586,30 @@ test('侧栏位置仍能创建，任务可拖放、缩放、完成和打开详�
 
   if (testInfo.project.name !== 'mobile') {
     await page.setViewportSize({ width: 1280, height: 900 });
-    await block.scrollIntoViewIfNeeded();
+    // scrollIntoViewIfNeeded leaves this card on the bottom edge. The end handle
+    // then sits in the auto-scroll band, and a 36px drag snaps back to 15:00.
+    await block.evaluate(node => {
+      const main = node.closest('main');
+      if (!main) return;
+      const rect = node.getBoundingClientRect();
+      const viewport = main.getBoundingClientRect();
+      main.scrollTop += rect.y + rect.height / 2 - viewport.y - viewport.height / 2;
+    });
+    await page.evaluate(async () => {
+      const title = document.querySelector('h1');
+      await Promise.all((title?.getAnimations() ?? []).map(animation => animation.finished));
+    });
     const handle = block.getByLabel('调整结束：侧栏回归');
     const handleBox = await handle.boundingBox();
     if (!handleBox) throw new Error('没有缩放手柄');
-    await page.mouse.move(handleBox.x + handleBox.width / 2, handleBox.y + handleBox.height / 2);
+    const x = handleBox.x + handleBox.width / 2;
+    const y = handleBox.y + handleBox.height / 2;
+    await page.mouse.move(x, y);
     await page.mouse.down();
-    await page.mouse.move(handleBox.x + handleBox.width / 2, handleBox.y + handleBox.height / 2 + 36, { steps: 10 });
-    await page.mouse.up();
+    await page.mouse.move(x, y + 36, { steps: 10 });
+    const session = await page.context().newCDPSession(page);
+    await session.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x, y: y + 36, button: 'left', buttons: 0, clickCount: 1 });
+    await session.detach();
     await expect.poll(async () => (await (await request.get(`${apiUrl}/api/tasks/${task.id}`)).json()).data.scheduledEnd).toBe('2026-10-12T15:30');
 
     const target = day.locator('[data-drop-id="slot:2026-10-12:16:00"]');

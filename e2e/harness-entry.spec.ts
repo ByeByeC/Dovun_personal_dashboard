@@ -454,14 +454,17 @@ test('native first-page organization refreshes while the loaded pages keep their
 });
 
 type Point = { x: number; y: number };
-async function touchDrag(cdp: CDPSession, from: Point, to: Point, mid?: () => Promise<void>, cancel = false) {
+async function touchDrag(cdp: CDPSession, from: Point, to: Point, mid?: () => Promise<void>, cancel = false, releaseAtEnd = false) {
   await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ ...from, id: 1 }] });
   for (let i = 1; i <= 12; i++) {
     const x = from.x + (to.x - from.x) * i / 12, y = from.y + (to.y - from.y) * i / 12;
     await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x, y, id: 1 }] });
     if (i === 4) await mid?.();
   }
-  await cdp.send('Input.dispatchTouchEvent', { type: cancel ? 'touchCancel' : 'touchEnd', touchPoints: [] });
+  // An empty touchEnd releases non-scrolling targets. A scrolling pre on Linux
+  // keeps that touch, so the next tap never becomes a click. Name the lifted point.
+  const touchPoints = !cancel && releaseAtEnd ? [{ ...to, id: 1 }] : [];
+  await cdp.send('Input.dispatchTouchEvent', { type: cancel ? 'touchCancel' : 'touchEnd', touchPoints });
 }
 
 test.describe('Android Harness navigation', () => {
@@ -670,8 +673,15 @@ test.describe('Android Harness navigation', () => {
       expect(sample.scrollWidth).toBeGreaterThan(sample.clientWidth);
       expect(sample.from.x - sample.to.x).toBeGreaterThan(60);
       expect(await code.evaluate(el => el.scrollLeft)).toBe(0);
-      await touchDrag(cdp, sample.from, sample.to);
+      const horizontal = await code.evaluateHandle(el => {
+        const state = { ended: false };
+        const onEnd = () => { state.ended = true; el.removeEventListener('scrollend', onEnd); };
+        el.addEventListener('scrollend', onEnd);
+        return state;
+      });
+      await touchDrag(cdp, sample.from, sample.to, undefined, false, true);
       await expect.poll(() => code.evaluate(el => el.scrollLeft)).toBeGreaterThan(0);
+      await expect.poll(() => horizontal.evaluate(state => state.ended)).toBe(true);
       await expect(drawers).toHaveCount(0);
 
       await trigger.tap();
