@@ -2,7 +2,7 @@ import { useLayoutEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Compartment, EditorState, Prec, Transaction } from '@codemirror/state';
 import { drawSelection, EditorView, keymap } from '@codemirror/view';
-import { defaultKeymap, history, historyKeymap } from '@codemirror/commands';
+import { defaultKeymap, history, historyKeymap, isolateHistory } from '@codemirror/commands';
 import { HighlightStyle, syntaxHighlighting } from '@codemirror/language';
 import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
 import { tags } from '@lezer/highlight';
@@ -63,8 +63,10 @@ export default function MarkdownLiveEditor({
     const permissions = new Compartment();
     const makeParser = () =>
       markdown({ base: markdownLanguage, codeLanguages: fenceLanguages, completeHTMLTags: false });
-    let format = markdownBuffer(String(snapshot().content));
+    let lastViewBody = String(snapshot().content);
+    let format = markdownBuffer(lastViewBody);
     let composing = false;
+    let pendingPaste = '';
     let transferring = false;
     let disposed = false;
     let completion: ReturnType<typeof setTimeout> | undefined;
@@ -76,6 +78,7 @@ export default function MarkdownLiveEditor({
 
     function transfer(view: EditorView) {
       const raw = format.restore(view.state.doc.toString());
+      lastViewBody = raw;
       if (snapshot().content === raw) return true;
       transferring = true;
       try {
@@ -93,6 +96,17 @@ export default function MarkdownLiveEditor({
         completion = setTimeout(endComposition, 20);
         return;
       }
+      const pasted = pendingPaste;
+      pendingPaste = '';
+      // Apply to the settled selection. The input method still owns the marked
+      // range, so the browser's default paste must never replace it.
+      if (pasted && !view.state.readOnly) {
+        view.dispatch({
+          ...view.state.replaceSelection(pasted),
+          annotations: isolateHistory.of('full'),
+          userEvent: 'input.paste',
+        });
+      }
       const captured = transfer(view);
       composing = false;
       if (captured) session.setEditorPending(viewKey, false);
@@ -101,6 +115,7 @@ export default function MarkdownLiveEditor({
       compositionCallback.current(false);
     }
     function createState(raw: string) {
+      lastViewBody = raw;
       format = markdownBuffer(raw);
       const oversized = format.text.length > previewLimit;
       setLarge(oversized);
@@ -141,6 +156,7 @@ export default function MarkdownLiveEditor({
           EditorView.domEventHandlers({
             compositionstart(_event, view) {
               clearTimeout(completion);
+              pendingPaste = '';
               composing = true;
               markEditorComposition(view, true);
               session.setEditorPending(viewKey, true);
@@ -158,8 +174,8 @@ export default function MarkdownLiveEditor({
           EditorView.updateListener.of((update) => {
             if (update.docChanged) {
               const oversized = update.state.doc.length > previewLimit;
-              setLarge(oversized);
               if (oversized !== update.startState.doc.length > previewLimit) {
+                setLarge(oversized);
                 queueMicrotask(() => {
                   if (!disposed && oversized === update.view.state.doc.length > previewLimit) {
                     update.view.dispatch({ effects: parser.reconfigure(oversized ? [] : makeParser()) });
@@ -184,6 +200,20 @@ export default function MarkdownLiveEditor({
     }
     const view = new EditorView({ state: createState(String(snapshot().content)), parent: host.current! });
     instance.current = view;
+    const deferPaste = (event: ClipboardEvent) => {
+      if (!composing && !view.composing) return;
+      event.preventDefault();
+      event.stopPropagation();
+      const text = event.clipboardData?.getData('text/plain');
+      if (text && !view.state.readOnly) pendingPaste = text;
+    };
+    const abandonPaste = (event: FocusEvent) => {
+      // WKWebView can temporarily lose focus to its own clipboard prompt.
+      // Cancel only when focus actually moves to another workspace control.
+      if (event.relatedTarget instanceof Node && !view.dom.contains(event.relatedTarget)) pendingPaste = '';
+    };
+    view.dom.addEventListener('paste', deferPaste, true);
+    view.contentDOM.addEventListener('focusout', abandonPaste);
 
     async function refreshMedia() {
       const entries = snapshot().relativeReferences ?? [];
@@ -191,6 +221,7 @@ export default function MarkdownLiveEditor({
       const key = JSON.stringify([oversized, entries]);
       if (key === bindingsKey) return;
       bindingsKey = key;
+      if (!media && (oversized || !entries.length)) return;
       media?.abort();
       const controller = new AbortController();
       media = controller;
@@ -233,7 +264,7 @@ export default function MarkdownLiveEditor({
       const latest = snapshot();
       if (
         typeof latest.content === 'string' &&
-        latest.content !== format.restore(view.state.doc.toString())
+        latest.content !== lastViewBody
       ) {
         if (
           !view.state.readOnly &&
@@ -264,6 +295,8 @@ export default function MarkdownLiveEditor({
       objectUrls.forEach(URL.revokeObjectURL);
       unsubscribe();
       unregister();
+      view.dom.removeEventListener('paste', deferPaste, true);
+      view.contentDOM.removeEventListener('focusout', abandonPaste);
       markEditorComposition(view, false);
       if (composing) compositionCallback.current(false);
       view.destroy();

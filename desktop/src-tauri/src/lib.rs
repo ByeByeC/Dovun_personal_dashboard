@@ -82,11 +82,11 @@ fn install_safe_quit_menu(app: &tauri::App) -> tauri::Result<()> {
 }
 
 /// AppKit normally evaluates the menu shortcut after delivering the event to the
-/// active text input client. WKWebView can route Q into marked text first.
+/// active text input client. WKWebView can route Q or V into marked text first.
 #[cfg(target_os = "macos")]
-fn install_main_window_quit_shortcut(window: &tauri::WebviewWindow) -> tauri::Result<()> {
+fn install_main_window_shortcuts(window: &tauri::WebviewWindow) -> tauri::Result<()> {
     use block2::RcBlock;
-    use objc2::{class, msg_send, runtime::AnyObject};
+    use objc2::{class, msg_send, runtime::AnyObject, sel};
 
     let main_window = window.ns_window()? as usize;
     let app = window.app_handle().clone();
@@ -97,7 +97,7 @@ fn install_main_window_quit_shortcut(window: &tauri::WebviewWindow) -> tauri::Re
         if event.is_null() {
             return event;
         }
-        // Only this main NSWindow's events, before WebKit and the IME see Q.
+        // Only this main NSWindow's events, before WebKit and the IME see them.
         unsafe {
             let event_window: *mut AnyObject = msg_send![event, window];
             let flags: usize = msg_send![event, modifierFlags];
@@ -113,6 +113,15 @@ fn install_main_window_quit_shortcut(window: &tauri::WebviewWindow) -> tauri::Re
                 return event;
             }
             let letter: u16 = msg_send![characters, characterAtIndex: 0usize];
+            if letter == u16::from(b'v') || letter == u16::from(b'V') {
+                // Follow the Edit menu's responder chain. AppKit owns the
+                // clipboard and WebKit delivers the real paste event.
+                let application: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
+                let target = std::ptr::null_mut::<AnyObject>();
+                let handled: bool =
+                    msg_send![application, sendAction: sel!(paste:), to: target, from: target];
+                return if handled { std::ptr::null_mut() } else { event };
+            }
             if letter != u16::from(b'q') && letter != u16::from(b'Q') {
                 return event;
             }
@@ -266,7 +275,7 @@ pub fn run() {
             tauri::WebviewWindowBuilder::from_config(app, &app.config().app.windows[0])?.build()?;
             if let Some(window) = app.get_webview_window("main") {
                 #[cfg(target_os = "macos")]
-                install_main_window_quit_shortcut(&window)?;
+                install_main_window_shortcuts(&window)?;
                 let _ = window.set_min_size(Some(LogicalSize::new(578.0, 640.0)));
                 let _ = window.show();
                 let _ = SPLASH_URL.set(window.url().unwrap_or_else(|_| "index.html".parse().expect("splash url")));

@@ -39,11 +39,16 @@ export function SidebarScroll({ children, className }: { children: ReactNode; cl
     if (!scroller || !rail || !thumb || !content) return;
     const update = () => paint(scroller, rail, thumb);
     update();
-    const observer = new ResizeObserver(update);
+    let frame = 0;
+    const observer = new ResizeObserver(() => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(update);
+    });
     observer.observe(scroller);
     observer.observe(content);
     return () => {
       observer.disconnect();
+      cancelAnimationFrame(frame);
       window.clearTimeout(timerRef.current);
     };
   }, []);

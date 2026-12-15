@@ -20,7 +20,7 @@ import { contentText, emptyRichDocument } from '../../../../server/src/domain/do
 import { documentTabs, openDocument, takeTitleFocus, useOpenDocuments, type OpenDocumentTab } from './open.js';
 import { leaveDocumentViews } from './leave.js';
 import { DocumentSupplement } from './DocumentSupplement.js';
-import { isInternalMarkdownLiveEnabled, TextDocumentEditor, type TextViewMode } from './TextDocumentEditor.js';
+import { isInternalMarkdownLiveEnabled, preloadMarkdownLiveEditor, TextDocumentEditor, type TextViewMode } from './TextDocumentEditor.js';
 import { useSaveDocumentAs } from './SaveDocumentAs.js';
 import { withinTextEditBudget } from './text-budget.js';
 import { RichDocumentEditor } from './RichDocumentEditor.js';
@@ -36,7 +36,6 @@ import './documents.css';
 import { BackButton } from '@/components/ui/nav-buttons.js';
 
 const idleSubscribe = () => () => {};
-const emptySnapshot = () => null;
 const creations = new Map<string, Promise<DocumentSession>>();
 const positions = new Map<string, { scrollTop: number; mode: TextViewMode }>();
 
@@ -136,8 +135,13 @@ function DocumentPane({ scopeKey, target, viewId, onOpenTask }: { scopeKey: stri
     return () => { alive = false; };
   }, [local, registry, target.resourceId, session, t]);
   const live = session ?? existing;
-  const liveSnapshot = useSyncExternalStore(live?.subscribe ?? idleSubscribe, live?.getSnapshot ?? emptySnapshot, live?.getSnapshot ?? emptySnapshot);
-  const query = useQuery({ queryKey: ['library', 'resource', scopeKey, liveSnapshot?.resourceId ?? target.resourceId, target.revision ?? 'latest'], queryFn: () => loadResource(liveSnapshot?.resourceId ?? target.resourceId, target.revision ?? undefined), enabled: !local && !live || Boolean(liveSnapshot?.resourceId), refetchInterval: target.revision == null ? 8000 : false, retry: false,
+  const getResourceId = useCallback(() => live?.getSnapshot().resourceId, [live]);
+  const liveResourceId = useSyncExternalStore(live?.subscribe ?? idleSubscribe, getResourceId, getResourceId);
+  const query = useQuery({ queryKey: ['library', 'resource', scopeKey, liveResourceId ?? target.resourceId, target.revision ?? 'latest'], queryFn: async () => {
+    const resource = await loadResource(liveResourceId ?? target.resourceId, target.revision ?? undefined);
+    if (resource.format === 'markdown' && target.revision == null) void preloadMarkdownLiveEditor()?.catch(() => {});
+    return resource;
+  }, enabled: !local && !live || Boolean(liveResourceId), refetchInterval: target.revision == null ? 8000 : false, retry: false,
     // Comparing a whole document body against the previous poll is wasted work; the session compares versions.
     structuralSharing: false });
   useEffect(() => {
@@ -174,8 +178,16 @@ function DocumentSurface({ scopeKey, target, viewId, resource, session, snapshot
     const measure = () => setCompactToolbar(node.clientWidth < 600);
     measure();
     if (typeof ResizeObserver === 'undefined') return;
-    const observer = new ResizeObserver(measure); observer.observe(node);
-    return () => observer.disconnect();
+    let frame = 0;
+    const observer = new ResizeObserver(() => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(measure);
+    });
+    observer.observe(node);
+    return () => {
+      observer.disconnect();
+      cancelAnimationFrame(frame);
+    };
   }, []);
   const viewKey = `${scopeKey}:${target.key}:${viewId}`;
   // A freshly created document starts with its title selected, so typing names it right away.
@@ -315,7 +327,7 @@ function DocumentSurface({ scopeKey, target, viewId, resource, session, snapshot
     {!!snapshot?.uploads.some((upload) => upload.state !== 'removed' && upload.state !== 'ready') && <div className="document-upload-list">{snapshot.uploads.filter((upload) => upload.state !== 'removed' && upload.state !== 'ready').map((upload) => <div key={upload.id}><span>{upload.fileName}</span><span className="library-meta">{upload.error || t('document.uploadNotice')}</span><Button size="sm" variant="ghost" disabled={downloadingAttachment !== null} onClick={() => { void downloadLocalAttachment(upload.id, upload.fileName); }}>{t(downloadingAttachment === upload.id ? 'document.readingLocalFile' : 'document.downloadLocalFile')}</Button>{upload.state === 'failed' && <Button size="sm" variant="ghost" onClick={() => { void session?.retryUpload(upload.id); }}>{t('document.retryUpload')}</Button>}<Button size="sm" variant="ghost" onClick={() => { void session?.removeUpload(upload.id); }}>{t('document.removeUpload')}</Button></div>)}</div>}
     <div className={`document-content-frame ${panel ? 'has-document-panel' : ''}`}>
       <div ref={scroll} className="document-scroll" onScroll={(event) => positions.set(viewKey, { mode, scrollTop: event.currentTarget.scrollTop })}>
-        {format === 'richdoc-v1' && typeof value !== 'string' ? <RichDocumentEditor {...editorBridge} sessionKey={viewKey} formatSlot={formatSlot} value={value} onChange={(next) => { if (!bodyReadOnly) session?.edit(next); }} readOnly={bodyReadOnly || mode === 'read'} paginate={paginate} overHardLimit={overHardLimit} onEditAnyway={offerEdit} onCompositionChange={compositionChanged} onInsertFiles={insert} onInsertExisting={(bookmark) => { if (!bodyReadOnly) setReuse(bookmark ?? {}); }} onUndo={() => session?.undo()} onRedo={() => session?.redo()} /> : format === 'text' || format === 'markdown' ? <TextDocumentEditor liveSession={format === 'markdown' && target.revision == null ? session ?? undefined : undefined} references={snapshot?.relativeReferences ?? resource?.relativeReferences} onResolveMissing={(path) => setReuse({ path })} fileName={resource?.attachment?.fileName || title} viewKey={viewKey} onUndo={() => session?.undo()} onRedo={() => session?.redo()} value={typeof value === 'string' ? value : ''} onChange={(next) => session?.edit(next)} format={format} mode={readOnly ? 'read' : mode} readOnly={readOnly} paginate={paginate} overHardLimit={overHardLimit} onEditAnyway={offerEdit} onCompositionChange={compositionChanged} /> : resource ? <ResourceReader resource={resource} /> : null}
+        {format === 'richdoc-v1' && typeof value !== 'string' ? <RichDocumentEditor {...editorBridge} sessionKey={viewKey} formatSlot={formatSlot} value={value} onChange={(next) => { if (!bodyReadOnly) session?.edit(next); }} readOnly={bodyReadOnly || mode === 'read'} paginate={paginate} overHardLimit={overHardLimit} onEditAnyway={offerEdit} onCompositionChange={compositionChanged} onInsertFiles={insert} onInsertExisting={(bookmark) => { if (!bodyReadOnly) setReuse(bookmark ?? {}); }} onUndo={() => session?.undo()} onRedo={() => session?.redo()} /> : format === 'text' || format === 'markdown' ? <TextDocumentEditor liveSession={format === 'markdown' && target.revision == null ? session ?? undefined : undefined} references={snapshot?.relativeReferences ?? resource?.relativeReferences} onResolveMissing={(path) => setReuse({ path })} fileName={resource?.attachment?.fileName || title} viewKey={viewKey} onUndo={() => session?.undo()} onRedo={() => session?.redo()} value={typeof value === 'string' ? value : ''} onChange={(next, options) => session?.edit(next, options)} format={format} mode={readOnly ? 'read' : mode} readOnly={readOnly} paginate={paginate} overHardLimit={overHardLimit} onEditAnyway={offerEdit} onCompositionChange={compositionChanged} /> : resource ? <ResourceReader resource={resource} /> : null}
         <DocumentSupplement content={resource?.supplementalContent} viewKey={viewKey} />
       </div>
       {panel && <aside className="document-side-panel" aria-label={t(`document.${panel}`)}><div className="document-side-heading"><h3>{t(`document.${panel}`)}</h3><Button size="sm" variant="ghost" onClick={() => setPanel(null)}>{t('shared.close')}</Button></div>{panel === 'info' && resourceId ? <DocumentInfo key={`${scopeKey}:${resourceId}`} resourceId={resourceId} revision={revision} onOpenTask={onOpenTask} /> : panel === 'extracted' && resourceId ? <DocumentExtractedText key={`${scopeKey}:${resourceId}:${revision}`} resourceId={resourceId} revision={revision} chunkId={target.chunkId} /> : <DocumentOutline content={value} format={format} container={scroll} />}</aside>}

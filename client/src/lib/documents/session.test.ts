@@ -155,6 +155,18 @@ describe('document session durability and version protocol', () => {
     expect((await h.store.load(h.deps.scopeKey, 'doc-1'))[0].content).toBe('中文组词');
   });
 
+  it('undoes a paste after candidate confirmation independently of the confirmed text', async () => {
+    const h = setup(); const session = await DocumentSession.open(h.deps, resource());
+    session.setComposing(true);
+    session.edit('confirmed');
+    session.edit('confirmed\nclipboard', { history: 'separate' });
+    session.setComposing(false);
+    expect(session.undo()).toBe(true);
+    expect(session.getSnapshot().content).toBe('confirmed');
+    expect(session.redo()).toBe(true);
+    expect(session.getSnapshot().content).toBe('confirmed\nclipboard');
+  });
+
   it('captures already-typed buffers into the old scope on expiry while preventing network writes', async () => {
     const h = setup(); const session = await DocumentSession.open(h.deps, resource());
     session.registerEditor('primary', () => { session.edit('typed before expiry'); session.setEditorPending('primary', false); return true; });

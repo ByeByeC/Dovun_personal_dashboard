@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Button } from '@/components/ui/button.js';
 import { Input } from '@/components/ui/input.js';
@@ -14,16 +14,28 @@ import { markdownBuffer, markdownHardBreak } from '@/lib/markdown-source.js';
 import type { DocumentSession } from '@/lib/documents/session.js';
 import { changedRange, revealTextareaCaret } from './caret.js';
 
-const MarkdownLiveEditor = import.meta.env.VITE_DOVUN_INTERNAL_MARKDOWN_LIVE === '1'
-  ? lazy(() => import('./MarkdownLiveEditor.js'))
-  : null;
-export const isInternalMarkdownLiveEnabled = MarkdownLiveEditor !== null;
+export const isInternalMarkdownLiveEnabled = import.meta.env.VITE_DOVUN_INTERNAL_MARKDOWN_LIVE === '1';
+type LiveModule = typeof import('./MarkdownLiveEditor.js');
+let loadedLiveEditor: LiveModule | undefined;
+let loadingLiveEditor: Promise<LiveModule> | undefined;
+
+export function preloadMarkdownLiveEditor() {
+  if (!isInternalMarkdownLiveEnabled) return;
+  loadingLiveEditor ??= import('./MarkdownLiveEditor.js').then(module => {
+    loadedLiveEditor = module;
+    return module;
+  }, error => {
+    loadingLiveEditor = undefined;
+    throw error;
+  });
+  return loadingLiveEditor;
+}
 
 export type TextViewMode = 'edit' | 'read' | 'split';
 const carets = new Map<string, { start: number; end: number }>();
 export function TextDocumentEditor({ liveSession, value, onChange, format, mode, readOnly, onCompositionChange, viewKey, onUndo, onRedo, fileName, references, onResolveMissing, paginate = false, onEditAnyway, overHardLimit = false }: {
   liveSession?: DocumentSession;
-  value: string; onChange: (value: string) => void; format: string; mode: TextViewMode; readOnly: boolean; onCompositionChange: (value: boolean) => void;
+  value: string; onChange: (value: string, history?: { history: 'separate' }) => void; format: string; mode: TextViewMode; readOnly: boolean; onCompositionChange: (value: boolean) => void;
   viewKey: string; onUndo: () => boolean | void; onRedo: () => boolean | void;
   fileName?: string;
   references?: RelativeReference[]; onResolveMissing?: (path: string) => void;
@@ -41,16 +53,40 @@ export function TextDocumentEditor({ liveSession, value, onChange, format, mode,
   const [replacement, setReplacement] = useState('');
   const [match, setMatch] = useState<number | null>(null);
   const composingRef = useRef(false);
+  const pendingPaste = useRef('');
   const [compositionDraft, setCompositionDraft] = useState<string | null>(null);
   const compositionCallback = useRef(onCompositionChange); compositionCallback.current = onCompositionChange;
   const [page, setPage] = useState(0);
+  const wantsLiveEditor = isInternalMarkdownLiveEnabled && format === 'markdown' && Boolean(liveSession) && !paginate;
+  const [liveModule, setLiveModule] = useState(() => loadedLiveEditor);
+  const [liveLoadFailed, setLiveLoadFailed] = useState(false);
+  const mountedLive = useRef(false);
+  useEffect(() => {
+    if (!wantsLiveEditor || mode === 'read' || liveModule) return;
+    let active = true;
+    let frame = 0;
+    preloadMarkdownLiveEditor()?.then(
+      module => {
+        if (active) frame = requestAnimationFrame(() => setLiveModule(module));
+      },
+      () => { if (active) setLiveLoadFailed(true); },
+    );
+    return () => {
+      active = false;
+      cancelAnimationFrame(frame);
+    };
+  }, [wantsLiveEditor, mode, liveModule]);
+  useLayoutEffect(() => {
+    if (wantsLiveEditor && liveModule && mode !== 'read') mountedLive.current = true;
+  }, [wantsLiveEditor, liveModule, mode]);
+  const LiveEditor = wantsLiveEditor && (mode !== 'read' || mountedLive.current) ? liveModule?.default : undefined;
+  const loadingLive = wantsLiveEditor && mode !== 'read' && !LiveEditor && !liveLoadFailed;
   const offsets = useMemo(() => paginate ? textPageOffsets(value) : [0], [value, paginate]);
   const pageCount = Math.max(1, offsets.length - 1);
   const currentPage = Math.min(page, pageCount - 1);
-  const buffer = useMemo(() => format === 'markdown'
-    ? markdownBuffer(value) : { text: value, readOnly: false, restore: (text: string) => text }, [format, value]);
+  const buffer = useMemo(() => format === 'markdown' && !LiveEditor && !loadingLive
+    ? markdownBuffer(value) : { text: value, readOnly: false, restore: (text: string) => text }, [format, value, LiveEditor, loadingLive]);
   const locked = readOnly || buffer.readOnly;
-  const LiveEditor = format === 'markdown' && liveSession ? MarkdownLiveEditor : null;
   const language = format === 'markdown' ? 'markdown' : languageForFile(fileName);
   // The split preview re-renders the whole document, so it refreshes after a typing pause and never during composition.
   // The pause grows with the measured cost of the last refresh, so a long text does not stall after every short pause.
@@ -85,7 +121,7 @@ export function TextDocumentEditor({ liveSession, value, onChange, format, mode,
     const caret = carets.get(viewKey);
     if (caret) editor.current?.setSelectionRange(Math.min(caret.start, buffer.text.length), Math.min(caret.end, buffer.text.length));
   }, [viewKey, mode]);
-  useEffect(() => { setPage(0); setCompositionDraft(null); previewCost.current = 0; }, [viewKey]);
+  useEffect(() => { setPage(0); setCompositionDraft(null); pendingPaste.current = ''; previewCost.current = 0; }, [viewKey]);
   useEffect(() => () => { if (composingRef.current) { composingRef.current = false; markEditorComposition(composingRef, false); compositionCallback.current(false); } }, [viewKey]);
   // Undo and redo replace the whole value. Put the caret where the text changed, not at the end of the field.
   const historyBefore = useRef<string | null>(null);
@@ -130,7 +166,7 @@ export function TextDocumentEditor({ liveSession, value, onChange, format, mode,
     onChange(buffer.restore(buffer.text.slice(0, index) + replacement + buffer.text.slice(field.selectionEnd)));
     requestAnimationFrame(() => { field.focus(); field.setSelectionRange(index, index + replacement.length); });
   };
-  const text = <Textarea ref={editor} variant="inline" className="document-source" aria-label={t('document.body')} spellCheck={!language} value={compositionDraft ?? buffer.text} readOnly={locked}
+  const text = !LiveEditor && !loadingLive && <Textarea ref={editor} variant="inline" className="document-source" aria-label={t('document.body')} spellCheck={!language} value={compositionDraft ?? buffer.text} readOnly={locked}
     onChange={(event) => {
       if (composingRef.current) setCompositionDraft(event.target.value);
       else onChange(buffer.restore(event.target.value));
@@ -138,19 +174,34 @@ export function TextDocumentEditor({ liveSession, value, onChange, format, mode,
     onSelect={(event) => carets.set(viewKey, { start: event.currentTarget.selectionStart, end: event.currentTarget.selectionEnd })}
     onCompositionStart={(event) => {
       composingRef.current = true;
+      pendingPaste.current = '';
       setCompositionDraft(event.currentTarget.value);
       markEditorComposition(composingRef, true);
       onCompositionChange(true);
     }}
     onCompositionEnd={(event) => {
-      const text = buffer.restore(event.currentTarget.value);
+      const field = event.currentTarget;
+      const text = buffer.restore(field.value);
       if (text !== value) onChange(text);
+      const pasted = pendingPaste.current;
+      pendingPaste.current = '';
+      if (pasted && !field.readOnly && document.activeElement === field) {
+        field.setRangeText(pasted, field.selectionStart, field.selectionEnd, 'end');
+        onChange(buffer.restore(field.value), { history: 'separate' });
+      }
       composingRef.current = false;
       setCompositionDraft(null);
       markEditorComposition(composingRef, false);
       onCompositionChange(false);
       setCompositionEnded(count => count + 1);
     }}
+    onPaste={(event) => {
+      if (!composingRef.current) return;
+      event.preventDefault();
+      const text = event.clipboardData.getData('text/plain');
+      if (text && !locked) pendingPaste.current = text;
+    }}
+    onBlur={(event) => { if (event.relatedTarget) pendingPaste.current = ''; }}
     onKeyDown={(event) => {
       if (event.nativeEvent.isComposing || composingRef.current) return;
       if (!locked && format === 'markdown' && event.shiftKey && event.key === 'Enter') {
@@ -173,7 +224,7 @@ export function TextDocumentEditor({ liveSession, value, onChange, format, mode,
     }} />;
   return <div className="document-text-editor">
     {!LiveEditor && buffer.readOnly && <p role="status">{t('editor:mixedLineEndings')}</p>}
-    {!LiveEditor && mode !== 'read' && <div className="document-text-actions">
+    {!LiveEditor && !loadingLive && mode !== 'read' && <div className="document-text-actions">
       <Button size="sm" variant="ghost" onClick={() => setFindOpen(!findOpen)} aria-expanded={findOpen}>{t('document.findReplace')}</Button>
       <Button size="sm" variant="ghost" onClick={() => { void navigator.clipboard.writeText(value); }}>{t('document.copy')}</Button>
       <span className="library-meta">{language || t('document.plainText')}</span>
@@ -187,10 +238,10 @@ export function TextDocumentEditor({ liveSession, value, onChange, format, mode,
     </div>}
     <div className={`document-text-body ${mode === 'split' ? 'document-text-split' : ''}`}>
       {LiveEditor && liveSession
-        ? <div className="document-live-editor-column" hidden={mode === 'read'}><Suspense fallback={<p role="status">{t('document.loading')}</p>}>
+        ? <div className="document-live-editor-column" hidden={mode === 'read'}>
           <LiveEditor key={viewKey} session={liveSession} viewKey={viewKey} label={t('document.body')} readOnly={readOnly} onCompositionChange={active => { composingRef.current = active; onCompositionChange(active); if (!active) setCompositionEnded(count => count + 1); }} />
-        </Suspense></div>
-        : mode !== 'read' && text}
+        </div>
+        : loadingLive ? <p role="status">{t('document.loading')}</p> : mode !== 'read' && text}
       {mode !== 'edit' && <div className="document-reading">{preview}</div>}
     </div>
   </div>;
