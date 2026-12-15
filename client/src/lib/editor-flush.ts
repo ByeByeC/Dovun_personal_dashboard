@@ -1,3 +1,6 @@
+import { toast } from 'sonner';
+import { t } from '../i18n/index.js';
+
 const composingSources = new Set<object>();
 
 export function markEditorComposition(source: object, active: boolean) {
@@ -21,6 +24,7 @@ export async function flushLocalEditors() {
 
 /** Called by the native shell on the same origin as the mounted workspace. */
 export function installDesktopEditorFlush() {
+  window.addEventListener('dovun-exit-blocked', () => toast.error(t('editor:exitBlocked')));
   window.addEventListener('dovun-exit-flush', async (event) => {
     const request = (event as CustomEvent<string>).detail;
     if (typeof request !== 'string' || !/^\d{1,20}$/.test(request)) return;

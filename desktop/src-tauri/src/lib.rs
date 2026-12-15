@@ -81,11 +81,64 @@ fn install_safe_quit_menu(app: &tauri::App) -> tauri::Result<()> {
     Ok(())
 }
 
+/// AppKit normally evaluates the menu shortcut after delivering the event to the
+/// active text input client. WKWebView can route Q into marked text first.
+#[cfg(target_os = "macos")]
+fn install_main_window_quit_shortcut(window: &tauri::WebviewWindow) -> tauri::Result<()> {
+    use block2::RcBlock;
+    use objc2::{class, msg_send, runtime::AnyObject};
+
+    let main_window = window.ns_window()? as usize;
+    let app = window.app_handle().clone();
+    const KEY_DOWN_MASK: usize = 1 << 10;
+    const COMMAND: usize = 1 << 20;
+    const SHORTCUT_MODIFIERS: usize = COMMAND | (1 << 17) | (1 << 18) | (1 << 19);
+    let monitor = RcBlock::new(move |event: *mut AnyObject| -> *mut AnyObject {
+        if event.is_null() {
+            return event;
+        }
+        // Only this main NSWindow's events, before WebKit and the IME see Q.
+        unsafe {
+            let event_window: *mut AnyObject = msg_send![event, window];
+            let flags: usize = msg_send![event, modifierFlags];
+            if event_window as usize != main_window || flags & SHORTCUT_MODIFIERS != COMMAND {
+                return event;
+            }
+            let characters: *mut AnyObject = msg_send![event, charactersIgnoringModifiers];
+            if characters.is_null() {
+                return event;
+            }
+            let length: usize = msg_send![characters, length];
+            if length != 1 {
+                return event;
+            }
+            let letter: u16 = msg_send![characters, characterAtIndex: 0usize];
+            if letter != u16::from(b'q') && letter != u16::from(b'Q') {
+                return event;
+            }
+            let repeated: bool = msg_send![event, isARepeat];
+            if !repeated {
+                // Use the same Tauri exit request as the application menu. The
+                // WebView still owns composition, the draft, and its flush result.
+                let handle = app.clone();
+                let _ = app.run_on_main_thread(move || handle.exit(0));
+            }
+            std::ptr::null_mut()
+        }
+    });
+    // AppKit retains the block for this application's lifetime.
+    let _: *mut AnyObject = unsafe {
+        msg_send![class!(NSEvent), addLocalMonitorForEventsMatchingMask: KEY_DOWN_MASK, handler: &*monitor]
+    };
+    Ok(())
+}
+
 fn report_exit_blocked(app: &AppHandle) {
-    app.dialog().message(tr!(
-        "编辑内容尚未确认落盘。请返回编辑器结束输入并重试退出。",
-        "Editor drafts have not finished saving. Return to the editor, finish typing, and try quitting again."
-    )).title("Dovun").show(|_| {});
+    // A native dialog would take focus away from the input method and may
+    // commit or cancel its marked text as a side effect.
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.eval("window.dispatchEvent(new Event('dovun-exit-blocked'))");
+    }
 }
 
 fn request_editor_flush(app: &AppHandle) {
@@ -212,6 +265,8 @@ pub fn run() {
             install_safe_quit_menu(app)?;
             tauri::WebviewWindowBuilder::from_config(app, &app.config().app.windows[0])?.build()?;
             if let Some(window) = app.get_webview_window("main") {
+                #[cfg(target_os = "macos")]
+                install_main_window_quit_shortcut(&window)?;
                 let _ = window.set_min_size(Some(LogicalSize::new(578.0, 640.0)));
                 let _ = window.show();
                 let _ = SPLASH_URL.set(window.url().unwrap_or_else(|_| "index.html".parse().expect("splash url")));
