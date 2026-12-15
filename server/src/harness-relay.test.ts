@@ -405,3 +405,36 @@ it('delivers a socket command once, rejects an unsupported permission, and resum
     await prisma.project.delete({ where: { id: project.id } }).catch(() => undefined);
   }
 }, 40_000);
+
+it('closes the HTTP server while a node socket is still open', async () => {
+  const owner = ownerRequest(app);
+  const created = data(await owner.post('/api/nodes').send({ name: 'Close computer' }));
+  nodeIds.push(created.node.id);
+  const extra = app.listen(0, '127.0.0.1');
+  await new Promise<void>((resolve) => extra.once('listening', resolve));
+  const extraPort = (extra.address() as AddressInfo).port;
+  const socket = new WebSocket(`ws://127.0.0.1:${extraPort}/api/v1/node/harness-relay`, {
+    headers: { Authorization: `Node ${created.token}` },
+  });
+  try {
+    await onceOpen(socket);
+    const started = Date.now();
+    await new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('server.close hung')), 2_000);
+      extra.close((error) => {
+        clearTimeout(timer);
+        if (error) reject(error);
+        else resolve();
+      });
+    });
+    expect(Date.now() - started).toBeLessThan(1_500);
+    await new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('client socket stayed open')), 1_000);
+      if (socket.readyState === WebSocket.CLOSED) { clearTimeout(timer); resolve(); return; }
+      socket.once('close', () => { clearTimeout(timer); resolve(); });
+    });
+  } finally {
+    socket.terminate();
+    if (extra.listening) await new Promise<void>((resolve) => extra.close(() => resolve()));
+  }
+});

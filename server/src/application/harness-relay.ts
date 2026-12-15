@@ -286,14 +286,22 @@ export function attachHarnessRelay(server: Server) {
   server.on('upgrade', (req, socket, head) => {
     void acceptUpgrade(wss, req, socket, head).catch((error) => rejectUpgrade(socket, error));
   });
-  server.on('close', () => {
+  // server.close() waits for open sockets before it emits close. Drop them first or the callback never runs.
+  let released = false;
+  const release = () => {
+    if (released) return;
+    released = true;
     stopWake();
-    for (const link of nodes.values()) link.socket.close();
-    nodes.clear();
-    for (const link of clients) link.socket.close();
-    clients.clear();
+    for (const link of nodes.values()) { clearTimers(link); link.socket.terminate(); }
+    for (const link of clients) { clearTimers(link); link.socket.terminate(); }
     wss.close();
-  });
+  };
+  server.on('close', release);
+  const closeServer = server.close.bind(server);
+  server.close = function (this: Server, callback?: (error?: Error) => void) {
+    release();
+    return closeServer.call(this, callback);
+  } as Server['close'];
 }
 
 async function acceptUpgrade(wss: WebSocketServer, req: IncomingMessage, socket: Duplex, head: Buffer) {
