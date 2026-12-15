@@ -20,7 +20,8 @@ import { contentText, emptyRichDocument } from '../../../../server/src/domain/do
 import { documentTabs, openDocument, takeTitleFocus, useOpenDocuments, type OpenDocumentTab } from './open.js';
 import { leaveDocumentViews } from './leave.js';
 import { DocumentSupplement } from './DocumentSupplement.js';
-import { isInternalMarkdownLiveEnabled, preloadMarkdownLiveEditor, TextDocumentEditor, type TextViewMode } from './TextDocumentEditor.js';
+import { TextDocumentEditor, type TextViewMode } from './TextDocumentEditor.js';
+import { isInternalMarkdownLiveEnabled, preloadMarkdownLiveEditor } from './markdown-live-loader.js';
 import { useSaveDocumentAs } from './SaveDocumentAs.js';
 import { withinTextEditBudget } from './text-budget.js';
 import { RichDocumentEditor } from './RichDocumentEditor.js';
@@ -139,7 +140,8 @@ function DocumentPane({ scopeKey, target, viewId, onOpenTask }: { scopeKey: stri
   const liveResourceId = useSyncExternalStore(live?.subscribe ?? idleSubscribe, getResourceId, getResourceId);
   const query = useQuery({ queryKey: ['library', 'resource', scopeKey, liveResourceId ?? target.resourceId, target.revision ?? 'latest'], queryFn: async () => {
     const resource = await loadResource(liveResourceId ?? target.resourceId, target.revision ?? undefined);
-    if (resource.format === 'markdown' && target.revision == null) void preloadMarkdownLiveEditor()?.catch(() => {});
+    if (isInternalMarkdownLiveEnabled && resource.format === 'markdown' && target.revision == null)
+      void preloadMarkdownLiveEditor()?.catch(() => {});
     return resource;
   }, enabled: !local && !live || Boolean(liveResourceId), refetchInterval: target.revision == null ? 8000 : false, retry: false,
     // Comparing a whole document body against the previous poll is wasted work; the session compares versions.

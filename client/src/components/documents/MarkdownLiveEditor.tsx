@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState } from 'react';
+import { useImperativeHandle, useLayoutEffect, useRef, useState, type Ref } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Compartment, EditorState, Prec, Transaction } from '@codemirror/state';
 import type { Text } from '@codemirror/state';
@@ -11,6 +11,8 @@ import { Button } from '@/components/ui/button.js';
 import { NativeSelect } from '@/components/ui/native-select.js';
 import { loadResource } from '@/lib/documents/api.js';
 import type { DocumentSession } from '@/lib/documents/session.js';
+import type { DocumentSnapshot } from '@/lib/documents/types.js';
+import type { MarkdownSourceHandle } from './MarkdownSource.js';
 import { markEditorComposition } from '@/lib/editor-flush.js';
 import { markdownBuffer, markdownHardBreak } from '@/lib/markdown-source.js';
 import { codeLanguages, fenceLanguages, normalizeCodeLanguage } from './markdown-live-languages.js';
@@ -19,6 +21,7 @@ import {
   freezePreview,
   previewExtensions,
   previewLimit,
+  resolveMarkdownImage,
   setBindings,
   setSourceMode,
   sourceMode,
@@ -34,22 +37,43 @@ const highlight = HighlightStyle.define([
   { tag: [tags.comment, tags.lineComment, tags.blockComment], class: 'document-code-comment' },
 ]);
 
+export type MarkdownLiveSession = Pick<DocumentSession,
+  'subscribe' | 'isComposing' | 'hasUnpersistedChanges' | 'registerEditor' | 'setEditorPending'> & {
+  getSnapshot(): Pick<DocumentSnapshot, 'content' | 'relativeReferences' | 'readOnly' | 'status' | 'conflict' | 'staleBranches'>;
+  edit(content: string, options?: { history: 'markdown-editor' }): void;
+};
+
 export default function MarkdownLiveEditor({
   session,
   viewKey,
   label,
   readOnly,
   onCompositionChange,
+  editorRef,
+  contentAttributes,
+  onPasteFiles,
+  imageSource,
 }: {
-  session: DocumentSession;
+  session: MarkdownLiveSession;
   viewKey: string;
   label: string;
   readOnly: boolean;
   onCompositionChange: (value: boolean) => void;
+  editorRef?: Ref<MarkdownSourceHandle>;
+  contentAttributes?: Record<string, string>;
+  onPasteFiles?: (files: File[]) => void;
+  imageSource?: (path: string) => string | undefined;
 }) {
   const { t } = useTranslation('library');
   const host = useRef<HTMLDivElement>(null);
   const instance = useRef<EditorView | null>(null);
+  const skipPublish = useRef(false);
+  const attributesRef = useRef(contentAttributes);
+  attributesRef.current = contentAttributes;
+  const filesRef = useRef(onPasteFiles);
+  filesRef.current = onPasteFiles;
+  const imageRef = useRef(imageSource);
+  imageRef.current = imageSource;
   const picker = useRef<HTMLSelectElement>(null);
   const compositionCallback = useRef(onCompositionChange);
   compositionCallback.current = onCompositionChange;
@@ -57,6 +81,45 @@ export default function MarkdownLiveEditor({
   const [syntaxVisible, setSyntaxVisible] = useState(false);
   const [large, setLarge] = useState(false);
   const [mixed, setMixed] = useState(false);
+
+  useImperativeHandle(editorRef, () => ({
+    focus: () => instance.current?.focus(),
+    blur: () => instance.current?.contentDOM.blur(),
+    select({ from, to }) {
+      const view = instance.current;
+      if (!view || view.state.readOnly || view.composing || session.isComposing()) return false;
+      const length = view.state.doc.length;
+      view.dispatch({ selection: { anchor: Math.min(from, length), head: Math.min(to, length) }, scrollIntoView: true });
+      view.focus();
+      return view.hasFocus;
+    },
+    bookmark() {
+      const view = instance.current;
+      if (!view || view.composing || session.isComposing()) return null;
+      const { from, to } = view.state.selection.main;
+      return { from, to, text: view.state.doc.toString() };
+    },
+    replace({ from, to }, input, notify = true) {
+      const view = instance.current;
+      if (!view || view.state.readOnly || view.composing || session.isComposing()
+          || from < 0 || to < from || to > view.state.doc.length) return null;
+      const buffer = markdownBuffer(String(session.getSnapshot().content));
+      if (buffer.readOnly) return null;
+      const insert = view.state.toText(input);
+      skipPublish.current = !notify;
+      try {
+        view.dispatch({
+          changes: { from, to, insert },
+          selection: { anchor: from + insert.length },
+          annotations: isolateHistory.of('full'),
+          userEvent: 'input.reference',
+        });
+        return buffer.restore(view.state.doc.toString());
+      } finally {
+        skipPublish.current = false;
+      }
+    },
+  }), [session]);
 
   useLayoutEffect(() => {
     const snapshot = session.getSnapshot;
@@ -85,6 +148,9 @@ export default function MarkdownLiveEditor({
         lastViewBody = format.restore(lastViewDoc.toString());
       }
       const raw = lastViewBody;
+      // The task coordinator persists the text and its reference command as
+      // one operation after the view accepts the checked selection.
+      if (skipPublish.current) return true;
       if (snapshot().content === raw) return true;
       transferring = true;
       try {
@@ -135,12 +201,13 @@ export default function MarkdownLiveEditor({
         extensions: [
           permissions.of(viewAccess()),
           parser.of(oversized ? [] : makeParser()),
+          resolveMarkdownImage.of(path => imageRef.current?.(path)),
           ...previewExtensions,
           syntaxHighlighting(highlight),
           history(),
           drawSelection(),
           EditorView.lineWrapping,
-          EditorView.contentAttributes.of({ 'aria-label': label, spellcheck: 'false' }),
+          EditorView.contentAttributes.of({ ...attributesRef.current, 'aria-label': label, spellcheck: 'false' }),
           Prec.high(
             keymap.of([
               {
@@ -214,7 +281,15 @@ export default function MarkdownLiveEditor({
     const view = new EditorView({ state: createState(String(snapshot().content)), parent: host.current! });
     instance.current = view;
     const deferPaste = (event: ClipboardEvent) => {
-      if (!composing && !view.composing) return;
+      if (!composing && !view.composing) {
+        const files = [...(event.clipboardData?.files ?? [])];
+        if (files.length && filesRef.current && !view.state.readOnly) {
+          event.preventDefault();
+          event.stopPropagation();
+          filesRef.current(files);
+        }
+        return;
+      }
       event.preventDefault();
       event.stopPropagation();
       const text = event.clipboardData?.getData('text/plain');

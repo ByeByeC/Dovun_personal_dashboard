@@ -6,7 +6,9 @@ import { toast } from 'sonner';
 import { Button } from '@/components/ui/button.js';
 import { Input } from '@/components/ui/input.js';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select.js';
-import { MarkdownSource } from '@/components/documents/MarkdownSource.js';
+import type { MarkdownSourceHandle } from '@/components/documents/MarkdownSource.js';
+import { EntryMarkdownSource } from '@/components/documents/EntryMarkdownSource.js';
+import { isInternalEntryMarkdownEnabled } from '@/components/documents/markdown-live-loader.js';
 import { downloadMarkdown, markdownBuffer } from '@/lib/markdown-source.js';
 import { registerLocalEditorFlush } from '@/lib/editor-flush.js';
 import { MarkdownView } from '@/components/shared/MarkdownView.js';
@@ -27,10 +29,11 @@ export function LearningNote({ node, map, scope, onBack, onDelete, onAskAssistan
   const { t } = useTranslation('learning');
   const client = useQueryClient();
   const [recovery] = useState(() => openNoteDraft(scope, node));
-  const selectionEditor = useRef<HTMLTextAreaElement | null>(null);
+  const selectionEditor = useRef<MarkdownSourceHandle | null>(null);
   const [branches, setBranches] = useState(recovery.branches);
   const [draft, setDraft] = useState(recovery.draft);
   const [editing, setEditing] = useState(() => draftDirty(recovery.draft) || !node.detail.trim());
+  const [enteredEditor, setEnteredEditor] = useState(editing);
   const draftRef = useRef(draft);
   const [saving, setSaving] = useState(false);
   const saveLock = useRef(false);
@@ -108,8 +111,8 @@ export function LearningNote({ node, map, scope, onBack, onDelete, onAskAssistan
   return <section className="mx-auto w-full max-w-4xl space-y-4" aria-label={t('note')}>
     <header className="flex flex-wrap items-center justify-between gap-2">
       <div className="flex flex-wrap items-center gap-2">
-        <Button variant="outline" className="min-h-11" onClick={() => { const el = selectionEditor.current; const text = el?.value.slice(el.selectionStart, el.selectionEnd); attach(text || undefined); }} disabled={draft.detail.length > NOTE_DETAIL_LIMIT}><MessageSquarePlus />{t('addContext')}</Button>
-        <Button variant="outline" className="min-h-11" disabled={composing} onClick={() => { if (flush.current()) setEditing(value => !value); }}>{editing ? <BookOpen /> : <Pencil />}{t(editing ? 'workflow.readNote' : 'workflow.editNote')}</Button>
+        <Button variant="outline" className="min-h-11" onClick={() => { const bookmark = editing ? selectionEditor.current?.bookmark() : undefined; const text = bookmark?.text.slice(bookmark.from, bookmark.to); attach(text || undefined); }} disabled={draft.detail.length > NOTE_DETAIL_LIMIT}><MessageSquarePlus />{t('addContext')}</Button>
+        <Button variant="outline" className="min-h-11" disabled={composing} onClick={() => { if (flush.current()) { if (!editing) setEnteredEditor(true); setEditing(!editing); } }}>{editing ? <BookOpen /> : <Pencil />}{t(editing ? 'workflow.readNote' : 'workflow.editNote')}</Button>
         <Button variant="outline" className="min-h-11" onClick={() => downloadMarkdown(draft.detail, 'note.md')}><Download />{t('editor:exportSource')}</Button>
         {(editing || dirty || pending) && <Button className="min-h-11" disabled={saving || composing || !dirty && !pending || conflict && !pending || !draft.title.trim() || draft.detail.length > NOTE_DETAIL_LIMIT} onClick={() => void save()}><Save />{saving ? t('saving') : pending ? t('retrySave') : t('save')}</Button>}
       </div>
@@ -124,12 +127,13 @@ export function LearningNote({ node, map, scope, onBack, onDelete, onAskAssistan
       <span role="status">{dirty ? t(storageFailed ? 'unsaved' : 'editor:noteDraftOnDevice') : t('saved')} · {t('characters', { count: draft.detail.length })}</span>
     </div>
     <div className="flex flex-wrap gap-2">{(['explain','example','summarize'] as const).map(intent => <Button key={intent} variant="outline" className="min-h-11" onClick={() => attach(undefined, intent)}>{t(`workflow.actions.${intent}`)}</Button>)}{onPractice && <Button className="min-h-11" onClick={onPractice}>{t('workflow.actions.practice')}</Button>}</div>
-    {editing ? <div className="workspace-sheet learning-note-editor min-h-80 p-4" data-testid="learning-note-editor">
+    {(editing || isInternalEntryMarkdownEnabled && enteredEditor) && <div className="workspace-sheet learning-note-editor min-h-80 p-4" data-testid="learning-note-editor" hidden={!editing}>
       {markdownBuffer(draft.detail).readOnly && <p role="status">{t('editor:mixedLineEndings')}</p>}
-      <MarkdownSource fieldRef={(field) => { selectionEditor.current = field; }} label={t('tasks:descriptionEditor.detailsLabel')} className="min-h-64 resize-y" value={draft.detail} readOnly={saving || pending}
+      <EntryMarkdownSource viewKey={`note:${scope}:${node.id}`} ref={selectionEditor} label={t('tasks:descriptionEditor.detailsLabel')} className="min-h-64 resize-y" value={draft.detail} readOnly={saving || pending || !editing}
         onChange={detail => changed({ detail })} onCompositionChange={(active) => { compositionActive.current = active; setComposing(active); }}
         onPasteFiles={() => toast.info(t('imagesUnsupported'))} />
-    </div> : <div className="workspace-sheet learning-note-reading min-h-48 p-4 sm:p-6" data-testid="learning-note-reading"><MarkdownView editorReading content={draft.detail || t('workflow.emptyNote')} diagrams className="text-sm leading-7" /></div>}
+    </div>}
+    {!editing && <div className="workspace-sheet learning-note-reading min-h-48 p-4 sm:p-6" data-testid="learning-note-reading"><MarkdownView editorReading content={draft.detail || t('workflow.emptyNote')} diagrams className="text-sm leading-7" /></div>}
     {draft.detail.length > NOTE_DETAIL_LIMIT && <p role="alert" className="text-sm text-destructive">{t('tooLong')}</p>}
     <footer className="flex flex-wrap items-center justify-between gap-3 border-t pt-3">
       <Button variant="ghost" className="min-h-11" disabled={saving || !dirty && !pending} onClick={() => setDiscard(true)}>{t('discard')}</Button>

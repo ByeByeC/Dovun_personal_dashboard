@@ -8,6 +8,7 @@ type Snapshot = Selection & { text: string };
 export type MarkdownSourceHandle = {
   focus: () => void;
   blur: () => void;
+  select: (range: Selection) => boolean;
   bookmark: () => Snapshot | null;
   replace: (range: Selection, insert: string, notify?: boolean) => string | null;
 };
@@ -63,6 +64,13 @@ export function MarkdownSource({ value, onChange, readOnly = false, label, onCom
   replaceRef.current = replace;
   useImperativeHandle(ref, () => ({
     focus: () => field.current?.focus(), blur: () => field.current?.blur(), bookmark: read,
+    select: ({ from, to }) => {
+      const current = field.current;
+      if (!current || current.readOnly || composing.current) return false;
+      current.focus();
+      current.setSelectionRange(from, to);
+      return document.activeElement === current;
+    },
     replace: (range, insert, notify) => replaceRef.current(range, insert, notify),
   }), []);
   useLayoutEffect(() => {

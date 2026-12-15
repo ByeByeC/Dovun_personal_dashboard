@@ -3,7 +3,8 @@ import { useCallback, useEffect, useRef, useState, type MutableRefObject } from 
 import { useTranslation } from 'react-i18next';
 import { BookOpen, Download, ImagePlus, Pencil } from 'lucide-react';
 import { toast } from 'sonner';
-import { MarkdownSource, type MarkdownSourceHandle } from '@/components/documents/MarkdownSource.js';
+import type { MarkdownSourceHandle } from '@/components/documents/MarkdownSource.js';
+import { EntryMarkdownSource } from '@/components/documents/EntryMarkdownSource.js';
 import { MarkdownView } from '@/components/shared/MarkdownView.js';
 import { MaterialReference } from '@/components/library/MaterialReference.js';
 import { ImageZoomDialog } from './ImageZoomDialog.js';
@@ -52,11 +53,18 @@ export function planTaskMaterialReferences(taskId: string, references: { materia
 }
 
 export function readDescriptionCaret(node: HTMLElement | null) {
+  const liveTaskId = node?.dataset.taskLiveDescription;
+  if (liveTaskId) {
+    const selection = editors.get(liveTaskId)?.bookmark();
+    return selection ? { start: selection.from, end: selection.to } : null;
+  }
   return node instanceof HTMLTextAreaElement && node.matches('[data-task-source]')
     ? { start: node.selectionStart, end: node.selectionEnd } : null;
 }
 
 export function placeDescriptionCaret(node: HTMLElement | null, start: number, end: number) {
+  const liveTaskId = node?.dataset.taskLiveDescription;
+  if (liveTaskId) return editors.get(liveTaskId)?.select({ from: start, to: end }) ?? false;
   if (!(node instanceof HTMLTextAreaElement) || node.readOnly || !node.matches('[data-task-source]')) return false;
   node.focus();
   node.setSelectionRange(start, end);
@@ -136,7 +144,9 @@ export function TaskDescription({ taskId, value, readonly, fill, openDescription
     </div>
     {markdownBuffer(value).readOnly && <p role="status">{t('editor:mixedLineEndings')}</p>}
     <div hidden={reading} className={fill && !reading ? 'task-description-source-fill' : undefined}>
-      <MarkdownSource ref={attachEditor} fieldRef={markTaskSource} className="task-description-source" label={t('descriptionEditor.detailsLabel')} readOnly={readonlySource || reading}
+      <EntryMarkdownSource viewKey={`task:${taskId}`} ref={attachEditor} fieldRef={markTaskSource} className="task-description-source" label={t('descriptionEditor.detailsLabel')} readOnly={readonlySource || reading}
+        contentAttributes={{ 'data-task-source': '', 'data-task-editor-prose': '', 'data-task-live-description': taskId }}
+        imageSource={path => isTaskImageSrc(taskId, path) ? path : undefined}
         value={value} onChange={onEdit} onPasteFiles={(files) => void addImages(files)}
         onCompositionChange={(active) => { setComposing(active); if (active) onComposeStart(); else onComposeEnd(); }} />
     </div>

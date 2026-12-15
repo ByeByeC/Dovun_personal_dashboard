@@ -1,5 +1,5 @@
 import { isolateHistory } from '@codemirror/commands';
-import { EditorSelection, StateEffect, StateField } from '@codemirror/state';
+import { EditorSelection, Facet, StateEffect, StateField } from '@codemirror/state';
 import type { EditorState, Range } from '@codemirror/state';
 import { syntaxTree } from '@codemirror/language';
 import { Decoration, EditorView, WidgetType } from '@codemirror/view';
@@ -12,6 +12,7 @@ export const previewLimit = 150_000;
 export const setSourceMode = StateEffect.define<boolean>();
 export const freezePreview = StateEffect.define<boolean>();
 export const setBindings = StateEffect.define<Record<string, string>>();
+export const resolveMarkdownImage = Facet.define<(path: string) => string | undefined>();
 export const sourceMode = StateField.define({
   create: () => false,
   update: (v, tr) => tr.effects.find((e) => e.is(setSourceMode))?.value ?? v,
@@ -213,7 +214,10 @@ function ranges(state: EditorState, blocks: readonly SyntaxNode[]): Range<Decora
         const alt = text(n).slice(2).split(']')[0];
         out.push(
           Decoration.replace({
-            widget: new Media(alt, path, 2, key ? bindingFor(state, key) : undefined),
+            widget: new Media(
+              alt, path, 2,
+              (key ? bindingFor(state, key) : undefined) || state.facet(resolveMarkdownImage)[0]?.(path),
+            ),
             block: true,
           }).range(n.from, n.to),
         );

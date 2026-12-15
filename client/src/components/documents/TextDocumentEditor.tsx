@@ -14,22 +14,7 @@ import { markdownBuffer, markdownHardBreak } from '@/lib/markdown-source.js';
 import type { DocumentSession } from '@/lib/documents/session.js';
 import { changedRange, revealTextareaCaret } from './caret.js';
 
-export const isInternalMarkdownLiveEnabled = import.meta.env.VITE_DOVUN_INTERNAL_MARKDOWN_LIVE === '1';
-type LiveModule = typeof import('./MarkdownLiveEditor.js');
-let loadedLiveEditor: LiveModule | undefined;
-let loadingLiveEditor: Promise<LiveModule> | undefined;
-
-export function preloadMarkdownLiveEditor() {
-  if (!isInternalMarkdownLiveEnabled) return;
-  loadingLiveEditor ??= import('./MarkdownLiveEditor.js').then(module => {
-    loadedLiveEditor = module;
-    return module;
-  }, error => {
-    loadingLiveEditor = undefined;
-    throw error;
-  });
-  return loadingLiveEditor;
-}
+import { isInternalMarkdownLiveEnabled, loadedMarkdownLiveEditor, preloadMarkdownLiveEditor } from './markdown-live-loader.js';
 
 export type TextViewMode = 'edit' | 'read' | 'split';
 const carets = new Map<string, { start: number; end: number }>();
@@ -58,7 +43,7 @@ export function TextDocumentEditor({ liveSession, value, onChange, format, mode,
   const compositionCallback = useRef(onCompositionChange); compositionCallback.current = onCompositionChange;
   const [page, setPage] = useState(0);
   const wantsLiveEditor = isInternalMarkdownLiveEnabled && format === 'markdown' && Boolean(liveSession) && !paginate;
-  const [liveModule, setLiveModule] = useState(() => loadedLiveEditor);
+  const [liveModule, setLiveModule] = useState(loadedMarkdownLiveEditor);
   const [liveLoadFailed, setLiveLoadFailed] = useState(false);
   const mountedLive = useRef(false);
   useEffect(() => {
