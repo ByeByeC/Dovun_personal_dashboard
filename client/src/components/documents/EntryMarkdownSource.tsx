@@ -12,10 +12,12 @@ type Props = ComponentProps<typeof MarkdownSource> & {
   /** False when the host draws the live/source/reading control itself. */
   sourceToggle?: boolean;
   onSourceModeChange?: (source: boolean) => void;
+  onPreviewSuppressed?: (suppressed: boolean) => void;
+  onLiveFallback?: () => void;
 };
 
 function plainSourceProps(props: Props) {
-  const { sourceToggle: _sourceToggle, onSourceModeChange: _onSourceModeChange, viewKey: _viewKey, contentAttributes: _contentAttributes, imageSource: _imageSource, initialParseLimit: _initialParseLimit, ...sourceProps } = props;
+  const { sourceToggle: _sourceToggle, onSourceModeChange: _onSourceModeChange, onPreviewSuppressed: _onPreviewSuppressed, onLiveFallback: _onLiveFallback, viewKey: _viewKey, contentAttributes: _contentAttributes, imageSource: _imageSource, initialParseLimit: _initialParseLimit, ...sourceProps } = props;
   return sourceProps;
 }
 
@@ -38,6 +40,9 @@ function LiveEntry(props: Props) {
     );
     return () => { current = false; };
   }, [module]);
+  useEffect(() => {
+    if (loadFailed) props.onLiveFallback?.();
+  }, [loadFailed, props.onLiveFallback]);
   if (loadFailed) return <MarkdownSource {...plainSourceProps(props)} />;
   if (!module) return <p role="status">{t('document.loading')}</p>;
   return <MountedLiveEntry {...props} module={module} />;
@@ -45,7 +50,7 @@ function LiveEntry(props: Props) {
 
 function MountedLiveEntry({
   module, value, readOnly = false, label, onChange, onCompositionChange, onPasteFiles,
-  contentAttributes, imageSource, initialParseLimit, viewKey, ref, sourceToggle = true, onSourceModeChange,
+  contentAttributes, imageSource, initialParseLimit, viewKey, ref, sourceToggle = true, onSourceModeChange, onPreviewSuppressed,
 }: Props & { module: typeof import('./MarkdownLiveEditor.js') }) {
   const onEdit = useRef(onChange);
   onEdit.current = onChange;
@@ -79,7 +84,7 @@ function MountedLiveEntry({
   return <div data-entry-markdown-live className={sourceToggle ? 'min-w-0 flex-1' : 'min-w-0'}>
     <Editor session={adapter.current} viewKey={viewKey} label={label} readOnly={false}
       editorRef={ref} contentAttributes={contentAttributes} imageSource={imageSource} initialParseLimit={initialParseLimit}
-      sourceToggle={sourceToggle} onSourceModeChange={onSourceModeChange}
+      sourceToggle={sourceToggle} onSourceModeChange={onSourceModeChange} onPreviewSuppressed={onPreviewSuppressed}
       onCompositionChange={active => { composing.current = active; onCompositionChange?.(active); }}
       onPasteFiles={onPasteFiles} />
   </div>;

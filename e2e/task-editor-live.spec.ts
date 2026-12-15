@@ -150,3 +150,30 @@ test('长正文在详情里滚动，窄栏不另出编辑器横条', async ({ pa
   expect(narrow!.editorOverflow).toBeLessThanOrEqual(1);
   expect(narrow!.dialogOverflow).toBeLessThanOrEqual(1);
 });
+
+test('阅读后再进入源码保持源码和焦点，且不写正文', async ({ page, request }) => {
+  await page.setViewportSize({ width: 1400, height: 900 });
+  const description = '测\n\n`kept`';
+  const opened = await openTask(page, request, '阅读回源码', description);
+  const before = (await (await request.get(`${api}/api/tasks/${opened.id}`)).json()).data as { description: string; revision: number };
+  const writes: string[] = [];
+  page.on('request', (req) => {
+    if (req.method() === 'PATCH' && new URL(req.url()).pathname === `/api/tasks/${opened.id}`) writes.push(req.postData() ?? '');
+  });
+  await page.clock.install();
+  const modes = opened.detail.getByRole('group', { name: '正文显示' });
+  await modes.getByRole('button', { name: '阅读', exact: true }).click();
+  await expect(modes.getByRole('button', { name: '阅读', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await modes.getByRole('button', { name: '源码', exact: true }).click();
+  const editor = opened.detail.locator('.document-live-editor .cm-content');
+  await expect(modes.getByRole('button', { name: '源码', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await expect(modes.getByRole('button', { name: '同面预览', exact: true })).toHaveAttribute('aria-pressed', 'false');
+  await expect(editor).toBeVisible();
+  await expect(editor).toContainText('`kept`');
+  await expect(editor).toBeFocused();
+  await page.clock.fastForward(2500);
+  expect(writes).toEqual([]);
+  const after = (await (await request.get(`${api}/api/tasks/${opened.id}`)).json()).data as { description: string; revision: number };
+  expect(after.description).toBe(before.description);
+  expect(after.revision).toBe(before.revision);
+});
