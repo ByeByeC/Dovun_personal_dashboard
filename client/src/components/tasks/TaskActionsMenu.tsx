@@ -1,5 +1,5 @@
 import { Checkbox } from '@/components/ui/checkbox.js';
-import { createContext, useContext, useEffect, useState, type ReactNode } from 'react';
+import { createContext, useContext, useEffect, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useQuery } from '@tanstack/react-query';
 import { intlLocale, t as translate } from '../../i18n/index.js';
@@ -21,6 +21,34 @@ import { reorderTaskGroup } from './task-order.js';
 import { TaskActivityDialog } from './TaskActivityDialog.js';
 
 type DialogKind = 'children' | 'result' | 'history' | 'activity' | 'knowledge' | 'handoff' | null;
+
+export function createTaskDetailDirtyStore() {
+  let dirty = false;
+  const listeners = new Set<() => void>();
+  return {
+    getSnapshot: () => dirty,
+    subscribe(listener: () => void) {
+      listeners.add(listener);
+      return () => { listeners.delete(listener); };
+    },
+    set(value: boolean) {
+      if (dirty === value) return;
+      dirty = value;
+      listeners.forEach(listener => listener());
+    },
+  };
+}
+
+export const TaskDetailDirtyContext = createContext<ReturnType<typeof createTaskDetailDirtyStore> | null>(null);
+const neverDirty = () => false;
+const noDirtySubscription = () => () => {};
+
+function TaskHandoffPanel({ task, disabled }: { task: Task; disabled?: boolean }) {
+  const store = useContext(TaskDetailDirtyContext);
+  const dirty = useSyncExternalStore(store?.subscribe ?? noDirtySubscription, store?.getSnapshot ?? neverDirty, neverDirty);
+  return <HandoffPanel task={task} disabled={disabled || dirty} />;
+}
+
 export type TaskActionProps = {
   topics: Topic[];
   tags: Tag[];
@@ -191,6 +219,6 @@ function TaskDialogs({ dialog, onOpenChange, tasks }: { dialog: DialogKind; onOp
     <Dialog open={dialog === 'history'} onOpenChange={close}><DialogContent surface="glass"><DialogHeader><DialogTitle>{t('taskActions.history')}</DialogTitle><DialogDescription>{t('taskActions.historyDescription')}</DialogDescription></DialogHeader><div className="max-h-80 space-y-2 overflow-y-auto text-sm text-muted-foreground">{history.isLoading && <p>{t('shared.loading')}</p>}{(history.data ?? []).map((item) => <p key={item.id}>{t('taskActions.historyMove', { from: item.fromTopic?.name ?? t('shared.inbox'), to: item.toTopic?.name ?? t('shared.inbox'), time: new Date(item.changedAt).toLocaleString(intlLocale()) })}</p>)}{history.data && !history.data.length && <p>{t('taskActions.noHistory')}</p>}</div></DialogContent></Dialog>
     <TaskActivityDialog taskId={task.id} open={dialog === 'activity'} onOpenChange={close} />
     <Dialog open={dialog === 'knowledge'} onOpenChange={close}><DialogContent surface="glass" className="max-h-[88dvh] max-w-[min(56rem,calc(100%-3rem))] overflow-y-auto"><DialogHeader><DialogTitle>{t('taskActions.materials')}</DialogTitle><DialogDescription>{t('taskActions.materialsDescription')}</DialogDescription></DialogHeader><KnowledgePage key={`${task.id}:${task.topicId ?? ''}`} topics={topics} initialTopicId={task.topicId ?? ''} taskId={task.id} initialTab="materials" /></DialogContent></Dialog>
-    <Dialog open={dialog === 'handoff'} onOpenChange={close}><DialogContent surface="glass" className="max-h-[88dvh] max-w-[min(42rem,calc(100%-3rem))] overflow-y-auto"><DialogHeader><DialogTitle>{t('taskActions.handoff')}</DialogTitle><DialogDescription>{t('taskActions.handoffDescription')}</DialogDescription></DialogHeader>{detail.data && <HandoffPanel task={detail.data} disabled={Boolean(textDirty)} />}</DialogContent></Dialog>
+    <Dialog open={dialog === 'handoff'} onOpenChange={close}><DialogContent surface="glass" className="max-h-[88dvh] max-w-[min(42rem,calc(100%-3rem))] overflow-y-auto"><DialogHeader><DialogTitle>{t('taskActions.handoff')}</DialogTitle><DialogDescription>{t('taskActions.handoffDescription')}</DialogDescription></DialogHeader>{detail.data && <TaskHandoffPanel task={detail.data} disabled={textDirty} />}</DialogContent></Dialog>
   </>;
 }

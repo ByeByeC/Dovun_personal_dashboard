@@ -23,7 +23,7 @@ type Actions = {
   tags: Tag[];
   readonly: boolean;
   busy: boolean;
-  textDirty: boolean;
+  textDirty?: boolean;
   onOpen: (id: string) => void;
   onToggle: (task: Task) => Promise<unknown>;
   onMove: (task: Task, topicId: string | null) => Promise<unknown>;
