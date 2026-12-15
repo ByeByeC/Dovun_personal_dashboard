@@ -2,7 +2,7 @@ import { useImperativeHandle, useLayoutEffect, useRef, useState, type Ref } from
 import { useTranslation } from 'react-i18next';
 import { Compartment, EditorState, Prec, Transaction } from '@codemirror/state';
 import type { Text } from '@codemirror/state';
-import { drawSelection, EditorView, keymap } from '@codemirror/view';
+import { EditorView, keymap } from '@codemirror/view';
 import { defaultKeymap, history, historyKeymap, isolateHistory } from '@codemirror/commands';
 import { HighlightStyle, syntaxHighlighting } from '@codemirror/language';
 import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
@@ -205,7 +205,8 @@ export default function MarkdownLiveEditor({
           ...previewExtensions,
           syntaxHighlighting(highlight),
           history(),
-          drawSelection(),
+          // This editor uses one selection. The browser already paints it
+          // and the caret, including the marked range owned by the IME.
           EditorView.lineWrapping,
           EditorView.contentAttributes.of({ ...attributesRef.current, 'aria-label': label, spellcheck: 'false' }),
           Prec.high(
