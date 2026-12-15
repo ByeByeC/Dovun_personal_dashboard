@@ -359,10 +359,16 @@ export class DocumentSession {
     this.listeners.forEach((listener) => listener());
   }
 
-  edit(content: DraftContent) {
+  edit(content: DraftContent, options?: { history: 'markdown-editor' }) {
     // Scope expiry blocks publication immediately, but a registered view must still be
     // able to hand its already-typed buffer into this old scope's local draft.
     if ((!this.canWork() && !this.flushingEditors) || this.record.readOnly || this.editorRecoveryIssue() || this.staleBranches.length) return;
+    if (options?.history === 'markdown-editor' && this.record.format === 'markdown' && typeof content === 'string') {
+      if (this.record.content === content) return;
+      this.clearHistory();
+      this.applyEdit(content);
+      return;
+    }
     // A typing pause starts a new undo step; uninterrupted typing is split at the group duration. An IME
     // composition is never split: a pause while choosing a candidate would make a step of uncommitted text.
     const now = this.now();

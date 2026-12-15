@@ -1,0 +1,74 @@
+.document-live-editor .cm-content {
+  font-family: inherit;
+  line-height: 1.7;
+  min-height: 15rem;
+}
+.document-live-editor .cm-editor {
+  outline-offset: 2px;
+}
+.document-live-editor .lp-heading {
+  font-size: 1.45em;
+  font-weight: 650;
+}
+.document-live-editor .lp-strong {
+  font-weight: 700;
+}
+.document-live-editor .lp-em {
+  font-style: italic;
+}
+.document-live-editor .lp-inline-code,
+.document-live-editor .lp-code-line {
+  background: var(--muted);
+  font-family: ui-monospace, monospace;
+}
+.document-live-editor .lp-media {
+  display: block;
+  color: var(--muted-foreground);
+  cursor: text;
+}
+.document-live-editor .lp-media img {
+  display: block;
+  max-width: min(100%, 48rem);
+}
+.document-live-editor .lp-table {
+  overflow: auto;
+}
+.document-live-editor .lp-table table {
+  width: 100%;
+  border-collapse: collapse;
+}
+.document-live-editor .lp-table :is(th, td) {
+  border: 1px solid var(--border);
+  padding: 0.35rem 0.65rem;
+  text-align: start;
+}
+.document-live-editor .lp-table th,
+.document-live-editor .lp-language {
+  background: var(--muted);
+}
+.document-live-editor .lp-language {
+  padding-inline: 0.4rem;
+  border-radius: 0.25rem;
+  cursor: pointer;
+}
+.document-live-editor :is(.lp-link, .lp-material, .lp-missing) {
+  color: var(--primary);
+  text-decoration: underline;
+}
+.document-live-editor .lp-missing {
+  text-decoration-style: dashed;
+}
+.document-live-editor .document-code-keyword {
+  color: var(--primary);
+  font-weight: 650;
+}
+.document-live-editor .document-code-string {
+  color: var(--chart-2);
+}
+.document-live-editor .document-code-number {
+  color: var(--chart-3);
+}
+.document-live-editor .document-code-comment {
+  color: var(--muted-foreground);
+  font-style: italic;
+}

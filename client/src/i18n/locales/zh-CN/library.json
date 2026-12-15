@@ -272,6 +272,10 @@
     "localDraftsCount": "本机草稿（{{n}}）"
   },
   "document": {
+    "livePreview": "同面预览",
+    "liveLanguage": "代码语言",
+    "liveUnknownLanguage": "保留未知语言",
+    "liveLargeSource": "文档较大，已切换为源码编辑。",
     "workspace": "文档工作区",
     "new": "新建文档",
     "newMarkdown": "Markdown 文件",

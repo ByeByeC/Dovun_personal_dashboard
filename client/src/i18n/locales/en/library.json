@@ -280,6 +280,10 @@
     "localDraftsCount": "Local drafts ({{n}})"
   },
   "document": {
+    "livePreview": "Live preview",
+    "liveLanguage": "Code language",
+    "liveUnknownLanguage": "Keep unknown language",
+    "liveLargeSource": "This document is large and opens in source mode.",
     "workspace": "Document workspace",
     "new": "New document",
     "newMarkdown": "Markdown file",

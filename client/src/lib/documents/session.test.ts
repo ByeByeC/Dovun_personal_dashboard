@@ -546,6 +546,20 @@ describe('attachment drafts remain tied to the original document session', () =>
 });
 
 describe('session undo history', () => {
+  it('leaves one history owner for Markdown and resumes session undo on fallback', async () => {
+    const h = setup();
+    const session = await DocumentSession.open(h.deps, { ...resource('markdown-pilot', 'initial'), format: 'markdown' });
+    session.edit('source edit');
+    session.edit('preview edit', { history: 'markdown-editor' });
+    expect(session.undo()).toBe(false);
+    expect(session.redo()).toBe(false);
+    expect(await session.flushLocal()).toBe(true);
+    expect((await h.store.load(h.deps.scopeKey, 'markdown-pilot'))[0].content).toBe('preview edit');
+    session.edit('back in the source field');
+    expect(session.undo()).toBe(true);
+    expect(session.getSnapshot().content).toBe('preview edit');
+  });
+
   it('starts a new step only after a typing pause, so continuous typing undoes as one step', async () => {
     const h = setup(); const session = await DocumentSession.open(h.deps, resource());
     for (let index = 0; index < 6; index += 1) { session.edit(`typing ${index}`); h.clock.advance(HISTORY_PAUSE_MS - 200); }
