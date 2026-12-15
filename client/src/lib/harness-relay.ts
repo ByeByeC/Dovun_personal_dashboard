@@ -40,6 +40,9 @@ export type HarnessRelayOptions = {
   onStream: (event: unknown) => void;
   onFallback: () => void;
   resume: () => Cursor | null;
+  /** Already translated. The page owns the locale so this module does not load i18n. */
+  closedMessage: () => string;
+  failedMessage: () => string;
   openTimeoutMs?: number;
   createSocket?: (url: string) => HarnessRelaySocket;
 };
@@ -81,7 +84,7 @@ export function connectHarnessRelay(options: HarnessRelayOptions): HarnessRelayC
         if (waiter.settled) continue;
         waiter.settled = true;
         clearTimeout(waiter.timer);
-        waiter.reject(new HarnessRelayError('会话连接已关闭'));
+        waiter.reject(new HarnessRelayError(options.closedMessage()));
       }
     }
     waiters.clear();
@@ -143,7 +146,7 @@ export function connectHarnessRelay(options: HarnessRelayOptions): HarnessRelayC
     clearTimeout(waiter.timer);
     if (error && typeof error === 'object') {
       waiter.reject(new HarnessRelayError(
-        typeof error.message === 'string' ? error.message : '会话连接失败',
+        typeof error.message === 'string' ? error.message : options.failedMessage(),
         typeof error.code === 'string' ? error.code : undefined,
         typeof error.status === 'number' ? error.status : undefined,
       ));
@@ -194,7 +197,7 @@ export function connectHarnessRelay(options: HarnessRelayOptions): HarnessRelayC
     const current = socket;
     const currentGeneration = generation;
     if (!current || current.readyState !== OPEN || stopped || fellBack) {
-      return Promise.reject(new HarnessRelayError('会话连接已关闭'));
+      return Promise.reject(new HarnessRelayError(options.closedMessage()));
     }
     return new Promise<{ receipt: unknown }>((resolve, reject) => {
       const waiter: Waiter = {
@@ -208,7 +211,7 @@ export function connectHarnessRelay(options: HarnessRelayOptions): HarnessRelayC
             if (left.length) waiters.set(kind, left);
             else waiters.delete(kind);
           }
-          reject(new HarnessRelayError('会话连接已关闭'));
+          reject(new HarnessRelayError(options.closedMessage()));
           closeUnexpected(current, currentGeneration);
         }, 8_000),
       };
@@ -217,7 +220,7 @@ export function connectHarnessRelay(options: HarnessRelayOptions): HarnessRelayC
           if (!waiter.settled) {
             waiter.settled = true;
             clearTimeout(waiter.timer);
-            reject(new HarnessRelayError('会话连接已关闭'));
+            reject(new HarnessRelayError(options.closedMessage()));
           }
           return;
         }
@@ -229,7 +232,7 @@ export function connectHarnessRelay(options: HarnessRelayOptions): HarnessRelayC
         if (waiter.settled) return;
         waiter.settled = true;
         clearTimeout(waiter.timer);
-        reject(error instanceof Error ? error : new HarnessRelayError('会话连接失败'));
+        reject(error instanceof Error ? error : new HarnessRelayError(options.failedMessage()));
       });
     });
   }

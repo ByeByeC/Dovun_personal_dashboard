@@ -27,6 +27,8 @@ class FakeSocket implements HarnessRelaySocket {
   }
 }
 
+const messages = { closedMessage: () => 'closed', failedMessage: () => 'failed' };
+
 function frames(socket: FakeSocket) {
   return socket.sent.map((raw) => JSON.parse(raw) as { v: number; sessionId: string; kind: string; body: Record<string, unknown> });
 }
@@ -42,7 +44,7 @@ it('sends the resume cursor and the caller command id', async () => {
   let socket!: FakeSocket;
   const client = connectHarnessRelay({
     url: 'ws://127.0.0.1/relay', sessionId: 'session-1',
-    onStream: () => undefined, onFallback: () => undefined,
+    onStream: () => undefined, onFallback: () => undefined, ...messages,
     resume: () => ({ epoch: 3, seq: 8 }),
     createSocket: () => (socket = new FakeSocket()),
   });
@@ -65,7 +67,7 @@ it('falls back when the socket closes before it opens, and not when the page clo
   let fallbacks = 0;
   const dropped = connectHarnessRelay({
     url: 'ws://127.0.0.1/relay', sessionId: 'session-1',
-    onStream: () => undefined, onFallback: () => { fallbacks += 1; },
+    onStream: () => undefined, onFallback: () => { fallbacks += 1; }, ...messages,
     resume: () => null,
     createSocket: () => (socket = new FakeSocket()),
   });
@@ -76,7 +78,7 @@ it('falls back when the socket closes before it opens, and not when the page clo
   fallbacks = 0;
   const closed = connectHarnessRelay({
     url: 'ws://127.0.0.1/relay', sessionId: 'session-1',
-    onStream: () => undefined, onFallback: () => { fallbacks += 1; },
+    onStream: () => undefined, onFallback: () => { fallbacks += 1; }, ...messages,
     resume: () => null,
     createSocket: () => (socket = new FakeSocket()),
   });

@@ -99,6 +99,7 @@ function message(error: unknown, fallback: string) { return error instanceof Err
 function delivering(receipt: Receipt) { return receipt.status === 'queued' || receipt.status === 'dispatched'; }
 
 function useHarnessStream(id: string, threadId: string | null | undefined, relayAvailable: boolean | null) {
+  const { t } = useTranslation('workspace');
   const snapshotKey = `dovun-harness-timeline:${id}`;
   const [{ snapshot, liveMessageId }, setOutput] = useState<{ snapshot: HarnessSnapshot | null; liveMessageId?: string }>(() => ({
     snapshot: load<HarnessSnapshot>(snapshotKey),
@@ -207,6 +208,8 @@ function useHarnessStream(id: string, threadId: string | null | undefined, relay
         sessionId: id,
         onStream: (event) => apply(event as StreamFrame, () => relayRef.current === relay),
         onFallback: () => setRelayFailed(true),
+        closedMessage: () => t('harness.relayClosed'),
+        failedMessage: () => t('harness.relayFailed'),
         resume: () => {
           const force = resetResume;
           resetResume = false;
@@ -236,8 +239,8 @@ function useHarnessStream(id: string, threadId: string | null | undefined, relay
   }, [id, snapshotKey, reconnectToken, threadId, transport]);
   return {
     snapshot, liveMessageId, ready, receipt, unavailable, transport,
-    sendCommand: (body: unknown) => relayRef.current?.sendCommand(body) ?? Promise.reject(new HarnessRelayError('会话连接已关闭')),
-    queryReceipt: (commandId: string) => relayRef.current?.queryReceipt(commandId) ?? Promise.reject(new HarnessRelayError('会话连接已关闭')),
+    sendCommand: (body: unknown) => relayRef.current?.sendCommand(body) ?? Promise.reject(new HarnessRelayError(t('harness.relayClosed'))),
+    queryReceipt: (commandId: string) => relayRef.current?.queryReceipt(commandId) ?? Promise.reject(new HarnessRelayError(t('harness.relayClosed'))),
     reconnect: () => { setRelayFailed(false); setReconnectToken((value) => value + 1); },
   };
 }

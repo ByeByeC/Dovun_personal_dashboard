@@ -529,6 +529,8 @@
     "project": "本机项目",
     "start": "开启 {{harness}} 会话",
     "requestFailed": "操作失败，请重试",
+    "relayClosed": "会话连接已关闭",
+    "relayFailed": "会话连接失败",
     "unknownComputer": "原电脑",
     "back": "返回会话列表",
     "conversation": "会话消息",
