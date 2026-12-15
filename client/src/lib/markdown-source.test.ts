@@ -39,4 +39,18 @@ describe('editor source preservation', () => {
     expect(rendered.children[1]).toMatchObject({ type: 'code', value: 'x\ny' });
     expect(rendered.children[2]).toMatchObject({ type: 'table', children: [{}, { children: [{ children: [{ type: 'text' }, { type: 'break' }, { type: 'text' }] }] }] });
   });
+
+  it('keeps references out of protected syntax even when both selection endpoints are outside it', () => {
+    for (const syntax of ['`code`', '[link](url)', '![alt](image.png)']) {
+      const source = `left ${syntax} right`;
+      expect(canInsertMarkdownReference(source, 1, source.length - 1)).toBe(false);
+    }
+    const defined = 'left [ref][id] right\n\n[id]: url';
+    expect(canInsertMarkdownReference(defined, 1, 18)).toBe(false);
+    const table = '| first | second |\n| --- | --- |\n| x | y |';
+    expect(canInsertMarkdownReference(table, 3, 6)).toBe(true);
+    expect(canInsertMarkdownReference(table, 3, 12)).toBe(false);
+    expect(canInsertMarkdownReference('A😀Z', 2, 2)).toBe(false);
+    expect(canInsertMarkdownReference('A😀Z', 1, 3)).toBe(true);
+  });
 });
