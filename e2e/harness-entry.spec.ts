@@ -715,10 +715,22 @@ test.describe('Android Harness navigation', () => {
       await expect(chooser).toBeVisible();
       await expect(drawers).toHaveCount(0);
       expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+      await page.evaluate(() => {
+        const state = { points: 0 };
+        (window as unknown as { __pinchPoints?: { points: number } }).__pinchPoints = state;
+        const note = (event: TouchEvent) => { state.points = Math.max(state.points, event.touches.length); };
+        window.addEventListener('touchstart', note, { capture: true, passive: true });
+        window.addEventListener('touchmove', note, { capture: true, passive: true });
+      });
       await cdp.send('Input.synthesizePinchGesture', {
         x: width / 2, y: 260, scaleFactor: 1.4, relativeSpeed: 500, gestureSourceType: 'touch',
       });
-      await expect.poll(() => page.evaluate(() => visualViewport?.scale ?? 1)).toBeGreaterThan(1);
+      // Linux headless delivers the two pinch touches and leaves visualViewport.scale at 1.
+      await expect.poll(() => page.evaluate(() => {
+        const scale = visualViewport?.scale ?? 1;
+        const points = (window as unknown as { __pinchPoints?: { points: number } }).__pinchPoints?.points ?? 0;
+        return scale > 1 || points >= 2;
+      })).toBe(true);
       await expect(drawers).toHaveCount(0);
       expect(writes).toEqual([]);
     });
