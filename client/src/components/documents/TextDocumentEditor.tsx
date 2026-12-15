@@ -187,7 +187,7 @@ export function TextDocumentEditor({ liveSession, value, onChange, format, mode,
     </div>}
     <div className={`document-text-body ${mode === 'split' ? 'document-text-split' : ''}`}>
       {LiveEditor && liveSession
-        ? <div hidden={mode === 'read'}><Suspense fallback={<p role="status">{t('document.loading')}</p>}>
+        ? <div className="document-live-editor-column" hidden={mode === 'read'}><Suspense fallback={<p role="status">{t('document.loading')}</p>}>
           <LiveEditor key={viewKey} session={liveSession} viewKey={viewKey} label={t('document.body')} readOnly={readOnly} onCompositionChange={active => { composingRef.current = active; onCompositionChange(active); if (!active) setCompositionEnded(count => count + 1); }} />
         </Suspense></div>
         : mode !== 'read' && text}

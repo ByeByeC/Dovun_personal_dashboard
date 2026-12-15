@@ -43,6 +43,7 @@
 .document-find input { width: 150px; flex: 1; }
 .document-text-body { display: flex; min-height: 50vh; flex: 1; gap: 24px; }
 .document-text-split { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+.document-live-editor-column { flex: 1; min-width: 0; }
 .document-source { width: 100%; resize: vertical; min-height: 55vh; border: none; outline: none; field-sizing: content; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 14px; line-height: 1.8; tab-size: 2; background: transparent; color: inherit; }
 .document-source:focus-visible { outline: 1px solid var(--ring); outline-offset: 6px; }
 .document-reading { min-width: 0; width: 100%; overflow-wrap: anywhere; }
