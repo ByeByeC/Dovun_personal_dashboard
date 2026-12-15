@@ -22,8 +22,8 @@ import { zcodeAvailable } from './harness-zcode-client.js';
 import { grokHarnessAvailable } from './harness-runtimes.js';
 import { kimiAvailable } from './harness-kimi-client.js';
 import {
-  HARNESS_ADAPTERS_FEATURE, HARNESS_ADVANCED_PERMISSIONS_FEATURE, HARNESS_DSH_FEATURE, HARNESS_DSH_SETTINGS_FEATURE, HARNESS_FEATURE, HARNESS_KIMI_FEATURE, HARNESS_LARGE_IMAGES_FEATURE, HARNESS_LIBRARY_FEATURE, HARNESS_LIBRARY_LEASES, HARNESS_LIBRARY_READS, HARNESS_ORGANIZATION_FEATURE, HARNESS_PERMISSIONS_FEATURE, HARNESS_SETTINGS_FEATURE, HARNESS_OPENCODE_SETTINGS_FEATURE, HARNESS_MODEL_SELECTION_FEATURE, HARNESS_TIMELINE_FEATURE, HARNESS_WORKSPACE_FEATURE, HARNESS_ZCODE_LIVE_FEATURE,
-  harnessLeaseSchema, harnessLibraryLeaseSchema, harnessReadTaskSchema, type HarnessKind, type HarnessLease, type HarnessReadTask,
+  HARNESS_ADAPTERS_FEATURE, HARNESS_ADVANCED_PERMISSIONS_FEATURE, HARNESS_DSH_FEATURE, HARNESS_DSH_SETTINGS_FEATURE, HARNESS_FEATURE, HARNESS_KIMI_FEATURE, HARNESS_LARGE_IMAGES_FEATURE, HARNESS_LIBRARY_FEATURE, HARNESS_LIBRARY_LEASES, HARNESS_LIBRARY_READS, HARNESS_ORGANIZATION_FEATURE, HARNESS_PERMISSIONS_FEATURE, HARNESS_RELAY_FEATURE, HARNESS_SETTINGS_FEATURE, HARNESS_OPENCODE_SETTINGS_FEATURE, HARNESS_MODEL_SELECTION_FEATURE, HARNESS_TIMELINE_FEATURE, HARNESS_WORKSPACE_FEATURE, HARNESS_ZCODE_LIVE_FEATURE,
+  harnessLeaseSchema, harnessLibraryLeaseSchema, harnessReadTaskSchema, type HarnessKind, type HarnessLease, type HarnessReadTask, type HarnessSync,
   HARNESS_MESSAGE_ORIGIN_FEATURE, HARNESS_ZCODE_CREATE_FEATURE, HARNESS_ZCODE_SESSION_MODEL_FEATURE,
   withoutHarnessMessageOrigins, withoutHarnessSyncMessageOrigins, withoutHarnessZCodeSessionModel, withoutHarnessSyncZCodeSessionModel,
 } from './harness-protocol.js';
@@ -46,7 +46,28 @@ export type NodeAgentHooks = {
   readRoots?: () => Promise<string[]>;
   /** Records the rejected credential before exit 3. */
   onRevoked?: () => Promise<void> | void;
+  /**
+   * Test hook. Return true to drop this sync before it is sent and close the socket.
+   * The local command file still blocks a second native call when the lease is retried.
+   */
+  dropSync?: (sessionId: string, body: unknown) => boolean;
 };
+type RelaySocket = {
+  readyState: number;
+  bufferedAmount: number;
+  send(data: string): void;
+  close(): void;
+  addEventListener(type: 'open' | 'message' | 'close' | 'error', listener: (event: { data?: unknown }) => void): void;
+};
+type RelayWaiter = {
+  socket: RelaySocket;
+  settled: boolean;
+  timer: ReturnType<typeof setTimeout>;
+  resolve: (value: unknown) => void;
+  reject: (error: unknown) => void;
+};
+const RELAY_OPEN = 1;
+const RELAY_CONNECTING = 0;
 const sleep = (ms: number) => new Promise((done) => setTimeout(done, ms));
 const REVOKED_CODES = new Set(['NODE_REVOKED', 'NODE_TOKEN_INVALID']);
 
@@ -122,6 +143,13 @@ export class NodeAgent {
   private harness: HarnessController | null = null;
   private readonly harnesses = new Map<string, HarnessController>();
   private readonly readingHarnesses = new Set<string>();
+  private relaySocket: RelaySocket | null = null;
+  private relayOpening: Promise<void> | null = null;
+  private relayNodeId = '';
+  private relayPing: ReturnType<typeof setTimeout> | null = null;
+  private relayIdle: ReturnType<typeof setTimeout> | null = null;
+  private relaySend: Promise<void> = Promise.resolve();
+  private readonly relayWaiters = new Map<string, RelayWaiter[]>();
   constructor(private readonly config: NodeConfig, private readonly http: typeof fetch = fetch, private readonly hooks: NodeAgentHooks = {}) {
     this.readFiles = personalReadFiles(config.dataDir);
     if (!config.roots.length) throw new Error('至少需要一个允许的目录（--roots）');
@@ -179,6 +207,7 @@ export class NodeAgent {
             'X-Dovun-Harness-DSH-Settings': HARNESS_DSH_SETTINGS_FEATURE,
             'X-Dovun-Harness-Adapters': HARNESS_ADAPTERS_FEATURE,
             'X-Dovun-Harness-Kimi': HARNESS_KIMI_FEATURE,
+            'X-Dovun-Harness-Relay': HARNESS_RELAY_FEATURE,
             'X-Dovun-Harness-Wake': this.harnessWakeCursor ?? 'initial',
             ...(resume.length ? { 'X-Dovun-Harness-Resume': resume.join(',') } : {}),
             ...(harnessWaitMs > 0 ? { 'X-Dovun-Harness-Wait-Ms': String(harnessWaitMs) } : {}) } : {}),
@@ -353,6 +382,210 @@ export class NodeAgent {
     }
   }
 
+  private relayLive() {
+    const socket = this.relaySocket;
+    return socket != null && (socket.readyState === RELAY_OPEN || socket.readyState === RELAY_CONNECTING);
+  }
+  private clearRelayTimers() {
+    if (this.relayPing) clearTimeout(this.relayPing);
+    if (this.relayIdle) clearTimeout(this.relayIdle);
+    this.relayPing = null;
+    this.relayIdle = null;
+  }
+  private armRelayIdle(socket: RelaySocket) {
+    if (this.relayIdle) clearTimeout(this.relayIdle);
+    this.relayIdle = setTimeout(() => this.closeRelay(socket), 45_000);
+    this.relayIdle.unref?.();
+  }
+  private armRelayPing(socket: RelaySocket) {
+    if (this.relayPing) clearTimeout(this.relayPing);
+    const ping = () => {
+      if (this.relaySocket !== socket || socket.readyState !== RELAY_OPEN) return;
+      if (socket.bufferedAmount > 2_000_000) { this.closeRelay(socket); return; }
+      socket.send(JSON.stringify({ v: 1, sessionId: 'ping', kind: 'ping', body: {} }));
+      this.relayPing = setTimeout(ping, 15_000);
+      this.relayPing.unref?.();
+    };
+    this.relayPing = setTimeout(ping, 15_000);
+    this.relayPing.unref?.();
+  }
+  private closeRelay(socket: RelaySocket | null) {
+    if (!socket) return;
+    if (this.relaySocket === socket) {
+      this.relaySocket = null;
+      this.clearRelayTimers();
+    }
+    this.failRelayWaiters(socket);
+    try { socket.close(); } catch { /* already closed */ }
+  }
+  private failRelayWaiters(socket: RelaySocket) {
+    for (const [kind, list] of this.relayWaiters) {
+      const left: RelayWaiter[] = [];
+      for (const waiter of list) {
+        if (waiter.socket !== socket) { left.push(waiter); continue; }
+        if (waiter.settled) continue;
+        waiter.settled = true;
+        clearTimeout(waiter.timer);
+        waiter.reject(Object.assign(new Error('会话连接已关闭'), {}));
+      }
+      if (left.length) this.relayWaiters.set(kind, left);
+      else this.relayWaiters.delete(kind);
+    }
+  }
+  private removeRelayWaiter(kind: string, waiter: RelayWaiter) {
+    const list = this.relayWaiters.get(kind);
+    if (!list) return;
+    const left = list.filter((item) => item !== waiter);
+    if (left.length) this.relayWaiters.set(kind, left);
+    else this.relayWaiters.delete(kind);
+  }
+  private relayText(data: unknown) {
+    if (typeof data === 'string') return data;
+    if (data instanceof ArrayBuffer) return Buffer.from(data).toString('utf8');
+    if (ArrayBuffer.isView(data)) return Buffer.from(data.buffer, data.byteOffset, data.byteLength).toString('utf8');
+    return null;
+  }
+  private onRelayMessage(socket: RelaySocket, data: unknown) {
+    if (this.relaySocket !== socket) return;
+    this.armRelayIdle(socket);
+    const text = this.relayText(data);
+    if (text === null) { this.closeRelay(socket); return; }
+    let frame: { v?: unknown; sessionId?: unknown; kind?: unknown; body?: unknown };
+    try { frame = JSON.parse(text) as typeof frame; }
+    catch { this.closeRelay(socket); return; }
+    if (frame.v !== 1 || typeof frame.kind !== 'string') { this.closeRelay(socket); return; }
+    if (frame.kind === 'ping') return;
+    if (frame.kind === 'lease') {
+      const nodeId = this.relayNodeId;
+      if (!nodeId) return;
+      const library = harnessLibraryLeaseSchema.safeParse(frame.body);
+      if (library.success) { this.consumeHarness(nodeId, library.data, library.data.library); return; }
+      const single = harnessLeaseSchema.safeParse(frame.body);
+      if (single.success) this.consumeHarness(nodeId, single.data, false);
+      return;
+    }
+    const waiter = this.relayWaiters.get(frame.kind)?.shift();
+    if (!waiter || waiter.settled) return;
+    if (!this.relayWaiters.get(frame.kind)?.length) this.relayWaiters.delete(frame.kind);
+    waiter.settled = true;
+    clearTimeout(waiter.timer);
+    const body = frame.body;
+    const error = body && typeof body === 'object' && 'error' in body ? (body as { error?: { message?: unknown; status?: unknown; code?: unknown } }).error : undefined;
+    if (error && typeof error === 'object') {
+      waiter.reject(Object.assign(new Error(typeof error.message === 'string' ? error.message : '会话连接失败'), {
+        status: typeof error.status === 'number' ? error.status : undefined,
+        code: typeof error.code === 'string' ? error.code : undefined,
+      }));
+      return;
+    }
+    waiter.resolve(body);
+  }
+  private relayCall(kind: string, sessionId: string, body: unknown) {
+    const socket = this.relaySocket;
+    if (!socket || socket.readyState !== RELAY_OPEN) return Promise.reject(Object.assign(new Error('会话连接已关闭'), {}));
+    return new Promise((resolve, reject) => {
+      const waiter: RelayWaiter = {
+        socket, settled: false, resolve, reject,
+        timer: setTimeout(() => undefined, 8_000),
+      };
+      clearTimeout(waiter.timer);
+      waiter.timer = setTimeout(() => {
+        if (waiter.settled) return;
+        waiter.settled = true;
+        this.removeRelayWaiter(kind, waiter);
+        this.closeRelay(socket);
+        reject(Object.assign(new Error('同步超时'), {}));
+      }, 8_000);
+      waiter.timer.unref?.();
+      this.relaySend = this.relaySend.then(() => {
+        if (waiter.settled) return;
+        if (this.relaySocket !== socket || socket.readyState !== RELAY_OPEN) {
+          waiter.settled = true;
+          clearTimeout(waiter.timer);
+          reject(Object.assign(new Error('会话连接已关闭'), {}));
+          return;
+        }
+        if (socket.bufferedAmount > 2_000_000) {
+          waiter.settled = true;
+          clearTimeout(waiter.timer);
+          this.closeRelay(socket);
+          reject(Object.assign(new Error('会话连接已关闭'), {}));
+          return;
+        }
+        const list = this.relayWaiters.get(kind) ?? [];
+        list.push(waiter);
+        this.relayWaiters.set(kind, list);
+        socket.send(JSON.stringify({ v: 1, sessionId, kind, body }));
+      }).catch((error) => {
+        if (waiter.settled) return;
+        waiter.settled = true;
+        clearTimeout(waiter.timer);
+        this.removeRelayWaiter(kind, waiter);
+        reject(error instanceof Error ? error : Object.assign(new Error('会话连接失败'), {}));
+      });
+    });
+  }
+  /** The poll that first sees the feature still consumes its HTTP body. The socket starts after that. */
+  private async openRelay() {
+    if (this.stopped || !this.serverAccepts.has(HARNESS_RELAY_FEATURE)) {
+      this.closeRelay(this.relaySocket);
+      return;
+    }
+    if (this.relayLive()) return;
+    if (this.relayOpening) return this.relayOpening;
+    const socket = new (globalThis.WebSocket as unknown as new (url: string, init?: { headers?: Record<string, string> }) => RelaySocket)(
+      `${this.config.server.replace(/\/$/, '').replace(/^http/, 'ws')}/api/v1/node/harness-relay`,
+      { headers: { Authorization: `Node ${this.config.token}` } },
+    );
+    this.relaySocket = socket;
+    const opening = new Promise<void>((resolve) => {
+      let settled = false;
+      const finish = () => { if (!settled) { settled = true; resolve(); } };
+      const timer = setTimeout(() => { this.closeRelay(socket); finish(); }, 2_000);
+      timer.unref?.();
+      socket.addEventListener('open', () => {
+        clearTimeout(timer);
+        if (this.relaySocket !== socket) { finish(); return; }
+        this.armRelayPing(socket);
+        this.armRelayIdle(socket);
+        finish();
+      });
+      socket.addEventListener('message', (event) => this.onRelayMessage(socket, event.data));
+      socket.addEventListener('error', () => { if (this.relaySocket === socket && socket.readyState !== RELAY_OPEN) this.closeRelay(socket); });
+      socket.addEventListener('close', () => {
+        clearTimeout(timer);
+        if (this.relaySocket === socket) {
+          this.relaySocket = null;
+          this.clearRelayTimers();
+        }
+        this.failRelayWaiters(socket);
+        finish();
+      });
+    });
+    this.relayOpening = opening;
+    try { await opening; }
+    finally { if (this.relayOpening === opening) this.relayOpening = null; }
+  }
+  private async deliverSync(id: string, payload: HarnessSync) {
+    const projected = this.serverAccepts.has(HARNESS_ZCODE_SESSION_MODEL_FEATURE) ? payload : withoutHarnessSyncZCodeSessionModel(payload);
+    const wire = this.serverAccepts.has(HARNESS_MESSAGE_ORIGIN_FEATURE) ? projected : withoutHarnessSyncMessageOrigins(projected);
+    if (this.hooks.dropSync?.(id, wire)) {
+      this.closeRelay(this.relaySocket);
+      throw Object.assign(new Error('同步没有送达'), {});
+    }
+    const socket = this.relaySocket;
+    if (socket && socket.readyState === RELAY_OPEN) {
+      try {
+        return await this.relayCall('sync', id, wire) as { snapshotRequested?: boolean };
+      } catch (error) {
+        const status = (error as { status?: number }).status;
+        if (!status || status >= 500) this.closeRelay(socket);
+        throw error;
+      }
+    }
+    return this.api(`/harness-sessions/${encodeURIComponent(id)}/sync`, wire) as Promise<{ snapshotRequested?: boolean }>;
+  }
+
   async pollOnce(harnessWaitMs = 0) {
     if (this.stopped) return 0;
     await this.refreshSharedRoots();
@@ -365,6 +598,7 @@ export class NodeAgent {
     const lease = await this.api('/lease', { capabilities, activeJobIds, max }, harnessWaitMs, false, resume) as { jobs: LeasedJob[]; cancel: string[]; accepts?: unknown; nodeId?: unknown;
       harness?: unknown; harnesses?: unknown; harnessReads?: unknown; directoryRequests?: unknown; harnessWakeCursor?: unknown };
     this.harnessWakeCursor = typeof lease.harnessWakeCursor === 'string' ? lease.harnessWakeCursor : undefined;
+    if (typeof lease.nodeId === 'string' && lease.nodeId) this.relayNodeId = lease.nodeId;
     this.resumeLeases += 1;
     this.serverAccepts = new Set(Array.isArray(lease.accepts) ? lease.accepts.filter((item): item is string => typeof item === 'string') : []);
     if (typeof lease.nodeId === 'string' && lease.nodeId) await this.writeState(lease.nodeId).catch((error) => console.error(`[wwa-node] 无法写入 state.json：${this.summary(error)}`));
@@ -420,6 +654,7 @@ export class NodeAgent {
       if (task) parking.push(task.catch((error) => this.rememberError(error)).finally(() => this.harnesses.delete(id)));
     }
     await Promise.all(parking);
+    await this.openRelay();
     return lease.jobs.length;
   }
   private consumeHarness(nodeId: string, lease: HarnessLease & { nativeCwd?: string; harness?: HarnessKind }, library: boolean) {
@@ -429,9 +664,7 @@ export class NodeAgent {
       const binding = `${this.config.server}/${nodeId}${library ? `/${lease.sessionId}` : ''}`;
       controller = new HarnessController(this.config.dataDir, binding, this.config.roots,
         (id, payload) => {
-          const projected = this.serverAccepts.has(HARNESS_ZCODE_SESSION_MODEL_FEATURE) ? payload : withoutHarnessSyncZCodeSessionModel(payload);
-          const wire = this.serverAccepts.has(HARNESS_MESSAGE_ORIGIN_FEATURE) ? projected : withoutHarnessSyncMessageOrigins(projected);
-          return this.api(`/harness-sessions/${encodeURIComponent(id)}/sync`, wire) as Promise<{ snapshotRequested?: boolean }>;
+          return this.deliverSync(id, payload);
         }, library, lease.harness, this.serverAccepts.has(HARNESS_ZCODE_SESSION_MODEL_FEATURE));
       if (library) this.harnesses.set(lease.sessionId, controller);
       else this.harness = controller;
@@ -499,14 +732,14 @@ export class NodeAgent {
     while (!this.stopped) {
       const interval = this.config.pollMs ?? 3000;
       try {
-        await this.pollOnce(this.harnessWakeCursor ? interval : 0);
-        if (this.harnessWakeCursor) continue;
+        await this.pollOnce(this.relayLive() ? 0 : this.harnessWakeCursor ? interval : 0);
+        if (!this.relayLive() && this.harnessWakeCursor) continue;
       } catch (error) { if (this.stopped) return; this.rememberError(error); console.error(`[wwa-node] 拉取失败：${this.summary(error)}`); }
       if (this.stopped) return;
       await sleep(interval);
     }
   }
-  stop() { this.stopped = true; }
+  stop() { this.stopped = true; this.closeRelay(this.relaySocket); }
 
   /**
    * `revoked`: stop pulling, cancel local runs, abandon journals, print, exit 3.
@@ -525,6 +758,7 @@ export class NodeAgent {
   /** Stop pulling, cancel unfinished runs, and mark their journals abandoned so they are never reported again. */
   private async quiesce() {
     this.stopped = true;
+    this.closeRelay(this.relaySocket);
     for (const controller of this.readControllers.values()) controller.abort();
     await Promise.all([this.harness?.close(), ...[...this.harnesses.values()].map((controller) => controller.close())]);
     const runner = await this.runnerApi();

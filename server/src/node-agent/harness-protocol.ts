@@ -3,6 +3,8 @@ import { z } from 'zod';
 export const directDispatchCommandId = /^wd-[a-f0-9]{32}-(?:start|send)$/;
 
 export const HARNESS_FEATURE = 'harness_sessions_v1';
+/** Outbound session socket. Negotiated with X-Dovun-Harness-Relay; absent peers keep /lease. */
+export const HARNESS_RELAY_FEATURE = 'harness_relay_v1';
 export const HARNESS_TIMELINE_FEATURE = 'harness_timeline_v1';
 export const HARNESS_LIBRARY_FEATURE = 'harness_library_v1';
 export const HARNESS_SETTINGS_FEATURE = 'harness_settings_v1';

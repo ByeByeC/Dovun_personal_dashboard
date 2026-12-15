@@ -104,6 +104,11 @@ export class HarnessController {
   private lastWork = Date.now();
   /** A native history read shares the live Kimi ACP connection; commands wait for it to finish. */
   private historyRead: Promise<void> | null = null;
+  /** A push can arrive while a lease is still running. Keep the newest one and apply it when this one finishes. */
+  private pendingLease: {
+    lease: Assignment; timeline: boolean; settings: boolean; workspace: boolean;
+    permissions: boolean; advancedPermissions: boolean; adapterOptions: boolean; modelSelection: boolean;
+  } | null = null;
 
   constructor(private readonly dataDir: string, nodeKey: string, private readonly roots: string[], private readonly sync: Sync,
     private readonly library = false, private readonly harness: HarnessKind = 'codex', private zcodeSessionModel = false) {
@@ -126,12 +131,19 @@ export class HarnessController {
 
   consume(lease: Assignment, timeline = false, settings = false, workspace = false, permissions = false, advancedPermissions = false,
     adapterOptions = false, modelSelection = false) {
-    if (this.stopped || this.work) return;
+    if (this.stopped) return;
+    if (this.work) {
+      this.pendingLease = { lease, timeline, settings, workspace, permissions, advancedPermissions, adapterOptions, modelSelection };
+      return;
+    }
     this.nativeApprovalOptions = (this.harness === 'opencode' || this.harness === 'kimi') && permissions && adapterOptions;
     this.work = this.processLease(lease, timeline, settings, workspace, permissions, permissions && advancedPermissions, modelSelection).finally(() => {
       this.work = null;
       this.lastWork = Date.now();
-      this.drainQueue();
+      const pending = this.pendingLease;
+      this.pendingLease = null;
+      if (pending && !this.stopped) void this.consume(pending.lease, pending.timeline, pending.settings, pending.workspace, pending.permissions, pending.advancedPermissions, pending.adapterOptions, pending.modelSelection)?.catch(() => undefined);
+      else this.drainQueue();
     });
     return this.work;
   }
@@ -1078,6 +1090,7 @@ export class HarnessController {
     const binding = this.binding;
     if (!binding || !this.app || this.stopped || (!this.snapshotNeeded && !this.events.length)) return Promise.resolve();
     this.upload = this.sendEvents(binding).finally(() => { this.upload = null; });
+    void this.upload.catch(() => undefined);
     return this.upload;
   }
 

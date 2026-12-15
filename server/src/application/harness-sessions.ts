@@ -10,7 +10,7 @@ import { isServerMode } from './desktop-paths.js';
 import { nodeHarnesses, requestHarnessRead, supportsHarnessLibrary, supportsHarnessOrganization, supportsHarnessWorkspace } from './harness-library.js';
 import {
   applyHarnessEvent, directDispatchCommandId, HARNESS_ADVANCED_PERMISSIONS_FEATURE, HARNESS_DSH_SETTINGS_FEATURE, HARNESS_EVENTS, HARNESS_LIBRARY_LEASES, HARNESS_PERMISSIONS_FEATURE, HARNESS_SETTINGS_FEATURE, HARNESS_OPENCODE_SETTINGS_FEATURE, HARNESS_ZCODE_LIVE_FEATURE, harnessCommandSchema, harnessCreateSchema, harnessSyncSchema,
-  HARNESS_IMAGE_FILE_LIMIT, HARNESS_LARGE_IMAGES_FEATURE, HARNESS_LEGACY_IMAGE_LIMIT, HARNESS_MESSAGE_ORIGIN_FEATURE, HARNESS_ZCODE_CREATE_FEATURE,
+  HARNESS_IMAGE_FILE_LIMIT, HARNESS_LARGE_IMAGES_FEATURE, HARNESS_LEGACY_IMAGE_LIMIT, HARNESS_MESSAGE_ORIGIN_FEATURE, HARNESS_RELAY_FEATURE, HARNESS_ZCODE_CREATE_FEATURE,
   imageAttachmentBytes,
   harnessCatalogQuerySchema, harnessFilesQuerySchema, harnessHistoryQuerySchema, harnessIndexQuerySchema, harnessMetadataSchema,
   harnessOpenThreadSchema, harnessStartSchema, harnessKind, harnessNames, harnessOrganizationSchema, harnessProjectPinsSchema,
@@ -427,13 +427,19 @@ export async function listHarnessSessions(raw: unknown = {}) {
     nextCursor: hasMore ? sessions.at(-1)!.id : null,
   };
 }
+function sessionRelayAvailable(node: AgentNode | null) {
+  if (!node || !isOnline(node)) return false;
+  try { return JSON.parse(node.capabilitiesJson).harnessRelay === HARNESS_RELAY_FEATURE; }
+  catch { return false; }
+}
 export async function readHarnessSession(id: string, timeline = false, settings = false, workspace = false, permissions = false, advanced = false, modelSelection = false) {
   const row = await prisma.harnessSession.findUnique({ where: { id } });
   if (!row) throw new DomainError('HARNESS_NOT_FOUND', '会话不存在', 404);
   const node = await prisma.agentNode.findUnique({ where: { id: row.nodeId } });
   const view = cache.get(id);
   const snapshot = view?.snapshot.epoch === row.epoch ? view.snapshot : null;
-  return { ...sessionDto(row, node, (await firstPrompts([row])).get(id)), snapshot: snapshot && harnessSnapshotForClient(snapshot, timeline, settings, workspace, permissions, advanced, modelSelection),
+  return { ...sessionDto(row, node, (await firstPrompts([row])).get(id)), relayAvailable: sessionRelayAvailable(node),
+    snapshot: snapshot && harnessSnapshotForClient(snapshot, timeline, settings, workspace, permissions, advanced, modelSelection),
     current: !!view && !view.stale && view.snapshot.epoch === row.epoch };
 }
 export async function createHarnessSession(body: unknown) {
@@ -1004,6 +1010,15 @@ export function dropHarnessCacheForTest() {
   resumeNeeded.clear();
 }
 
+/** A socket does not see snapshot requests on the next /lease, so a refresh has to wake the executor. */
+function askExecutorRefresh(id: string) {
+  refresh.add(id);
+  void prisma.harnessSession.findUnique({ where: { id }, select: { activeNodeId: true, nodeId: true } }).then((row) => {
+    const nodeId = row?.activeNodeId || row?.nodeId;
+    if (nodeId && refresh.has(id)) notifyHarnessNode(nodeId);
+  }).catch(() => undefined);
+}
+
 export function subscribeHarness(id: string, after: { epoch: number; seq: number } | null, emit: (event: StreamEvent) => void,
   timeline = false, library = false, settings = false, workspace = false, permissions = false, advanced = false, modelSelection = false) {
   let cursor = after;
@@ -1038,7 +1053,7 @@ export function subscribeHarness(id: string, after: { epoch: number; seq: number
   let subscribed = listeners.get(id);
   if (!subscribed) { subscribed = new Set(); listeners.set(id, subscribed); }
   subscribed.add(send);
-  if (library) refresh.add(id);
+  if (library) askExecutorRefresh(id);
   const current = cache.get(id);
   if (current && !current.stale) {
     if (!after) send(current.snapshot);
@@ -1049,8 +1064,8 @@ export function subscribeHarness(id: string, after: { epoch: number; seq: number
         for (const frame of later) send({ type: 'event', epoch: after.epoch, ...frame });
         send({ type: 'caughtUp', epoch: current.snapshot.epoch, seq: current.snapshot.seq });
       }
-    } else refresh.add(id);
-  } else refresh.add(id);
+    } else askExecutorRefresh(id);
+  } else askExecutorRefresh(id);
   return () => {
     subscribed.delete(send);
     if (!subscribed.size) { listeners.delete(id); refresh.delete(id); pruneInactiveSnapshots(); }

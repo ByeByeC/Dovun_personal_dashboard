@@ -1,6 +1,7 @@
 import { cliSettings } from '../runner/cli-commands.js';
 import { workspaceCachePath as cachePath, cacheAuthorization, cacheIsDenied } from './workspace-cache-access.js';
 import type { Request, Response, NextFunction } from 'express';
+import { WebSocket, type RawData } from 'ws';
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -283,4 +284,62 @@ export async function relayBoundWorkspace(req: Request, res: Response, next: Nex
     }
     next(error instanceof DomainError ? error : new DomainError('SYNC_UNAVAILABLE', '共享工作区暂不可用，本机修改已保留', 502));
   }
+}
+
+const CLIENT_RELAY = /^\/api\/v1\/harness-sessions\/([^/]+)\/relay$/;
+const REPLICA_RELAY = /^\/api\/v1\/sync\/relay\/api\/v1\/harness-sessions\/([^/]+)\/relay$/;
+
+/** Session ids on the two upgrade paths. HTTP allowlists stay unchanged. */
+export function harnessRelaySessionId(pathname: string, replica: boolean) {
+  const match = (replica ? REPLICA_RELAY : CLIENT_RELAY).exec(pathname);
+  if (!match) return null;
+  try { return decodeURIComponent(match[1]); } catch { return null; }
+}
+
+/**
+ * Desktop pages stay on loopback. When this process is a replica, forward only this session
+ * socket to the hub with the stored sync credential. The page never sees that credential.
+ * Returns false when this process is the hub and should serve the socket itself.
+ */
+export function bridgeReplicaHarnessRelay(sessionId: string, search: string, local: WebSocket) {
+  const binding = activeSyncBinding();
+  if (!binding) return false;
+  const target = new URL(`/api/v1/sync/relay/api/v1/harness-sessions/${encodeURIComponent(sessionId)}/relay${search}`, binding.url);
+  target.protocol = target.protocol === 'https:' ? 'wss:' : 'ws:';
+  const upstream = new WebSocket(target, { headers: { authorization: `Bearer ${binding.token}` } });
+  const timer = setTimeout(() => upstream.terminate(), 2_000);
+  timer.unref?.();
+  const waiting: string[] = [];
+  let opened = false;
+  const closeBoth = () => { clearTimeout(timer); upstream.close(); local.close(); };
+  // ws delivers text as Buffer and sends a Buffer as a binary frame. Keep the frame text.
+  const asText = (data: RawData) => (typeof data === 'string' ? data : Buffer.isBuffer(data) ? data.toString('utf8') : Array.isArray(data) ? Buffer.concat(data).toString('utf8') : Buffer.from(data).toString('utf8'));
+  const sendOrQueue = (to: WebSocket, data: RawData) => {
+    const text = asText(data);
+    if (to.bufferedAmount > 2_000_000) { closeBoth(); return; }
+    if (to.readyState === WebSocket.OPEN) { to.send(text); return; }
+    if (to === upstream && !opened) { waiting.push(text); return; }
+    closeBoth();
+  };
+  upstream.once('open', () => {
+    opened = true;
+    clearTimeout(timer);
+    for (const text of waiting) {
+      if (upstream.readyState !== WebSocket.OPEN || upstream.bufferedAmount > 2_000_000) { closeBoth(); return; }
+      upstream.send(text);
+    }
+    waiting.length = 0;
+  });
+  upstream.once('error', closeBoth);
+  upstream.once('close', () => local.close());
+  local.once('close', () => upstream.close());
+  const pipe = (from: WebSocket, to: WebSocket) => {
+    from.on('message', (data, isBinary) => {
+      if (isBinary) { closeBoth(); return; }
+      sendOrQueue(to, data);
+    });
+  };
+  pipe(local, upstream);
+  pipe(upstream, local);
+  return true;
 }
