@@ -130,6 +130,7 @@ export function LearningNote({ node, map, scope, onBack, onDelete, onAskAssistan
     {(editing || isInternalEntryMarkdownEnabled && enteredEditor) && <div className="workspace-sheet learning-note-editor min-h-80 p-4" data-testid="learning-note-editor" hidden={!editing}>
       {markdownBuffer(draft.detail).readOnly && <p role="status">{t('editor:mixedLineEndings')}</p>}
       <EntryMarkdownSource viewKey={`note:${scope}:${node.id}`} ref={selectionEditor} label={t('tasks:descriptionEditor.detailsLabel')} className="min-h-64 resize-y" value={draft.detail} readOnly={saving || pending || !editing}
+        initialParseLimit={NOTE_DETAIL_LIMIT}
         onChange={detail => changed({ detail })} onCompositionChange={(active) => { compositionActive.current = active; setComposing(active); }}
         onPasteFiles={() => toast.info(t('imagesUnsupported'))} />
     </div>}

@@ -4,7 +4,7 @@ import { Compartment, EditorState, Prec, Transaction } from '@codemirror/state';
 import type { Text } from '@codemirror/state';
 import { EditorView, keymap } from '@codemirror/view';
 import { defaultKeymap, history, historyKeymap, isolateHistory } from '@codemirror/commands';
-import { HighlightStyle, syntaxHighlighting } from '@codemirror/language';
+import { ensureSyntaxTree, HighlightStyle, syntaxHighlighting, syntaxTree } from '@codemirror/language';
 import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
 import { tags } from '@lezer/highlight';
 import { Button } from '@/components/ui/button.js';
@@ -53,6 +53,7 @@ export default function MarkdownLiveEditor({
   contentAttributes,
   onPasteFiles,
   imageSource,
+  initialParseLimit,
 }: {
   session: MarkdownLiveSession;
   viewKey: string;
@@ -63,6 +64,7 @@ export default function MarkdownLiveEditor({
   contentAttributes?: Record<string, string>;
   onPasteFiles?: (files: File[]) => void;
   imageSource?: (path: string) => string | undefined;
+  initialParseLimit?: number;
 }) {
   const { t } = useTranslation('library');
   const host = useRef<HTMLDivElement>(null);
@@ -277,6 +279,12 @@ export default function MarkdownLiveEditor({
         ],
       });
       lastViewDoc = state.doc;
+      if (initialParseLimit !== undefined && raw.length <= initialParseLimit && !format.readOnly) {
+        // Complete a short note's tree before its first edit can combine
+        // parsing new blocks, rebuilding decorations, and updating the DOM.
+        const tree = ensureSyntaxTree(state, state.doc.length, 16);
+        if (tree && tree !== syntaxTree(state)) return state.update({}).state;
+      }
       return state;
     }
     const view = new EditorView({ state: createState(String(snapshot().content)), parent: host.current! });
@@ -391,7 +399,7 @@ export default function MarkdownLiveEditor({
       view.destroy();
       instance.current = null;
     };
-  }, [session, viewKey, label, readOnly]);
+  }, [session, viewKey, label, readOnly, initialParseLimit]);
 
   const toggleSource = () => {
     const view = instance.current;

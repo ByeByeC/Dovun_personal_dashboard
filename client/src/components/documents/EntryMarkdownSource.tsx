@@ -8,6 +8,7 @@ type Props = ComponentProps<typeof MarkdownSource> & {
   viewKey: string;
   contentAttributes?: Record<string, string>;
   imageSource?: (path: string) => string | undefined;
+  initialParseLimit?: number;
 };
 
 /** Keeps a task or note's existing draft and save owner behind the live editor. */
@@ -36,7 +37,7 @@ function LiveEntry(props: Props) {
 
 function MountedLiveEntry({
   module, value, readOnly = false, label, onChange, onCompositionChange, onPasteFiles,
-  contentAttributes, imageSource, viewKey, ref,
+  contentAttributes, imageSource, initialParseLimit, viewKey, ref,
 }: Props & { module: typeof import('./MarkdownLiveEditor.js') }) {
   const onEdit = useRef(onChange);
   onEdit.current = onChange;
@@ -69,7 +70,7 @@ function MountedLiveEntry({
   const Editor = module.default;
   return <div data-entry-markdown-live className="min-w-0 flex-1">
     <Editor session={adapter.current} viewKey={viewKey} label={label} readOnly={false}
-      editorRef={ref} contentAttributes={contentAttributes} imageSource={imageSource}
+      editorRef={ref} contentAttributes={contentAttributes} imageSource={imageSource} initialParseLimit={initialParseLimit}
       onCompositionChange={active => { composing.current = active; onCompositionChange?.(active); }}
       onPasteFiles={onPasteFiles} />
   </div>;
