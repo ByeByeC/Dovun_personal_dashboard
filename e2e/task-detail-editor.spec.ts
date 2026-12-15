@@ -139,7 +139,7 @@ test('窄屏多清单选择器保持在视口内，末尾清单可滚动选择',
   expect(await detail.getByTestId('task-topic-row').evaluate((element) => element.scrollWidth <= element.clientWidth + 1)).toBe(true);
 });
 
-test('选中文本浮出格式条，加粗后立即保持格式', async ({ page, request }) => {
+test('Markdown 加粗在阅读预览显示且保留源码', async ({ page, request }) => {
   const created = await request.post(`${apiUrl}/api/tasks`, { data: { title: '写一句' } });
   expect(created.ok(), await created.text()).toBe(true);
   const task = (await created.json()).data as { id: string };
@@ -148,22 +148,15 @@ test('选中文本浮出格式条，加粗后立即保持格式', async ({ page,
   await page.getByTestId(`task-row-${task.id}`).getByRole('button', { name: '写一句', exact: true }).click();
   const detail = page.getByRole('dialog', { name: '任务详情', exact: true });
   const body = detail.getByLabel('详情', { exact: true });
-  await body.fill('hello world');
-  await body.click();
-  await page.keyboard.press('End');
-  await page.keyboard.press('Shift+Home');
-  const bar = page.getByRole('toolbar', { name: '格式', exact: true });
-  await expect(bar).toBeVisible();
-  await bar.getByRole('button', { name: '加粗', exact: true }).click();
-  // 加粗后无需失焦，排版结果立即可见。
-  await expect(body.locator('strong')).toContainText('hello world');
-  await expect(body).toHaveAttribute('data-value', '**hello world**');
-  // 格式条可能盖住标题，点详情里的空白收起选区，不点标题。
-  await detail.locator('section[aria-label="子任务"]').click({ position: { x: 8, y: 8 } });
-  await expect(detail.locator('strong')).toContainText('hello world');
+  await body.fill('**hello world**');
+  await expect(body).toBeFocused();
+  await detail.getByRole('button', { name: '阅读预览', exact: true }).click();
+  await expect(detail.locator('strong')).toHaveText('hello world');
+  await detail.getByRole('button', { name: 'Markdown 源码', exact: true }).click();
+  await expect(body).toHaveValue('**hello world**');
 });
 
-test('格式条的更多格式和链接编辑可用，链接只接受网页和邮件地址', async ({ page, request }, info) => {
+test('Markdown 阅读预览渲染标题与安全链接并保留原文', async ({ page, request }, info) => {
   const created = await request.post(`${apiUrl}/api/tasks`, { data: { title: '写一句' } });
   expect(created.ok(), await created.text()).toBe(true);
   const task = (await created.json()).data as { id: string };
@@ -172,27 +165,14 @@ test('格式条的更多格式和链接编辑可用，链接只接受网页和�
   await page.getByTestId(`task-row-${task.id}`).getByRole('button', { name: '写一句', exact: true }).click();
   const detail = page.getByRole('dialog', { name: '任务详情', exact: true });
   const body = detail.getByLabel('详情', { exact: true });
-  await body.fill('hello world');
-  const select = async () => { await body.click(); await page.keyboard.press('End'); await page.keyboard.press('Shift+Home'); };
-  const bar = page.getByRole('toolbar', { name: '格式', exact: true });
-  await select();
-  // The menu and the link editor take focus; the toolbar must stay up until a choice is made.
-  await bar.getByRole('button', { name: '更多格式', exact: true }).click();
-  await page.locator('.format-menu-list').getByRole('button', { name: '标题 2', exact: true }).click();
-  await expect(body.locator('h2')).toContainText('hello world');
-  // Select inside the heading itself; clicking the editor's centre can land below it on other fonts.
-  await body.locator('h2').click(); await page.keyboard.press('End'); await page.keyboard.press('Shift+Home');
-  await bar.getByRole('button', { name: '更多格式', exact: true }).click();
-  await page.locator('.format-menu-list').getByRole('button', { name: '链接', exact: true }).click();
-  const linkEditor = page.getByRole('dialog', { name: '链接', exact: true });
-  const address = linkEditor.getByRole('textbox', { name: '链接地址', exact: true });
-  await address.fill('javascript:alert(1)//mailto:');
-  await expect(linkEditor.getByRole('button', { name: '应用', exact: true })).toBeDisabled();
-  await address.fill('https://example.com');
-  await address.press('Enter');
-  await expect(linkEditor).toHaveCount(0);
-  await expect(body.locator('h2 a')).toHaveAttribute('href', 'https://example.com');
-  await expect(body).toHaveAttribute('data-value', /\[hello world\]\(https:\/\/example\.com\)/);
+  const markdown = '## [hello world](https://example.com)\n\n[unsafe](javascript:confirm%281%29)';
+  await body.fill(markdown);
+  await detail.getByRole('button', { name: '阅读预览', exact: true }).click();
+  await expect(detail.getByRole('heading', { name: 'hello world', exact: true })).toBeVisible();
+  await expect(detail.getByRole('link', { name: 'hello world', exact: true })).toHaveAttribute('href', 'https://example.com');
+  await expect(detail.locator('a[href^="javascript:"]')).toHaveCount(0);
+  await detail.getByRole('button', { name: 'Markdown 源码', exact: true }).click();
+  await expect(body).toHaveValue(markdown);
 });
 
 test('连续输入逐字回显，停顿后才提交一次', async ({ page, request }) => {
@@ -218,7 +198,7 @@ test('连续输入逐字回显，停顿后才提交一次', async ({ page, reque
   await body.click();
   await body.pressSequentially('EFGH', { delay: 150 });
   expect(patches).toHaveLength(0);
-  await expect(body).toContainText('EFGH', { timeout: 1000 });
+  await expect(body).toHaveValue('EFGH', { timeout: 1000 });
   await expect.poll(() => patches.length, { timeout: 8000 }).toBe(1);
   const payload = JSON.parse(patches[0]) as { title?: string; description?: string };
   expect(payload.title).toBe('TABCD');
@@ -240,8 +220,8 @@ test('组词刚开始、还没写入草稿时收到远端正文：组词期间�
   await page.getByTestId(`task-row-${task.id}`).getByRole('button', { name: '组词同步', exact: true }).click();
   const detail = page.getByRole('dialog', { name: '任务详情', exact: true });
   const body = detail.getByLabel('详情', { exact: true });
-  await expect(body).toHaveAttribute('contenteditable', 'true');
-  await expect(body).toHaveText('旧正文');
+  await expect(body).toBeEditable();
+  await expect(body).toHaveValue('旧正文');
 
   // 只发 compositionstart，不改 DOM：编辑器还没有任何草稿更新。
   await body.dispatchEvent('compositionstart', { data: '' });
@@ -254,10 +234,10 @@ test('组词刚开始、还没写入草稿时收到远端正文：组词期间�
   await refetched;
   await nextFrames(page);
   // 修复前：协调器立刻把草稿换成远端，DescriptionEditor 在组词中 setContent，输入法正在用的 DOM 被替换。
-  await expect(body).toHaveText('旧正文');
+  await expect(body).toHaveValue('旧正文');
 
   await body.dispatchEvent('compositionend', { data: '' });
-  await expect(body).toHaveText('远端正文');
+  await expect(body).toHaveValue('远端正文');
   await expect(detail.getByRole('alert')).toHaveCount(0);
   await page.waitForTimeout(2_500);
   expect(patches).toEqual([]);
@@ -297,7 +277,7 @@ test('A 有草稿且保存在途时切到 B 再回到 A：各自显示自己的�
     }
     await page.getByTestId(`task-row-${id}`).getByRole('button', { name: title, exact: true }).click();
     await expect(detail).toBeVisible();
-    await expect(body).toHaveAttribute('contenteditable', 'true');
+    await expect(body).toBeEditable();
   };
   const serverDescription = async (id: string) => ((await (await request.get(`${apiUrl}/api/tasks/${id}`)).json()).data as { description: string }).description;
 
@@ -311,18 +291,18 @@ test('A 有草稿且保存在途时切到 B 再回到 A：各自显示自己的�
     await startedAPromise;
 
     await open(b.id, '任务乙');
-    await expect(body).toHaveText('乙原文');
+    await expect(body).toHaveValue('乙原文');
     await body.click();
     await page.keyboard.press('End');
     await page.keyboard.type('乙草稿');
-    await expect(body).toHaveText('乙原文乙草稿');
+    await expect(body).toHaveValue('乙原文乙草稿');
 
     await open(a.id, '任务甲');
-    await expect(body).toHaveText('甲原文甲草稿');
+    await expect(body).toHaveValue('甲原文甲草稿');
     releaseA();
     await expect.poll(() => serverDescription(a.id), { timeout: 10_000 }).toBe('甲原文甲草稿');
     await expect.poll(() => serverDescription(b.id), { timeout: 10_000 }).toBe('乙原文乙草稿');
-    await expect(body).toHaveText('甲原文甲草稿');
+    await expect(body).toHaveValue('甲原文甲草稿');
     for (const payload of patchBodies.get(a.id) ?? []) expect(payload).not.toContain('乙');
     for (const payload of patchBodies.get(b.id) ?? []) expect(payload).not.toContain('甲');
   } finally {
@@ -330,28 +310,24 @@ test('A 有草稿且保存在途时切到 B 再回到 A：各自显示自己的�
   }
 });
 
-test('粘贴 Markdown 列表、表格和代码块时内容完整', async ({ page, request }) => {
-  const created = await request.post(`${apiUrl}/api/tasks`, { data: { title: '粘贴说明' } });
+test('保存并预览 Markdown 的列表、表格和代码块时保留完整原文', async ({ page, request }) => {
+  const created = await request.post(`${apiUrl}/api/tasks`, { data: { title: 'Markdown 说明' } });
   expect(created.ok(), await created.text()).toBe(true);
   const task = (await created.json()).data as { id: string };
   await page.setViewportSize({ width: 1200, height: 800 });
   await page.goto('/#/inbox');
-  await page.getByTestId(`task-row-${task.id}`).getByRole('button', { name: '粘贴说明', exact: true }).click();
+  await page.getByTestId(`task-row-${task.id}`).getByRole('button', { name: 'Markdown 说明', exact: true }).click();
   const detail = page.getByRole('dialog', { name: '任务详情', exact: true });
   const body = detail.getByLabel('详情', { exact: true });
-  await body.click();
-  const paste = (text: string) => body.evaluate((node, value) => {
-    const clipboard = new DataTransfer(); clipboard.setData('text/plain', value);
-    node.dispatchEvent(new ClipboardEvent('paste', { clipboardData: clipboard, bubbles: true, cancelable: true }));
-  }, text);
-  // A paste made only of a list used to insert nothing.
-  await paste('- 第一项\n- 第二项');
-  await expect(body.locator('ul > li')).toHaveCount(2);
-  await paste('\n\n> 引用的话\n\n| 列A | 列B |\n| --- | --- |\n| 1 | 2 |\n\n```ts\nconst answer = 42\n```');
-  await expect(body.locator('blockquote')).toContainText('引用的话');
-  await expect(body.locator('table td')).toHaveCount(2);
-  await expect(body.locator('pre')).toContainText('const answer = 42');
-  await expect.poll(async () => ((await (await request.get(`${apiUrl}/api/tasks/${task.id}`)).json()).data as { description: string }).description, { timeout: 15_000 }).toContain('const answer = 42');
-  const description = ((await (await request.get(`${apiUrl}/api/tasks/${task.id}`)).json()).data as { description: string }).description;
-  expect(description).toContain('- 第一项'); expect(description).toContain('> 引用的话'); expect(description).toContain('| 列A | 列B |'); expect(description).toContain('```ts');
+  const list = '- 第一项\n- 第二项';
+  const markdown = list + '\n\n> 引用的话\n\n| 列A | 列B |\n| --- | --- |\n| 1 | 2 |\n\n```ts\nconst answer = 42\n```';
+  await body.fill(list);
+  await expect(body).toHaveValue(list);
+  await body.fill(markdown);
+  await detail.getByRole('button', { name: '阅读预览', exact: true }).click();
+  await expect(detail.locator('ul > li').filter({ hasText: /第一项|第二项/ })).toHaveCount(2);
+  await expect(detail.locator('blockquote')).toHaveText('引用的话');
+  await expect(detail.locator('table td')).toHaveCount(2);
+  await expect(detail.locator('pre')).toContainText('const answer = 42');
+  await expect.poll(async () => ((await (await request.get(`${apiUrl}/api/tasks/${task.id}`)).json()).data as { description: string }).description).toBe(markdown);
 });
