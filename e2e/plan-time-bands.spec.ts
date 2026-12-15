@@ -586,20 +586,24 @@ test('侧栏位置仍能创建，任务可拖放、缩放、完成和打开详�
 
   if (testInfo.project.name !== 'mobile') {
     await page.setViewportSize({ width: 1280, height: 900 });
-    // scrollIntoViewIfNeeded leaves this card on the bottom edge. The end handle
-    // then sits in the auto-scroll band, and a 36px drag snaps back to 15:00.
-    await block.evaluate(node => {
+    const slack = await block.evaluate(node => {
       const main = node.closest('main');
-      if (!main) return;
+      if (!main) return 0;
       const rect = node.getBoundingClientRect();
-      const viewport = main.getBoundingClientRect();
-      main.scrollTop += rect.y + rect.height / 2 - viewport.y - viewport.height / 2;
+      return Math.ceil(main.getBoundingClientRect().bottom - rect.bottom);
     });
-    await page.evaluate(async () => {
-      const title = document.querySelector('h1');
-      await Promise.all((title?.getAnimations() ?? []).map(animation => animation.finished));
-    });
+    if (slack > 8) await page.setViewportSize({ width: 1280, height: Math.max(640, 900 - slack - 16) });
+    await block.scrollIntoViewIfNeeded();
     const handle = block.getByLabel('调整结束：侧栏回归');
+    const placement = await handle.evaluate(node => {
+      const main = node.closest('main')!;
+      const handleRect = node.getBoundingClientRect();
+      const viewport = main.getBoundingClientRect();
+      const bandTop = viewport.top + viewport.height * 0.8;
+      return { inBand: handleRect.top >= bandTop - 1, gap: viewport.bottom - handleRect.bottom };
+    });
+    expect(placement.inBand, '结束手柄应落在视口底部自动滚动带').toBe(true);
+    expect(placement.gap, '卡片应贴住视口底边').toBeLessThanOrEqual(2);
     const handleBox = await handle.boundingBox();
     if (!handleBox) throw new Error('没有缩放手柄');
     const x = handleBox.x + handleBox.width / 2;
@@ -607,6 +611,8 @@ test('侧栏位置仍能创建，任务可拖放、缩放、完成和打开详�
     await page.mouse.move(x, y);
     await page.mouse.down();
     await page.mouse.move(x, y + 36, { steps: 10 });
+    // dnd-kit calls preventDefault on mousemove, and Linux Playwright then drops mouseup.
+    // Run 49612153645 issued mouseup and the page never wrote the task.
     const session = await page.context().newCDPSession(page);
     await session.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x, y: y + 36, button: 'left', buttons: 0, clickCount: 1 });
     await session.detach();
