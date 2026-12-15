@@ -54,6 +54,8 @@ export default function MarkdownLiveEditor({
   onPasteFiles,
   imageSource,
   initialParseLimit,
+  sourceToggle = true,
+  onSourceModeChange,
 }: {
   session: MarkdownLiveSession;
   viewKey: string;
@@ -65,6 +67,9 @@ export default function MarkdownLiveEditor({
   onPasteFiles?: (files: File[]) => void;
   imageSource?: (path: string) => string | undefined;
   initialParseLimit?: number;
+  /** Notes and library keep the in-editor source button. Tasks own the mode control. */
+  sourceToggle?: boolean;
+  onSourceModeChange?: (source: boolean) => void;
 }) {
   const { t } = useTranslation('library');
   const host = useRef<HTMLDivElement>(null);
@@ -79,6 +84,8 @@ export default function MarkdownLiveEditor({
   const picker = useRef<HTMLSelectElement>(null);
   const compositionCallback = useRef(onCompositionChange);
   compositionCallback.current = onCompositionChange;
+  const sourceModeCallback = useRef(onSourceModeChange);
+  sourceModeCallback.current = onSourceModeChange;
   const [language, setLanguage] = useState('');
   const [syntaxVisible, setSyntaxVisible] = useState(false);
   const [large, setLarge] = useState(false);
@@ -100,6 +107,17 @@ export default function MarkdownLiveEditor({
       if (!view || view.composing || session.isComposing()) return null;
       const { from, to } = view.state.selection.main;
       return { from, to, text: view.state.doc.toString() };
+    },
+    setSourceMode(next: boolean) {
+      const view = instance.current;
+      if (!view || view.composing || session.isComposing()) return false;
+      if (view.state.field(sourceMode) !== next) {
+        view.dispatch({ effects: setSourceMode.of(next), annotations: Transaction.addToHistory.of(false) });
+      }
+      setSyntaxVisible(next);
+      sourceModeCallback.current?.(next);
+      view.focus();
+      return true;
     },
     replace({ from, to }, input, notify = true) {
       const view = instance.current;
@@ -195,6 +213,7 @@ export default function MarkdownLiveEditor({
       setLarge(oversized);
       setMixed(format.readOnly);
       setSyntaxVisible(false);
+      sourceModeCallback.current?.(false);
       shownLanguage = '';
       setLanguage(shownLanguage);
       locked = readOnly || snapshot().readOnly || Boolean(snapshot().staleBranches.length) || format.readOnly;
@@ -407,12 +426,14 @@ export default function MarkdownLiveEditor({
     const next = !view.state.field(sourceMode);
     view.dispatch({ effects: setSourceMode.of(next), annotations: Transaction.addToHistory.of(false) });
     setSyntaxVisible(next);
+    sourceModeCallback.current?.(next);
     view.focus();
   };
+  const showSourceButton = sourceToggle && !large;
   return (
     <div className="document-live-editor" data-testid="document-live-editor">
-      <div className="document-text-actions">
-        {!large && (
+      {(showSourceButton || language) && <div className="document-text-actions">
+        {showSourceButton && (
           <Button size="sm" variant="ghost" onClick={toggleSource}>
             {t(syntaxVisible ? 'document.livePreview' : 'document.source')}
           </Button>
@@ -440,7 +461,7 @@ export default function MarkdownLiveEditor({
             ))}
           </NativeSelect>
         )}
-      </div>
+      </div>}
       {large && (
         <p role="status" className="document-notice">
           {t('document.liveLargeSource')}

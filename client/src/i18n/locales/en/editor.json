@@ -23,6 +23,12 @@
   "cancel": "Cancel",
   "source": "Markdown source",
   "reading": "Reading preview",
+  "descriptionModes": "Description display",
+  "descriptionMode": {
+    "live": "Live preview",
+    "source": "Source",
+    "read": "Reading"
+  },
   "exportSource": "Download Markdown",
   "mixedLineEndings": "This document has mixed line endings. Download the original to edit it without changing its line endings.",
   "recoverNoteDraft": "Recover draft {{count}}",

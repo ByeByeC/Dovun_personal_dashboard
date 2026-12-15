@@ -3,6 +3,35 @@
   line-height: 1.7;
   min-height: 15rem;
 }
+/* Task body uses the interface font. Code decorations below stay monospace.
+   The detail panel is the only scroller, so the editor does not add another. */
+[data-task-editor] .document-live-editor .cm-scroller {
+  overflow: visible;
+  height: auto;
+  font-family: var(--control-font-family);
+  font-size: 14px;
+  line-height: 24px;
+}
+[data-task-editor] .document-live-editor .cm-content {
+  flex-grow: 0;
+  min-height: 8rem;
+  font-size: 14px;
+  line-height: 24px;
+  caret-color: var(--foreground);
+}
+[data-task-editor] .document-live-editor .cm-line {
+  padding-inline: 0;
+}
+[data-task-editor] .document-live-editor .cm-cursor,
+[data-task-editor] .document-live-editor .cm-dropCursor {
+  border-left-color: var(--foreground);
+}
+[data-task-editor] .document-live-editor .cm-editor.cm-focused {
+  outline: 1px solid var(--ring);
+}
+[data-task-editor] .document-text-actions {
+  margin: 0 0 8px;
+}
 .document-live-editor .cm-editor {
   outline-offset: 2px;
 }

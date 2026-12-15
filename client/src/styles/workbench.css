@@ -282,7 +282,7 @@
 
 /* Hidden panes stay mounted, including the mobile Portal outside the workspace. */
 [data-task-editor] [hidden] { display: none !important; }
-.dovun-detail-writing { display: flex; flex-direction: column; flex: 1 0 auto; min-width: 0; }
+.dovun-detail-writing { display: flex; flex-direction: column; flex: 0 0 auto; min-width: 0; }
 
 /* Task and assistant keep their mounted hosts and take turns filling the rail. */
 /* Close leads the header (unified left-side rule); the tab strip follows it. */
