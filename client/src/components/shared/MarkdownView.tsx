@@ -63,8 +63,11 @@ export function extractText(node: React.ReactNode): string {
 function markdownComponents(diagrams: boolean | 'chat', responsiveTables: boolean, chatSvg: boolean): Components {
   return {
     p: ({ children }) => <p className="my-1.5">{children}</p>,
-    ul: ({ children }) => <ul className="my-1.5 list-disc pl-5">{children}</ul>,
-    ol: ({ children }) => <ol className="my-1.5 list-decimal pl-5">{children}</ol>,
+    ul: ({ children, className }) => {
+      const taskList = typeof className === 'string' && className.split(/\s+/).includes('contains-task-list');
+      return <ul className={cn('my-1.5 pl-5', taskList ? 'list-none' : 'list-disc', className)}>{children}</ul>;
+    },
+    ol: ({ children, start }) => <ol className="my-1.5 list-decimal pl-5" {...(typeof start === 'number' && start > 1 ? { start } : {})}>{children}</ol>,
     li: ({ children }) => <li className="my-0.5">{children}</li>,
     h1: ({ children }) => <h1 className="mt-3 mb-1.5 text-base font-semibold">{children}</h1>,
     h2: ({ children }) => <h2 className="mt-3 mb-1.5 text-[15px] font-semibold">{children}</h2>,
