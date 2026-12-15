@@ -30,7 +30,7 @@ export function Panel({ children, className }: { children: ReactNode; className?
 }
 
 // 分区不再放跳转链接：顶部 KPI 卡已经是同一页面的入口。
-export function SectionFrame({ id, title, summary, children }: { id: 'tasks' | 'focus' | 'plan' | 'ai' | 'assistant'; title: string; summary?: string; children: ReactNode }) {
+export function SectionFrame({ id, title, summary, children }: { id: 'tasks' | 'focus' | 'plan' | 'ai' | 'assistant' | 'usage'; title: string; summary?: string; children: ReactNode }) {
   return (
     <Surface as="section" tone="sheet" data-testid={`stats-section-${id}`} className="min-w-0 space-y-3">
       <h2 className="text-lg font-semibold">{title}</h2>
@@ -40,7 +40,7 @@ export function SectionFrame({ id, title, summary, children }: { id: 'tasks' | '
   );
 }
 
-export function SectionError({ id, title, message, onRetry }: { id: 'tasks' | 'focus' | 'plan' | 'ai' | 'assistant'; title: string; message: string; onRetry: () => void }) {
+export function SectionError({ id, title, message, onRetry }: { id: 'tasks' | 'focus' | 'plan' | 'ai' | 'assistant' | 'usage'; title: string; message: string; onRetry: () => void }) {
   const { t } = useTranslation('stats');
   return (
     <Surface as="section" tone="sheet" data-testid={`stats-section-${id}`} className="min-w-0 space-y-3">

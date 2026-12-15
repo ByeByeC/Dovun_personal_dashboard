@@ -1722,6 +1722,38 @@ model SyncImportArchive {
   @@map("sync_import_archive")
 }
 
+// Content-free product usage. Not a sync entity: a bound Mac relays new events
+// and never backfills this table into another workspace.
+model ProductUsageEvent {
+  id         String   @id
+  dedupeKey  String   @unique @map("dedupe_key")
+  name       String
+  sessionId  String   @map("session_id")
+  deviceId   String   @map("device_id")
+  surface    String
+  bound      Boolean?
+  appVersion String?  @map("app_version")
+  view       String?
+  occurredAt String   @map("occurred_at")
+  localDay   String   @map("local_day")
+  createdAt  String   @map("created_at")
+
+  @@index([occurredAt])
+  @@index([localDay, name])
+  @@map("product_usage_events")
+}
+
+model ProductUsageDaily {
+  id      String @id
+  day     String
+  name    String
+  surface String
+  count   Int
+
+  @@unique([day, name, surface])
+  @@map("product_usage_daily")
+}
+
 // Ephemeral run-local resources, deliberately excluded from business sync.
 model AgentWebRequest {
   id String @id @default(cuid())

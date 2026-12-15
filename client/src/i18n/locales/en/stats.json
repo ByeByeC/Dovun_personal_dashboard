@@ -184,5 +184,16 @@
     "topConversations": "Top conversations",
     "unnamedConversation": "Conversation {{id}}",
     "memoryJobs": "Background memory extraction: {{count}} jobs ({{failed}} failed) · {{input}} in · {{output}} out"
+  },
+  "usage": {
+    "title": "Usage",
+    "summary": "Business activity counts tasks, focus, and assistant runs. Interface activity counts when you start and which fixed pages you open.",
+    "business": "Business-active days",
+    "interface": "Interface-active days",
+    "sessions": "Sessions started",
+    "views": "Pages opened",
+    "breakdown": "Pages",
+    "rolledUp": "Older page detail has been rolled into daily counts.",
+    "retention": "Page detail is kept for {{raw}} days. Daily counts are kept for {{daily}} days."
   }
 }

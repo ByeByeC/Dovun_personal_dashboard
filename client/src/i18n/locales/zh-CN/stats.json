@@ -184,5 +184,16 @@
     "topConversations": "高耗会话",
     "unnamedConversation": "会话 {{id}}",
     "memoryJobs": "后台记忆提炼 {{count}} 次（失败 {{failed}}）· 输入 {{input}} · 输出 {{output}}"
+  },
+  "usage": {
+    "title": "使用情况",
+    "summary": "业务活跃看任务、专注和助手执行；界面活跃看开始使用和进入页面。",
+    "business": "业务活跃日",
+    "interface": "界面活跃日",
+    "sessions": "开始使用",
+    "views": "进入页面",
+    "breakdown": "页面",
+    "rolledUp": "更早的页面明细已按日汇总，这里只保留次数。",
+    "retention": "页面明细保留 {{raw}} 天，按日次数保留 {{daily}} 天。"
   }
 }

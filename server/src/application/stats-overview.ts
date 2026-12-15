@@ -1,5 +1,5 @@
 /**
- * Owner stats overview. Five sections load independently: a failure becomes
+ * Owner stats overview. Six sections load independently: a failure becomes
  * `{ error }` on that section and the HTTP response stays 200.
  *
  * UTC instants (completedAt, createdAt, updatedAt, endedAt, lastUsedAt) are
@@ -16,6 +16,7 @@ import { scheduleLastDate, shiftMinutes } from '../domain/schedule.js';
 import { isCalendarDate } from './workspace-input.js';
 import { calendarFormatter, eachCalendarDate, localCalendarDate, nextLocalMidnight, scheduledInstant, shiftCalendarDate } from './reviews-clock.js';
 import { dispatchStats } from './orchestration/stats.js';
+import { loadProductUsage, type ProductUsageSection } from './product-usage.js';
 import { aggregateAssistantUsage, loadAssistantMemoryJobs, loadAssistantRuns, loadAssistantTopConversations, type AssistantMemoryJobs } from './assistant-usage.js';
 
 const dayMs = 86_400_000;
@@ -165,6 +166,7 @@ export type StatsOverviewDeps = {
   plan?: (range: OverviewRange) => Promise<PlanSection>;
   ai?: (range: OverviewRange) => Promise<AiSection>;
   assistantUsage?: (range: OverviewRange) => Promise<AssistantUsageSection>;
+  usage?: (range: OverviewRange) => Promise<ProductUsageSection>;
 };
 
 export function parseOverviewQuery(query: { from?: string | null; to?: string | null; tz?: string | null }, now = new Date()): OverviewRange {
@@ -913,12 +915,21 @@ export async function loadAssistantUsage(range: OverviewRange): Promise<Assistan
 
 export async function statsOverview(query: { from: string; to: string; tz: string }, deps?: StatsOverviewDeps) {
   const range = parseOverviewQuery(query, deps?.now);
-  const [tasks, focus, plan, ai, assistantUsage] = await Promise.allSettled([
+  const [tasks, focus, plan, ai, assistantUsage, usage] = await Promise.allSettled([
     (deps?.tasks ?? loadTasks)(range),
     (deps?.focus ?? loadFocus)(range),
     (deps?.plan ?? loadPlan)(range),
     (deps?.ai ?? loadAi)(range),
     (deps?.assistantUsage ?? loadAssistantUsage)(range),
+    (deps?.usage ?? loadProductUsage)(range),
   ]);
-  return { range: publicRange(range), tasks: settle('tasks', tasks), focus: settle('focus', focus), plan: settle('plan', plan), ai: settle('ai', ai), assistantUsage: settle('assistantUsage', assistantUsage) };
+  return {
+    range: publicRange(range),
+    tasks: settle('tasks', tasks),
+    focus: settle('focus', focus),
+    plan: settle('plan', plan),
+    ai: settle('ai', ai),
+    assistantUsage: settle('assistantUsage', assistantUsage),
+    usage: settle('usage', usage),
+  };
 }

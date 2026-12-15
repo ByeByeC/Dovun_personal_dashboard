@@ -20,13 +20,14 @@ import { FocusSection } from './sections/FocusSection.js';
 import { PlanSection } from './sections/PlanSection.js';
 import { AiSection } from './sections/AiSection.js';
 import { AssistantUsageSection } from './sections/AssistantUsageSection.js';
+import { UsageSection } from './sections/UsageSection.js';
 
 function positive(value: number | null | undefined) {
   return typeof value === 'number' && value > 0;
 }
 
 export function workspaceIsEmpty(data: StatsOverview): boolean {
-  if ([data.tasks, data.focus, data.plan, data.ai, data.assistantUsage].some((section) => isSectionError(section))) return false;
+  if ([data.tasks, data.focus, data.plan, data.ai, data.assistantUsage, data.usage].some((section) => isSectionError(section))) return false;
   const tasks = data.tasks as StatsTasksSection;
   const focus = data.focus as StatsFocusSection;
   const plan = data.plan as StatsPlanSection;
@@ -128,7 +129,7 @@ export function StatsPage({ onOpenTopic }: { onOpenTopic: (id: string) => void }
           <Button type="button" variant="outline" size="sm" onClick={retry}>{t('retry')}</Button>
         </Surface>
       )}
-      {data && quiet && <><KpiCards data={data} quiet nav={nav} /><StatsEmpty nav={nav} /></>}
+      {data && quiet && <><KpiCards data={data} quiet nav={nav} /><StatsEmpty nav={nav} /><UsageSection data={data.usage} onRetry={retry} /></>}
       {data && !quiet && (
         <>
           {days >= 3 && <StatsInsight key={`${data.range.from}|${data.range.to}`} from={data.range.from} to={data.range.to} tz={tz} rangeDays={data.range.days} recordedDays={days} />}
@@ -139,6 +140,7 @@ export function StatsPage({ onOpenTopic }: { onOpenTopic: (id: string) => void }
           <PlanSection data={data.plan} range={data.range} nav={nav} onRetry={retry} />
           <AiSection data={data.ai} range={data.range} nav={nav} onRetry={retry} />
           <AssistantUsageSection data={data.assistantUsage} range={data.range} onRetry={retry} />
+          <UsageSection data={data.usage} onRetry={retry} />
         </>
       )}
     </div>

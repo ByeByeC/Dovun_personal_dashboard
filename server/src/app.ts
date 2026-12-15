@@ -39,6 +39,7 @@ import { ReviewService } from './application/reviews.js';
 import { OrganizationService } from './application/knowledge-organizations.js';
 import { FocusService } from './application/focus.js';
 import { statsOverview } from './application/stats-overview.js';
+import { recordProductUsage } from './application/product-usage.js';
 import { statsInsight } from './application/stats-insight.js';
 import { listPlanTimeBands, replacePlanTimeBands } from './application/plan-time-bands.js';
 import { isValidVisibleViews, type MobileNavigationView } from './domain/mobile-navigation.js';
@@ -231,6 +232,11 @@ app.get('/api/stats/overview', async (req, res, next) => {
       to: typeof req.query.to === 'string' ? req.query.to : '',
       tz: typeof req.query.tz === 'string' ? req.query.tz : '',
     }));
+  } catch (error) { next(error); }
+});
+app.post('/api/usage/events', async (req, res, next) => {
+  try {
+    send(res, await recordProductUsage(req.body, { replica: isReplicaRequest(req), authorization: typeof req.headers.authorization === 'string' ? req.headers.authorization : undefined }));
   } catch (error) { next(error); }
 });
 app.get('/api/stats/insight', async (req, res, next) => {

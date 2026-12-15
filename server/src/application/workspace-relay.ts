@@ -21,7 +21,7 @@ const PREFIX = '/api/v1/sync/relay';
 const hash = (text: string) => createHash('sha256').update(text).digest('hex');
 const cacheLimit = 24 * 1024 * 1024;
 const previewAcknowledgement = /^\/api\/messages\/[^/%]+\/block-preview$/;
-const ownerFamilies = /^\/api\/(?:conversations(?:\/|$)|agent(?:\/|$)|orchestrations(?:\/|$)|nodes(?:\/|$)|worktrees(?:\/|$)|worktree-cleanups(?:\/|$)|project-bindings(?:\/|$)|projects(?:\/|$)|skills(?:\/|$)|focus-sessions(?:\/|$)|stats(?:\/|$)|changes(?:\/|$)|plan(?:\/|$)|settings(?:$|\/(?:html-blocks|image-search|web-search|api-key)(?:\/|$))|v1\/(?:sync\/archive|assistant\/sources|commands|proposals|knowledge|library|learning|handoffs|runs|runners|artifacts|connections|reviews|plan)(?:\/|$))/;
+const ownerFamilies = /^\/api\/(?:conversations(?:\/|$)|agent(?:\/|$)|orchestrations(?:\/|$)|nodes(?:\/|$)|worktrees(?:\/|$)|worktree-cleanups(?:\/|$)|project-bindings(?:\/|$)|projects(?:\/|$)|skills(?:\/|$)|focus-sessions(?:\/|$)|stats(?:\/|$)|usage(?:\/|$)|changes(?:\/|$)|plan(?:\/|$)|settings(?:$|\/(?:html-blocks|image-search|web-search|api-key)(?:\/|$))|v1\/(?:sync\/archive|assistant\/sources|commands|proposals|knowledge|library|learning|handoffs|runs|runners|artifacts|connections|reviews|plan)(?:\/|$))/;
 const chatFamily = /^\/api\/chat(?:\/|$)/i;
 const personalFamily = /^\/api\/personal(?:\/|$)/i;
 const pluginFamily = /^\/api\/plugins(?:\/|$)/i;
@@ -58,6 +58,10 @@ export function isIndependentLearningWrite(method: string, path: string) {
  * be refused by, or trigger task synchronization the way a real chat send does. */
 export function isReadOnlyRelayPost(method: string, path: string) {
   return method === 'POST' && /^\/api\/chat\/context-preview\/?$/i.test(path);
+}
+/** Usage ingest is its own queue. It must not wait on or enter task sync. */
+export function usageIngestSkipsTaskSync(method: string, path: string) {
+  return method === 'POST' && /^\/api\/usage\/events\/?$/.test(path);
 }
 /** Stopping an existing cloud run must not wait for unrelated task edits. */
 function isCloudRunStop(method: string, path: string) {
@@ -196,7 +200,7 @@ export async function relayBoundWorkspace(req: Request, res: Response, next: Nex
     const sendsBody = !['GET', 'HEAD', 'OPTIONS'].includes(req.method);
     const writing = sendsBody && !isReadOnlyRelayPost(req.method, path);
     const requiresTaskSync = writing && !bearer && modelSettings !== 'hub'
-      && !harness && !personalFamily.test(path) && !pluginFamily.test(path) && !isIndependentLearningWrite(req.method, path) && !isCloudRunStop(req.method, path);
+      && !harness && !personalFamily.test(path) && !pluginFamily.test(path) && !isIndependentLearningWrite(req.method, path) && !isCloudRunStop(req.method, path) && !usageIngestSkipsTaskSync(req.method, path);
     if (requiresTaskSync) {
       await syncBoundReplicaNow();
       if (await prisma.syncOutbox.count({ where: { state: 'pending' } })) throw new DomainError('SYNC_PENDING', '请等待本机修改同步完成后重试', 409);
