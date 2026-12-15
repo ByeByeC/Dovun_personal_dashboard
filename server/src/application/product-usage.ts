@@ -6,7 +6,9 @@
  * (default 400, never shorter than the raw window). Per-view detail exists only
  * while the raw row does. A timezone change does not rewrite a rolled-up day.
  * Daily deletion uses a UTC date cutoff, so the last kept day can be one
- * calendar day off. `DOVUN_USAGE_COLLECTION=0` validates and writes nothing.
+ * calendar day off. `DOVUN_USAGE_COLLECTION=0` validates and writes nothing, and
+ * that request does not scan existing rows. The process that stores them still
+ * applies this retention at most once per UTC day, including while collection is off.
  *
  * Live stats bucket remaining raw `occurredAt` instants with the stats query
  * timezone. That can disagree by a day with `localDay` stored at ingest.
@@ -94,6 +96,12 @@ export function usageCollectionEnabled(env: NodeJS.ProcessEnv = process.env) {
   return runtimeEnv('USAGE_COLLECTION', env) !== '0';
 }
 
+/** Next UTC day that still needs a retention pass, or null when today already ran. */
+export function usageMaintenanceDue(lastDay: string | null, now = new Date()) {
+  const day = now.toISOString().slice(0, 10);
+  return day === lastDay ? null : day;
+}
+
 function dedupeKey(event: UsageEvent) {
   return event.name === 'session_started' ? `session:${event.sessionId}` : `view:${event.sessionId}:${event.view}`;
 }
@@ -143,6 +151,33 @@ async function purgeProductUsage(now: Date, retention: { rawDays: number; dailyD
   });
   const dailyCutoff = shiftCalendarDate(now.toISOString().slice(0, 10), -retention.dailyDays);
   await prisma.productUsageDaily.deleteMany({ where: { day: { lt: dailyCutoff } } });
+}
+
+/** Roll and delete expired rows in this deployment's database. Collection being off does not skip it. */
+export async function maintainProductUsage(now = new Date()) {
+  await purgeProductUsage(now, usageRetention());
+}
+
+const USAGE_MAINTENANCE_MS = 60 * 60 * 1000;
+let lastUsageMaintenanceDay: string | null = null;
+let usageMaintenanceRunning = false;
+
+/** Once per UTC day on the database this process owns. Not invoked from rejected ingest requests. */
+export function startProductUsageMaintenance(now: () => Date = () => new Date()) {
+  const tick = () => {
+    if (usageMaintenanceRunning) return;
+    const day = usageMaintenanceDue(lastUsageMaintenanceDay, now());
+    if (!day) return;
+    usageMaintenanceRunning = true;
+    void maintainProductUsage(now())
+      .then(() => { lastUsageMaintenanceDay = day; })
+      .catch((error) => { console.error('使用记录保留期清理失败：', error); })
+      .finally(() => { usageMaintenanceRunning = false; });
+  };
+  tick();
+  const timer = setInterval(tick, USAGE_MAINTENANCE_MS);
+  timer.unref();
+  return () => clearInterval(timer);
 }
 
 export async function recordProductUsage(body: unknown, options: { replica?: boolean; authorization?: string; now?: Date } = {}) {

@@ -7,7 +7,7 @@ import { prisma } from '../infrastructure/prisma.js';
 import { ownerSession } from '../test-auth.js';
 import { localCalendarDate, shiftCalendarDate } from './reviews-clock.js';
 import { statsOverview } from './stats-overview.js';
-import { usageRetention } from './product-usage.js';
+import { maintainProductUsage, usageMaintenanceDue, usageRetention } from './product-usage.js';
 import { relayPathAllowed, usageIngestSkipsTaskSync } from './workspace-relay.js';
 
 const TZ = 'Asia/Shanghai';
@@ -193,6 +193,27 @@ describe('product usage', () => {
     const disabled = await post([sessionEvent()]);
     expect(disabled.body.data.disabled).toBe(true);
     expect(await prisma.productUsageEvent.count()).toBe(kept);
+  });
+
+  it('leaves expired rows in place on a disabled ingest and removes them on the daily maintenance pass', async () => {
+    const oldDay = new Date(Date.now() - 40 * 86_400_000).toISOString().slice(0, 10);
+    const ancient = shiftCalendarDate(new Date().toISOString().slice(0, 10), -500);
+    await prisma.productUsageEvent.create({ data: { id: randomUUID(), dedupeKey: `view:${randomUUID()}:today`, name: 'view_opened', sessionId: randomUUID(), deviceId: randomUUID(), surface: 'web', view: 'today', occurredAt: `${oldDay}T00:00:00.000Z`, localDay: oldDay, createdAt: `${oldDay}T00:00:00.000Z` } });
+    await prisma.productUsageDaily.create({ data: { id: randomUUID(), day: ancient, name: 'session_started', surface: 'web', count: 4 } });
+    setEnv({ DOVUN_USAGE_COLLECTION: '0', DOVUN_USAGE_RAW_DAYS: '30', DOVUN_USAGE_DAILY_DAYS: '400' });
+    const disabled = await post([sessionEvent()]);
+    expect(disabled.status).toBe(200);
+    expect(disabled.body.data).toMatchObject({ disabled: true, accepted: [] });
+    expect(await prisma.productUsageEvent.count({ where: { localDay: oldDay } })).toBe(1);
+    expect(await prisma.productUsageDaily.count({ where: { day: ancient } })).toBe(1);
+    expect(usageMaintenanceDue('2026-12-16', new Date('2026-12-16T23:00:00.000Z'))).toBeNull();
+    expect(usageMaintenanceDue('2026-12-16', new Date('2026-12-17T00:00:00.000Z'))).toBe('2026-12-17');
+    expect(usageMaintenanceDue(null, new Date('2026-12-16T00:00:00.000Z'))).toBe('2026-12-16');
+
+    await maintainProductUsage(new Date());
+    expect(await prisma.productUsageEvent.count()).toBe(0);
+    expect(await prisma.productUsageDaily.findFirst({ where: { day: oldDay, name: 'view_opened', surface: 'web' } })).toMatchObject({ count: 1 });
+    expect(await prisma.productUsageDaily.findFirst({ where: { day: ancient } })).toBeNull();
   });
 
   it('relays a bound Mac, writes on the hub, and replaces the replica device id', async () => {

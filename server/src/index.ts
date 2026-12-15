@@ -19,6 +19,7 @@ import { activeSyncBinding } from './application/sync-replica.js';
 import { workspaceEvents } from './application/workspace-events.js';
 import { startPracticeWorker } from './application/learning-practice/worker.js';
 import { startWorkDispatchWorker } from './application/work-dispatch.js';
+import { startProductUsageMaintenance } from './application/product-usage.js';
 
 async function start() {
   process.title = 'dovun-server';
@@ -89,9 +90,11 @@ async function start() {
   workspaceEvents.on('sync-bound', bound);
   const { startSnapshotScheduler } = await import('./application/snapshots.js');
   const stopSnapshots = startSnapshotScheduler();
+  // Each database expires its own usage rows, including a bound Mac's leftovers. Binding does not stop it.
+  const stopUsageMaintenance = startProductUsageMaintenance();
   const { startReplicaSync } = await import('./application/sync-replica.js');
   const stopSync = startReplicaSync();
-  server.on('close', () => { workspaceEvents.off('sync-bound', bound); clearInterval(timer); stopOrchestrations(); stopReviews(); stopReminders(); stopPersonal(); stopAutoMemory(); stopLibrary(); stopPractice(); stopWorkDispatch(); stopSnapshots(); stopSync(); agent.stopScheduler(); });
+  server.on('close', () => { workspaceEvents.off('sync-bound', bound); clearInterval(timer); stopOrchestrations(); stopReviews(); stopReminders(); stopPersonal(); stopAutoMemory(); stopLibrary(); stopPractice(); stopWorkDispatch(); stopSnapshots(); stopUsageMaintenance(); stopSync(); agent.stopScheduler(); });
 }
 
 start().catch((error) => {

@@ -7,6 +7,7 @@ import { usePageContext } from '@/lib/assistant-context.js';
 import { useHashRoute } from '@/hooks/useHashRoute.js';
 import { intlLocale } from '@/i18n/index.js';
 import { activeCount, browserTimeZone, combineActivity, eachDate, isSectionError, localDate, resolveStatsRange } from '@/lib/stats-range.js';
+import { presentUsageSection } from '@/lib/stats-usage.js';
 import { valuesByDate } from './charts/scale.js';
 import { Button } from '@/components/ui/button.js';
 import { Skeleton } from '@/components/ui/skeleton.js';
@@ -27,7 +28,8 @@ function positive(value: number | null | undefined) {
 }
 
 export function workspaceIsEmpty(data: StatsOverview): boolean {
-  if ([data.tasks, data.focus, data.plan, data.ai, data.assistantUsage, data.usage].some((section) => isSectionError(section))) return false;
+  const usage = presentUsageSection(data.usage);
+  if ([data.tasks, data.focus, data.plan, data.ai, data.assistantUsage, usage].some((section) => isSectionError(section))) return false;
   const tasks = data.tasks as StatsTasksSection;
   const focus = data.focus as StatsFocusSection;
   const plan = data.plan as StatsPlanSection;
@@ -129,7 +131,7 @@ export function StatsPage({ onOpenTopic }: { onOpenTopic: (id: string) => void }
           <Button type="button" variant="outline" size="sm" onClick={retry}>{t('retry')}</Button>
         </Surface>
       )}
-      {data && quiet && <><KpiCards data={data} quiet nav={nav} /><StatsEmpty nav={nav} /><UsageSection data={data.usage} onRetry={retry} /></>}
+      {data && quiet && <><KpiCards data={data} quiet nav={nav} /><StatsEmpty nav={nav} /><UsageSection data={presentUsageSection(data.usage)} onRetry={retry} /></>}
       {data && !quiet && (
         <>
           {days >= 3 && <StatsInsight key={`${data.range.from}|${data.range.to}`} from={data.range.from} to={data.range.to} tz={tz} rangeDays={data.range.days} recordedDays={days} />}
@@ -140,7 +142,7 @@ export function StatsPage({ onOpenTopic }: { onOpenTopic: (id: string) => void }
           <PlanSection data={data.plan} range={data.range} nav={nav} onRetry={retry} />
           <AiSection data={data.ai} range={data.range} nav={nav} onRetry={retry} />
           <AssistantUsageSection data={data.assistantUsage} range={data.range} onRetry={retry} />
-          <UsageSection data={data.usage} onRetry={retry} />
+          <UsageSection data={presentUsageSection(data.usage)} onRetry={retry} />
         </>
       )}
     </div>

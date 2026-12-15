@@ -303,6 +303,31 @@ test('空工作区显示引导，数据不足时不画趋势', async ({ page, re
   await expect(page.getByTestId('stats-page').locator('[data-testid="stats-sparse"]').first()).toBeVisible();
 });
 
+test('旧总览没有 usage 时其他统计仍在，使用情况不显示成 0', async ({ page, request }) => {
+  await createTask(request, '旧总览仍显示任务');
+  const csrf = createHash('sha256').update('csrf:wwa-e2e-owner-session').digest('hex');
+  await page.route('**/api/stats/overview*', async (route) => {
+    if (route.request().method() !== 'GET') {
+      await route.fallback();
+      return;
+    }
+    const upstream = await fetch(route.request().url(), {
+      headers: { cookie: 'dovun_session=wwa-e2e-owner-session', origin: (process.env.E2E_UI_URL ?? 'http://127.0.0.1:5175'), 'x-csrf-token': csrf },
+    });
+    const json = await upstream.json() as { data: { usage?: unknown; tasks: unknown } };
+    delete json.data.usage;
+    await route.fulfill({ status: upstream.status, contentType: 'application/json', body: JSON.stringify(json) });
+  });
+  await page.goto('/#/stats');
+  const tasks = page.getByTestId('stats-section-tasks');
+  await expect(tasks).toBeVisible();
+  await expect(tasks.getByTestId('stats-section-error')).toHaveCount(0);
+  const usage = page.getByTestId('stats-section-usage');
+  await expect(usage.getByRole('alert')).toContainText('这部分没有加载出来');
+  await expect(usage.getByTestId('stats-usage-business')).toHaveCount(0);
+  await page.unrouteAll({ behavior: 'ignoreErrors' });
+});
+
 test('只有 AI 分区失败时显示错误和重试，其他三块正常', async ({ page, request }) => {
   await createTask(request, '分区错误时任务仍在');
   await focusOn(shanghaiToday(), 25);

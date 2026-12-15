@@ -71,5 +71,7 @@ describe('stats range', () => {
     expect(formatUsd(5_000)).toBe('$0.0050');
     expect(isSectionError({ error: { code: 'X', message: 'nope' } })).toBe(true);
     expect(isSectionError({ completed: 1 })).toBe(false);
+    expect(isSectionError(undefined)).toBe(false);
+    expect(isSectionError(null)).toBe(false);
   });
 });
