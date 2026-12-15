@@ -67,7 +67,7 @@ function MountedLiveEntry({
   }, [value, readOnly]);
 
   const Editor = module.default;
-  return <div data-entry-markdown-live>
+  return <div data-entry-markdown-live className="min-w-0 flex-1">
     <Editor session={adapter.current} viewKey={viewKey} label={label} readOnly={false}
       editorRef={ref} contentAttributes={contentAttributes} imageSource={imageSource}
       onCompositionChange={active => { composing.current = active; onCompositionChange?.(active); }}
