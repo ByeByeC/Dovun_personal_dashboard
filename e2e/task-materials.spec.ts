@@ -48,6 +48,10 @@ test('任务详情直接显示资料区，引用可多选且与关联同时出�
   await expect(secondBox).toBeChecked();
   await picker.getByRole('button', { name: '插入引用', exact: true }).click();
 
+  const description = page.getByLabel('详情', { exact: true });
+  await expect(description).toHaveAttribute('data-value', new RegExp(`wwa-material:${first.id}`));
+  await expect(description).toHaveAttribute('data-value', new RegExp(`wwa-material:${second.id}`));
+  await page.getByRole('button', { name: '阅读预览', exact: true }).click();
   await expect(page.getByTestId(`material-reference-${first.id}`)).toBeVisible();
   await expect(page.getByTestId(`material-reference-${second.id}`)).toBeVisible();
   await expect(page.getByTestId(`task-material-${first.id}`)).toBeVisible();
@@ -61,14 +65,17 @@ test('任务详情直接显示资料区，引用可多选且与关联同时出�
   await expect(page.getByTestId(`material-reference-${first.id}`)).toBeVisible();
   await expect(page.getByTestId(`task-material-${first.id}`)).toBeVisible();
 
-  const description = page.getByLabel('详情', { exact: true });
+  await page.getByRole('button', { name: 'Markdown 源码', exact: true }).click();
   const descriptionBox = await description.boundingBox();
   await description.click({ position: { x: Math.max(24, (descriptionBox?.width ?? 240) - 12), y: 18 } });
   await page.keyboard.press('ControlOrMeta+A');
   await page.keyboard.insertText('引用已经从正文删除');
+  await expect(description).toHaveValue('引用已经从正文删除');
   await page.getByLabel('任务标题', { exact: true }).click();
+  await page.getByRole('button', { name: '阅读预览', exact: true }).click();
   await expect(page.getByTestId(`material-reference-${first.id}`)).toHaveCount(0);
   await expect(page.getByTestId(`material-reference-${second.id}`)).toHaveCount(0);
+  await expect(page.locator('.markdown-body')).toContainText('引用已经从正文删除');
   await expect(page.getByTestId(`task-material-${first.id}`)).toBeVisible();
   await expect(page.getByTestId(`task-material-${second.id}`)).toBeVisible();
 });
@@ -154,8 +161,11 @@ test('编辑中解除关联不会丢掉未保存正文', async ({ page, request 
   const picker = page.getByRole('dialog', { name: '引用已有资料', exact: true });
   await picker.getByRole('checkbox', { name: '仍被引用', exact: true }).check();
   await picker.getByRole('button', { name: '插入引用', exact: true }).click();
-  await expect(page.getByTestId(`material-reference-${material.id}`)).toBeVisible();
   const description = page.getByLabel('详情', { exact: true });
+  await expect(description).toHaveAttribute('data-value', new RegExp(`wwa-material:${material.id}`));
+  await page.getByRole('button', { name: '阅读预览', exact: true }).click();
+  await expect(page.getByTestId(`material-reference-${material.id}`)).toBeVisible();
+  await page.getByRole('button', { name: 'Markdown 源码', exact: true }).click();
   await description.click();
   await page.keyboard.press('End');
   await page.keyboard.insertText('未保存补充甲');
@@ -165,8 +175,12 @@ test('编辑中解除关联不会丢掉未保存正文', async ({ page, request 
   await page.getByTestId(`task-material-${material.id}`).getByRole('button', { name: '解除关联', exact: true }).click();
   const confirm = page.getByRole('dialog', { name: '解除关联', exact: true });
   await confirm.getByRole('button', { name: '解除关联', exact: true }).click();
-  await expect(page.getByTestId(`material-reference-${material.id}`)).toHaveCount(0);
   await expect(description).toContainText('未保存补充甲');
+  await expect.poll(async () => description.getAttribute('data-value')).not.toContain('wwa-material:');
+  await page.getByRole('button', { name: '阅读预览', exact: true }).click();
+  await expect(page.getByTestId(`material-reference-${material.id}`)).toHaveCount(0);
+  await expect(page.locator('.markdown-body')).toContainText('未保存补充甲');
+  await page.getByRole('button', { name: 'Markdown 源码', exact: true }).click();
   await expect.poll(async () => {
     const task = await request.get(`${base}/api/tasks/${taskId}`);
     return (await task.json()).data?.description as string;

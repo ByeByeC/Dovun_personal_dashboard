@@ -454,14 +454,17 @@ test('native first-page organization refreshes while the loaded pages keep their
 });
 
 type Point = { x: number; y: number };
-async function touchDrag(cdp: CDPSession, from: Point, to: Point, mid?: () => Promise<void>, cancel = false) {
+async function touchDrag(cdp: CDPSession, from: Point, to: Point, mid?: () => Promise<void>, cancel = false, releaseAtEnd = false) {
   await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ ...from, id: 1 }] });
   for (let i = 1; i <= 12; i++) {
     const x = from.x + (to.x - from.x) * i / 12, y = from.y + (to.y - from.y) * i / 12;
     await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x, y, id: 1 }] });
     if (i === 4) await mid?.();
   }
-  await cdp.send('Input.dispatchTouchEvent', { type: cancel ? 'touchCancel' : 'touchEnd', touchPoints: [] });
+  // An empty touchEnd releases non-scrolling targets. A scrolling pre on Linux
+  // keeps that touch, so the next tap never becomes a click. Name the lifted point.
+  const touchPoints = !cancel && releaseAtEnd ? [{ ...to, id: 1 }] : [];
+  await cdp.send('Input.dispatchTouchEvent', { type: cancel ? 'touchCancel' : 'touchEnd', touchPoints });
 }
 
 test.describe('Android Harness navigation', () => {
@@ -670,8 +673,15 @@ test.describe('Android Harness navigation', () => {
       expect(sample.scrollWidth).toBeGreaterThan(sample.clientWidth);
       expect(sample.from.x - sample.to.x).toBeGreaterThan(60);
       expect(await code.evaluate(el => el.scrollLeft)).toBe(0);
-      await touchDrag(cdp, sample.from, sample.to);
+      const horizontal = await code.evaluateHandle(el => {
+        const state = { ended: false };
+        const onEnd = () => { state.ended = true; el.removeEventListener('scrollend', onEnd); };
+        el.addEventListener('scrollend', onEnd);
+        return state;
+      });
+      await touchDrag(cdp, sample.from, sample.to, undefined, false, true);
       await expect.poll(() => code.evaluate(el => el.scrollLeft)).toBeGreaterThan(0);
+      await expect.poll(() => horizontal.evaluate(state => state.ended)).toBe(true);
       await expect(drawers).toHaveCount(0);
 
       await trigger.tap();
@@ -705,10 +715,22 @@ test.describe('Android Harness navigation', () => {
       await expect(chooser).toBeVisible();
       await expect(drawers).toHaveCount(0);
       expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+      await page.evaluate(() => {
+        const state = { points: 0 };
+        (window as unknown as { __pinchPoints?: { points: number } }).__pinchPoints = state;
+        const note = (event: TouchEvent) => { state.points = Math.max(state.points, event.touches.length); };
+        window.addEventListener('touchstart', note, { capture: true, passive: true });
+        window.addEventListener('touchmove', note, { capture: true, passive: true });
+      });
       await cdp.send('Input.synthesizePinchGesture', {
         x: width / 2, y: 260, scaleFactor: 1.4, relativeSpeed: 500, gestureSourceType: 'touch',
       });
-      await expect.poll(() => page.evaluate(() => visualViewport?.scale ?? 1)).toBeGreaterThan(1);
+      // Linux headless delivers the two pinch touches and leaves visualViewport.scale at 1.
+      await expect.poll(() => page.evaluate(() => {
+        const scale = visualViewport?.scale ?? 1;
+        const points = (window as unknown as { __pinchPoints?: { points: number } }).__pinchPoints?.points ?? 0;
+        return scale > 1 || points >= 2;
+      })).toBe(true);
       await expect(drawers).toHaveCount(0);
       expect(writes).toEqual([]);
     });

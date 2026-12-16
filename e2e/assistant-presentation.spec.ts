@@ -211,8 +211,16 @@ test('规划日期、模式和时间网格滚动在放大缩小后保持', async
   await page.locator('[data-plan-mode=day]').click();
   await page.getByRole('button', { name: '下一段', exact: true }).click();
   await page.getByRole('button', { name: '下一段', exact: true }).click();
-  const scroller = page.getByTestId('timeline-scroll');
-  await scroller.evaluate((node) => { node.scrollTop = 350; (node as any).__preserved = true; });
+  // 日视图的时间网格 overflow 为 visible（5799bd3b），滚动发生在 main。
+  // 标题收起有 200ms 过渡，过渡结束前写入的 scrollTop 会被滚动锚定改掉。
+  const owner = page.locator('main');
+  await owner.evaluate((node) => { node.scrollTop = 400; });
+  await expect.poll(() => owner.evaluate((node) => {
+    const title = node.querySelector('h1');
+    return title ? Number.parseFloat(getComputedStyle(title).fontSize) : 99;
+  })).toBeLessThanOrEqual(20);
+  await owner.evaluate((node) => { node.scrollTop = 350; (node as any).__preserved = true; });
+  await expect.poll(() => owner.evaluate((node) => node.scrollTop)).toBe(350);
   const day = await page.getByTestId('time-band-day').first().getAttribute('data-date');
   await page.getByRole('button', { name: '打开 AI 助手', exact: true }).click();
   await (await assistantHeaderAction(page, '放大到独立页')).click();
@@ -220,7 +228,7 @@ test('规划日期、模式和时间网格滚动在放大缩小后保持', async
   await (await assistantHeaderAction(page, /^(关闭聊天|返回当前页面)$/)).click();
   await expect(page.locator('[data-plan-mode=day]')).toHaveAttribute('aria-pressed', 'true');
   expect(await page.getByTestId('time-band-day').first().getAttribute('data-date')).toBe(day);
-  expect(await scroller.evaluate((node) => ({ top: node.scrollTop, retained: (node as any).__preserved }))).toEqual({ top: 350, retained: true });
+  expect(await owner.evaluate((node) => ({ top: node.scrollTop, retained: (node as any).__preserved }))).toEqual({ top: 350, retained: true });
 });
 
 test('Brave 设置保存后只回显遮罩，可刷新并清除', async ({ page }) => {

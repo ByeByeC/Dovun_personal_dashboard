@@ -1,6 +1,5 @@
 import { test, expect, type Page } from './fixtures.js';
 import { e2eDatabase, resetE2eDatabase } from './database.js';
-import type { Editor } from '@tiptap/core';
 
 const taskId = 'plan-rail-table';
 const taskTitle = '规划侧栏表格';
@@ -39,6 +38,16 @@ async function openPlanTask(page: Page) {
   await page.goto('/#/plan');
   await page.getByRole('button', { name: '日', exact: true }).click();
   return openTask(page);
+}
+
+async function showTable(page: Page) {
+  await details(page).getByRole('button', { name: '阅读预览', exact: true }).click();
+  await expect(table(page)).toBeVisible();
+}
+
+async function showSource(page: Page) {
+  await details(page).getByRole('button', { name: 'Markdown 源码', exact: true }).click();
+  await expect(prose(page)).toBeVisible();
 }
 
 async function dragSeparator(page: Page, dx: number, dy = 0, expectedWhileDragging?: number) {
@@ -157,13 +166,13 @@ test('desktop Planning rail resizes, clamps to its container and remembers only 
   expect(await e2eDatabase.task.findUnique({ where: { id: taskId }, select: { description: true, revision: true } })).toEqual({ description, revision: 1 });
 });
 
-test('desktop task tables scroll locally and widening preserves the live editor', async ({ page, isMobile }) => {
+test('desktop task tables scroll locally and widening preserves the source editor', async ({ page, isMobile }) => {
   test.skip(isMobile, '桌面键盘、滚轮和侧栏拖动');
   await page.setViewportSize({ width: 1440, height: 940 });
   await page.addInitScript(() => localStorage.setItem('dovun.theme', 'dark'));
   const opener = await openPlanTask(page);
   await expect(page.locator('html')).toHaveClass(/dark/);
-  const editable = prose(page);
+  await showTable(page);
   const scroller = table(page);
   const scrollControl = scroller.getByRole('group', { name: '用方向键横向滚动表格' });
   await expect(scroller.getByRole('columnheader')).toHaveCount(5);
@@ -172,14 +181,13 @@ test('desktop task tables scroll locally and widening preserves the live editor'
   await expect(scrollControl).toHaveAttribute('contenteditable', 'false');
   const range = () => scroller.evaluate(node => node.scrollWidth - node.clientWidth);
   expect(await range()).toBeGreaterThan(160);
-  const small = editable.locator('.tableWrapper').nth(1);
+  const small = details(page).locator('.task-reading-table').nth(1);
   expect(await small.evaluate(node => node.scrollWidth - node.clientWidth)).toBeLessThanOrEqual(1);
   await expect(small).not.toHaveAttribute('tabindex', '0');
   await expect(small.getByRole('group', { name: '用方向键横向滚动表格' })).toHaveCount(0);
 
   const tabToTable = async () => {
-    await editable.focus();
-    await expect(editable).toBeFocused();
+    await details(page).getByRole('button', { name: '下载 Markdown 原文', exact: true }).focus();
     await page.keyboard.press('Tab');
     await expect(scrollControl).toBeFocused();
     await expect(scroller).toHaveCSS('outline-style', 'solid');
@@ -215,6 +223,7 @@ test('desktop task tables scroll locally and widening preserves the live editor'
   await page.getByRole('button', { name: '关闭工作侧栏', exact: true }).click();
   await expect(scroller).toHaveCount(0);
   await opener.click();
+  await showTable(page);
   await tabToTable();
   await page.keyboard.press('End');
   await expect.poll(() => scroller.evaluate(scrollLeft)).toBe(await range());
@@ -227,71 +236,76 @@ test('desktop task tables scroll locally and widening preserves the live editor'
   await expect.poll(() => scroller.evaluate(scrollLeft)).toBeGreaterThan(40);
   await scroller.evaluate(node => { node.scrollLeft = 0; });
 
-  await page.route(url => url.pathname === `/api/tasks/${taskId}`, route => route.request().method() === 'PATCH' ? route.abort() : route.continue());
   const body = details(page).getByRole('tabpanel', { name: '任务详情' });
-  const paragraph = editable.locator('p').first();
-  await expect(paragraph).toHaveText('编辑草稿落点');
-  await paragraph.click();
-  await paragraph.evaluate(node => getSelection()?.collapse(node.firstChild!, node.textContent!.length));
-  await page.keyboard.insertText('追加草稿');
-  const editorNode = await editable.elementHandle();
-  const caret = () => paragraph.evaluate(node => {
-    const selection = getSelection();
-    if (!selection?.anchorNode || !node.contains(selection.anchorNode)) return null;
-    const range = document.createRange();
-    range.setStart(node, 0);
-    range.setEnd(selection.anchorNode, selection.anchorOffset);
-    return { offset: range.toString().length, collapsed: selection.isCollapsed };
-  });
-  const beforeCaret = await caret();
-  expect(beforeCaret).toEqual({ offset: '编辑草稿落点追加草稿'.length, collapsed: true });
   const beforeTop = await body.evaluate(node => node.scrollTop);
-  const beforeRange = await range();
-  await dragSeparator(page, -205);
-  await expect.poll(range).toBeLessThan(beforeRange - 145);
-  expect(await editable.evaluate((node, previous) => node === previous, editorNode)).toBe(true);
-  await expect(editable).toBeFocused();
-  expect(await caret()).toEqual(beforeCaret);
-  expect(await body.evaluate(node => node.scrollTop)).toBe(beforeTop);
-  await page.keyboard.insertText('照常输入');
-  await expect(paragraph).toHaveText('编辑草稿落点追加草稿照常输入');
-
   await scroller.hover();
   await page.mouse.wheel(0, 180);
   await expect.poll(() => body.evaluate(node => node.scrollTop)).toBeGreaterThan(beforeTop + 80);
   await expectNoHorizontalPageScroll(page);
+  const beforeRange = await range();
+
+  await page.route(url => url.pathname === `/api/tasks/${taskId}`, route => route.request().method() === 'PATCH' ? route.abort() : route.continue());
+  await showSource(page);
+  const editable = prose(page);
+  await expect(editable).toHaveValue(new RegExp('^编辑草稿落点'));
+  await editable.focus();
+  await editable.evaluate((node) => {
+    const field = node as HTMLTextAreaElement;
+    const at = '编辑草稿落点'.length;
+    field.setSelectionRange(at, at);
+  });
+  await page.keyboard.insertText('追加草稿');
+  const editorNode = await editable.elementHandle();
+  const caret = () => editable.evaluate((node) => {
+    const field = node as HTMLTextAreaElement;
+    return { offset: field.selectionStart, end: field.selectionEnd, collapsed: field.selectionStart === field.selectionEnd };
+  });
+  const beforeCaret = await caret();
+  expect(beforeCaret).toEqual({ offset: '编辑草稿落点追加草稿'.length, end: '编辑草稿落点追加草稿'.length, collapsed: true });
+  const sourceTop = await body.evaluate(node => node.scrollTop);
+  await dragSeparator(page, -205);
+  expect(await editable.evaluate((node, previous) => node === previous, editorNode)).toBe(true);
+  await expect(editable).toBeFocused();
+  expect(await caret()).toEqual(beforeCaret);
+  expect(await body.evaluate(node => node.scrollTop)).toBe(sourceTop);
+  await page.keyboard.insertText('照常输入');
+  await expect(editable).toHaveValue(/^编辑草稿落点追加草稿照常输入/);
+  await showTable(page);
+  await expect.poll(range).toBeLessThan(beforeRange - 145);
   await expect(page.getByRole('button', { name: '问 AI', exact: true })).toBeInViewport();
+  await showSource(page);
   await page.getByRole('tab', { name: '相关资料', exact: true }).click();
   await expect(editable).toBeHidden();
   await page.getByRole('tab', { name: '任务详情', exact: true }).click();
-  await expect(paragraph).toHaveText('编辑草稿落点追加草稿照常输入');
+  await expect(editable).toHaveValue(/^编辑草稿落点追加草稿照常输入/);
   expect(await editable.evaluate((node, previous) => node === previous, editorNode)).toBe(true);
   expect(await e2eDatabase.task.findUnique({ where: { id: taskId }, select: { description: true } })).toEqual({ description });
 });
 
-test('Tab still moves between editable task table cells after widening the rail', async ({ page, isMobile }) => {
-  test.skip(isMobile, '桌面表格编辑键盘操作');
+test('widening the rail keeps Markdown table source and preview cell order', async ({ page, isMobile }) => {
+  test.skip(isMobile, '桌面表格阅读与侧栏宽度');
   await page.setViewportSize({ width: 1440, height: 940 });
   await openPlanTask(page);
-  await dragSeparator(page, -205);
-
   const editable = prose(page);
-  const firstCell = editable.getByRole('cell', { name: '区域一' });
-  await firstCell.locator('p').click();
-  await expect(editable).toBeFocused();
-  // The DOM caret can move before ProseMirror receives selectionchange, especially in Chromium.
-  const editorCell = () => editable.evaluate(node => {
-    const { $from } = (node as HTMLElement & { editor: Editor }).editor.state.selection;
-    for (let depth = $from.depth; depth > 0; depth -= 1) {
-      const ancestor = $from.node(depth);
-      if (ancestor.type.spec.tableRole === 'cell') return ancestor.textContent;
-    }
-    return null;
-  });
-  await expect.poll(editorCell).toBe('区域一');
+  const node = await editable.elementHandle();
+  const before = await editable.inputValue();
+  expect(before.indexOf('| 区域一 |')).toBeGreaterThanOrEqual(0);
+  expect(before.indexOf('| 区域一 |')).toBeLessThan(before.indexOf('| 条件二 |'));
+  await dragSeparator(page, -205);
+  expect(await editable.evaluate((element, previous) => element === previous, node)).toBe(true);
+  await expect(editable).toHaveValue(before);
+  await showTable(page);
+  const preview = table(page);
+  await expect(preview.getByRole('cell', { name: '区域一', exact: true })).toBeVisible();
+  await expect(preview.getByRole('cell', { name: '条件二', exact: true })).toBeVisible();
+  const scrollControl = preview.getByRole('group', { name: '用方向键横向滚动表格' });
+  await scrollControl.focus();
   await page.keyboard.press('Tab');
-  await expect.poll(editorCell).toBe('条件二');
-  await expect.poll(() => editable.evaluate(() => getSelection()?.anchorNode?.parentElement?.closest('td')?.textContent)).toBe('条件二');
+  await expect(scrollControl).not.toBeFocused();
+  await showSource(page);
+  await expect(editable).toHaveValue(before);
+  const after = await editable.inputValue();
+  expect(after.indexOf('| 区域一 |')).toBeLessThan(after.indexOf('| 条件二 |'));
 });
 
 test('mobile table owns horizontal panning at both edges while ordinary sheet content still opens navigation', async ({ page, isMobile }) => {
@@ -299,6 +313,7 @@ test('mobile table owns horizontal panning at both edges while ordinary sheet co
   await page.setViewportSize({ width: 390, height: 844 });
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await openPlanTask(page);
+  await showTable(page);
   await expect(separator(page)).toHaveCount(0);
   await expect(rail(page)).toHaveAttribute('data-sheet-snap', 'half');
   const scroller = table(page);

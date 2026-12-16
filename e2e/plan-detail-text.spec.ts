@@ -52,7 +52,8 @@ async function openFromPlanDay(page: Page, id: string, title: string) {  await p
 }
 
 const titleField = (page: Page) => page.getByLabel('任务标题', { exact: true });
-const body = (page: Page) => page.locator('.dovun-detail-writing [contenteditable="true"]');
+// 任务正文已改为 Markdown 原文输入框；加载完成前这个输入框不挂载。
+const body = (page: Page) => page.getByRole('dialog', { name: '任务详情', exact: true }).getByLabel('详情', { exact: true });
 
 async function draftRows(page: Page) {
   return page.evaluate(async () => {
@@ -98,7 +99,7 @@ test('可信文字未到：标题和正文不接受输入，加载完成后恢�
   const loading = detail.getByText('正在加载任务文字…', { exact: true });
   await expect(loading).toBeVisible();
   await expect(page.getByLabel('任务标题', { exact: true })).toHaveCount(0);
-  await expect(page.locator('.dovun-detail-writing [contenteditable="true"]')).toHaveCount(0);
+  await expect(page.getByLabel('详情', { exact: true })).toHaveCount(0);
   // 元数据行仍可操作，不因文字未到被禁用。
   const schedule = page.getByRole('button', { name: '安排时间', exact: true });
   await expect(schedule).toBeVisible();
