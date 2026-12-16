@@ -30,6 +30,8 @@ function hasMermaidFence(children: ReactNode) {
 
 function PreBlock({ children }: { children?: React.ReactNode }) {
   const { t } = useTranslation('chat');
+  const preRef = useRef<HTMLPreElement>(null);
+  const panRef = useRef<{ left: number } | null>(null);
   const [copied, setCopied] = useState(false);
   const copy = async () => {
     const raw = extractText(children);
@@ -39,12 +41,37 @@ function PreBlock({ children }: { children?: React.ReactNode }) {
       setTimeout(() => setCopied(false), 1500);
     } catch { /* clipboard unavailable */ }
   };
+  // A horizontal finger pan scrolls the block. Linux Chrome can also leave a
+  // selection, and the next tap then only clears that selection.
+  const dropPanSelection = () => {
+    const pre = preRef.current;
+    const pan = panRef.current;
+    if (!pre || !pan || Math.abs(pre.scrollLeft - pan.left) < 1) return;
+    const drop = () => {
+      const selection = window.getSelection();
+      const node = selection?.anchorNode;
+      if (selection && !selection.isCollapsed && node && pre.contains(node)) selection.removeAllRanges();
+    };
+    drop();
+    requestAnimationFrame(drop);
+  };
+  const endPan = () => { dropPanSelection(); panRef.current = null; };
   return (
     <div className="group/pre relative my-2">
       <Button variant="plain" size="bare" type="button" onClick={copy} aria-label={t('clipboard.copyCode')} className="absolute top-2 right-2 grid size-7 place-items-center rounded-md bg-white/10 text-zinc-300 opacity-0 transition-opacity group-hover/pre:opacity-100 hover:bg-white/20">
         {copied ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
       </Button>
-      <pre className="max-w-full overflow-x-auto rounded-lg bg-[#0d1117] p-3 text-xs leading-relaxed text-zinc-100">{children}</pre>
+      <pre
+        ref={preRef}
+        onPointerDown={(event) => {
+          if (event.pointerType === 'mouse' || !preRef.current) return;
+          panRef.current = { left: preRef.current.scrollLeft };
+        }}
+        onPointerUp={endPan}
+        onPointerCancel={endPan}
+        onScroll={dropPanSelection}
+        className="max-w-full overflow-x-auto rounded-lg bg-[#0d1117] p-3 text-xs leading-relaxed text-zinc-100"
+      >{children}</pre>
     </div>
   );
 }
@@ -63,8 +90,11 @@ export function extractText(node: React.ReactNode): string {
 function markdownComponents(diagrams: boolean | 'chat', responsiveTables: boolean, chatSvg: boolean): Components {
   return {
     p: ({ children }) => <p className="my-1.5">{children}</p>,
-    ul: ({ children }) => <ul className="my-1.5 list-disc pl-5">{children}</ul>,
-    ol: ({ children }) => <ol className="my-1.5 list-decimal pl-5">{children}</ol>,
+    ul: ({ children, className }) => {
+      const taskList = typeof className === 'string' && className.split(/\s+/).includes('contains-task-list');
+      return <ul className={cn('my-1.5 pl-5', taskList ? 'list-none' : 'list-disc', className)}>{children}</ul>;
+    },
+    ol: ({ children, start }) => <ol className="my-1.5 list-decimal pl-5" {...(typeof start === 'number' && start > 1 ? { start } : {})}>{children}</ol>,
     li: ({ children }) => <li className="my-0.5">{children}</li>,
     h1: ({ children }) => <h1 className="mt-3 mb-1.5 text-base font-semibold">{children}</h1>,
     h2: ({ children }) => <h2 className="mt-3 mb-1.5 text-[15px] font-semibold">{children}</h2>,

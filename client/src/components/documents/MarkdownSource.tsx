@@ -78,7 +78,7 @@ export function MarkdownSource({ value, onChange, readOnly = false, label, onCom
     return () => fieldRef?.(null);
   }, [fieldRef]);
 
-  return <Textarea ref={field} className={className} aria-label={label} value={buffer.text}
+  return <Textarea ref={field} className={className} aria-label={label} value={buffer.text} data-value={buffer.text}
     readOnly={readOnly || buffer.readOnly} spellCheck={false}
     onSelect={(event) => { selection.current = { from: event.currentTarget.selectionStart, to: event.currentTarget.selectionEnd }; }}
     onChange={(event) => {

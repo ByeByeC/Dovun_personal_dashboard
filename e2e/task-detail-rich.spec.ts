@@ -18,16 +18,21 @@ test('详情里的代码块立即渲染，压缩后的图片上传后立即显�
   await page.getByTestId(`task-row-${task.id}`).getByRole('button', { name: '记一段代码', exact: true }).click();
   const detail = page.getByRole('dialog', { name: '任务详情', exact: true });
   const body = detail.getByLabel('详情', { exact: true });
-  // 输入围栏后回车即成代码块，无需失焦。
+  // 源码模式保留围栏；代码块在阅读预览里显示（dc6bcedc 起不再在输入时直接排版）。
   await body.click();
   await page.keyboard.type('```');
   await page.keyboard.press('Enter');
   await page.keyboard.type('const n = 1;');
-  await page.keyboard.press('Escape');
+  await page.keyboard.press('Enter');
+  await page.keyboard.type('```');
+  // 源码框里的 Escape 会请求关闭详情。围栏要自己闭合，否则后面的图片语法仍算在代码块里。
+  await expect(body).toHaveValue(/const n = 1;/);
+  await detail.getByRole('button', { name: '阅读预览', exact: true }).click();
   await expect(detail.locator('pre')).toContainText('const n = 1;');
 
   await page.setViewportSize({ width: 800, height: 800 });
   await expect(detail.locator('pre')).toContainText('const n = 1;');
+  await detail.getByRole('button', { name: 'Markdown 源码', exact: true }).click();
   const uploaded = page.waitForResponse((call) => call.request().method() === 'POST' && call.url().includes(`/api/tasks/${task.id}/images`));
   const fetched = page.waitForResponse((call) => call.request().method() === 'GET' && call.url().includes(`/api/tasks/${task.id}/images/`));
   await page.evaluate(async () => {
@@ -64,10 +69,12 @@ test('详情里的代码块立即渲染，压缩后的图片上传后立即显�
   });
   const mime = canWebp ? 'image/webp' : 'image/jpeg';
   expect(payload).toContain(mime);
+  // 源码模式只写入地址；图片请求发生在阅读预览把 img 挂出来之后（dc6bcedc）。
+  await expect.poll(() => body.inputValue()).toContain(`/api/tasks/${task.id}/images/`);
+  await detail.getByRole('button', { name: '阅读预览', exact: true }).click();
   const imageResponse = await fetched;
   expect(imageResponse.status()).toBe(200);
   expect(imageResponse.headers()['content-type']).toContain(mime);
-  // 上传成功立即显示，无需失焦。
   const image = detail.locator('.task-image img');
   await expect(image).toBeVisible();
   await expect.poll(() => image.evaluate((node) => (node as HTMLImageElement).naturalWidth)).toBeGreaterThanOrEqual(1700);
@@ -103,12 +110,19 @@ test('纯文本的 file 路径能直接改，标题块始终排版显示', async
   await page.getByTestId(`task-row-${task.id}`).getByRole('button', { name: '本地文件', exact: true }).click();
   const detail = page.getByRole('dialog', { name: '任务详情', exact: true });
   const body = detail.getByLabel('详情', { exact: true });
-  await expect(detail.getByRole('heading', { name: '标题', exact: true })).toBeVisible();
-  // 正文始终是排版结果：点击 file 路径直接编辑，不切换源码。
-  await body.getByText('im-code-logic-branch-graph.html').click();
+  await expect(body).toHaveValue(new RegExp(`^${fileUrl.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`));
+  await body.evaluate((element) => {
+    const field = element as HTMLTextAreaElement;
+    const at = field.value.indexOf('im-code-logic-branch-graph.html');
+    field.focus();
+    field.setSelectionRange(at, at);
+  });
   await page.keyboard.type('改');
   await expect.poll(async () => (await body.getAttribute('data-value'))?.split('\n')[0] ?? '').toContain('改');
+  await expect(body).toHaveValue(/# 标题/);
+  await detail.getByRole('button', { name: '阅读预览', exact: true }).click();
   await expect(detail.getByRole('heading', { name: '标题', exact: true })).toBeVisible();
+  await expect(detail.locator('.markdown-body')).toContainText('改im-code-logic-branch-graph.html');
 });
 
 test('删除正文中的图片后，图片记录仍可访问直到任务永久删除', async ({ page, request }) => {
@@ -119,8 +133,8 @@ test('删除正文中的图片后，图片记录仍可访问直到任务永久�
   await page.getByTestId(`task-row-${task.id}`).getByRole('button', { name: '图片生命周期', exact: true }).click();
   const detail = page.getByRole('dialog', { name: '任务详情', exact: true });
   const body = detail.getByLabel('详情', { exact: true });
-  // 图片选择框和编辑器在可信文字到达（textReady）后才挂载；先等它们就绪，再从页面脚本里直接取选择框。
-  await expect(body).toHaveAttribute('contenteditable', 'true');
+  // 图片选择框和详情输入框在可信文字到达（textReady）后才挂载；先等它们就绪，再从页面脚本里直接取选择框。
+  await expect(body).toBeEditable();
   await expect(detail.getByLabel('选择图片', { exact: true })).toBeAttached();
   const uploaded = page.waitForResponse((call) => call.request().method() === 'POST' && call.url().includes(`/api/tasks/${task.id}/images`));
   await page.evaluate(async () => {
@@ -144,7 +158,10 @@ test('删除正文中的图片后，图片记录仍可访问直到任务永久�
   const uploadedBody = await (await uploaded).json() as { data?: { url?: string } };
   const uploadedUrl = uploadedBody.data?.url;
   expect(uploadedUrl).toBeTruthy();
+  await expect.poll(() => body.inputValue()).toContain(uploadedUrl!);
+  await detail.getByRole('button', { name: '阅读预览', exact: true }).click();
   await expect(detail.locator('.task-image img')).toBeVisible();
+  await detail.getByRole('button', { name: 'Markdown 源码', exact: true }).click();
   // 全选删除正文（含图片引用），保存。
   await body.click();
   await page.keyboard.press('ControlOrMeta+a');
@@ -172,7 +189,8 @@ test('详情正文画出有序列表序号，待办列表仍无序号', async ({
   await page.goto('/#/inbox');
   await page.getByTestId(`task-row-${task.id}`).getByRole('button', { name: '序号样本', exact: true }).click();
   const detail = page.getByRole('dialog', { name: '任务详情', exact: true });
-  const prose = detail.locator('.task-prose');
+  await detail.getByRole('button', { name: '阅读预览', exact: true }).click();
+  const prose = detail.locator('.markdown-body');
   await expect(page.locator('html')).toHaveClass(/dark/);
 
   const ordered = prose.locator('ol');
@@ -197,9 +215,9 @@ test('详情正文画出有序列表序号，待办列表仍无序号', async ({
   const luminance = (0.2126 * channels[0] + 0.7152 * channels[1] + 0.0722 * channels[2]) / 255;
   expect(luminance).toBeGreaterThan(0.6);
 
-  await expect(prose.locator('ul:not([data-type="taskList"])')).toHaveCSS('list-style-type', 'disc');
-  await expect(prose.locator('ul[data-type="taskList"]')).toHaveCSS('list-style-type', 'none');
-  await expect(prose.locator('ul[data-type="taskList"] input[type="checkbox"]')).toBeVisible();
+  await expect(prose.locator('ul:not(.contains-task-list)')).toHaveCSS('list-style-type', 'disc');
+  await expect(prose.locator('ul.contains-task-list')).toHaveCSS('list-style-type', 'none');
+  await expect(prose.locator('ul.contains-task-list input[type="checkbox"]')).toBeVisible();
   await expect(prose.getByText('甲', { exact: true })).toBeVisible();
   await expect(prose.getByText('十', { exact: true })).toBeVisible();
 
@@ -214,13 +232,16 @@ test('详情正文画出有序列表序号，待办列表仍无序号', async ({
 
   await page.getByRole('button', { name: '关闭工作侧栏', exact: true }).click();
   await page.getByTestId(`task-row-${fresh.id}`).getByRole('button', { name: '现打序号', exact: true }).click();
-  const editor = page.getByRole('dialog', { name: '任务详情', exact: true }).locator('.task-prose');
-  await editor.click();
-  await page.keyboard.type('1. ');
-  await page.keyboard.type('甲');
+  const freshDetail = page.getByRole('dialog', { name: '任务详情', exact: true });
+  const source = freshDetail.getByLabel('详情', { exact: true });
+  await source.click();
+  // 源码不会在输入时自动续号；用户写下的标记在阅读预览里排成有序列表。
+  await page.keyboard.type('1. 甲');
   await page.keyboard.press('Enter');
-  await page.keyboard.type('乙');
-  const typed = editor.locator('ol');
+  await page.keyboard.type('2. 乙');
+  await expect(source).toHaveValue('1. 甲\n2. 乙');
+  await freshDetail.getByRole('button', { name: '阅读预览', exact: true }).click();
+  const typed = freshDetail.locator('.markdown-body ol');
   await expect(typed).toHaveCount(1);
   await expect(typed).toHaveCSS('list-style-type', 'decimal');
   await expect(typed.locator('li')).toHaveCount(2);
