@@ -732,8 +732,10 @@ export class NodeAgent {
     while (!this.stopped) {
       const interval = this.config.pollMs ?? 3000;
       try {
-        await this.pollOnce(this.relayLive() ? 0 : this.harnessWakeCursor ? interval : 0);
-        if (!this.relayLive() && this.harnessWakeCursor) continue;
+        // Library reads stay on /lease. Keep the long poll while the session socket is open,
+        // or each history page waits out a full idle interval after a refresh.
+        await this.pollOnce(this.harnessWakeCursor ? interval : 0);
+        if (this.harnessWakeCursor) continue;
       } catch (error) { if (this.stopped) return; this.rememberError(error); console.error(`[wwa-node] 拉取失败：${this.summary(error)}`); }
       if (this.stopped) return;
       await sleep(interval);

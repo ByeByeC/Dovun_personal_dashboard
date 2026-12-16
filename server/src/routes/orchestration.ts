@@ -105,7 +105,8 @@ export function createNodeRouter(personal?: ReturnType<typeof createReadNodeAdap
     const wakeAfter = req.body?.capabilities?.harnessSessions === HARNESS_FEATURE ? req.get('X-Dovun-Harness-Wake') : undefined;
     const waitMs = Math.max(0, Math.min(3_000, Number(req.get('X-Dovun-Harness-Wait-Ms')) || 0));
     const relayHeader = req.get('X-Dovun-Harness-Relay') === HARNESS_RELAY_FEATURE;
-    if (wakeAfter && waitMs && !(relayHeader && harnessRelayOpen(node.id)) && !res.destroyed) {
+    // Session leases use the socket, but library reads and directories still wake this poll.
+    if (wakeAfter && waitMs && !res.destroyed) {
       const disconnected = new AbortController();
       const abort = () => disconnected.abort();
       res.once('close', abort);
