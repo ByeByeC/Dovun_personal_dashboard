@@ -35,7 +35,8 @@ describe('product usage client', () => {
     const capped = Array.from({ length: USAGE_QUEUE_CAP }, (_, index) => item(String(index), 'local'))
       .reduce((queue, entry) => enqueueUsage(queue, entry, 'local'), [] as UsageQueueItem[]);
     expect(capped).toHaveLength(USAGE_QUEUE_CAP);
-    expect(enqueueUsage(capped, item('newest', 'local'), 'local').at(-1)?.eventId).toBe('newest');
+    const rolled = enqueueUsage(capped, item('newest', 'local'), 'local');
+    expect(rolled[rolled.length - 1]?.eventId).toBe('newest');
     expect(enqueueUsage(capped, item('moved', 'hub:b'), 'hub:b')).toEqual([item('moved', 'hub:b')]);
   });
 
