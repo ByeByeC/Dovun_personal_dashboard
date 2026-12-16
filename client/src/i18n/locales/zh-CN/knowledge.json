@@ -135,7 +135,9 @@
     "nodesLabel": "图中节点",
     "noNodes": "这张图里还没有节点。",
     "includeHistory": "包含历史记忆和归档材料",
-    "sidebar": "图谱侧栏",
+
+    "perspective": "视角",
+    "perspectives": {"all": "我的全部", "work": "工作助手", "study": "学习助手", "personal": "个人助手"},    "sidebar": "图谱侧栏",
     "panels": {
       "read": "解读",
       "open": "查看",
@@ -153,6 +155,7 @@
     },
     "nodeMeta": "{{type}} · {{kind}}",
     "noExcerpt": "没有更多摘要。",
+    "aliases": "别名：{{aliases}}",
     "neighbors": "一度邻居",
     "noNeighbors": "没有直接相连的节点。",
     "selectNode": "点一个节点，查看它和相邻记录。",

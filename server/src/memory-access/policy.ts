@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import * as recall from '../application/memory-recall.js';
+import { graphRecallAvailable } from '../application/memory-graph/recall.js';
 
 // Identity of the selection policy that produced a request's memories. The revision label is bumped by
 // hand when the selection logic changes; the constant fingerprint changes on its own when a frozen
@@ -36,10 +37,16 @@ export function memoryPolicyVersion(): string {
 // facts only, the personal assistant reads its own facts by the question's words. Bumped by hand.
 export const SHARED_FACTS_REVISION = '2026-12-09';
 export const PERSONAL_FACTS_REVISION = '2026-12-09';
+/** 统一图谱的实体扩展：选择逻辑多了一步，版本号单独记；只在扩展实际可用时附在策略版本后面。 */
+export const GRAPH_RECALL_REVISION = '2026-12-17';
 
 /** The policy version recorded with evidence, for the assistant that produced the request. */
 export function policyVersionFor(identityId: string): string {
-  if (identityId === 'personal') return `personal-facts@${PERSONAL_FACTS_REVISION}`;
+  if (identityId === 'personal') return `personal-facts@${PERSONAL_FACTS_REVISION}${graphSuffix()}`;
   if (identityId === 'study') return `shared-facts@${SHARED_FACTS_REVISION}`;
-  return memoryPolicyVersion();
+  return `${memoryPolicyVersion()}${graphSuffix()}`;
+}
+
+function graphSuffix() {
+  return graphRecallAvailable() ? `+graph@${GRAPH_RECALL_REVISION}` : '';
 }

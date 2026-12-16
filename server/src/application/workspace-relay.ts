@@ -68,7 +68,8 @@ export function usageIngestSkipsTaskSync(method: string, path: string) {
 function isCloudRunStop(method: string, path: string) {
   return method === 'POST' && /^\/api\/agent\/runs\/[^/%]+\/stop\/?$/i.test(path);
 }
-const canCache = (path: string) => !/event-stream|\/resources\/receipts\//.test(path) && /^\/api\/(?:conversations(?:\/|$)|v1\/(?:knowledge|library|artifacts)(?:\/|$)|tasks\/[^/]+\/(?:images\/|activity$|topic-history$|ai-history$))/.test(path);
+// 统一图谱的读取不进离线缓存（#128 A2）：缓存里的图可能带着此后被撤回、退役的个人证据，离线时无从判定，按不可见处理。
+export const canCache = (path: string) => !/event-stream|\/resources\/receipts\//.test(path) && !/^\/api\/v1\/knowledge\/graph(?:\/|\?|$)/.test(path) && /^\/api\/(?:conversations(?:\/|$)|v1\/(?:knowledge|library|artifacts)(?:\/|$)|tasks\/[^/]+\/(?:images\/|activity$|topic-history$|ai-history$))/.test(path);
 
 /** Pairing grants a full workspace replica, never a computer execution credential.
  * Only this allowlisted namespace can authenticate such a device as its owner. */

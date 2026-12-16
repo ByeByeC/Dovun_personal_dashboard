@@ -57,12 +57,39 @@ try {
     db.exec('CREATE TEMP TABLE versions_before (id TEXT PRIMARY KEY)');
     db.exec('INSERT INTO versions_before SELECT id FROM main."MaterialVersion"');
   }
+  // 统一图谱的拒绝记录（#128 A2）：并入只补缺失的行，旧快照里已退役、已硬删除的记忆不能借此回来。
+  // 先记下并入前这些表的行，并入后再丢弃其中被拒的行。
+  const denialGuarded = [['Memory', 'id'], ['MemoryVersion', 'id'], ['EntityAlias', 'id'], ['GraphLink', 'id'], ['PersonalFactAccess', 'memoryId']].filter(([table]) => mainTables.has(table) && incomingTables.has(table));
+  for (const [table, key] of denialGuarded) {
+    db.exec('CREATE TEMP TABLE before_' + table + ' (id TEXT PRIMARY KEY)');
+    db.exec('INSERT INTO before_' + table + ' SELECT ' + q(key) + ' FROM main.' + q(table));
+  }
   const versionParents = { MaterialVersion: ['Material', 'materialId'], MemoryVersion: ['Memory', 'memoryId'], SkillVersion: ['Skill', 'skillId'] };
   for (const table of mainTables) {
     if (skip.has(table) || derived.has(table) || !incomingTables.has(table)) continue;
     const parent = versionParents[table];
     // A page ahead of the body we keep would split the pair; leave it out and count it as skipped.
     insert(table, parent ? 'WHERE NOT EXISTS (SELECT 1 FROM main.' + q(parent[0]) + ' b WHERE b.id = src.' + q(parent[1]) + ' AND b.revision < src.revision)' : '');
+  }
+  if (mainTables.has('MemoryGraphDenial')) {
+    const guarded = (table) => denialGuarded.some(([name]) => name === table);
+    const inserted = (table, key) => '(SELECT ' + q(key) + ' FROM main.' + q(table) + ' EXCEPT SELECT id FROM before_' + table + ')';
+    // 记忆和版本：不带受众的拒绝（退役、硬删除）覆盖到登记的版本为止；更新的版本不受影响。
+    for (const [table, key] of [['Memory', 'id'], ['MemoryVersion', 'memoryId']]) {
+      if (!guarded(table)) continue;
+      db.exec('DELETE FROM main.' + q(table) + ' WHERE id IN ' + inserted(table, 'id') + ' AND EXISTS (SELECT 1 FROM main."MemoryGraphDenial" d WHERE d.audience IS NULL AND d.memoryId = main.' + q(table) + '.' + key + ' AND d.revision >= main.' + q(table) + '.revision)');
+    }
+    // 个人授权行：记忆已被拒且没有更新的有效版本时，授权行也不回来。
+    if (guarded('PersonalFactAccess')) {
+      db.exec('DELETE FROM main."PersonalFactAccess" WHERE memoryId IN ' + inserted('PersonalFactAccess', 'memoryId') + ' AND EXISTS (SELECT 1 FROM main."MemoryGraphDenial" d LEFT JOIN main."Memory" m ON m.id = d.memoryId WHERE d.audience IS NULL AND d.memoryId = main."PersonalFactAccess".memoryId AND (m.id IS NULL OR d.revision >= m.revision))');
+    }
+    // 派生边和别名：证据版本不新于拒绝记录的来源行不保留；证据版本更新（例如退役后撤销产生的新版本）不受影响。
+    if (guarded('GraphLink')) {
+      db.exec('DELETE FROM main."GraphLink" WHERE id IN ' + inserted('GraphLink', 'id') + ' AND EXISTS (SELECT 1 FROM main."MemoryGraphDenial" d WHERE d.audience IS NULL AND (EXISTS (SELECT 1 FROM json_each(main."GraphLink".evidence) e WHERE json_extract(e.value, \'$.type\') = \'memory\' AND json_extract(e.value, \'$.id\') = d.memoryId AND json_extract(e.value, \'$.revision\') <= d.revision) OR (main."GraphLink".fromType = \'memory\' AND d.memoryId = main."GraphLink".fromId AND json_array_length(main."GraphLink".evidence) = 0)))');
+    }
+    if (guarded('EntityAlias')) {
+      db.exec('DELETE FROM main."EntityAlias" WHERE id IN ' + inserted('EntityAlias', 'id') + ' AND EXISTS (SELECT 1 FROM json_each(main."EntityAlias".evidence) e, main."MemoryGraphDenial" d WHERE d.audience IS NULL AND json_extract(e.value, \'$.type\') = \'memory\' AND json_extract(e.value, \'$.id\') = d.memoryId AND json_extract(e.value, \'$.revision\') <= d.revision)');
+    }
   }
   db.exec('CREATE TEMP TABLE merged_material_versions (id TEXT PRIMARY KEY, materialId TEXT, revision INTEGER)');
   if (mainTables.has('MaterialVersion')) {

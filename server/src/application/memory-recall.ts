@@ -64,6 +64,8 @@ export type MemoryContext = {
     coreChars: number;
     recallChars: number;
     skipped: 'trivial' | 'all-fit' | null;
+    /** 只在统一图谱的实体扩展实际做过索引读时出现；关闭或没走到排序时没有这个键。 */
+    graph?: { reads: number; entityIds: string[] };
   };
 };
 
@@ -190,6 +192,19 @@ export function renderCore(entries: MemoryCandidateRow[], budget = CORE_BUDGET):
     used = next;
   }
   return { text: lines.join('\n'), includedIds };
+}
+
+/**
+ * 带实体扩展的排序（统一图谱）：只有沿扩展实体的 label / mentions 边取出的记忆，用追加实体本名后的查询计分和过门槛；
+ * 其余记忆保持原查询的得分和门槛结果。先后仍由同一套打分决定，门槛、前 K 条和预算不变。
+ */
+export function rankMemoriesExpanded(query: string, terms: string[], linked: ReadonlySet<string>, candidates: MemoryCandidateRow[]): RankedMemory[] {
+  const base = new Map(rankMemories(query, candidates).map((item) => [item.id, item]));
+  const expanded = new Map(rankMemories(`${query} ${terms.join(' ')}`, candidates).map((item) => [item.id, item]));
+  return candidates.flatMap((row) => {
+    const item = linked.has(row.id) ? expanded.get(row.id) ?? base.get(row.id) : base.get(row.id);
+    return item ? [{ row, item }] : [];
+  }).sort((left, right) => (right.item.score - left.item.score) || tieOrder(left.row, right.row)).map(({ item }) => item);
 }
 
 /** 相关记忆渲染：两行一条，装到 RECALL_BUDGET 为止，只返回装下的条目（不含剩余提示行，由调用方按候选池计数）。 */
@@ -328,8 +343,10 @@ function promoteFirst(ranked: RankedMemory[], aboveFloor: RankedMemory[], id: st
  * 读取并组装常驻记忆与相关记忆。范围与旧 formatMemoryReference 一致：收集箱始终在内，清单范围再加当前清单。
  * `promoteFirst` 只给影子评测的旁路候选用：门槛和排序照常，把这一条过了门槛的排到最前，再取前 K 条，
  * 所以它挤掉的是原本的最后一条。实际请求从不传它。
+ * `graph` 是统一图谱的实体扩展：候选池放不下、需要排序时，把问题里唯一命中的实体本名追加进排序查询。
+ * 不传、或没有命中时，查询和结果与没有这一步完全相同。
  */
-export async function buildMemoryContext(input: { topicId: string | null; identityId: string; userText: string; promoteFirst?: string }, observe?: (trace: MemorySelectionTrace) => void): Promise<MemoryContext> {
+export async function buildMemoryContext(input: { topicId: string | null; identityId: string; userText: string; promoteFirst?: string; graph?: boolean }, observe?: (trace: MemorySelectionTrace) => void): Promise<MemoryContext> {
   const rows = await prisma.memory.findMany({
     where: {
       status: 'active',
@@ -366,7 +383,9 @@ export async function buildMemoryContext(input: { topicId: string | null; identi
     };
   }
 
-  const ranked = rankMemories(input.userText, pool);
+  // 统一图谱的实体扩展只在排序路径上做；模块按需加载，开关关闭时不多加载任何东西。
+  const expansion = input.graph ? await (await import('./memory-graph/recall.js')).expandWorkQuery({ topicId: input.topicId, userText: input.userText }) : null;
+  const ranked = expansion?.terms.length ? rankMemoriesExpanded(input.userText, expansion.terms, new Set(expansion.linkedIds), pool) : rankMemories(input.userText, pool);
   // 相对分数截断：得分低于首条 RECALL_MIN_SCORE_RATIO 倍的条目只进标题索引，避免高频词拖进无关正文。
   const floor = ranked.length ? ranked[0].score * RECALL_MIN_SCORE_RATIO : 0;
   const rankedById = new Map(candidates.map((entry) => [entry.id, entry]));
@@ -387,6 +406,6 @@ export async function buildMemoryContext(input: { topicId: string | null; identi
   return {
     coreText: core.text,
     recallText,
-    stats: { candidates: candidates.length, coreIds: core.includedIds, recallIds: recall.includedIds, indexIds: index.includedIds, coreChars: codePointLength(core.text), recallChars: codePointLength(recallText), skipped: null },
+    stats: { candidates: candidates.length, coreIds: core.includedIds, recallIds: recall.includedIds, indexIds: index.includedIds, coreChars: codePointLength(core.text), recallChars: codePointLength(recallText), skipped: null, ...(expansion ? { graph: { reads: expansion.reads, entityIds: expansion.entityIds } } : {}) },
   };
 }

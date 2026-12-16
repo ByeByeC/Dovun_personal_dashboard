@@ -16,6 +16,8 @@ import { versionContent, versionFormat, versionProjection } from './resources/ve
 import { recordReferences, referencesForVersion } from './resources/service.js';
 import { indexCurrentVersion } from './library/links.js';
 import { LEGACY_EXCERPT_PREFIX, identityAllowsMemory, parseLegacyExcerptId, readMessageEvidence, verifyLegacyExcerpt } from './conversation-evidence.js';
+import { derivedLinkSource } from './memory-graph/backfill.js';
+import { recordDenial } from './memory-graph/denial.js';
 
 export { knowledgeHash, knowledgeStorageRoot };
 
@@ -68,19 +70,24 @@ export function memoryOrigin(actor: Actor, given?: string, existing?: string) {
   if (actor.kind === 'connection') return 'mcp';
   return actor.kind === 'user' ? 'manual' : 'ai';
 }
-export async function syncLabelEntities(tx: KnowledgeDb, memory: { id: string; topicId: string | null; title: string; content: string; labels: string[] }) {
+export async function syncLabelEntities(tx: KnowledgeDb, memory: { id: string; revision: number; topicId: string | null; title: string; content: string; labels: string[] }) {
   const desired = new Map<string, 'label' | 'mentions'>();
   for (const name of mentionNames(memory.title, memory.content)) desired.set(name, 'mentions');
   for (const name of memory.labels) desired.set(name, 'label');
   const topicKey = memory.topicId ?? '';
   const timestamp = knowledgeNow();
   const keep = new Set<string>();
+  // 派生边自带来源记忆编号、版本和哈希；记忆改版后同一条边按新版本更新证据（统一图谱，#128）。
+  const source = await derivedLinkSource(tx, memory);
   for (const [name, relation] of desired) {
     let entity = await tx.entity.findUnique({ where: { topicKey_name: { topicKey, name } } });
     if (!entity) entity = await tx.entity.create({ data: { topicKey, topicId: memory.topicId, name, kind: 'concept', description: '', createdAt: timestamp, updatedAt: timestamp } });
     keep.add(`${relation}:${entity.id}`);
     const links = await tx.graphLink.findMany({ where: { fromType: 'memory', fromId: memory.id, toType: 'entity', toId: entity.id, relation: { in: ['label', 'mentions'] } } });
-    if (!links.some((link) => link.relation === relation)) await tx.graphLink.create({ data: { topicId: memory.topicId, fromType: 'memory', fromId: memory.id, toType: 'entity', toId: entity.id, relation, createdAt: timestamp } });
+    const current = links.find((link) => link.relation === relation);
+    if (!current) await tx.graphLink.create({ data: { topicId: memory.topicId, fromType: 'memory', fromId: memory.id, toType: 'entity', toId: entity.id, relation, createdAt: timestamp, ...source } });
+    // 只修补尚未分类或仍是派生的边；用户改过来源类型的边不动。
+    else if (['legacy', 'derived'].includes(current.sourceType) && (current.sourceType === 'legacy' || current.evidence !== source.evidence)) await tx.graphLink.update({ where: { id: current.id }, data: source });
     const stale = links.filter((link) => link.relation !== relation).map((link) => link.id);
     if (stale.length) await tx.graphLink.deleteMany({ where: { id: { in: stale } } });
   }
@@ -98,6 +105,8 @@ export async function persistMemory(tx: KnowledgeDb, actor: Actor, command: Comm
     : await tx.memory.create({ data: { id: context.entityId ?? command.entityId, topicId: spec.topicId, title: spec.title, content: spec.content, kind: spec.kind, status: spec.status, evidence, importance: spec.importance, labels, origin: spec.origin, createdAt: timestamp, updatedAt: timestamp } });
   await tx.memoryVersion.create({ data: { memoryId: memory.id, revision: memory.revision, title: memory.title, content: memory.content, kind: memory.kind, status: memory.status, health: memory.health, evidence: memory.evidence, importance: memory.importance, labels: memory.labels, origin: memory.origin, reason: spec.reason, createdAt: timestamp } });
   await recordChange(tx, 'memory', memory.id, spec.existing ? 'update' : 'create', spec.existing, memory, context);
+  // 退役即登记拒绝记录：之后的回填、副本并入和图读取都不再采用这个版本（统一图谱 A2）。
+  if (memory.status !== 'active') await recordDenial(tx, { memoryId: memory.id, revision: memory.revision, reason: 'retire', now: timestamp });
   await syncLabelEntities(tx, { ...memory, labels: spec.labels });
   return { ...memory, evidence: spec.evidence, labels: spec.labels };
 }
@@ -468,6 +477,7 @@ export async function undoKnowledgeChange(tx: KnowledgeDb, actor: Actor, record:
   const desired = before ?? { ...current, status: 'retired' };
   const result = await tx.memory.update({ where: { id: current.id, revision: current.revision }, data: { title: desired.title, content: desired.content, kind: desired.kind, status: desired.status, health: desired.health, evidence: desired.evidence, importance: desired.importance ?? current.importance, labels: desired.labels ?? current.labels, origin: desired.origin ?? current.origin, revision: { increment: 1 }, updatedAt: timestamp } });
   await tx.memoryVersion.create({ data: { memoryId: result.id, revision: result.revision, title: result.title, content: result.content, kind: result.kind, status: result.status, health: result.health, evidence: result.evidence, importance: result.importance, labels: result.labels, origin: result.origin, reason: `撤销${record.operation}，保留历史版本`, createdAt: timestamp } });
+  if (result.status !== 'active') await recordDenial(tx, { memoryId: result.id, revision: result.revision, reason: 'retire', now: timestamp });
   await syncLabelEntities(tx, { ...result, labels: readLabels(result.labels) });
   return result;
 }
