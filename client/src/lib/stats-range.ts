@@ -157,8 +157,8 @@ export function formatUsd(micro: number): string {
   return `$${usd.toFixed(2)}`;
 }
 
-export function isSectionError(value: object): value is { error: { code: string; message: string } } {
-  if (!('error' in value)) return false;
+export function isSectionError(value: unknown): value is { error: { code: string; message: string } } {
+  if (!value || typeof value !== 'object' || !('error' in value)) return false;
   const error = (value as { error?: { code?: unknown; message?: unknown } }).error;
   return !!error && typeof error === 'object' && typeof error.code === 'string' && typeof error.message === 'string';
 }

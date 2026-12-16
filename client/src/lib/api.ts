@@ -344,6 +344,15 @@ export type StatsAssistantUsageSection = {
   topConversations: Array<{ conversationId: string; title: string | null; identityId: string; runs: number; inputTokens: number; outputTokens: number }>;
   memoryJobs: { jobs: number; failed: number; inputTokens: number; outputTokens: number; totalTokens: number } | null;
 };
+export type StatsUsageSection = {
+  businessActiveDays: StatsPair;
+  interfaceActiveDays: StatsPair;
+  sessions: StatsPair;
+  views: StatsPair;
+  viewBreakdown: Array<{ view: string; count: number }>;
+  detailRolledUp: boolean;
+  retention: { rawDays: number; dailyDays: number };
+};
 export type StatsOverview = {
   range: StatsRangeInfo;
   tasks: StatsTasksSection | StatsSectionError;
@@ -351,6 +360,7 @@ export type StatsOverview = {
   plan: StatsPlanSection | StatsSectionError;
   ai: StatsAiSection | StatsSectionError;
   assistantUsage: StatsAssistantUsageSection | StatsSectionError;
+  usage: StatsUsageSection | StatsSectionError;
 };
 export type StatsInsightNote = { tone: 'warn' | 'info' | 'idea'; label: string; text: string };
 export type StatsInsightResponse = {

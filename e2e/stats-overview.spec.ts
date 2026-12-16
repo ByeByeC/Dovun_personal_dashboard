@@ -290,6 +290,8 @@ test('空工作区显示引导，数据不足时不画趋势', async ({ page, re
   await expect(page.getByRole('button', { name: '打开收集箱', exact: true })).toBeVisible();
   await expect(page.getByTestId('stats-sparse')).toHaveCount(0);
   await expect(page.getByTestId('stats-chart-bar')).toHaveCount(0);
+  await expect(page.getByTestId('stats-section-usage')).toBeVisible();
+  await expect(page.getByTestId('stats-usage-business')).toContainText('0');
 
   const created = await createTask(request, '只完成了一天');
   await patchTask(request, created.id, { status: 'done' });
@@ -299,6 +301,31 @@ test('空工作区显示引导，数据不足时不画趋势', async ({ page, re
   await expect(tasks.getByTestId('stats-sparse')).toHaveText('数据不足');
   await expect(tasks.getByTestId('stats-chart-bar')).toHaveCount(0);
   await expect(page.getByTestId('stats-page').locator('[data-testid="stats-sparse"]').first()).toBeVisible();
+});
+
+test('旧总览没有 usage 时其他统计仍在，使用情况不显示成 0', async ({ page, request }) => {
+  await createTask(request, '旧总览仍显示任务');
+  const csrf = createHash('sha256').update('csrf:wwa-e2e-owner-session').digest('hex');
+  await page.route('**/api/stats/overview*', async (route) => {
+    if (route.request().method() !== 'GET') {
+      await route.fallback();
+      return;
+    }
+    const upstream = await fetch(route.request().url(), {
+      headers: { cookie: 'dovun_session=wwa-e2e-owner-session', origin: (process.env.E2E_UI_URL ?? 'http://127.0.0.1:5175'), 'x-csrf-token': csrf },
+    });
+    const json = await upstream.json() as { data: { usage?: unknown; tasks: unknown } };
+    delete json.data.usage;
+    await route.fulfill({ status: upstream.status, contentType: 'application/json', body: JSON.stringify(json) });
+  });
+  await page.goto('/#/stats');
+  const tasks = page.getByTestId('stats-section-tasks');
+  await expect(tasks).toBeVisible();
+  await expect(tasks.getByTestId('stats-section-error')).toHaveCount(0);
+  const usage = page.getByTestId('stats-section-usage');
+  await expect(usage.getByRole('alert')).toContainText('这部分没有加载出来');
+  await expect(usage.getByTestId('stats-usage-business')).toHaveCount(0);
+  await page.unrouteAll({ behavior: 'ignoreErrors' });
 });
 
 test('只有 AI 分区失败时显示错误和重试，其他三块正常', async ({ page, request }) => {
@@ -449,4 +476,34 @@ test('统计页展示 AI 助手用量分区，身份、模型与会话分类和�
   await expect(assistant).toBeVisible();
   await expect(assistant.getByText('工作助手')).toBeVisible();
   await expect(assistant.getByText('学习助手')).toBeVisible();
+});
+
+test('网页上报 web，桌面壳标记上报 mac_app，事件里没有路径', async ({ page }) => {
+  const read = () => {
+    const bodies: string[] = [];
+    const onRequest = (request: { method: () => string; url: () => string; postData: () => string | null }) => {
+      if (request.method() === 'POST' && new URL(request.url()).pathname === '/api/usage/events') bodies.push(request.postData() ?? '');
+    };
+    page.on('request', onRequest);
+    return { bodies, stop: () => page.off('request', onRequest) };
+  };
+  const web = read();
+  await page.goto('/#/today');
+  await expect.poll(() => web.bodies.length).toBeGreaterThan(0);
+  const first = JSON.parse(web.bodies[0]) as { events: Array<{ name: string; surface?: string; view?: string; path?: string }> };
+  expect(first.events.some((event) => event.name === 'session_started' && event.surface === 'web')).toBe(true);
+  expect(first.events.every((event) => event.path === undefined)).toBe(true);
+  web.stop();
+
+  await page.evaluate(() => {
+    localStorage.setItem('dovun-desktop-shell', '1');
+    sessionStorage.removeItem('dovun.usage.session');
+  });
+  const desktop = read();
+  await page.reload();
+  await expect.poll(() => desktop.bodies.some((body) => body.includes('"mac_app"'))).toBe(true);
+  const started = desktop.bodies.map((body) => JSON.parse(body) as { events: Array<{ name: string; surface: string; view?: string }> }).flatMap((body) => body.events);
+  expect(started.some((event) => event.name === 'session_started' && event.surface === 'mac_app')).toBe(true);
+  expect(started.some((event) => event.name === 'view_opened' && event.view === 'today' && event.surface === 'mac_app')).toBe(true);
+  desktop.stop();
 });

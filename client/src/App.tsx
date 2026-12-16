@@ -80,6 +80,7 @@ import { Sidebar } from './components/layout/Sidebar.js';
 import { PlanPage, readPlanMode } from './components/plan/PlanPage.js';
 import { FocusPage } from './components/focus/FocusPage.js';
 import { StatsPage } from './components/stats/StatsPage.js';
+import { UsageReporter } from './components/stats/UsageReporter.js';
 import { LearningMapPage } from './components/learning/LearningMapPage.js';
 import { DocumentReadingPage, type ReadingBridge } from './components/reading/DocumentReadingPage.js';
 import { FocusChip } from './components/focus/FocusChip.js';
@@ -1222,6 +1223,7 @@ function ScopedApp({scope}:{scope:string|undefined}) {
     </div>
     {createPortal(<VerifiedHarnessNavigation.Provider value={openVerifiedHarness}>{chatPanel}</VerifiedHarnessNavigation.Provider>, assistantHost)}
     {drawerSide === 'left' && !isDesktop && <MobileNavigationDrawer title={t('shell.mainNav')} motion={navigationMotion}><Button variant="ghost" size="icon-sm" className="assistant-navigation-close" aria-label={t('shell.backToPage')} onClick={closeNavigation}><X /></Button><Sidebar mobile route={route} page={page} topics={topics} topicsLoading={topicsQuery.isLoading} selectedTopicId={selectedTopicId} onNavigate={view => { closeNavigation(); navigateSafely(view); }} onOpenHarness={target => { closeNavigation(); openHarnessSafely(target); }} harnessActive={route === 'runs' && routeQuery.tab === 'sessions'} onOpenAssistant={() => { closeNavigation(); openContextAssistant(); }} assistantOpen onSelectTopic={id => { closeNavigation(); selectTopic(id); }} onEditTopic={topic => { closeNavigation(); setTopicForm(topic); }} onNewTopic={() => { closeNavigation(); newTopic(); }} /></MobileNavigationDrawer>}
+    <UsageReporter route={route} chatOpen={showChat} />
     <UploadQueue />
     <SkillEditorHost />
     {!(focusAccessory || focusPageVisible) && <FocusChip />}
