@@ -109,6 +109,20 @@ describe('desktop static hosting', () => {
   });
 });
 
+describe('desktop runtime manifest', () => {
+  it('bundles every server production dependency into the desktop allowlist', async () => {
+    // The assembler installs an explicit allowlist into the bundled server. A dependency declared
+    // here but missing there only fails outside the build tree, where Node can no longer fall
+    // back to the repository's node_modules.
+    const { dependencies } = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8')) as { dependencies: Record<string, string> };
+    const assembler = await readFile(new URL('../../scripts/assemble-desktop.mjs', import.meta.url), 'utf8');
+    const allowlist = /^const runtimePackages = (\[[^\]]*\]);$/m.exec(assembler)?.[1];
+    if (!allowlist) throw new Error('runtimePackages moved in scripts/assemble-desktop.mjs; update this check to follow it');
+    const bundled = [...allowlist.matchAll(/'([^']+)'/g)].map(([, name]) => name);
+    expect(Object.keys(dependencies).filter((name) => !bundled.includes(name))).toEqual([]);
+  });
+});
+
 describe('desktop data import', () => {
   it('imports a full verified workspace, repeats safely and refuses conflicting new data', async () => {
     const source = await mkdtemp(join(tmpdir(), 'wwa-import-src-'));
