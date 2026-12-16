@@ -3,6 +3,7 @@ import { useInfiniteQuery, useQuery, useQueryClient, type UseQueryResult } from 
 import { useTranslation } from 'react-i18next';
 import { Archive, ChevronDown, CircleAlert, Ellipsis, GitBranch, List as ListIcon, FolderOpen, LoaderCircle, PanelLeft, PanelRight, ChevronRight, Pin, WifiOff } from 'lucide-react';
 import { ApiError, api } from '@/lib/api.js';
+import { connectHarnessRelay, harnessTransport, HarnessRelayError, type HarnessRelayClient } from '@/lib/harness-relay.js';
 import { json } from '@/lib/platform.js';
 import { readHarnessDraft, writeHarnessDraft } from '@/lib/harness-image-drafts.js';
 import { intlLocale } from '@/i18n/index.js';
@@ -59,7 +60,7 @@ type Session = {
 type SessionRow = Pick<Session, 'id' | 'nodeId' | 'nodeName' | 'online' | 'projectName' | 'status' | 'title' | 'activity' | 'updatedAt' | 'pinned' | 'archived' | 'unread' | 'organization' | 'pinOrder'> & {
   nativeThreadId?: string; projectKey: string; projectPath?: string; projectPinOrder?: number; harness?: string;
 };
-type Detail = Session & { snapshot: HarnessSnapshot | null; current: boolean };
+type Detail = Session & { snapshot: HarnessSnapshot | null; current: boolean; relayAvailable?: boolean };
 type List = {
   harnesses?: Harness[];
   nodes: Array<ProjectComputer & { supportsHarness: boolean; harnessLibrary?: boolean; harnessWorkspace?: boolean; harnessOrganization?: boolean; harnesses?: HarnessKind[]; zcodeCreate?: boolean }>;
@@ -97,7 +98,8 @@ function save(key: string, value: unknown) {
 function message(error: unknown, fallback: string) { return error instanceof Error ? error.message : fallback; }
 function delivering(receipt: Receipt) { return receipt.status === 'queued' || receipt.status === 'dispatched'; }
 
-function useHarnessStream(id: string, threadId?: string | null) {
+function useHarnessStream(id: string, threadId: string | null | undefined, relayAvailable: boolean | null) {
+  const { t } = useTranslation('workspace');
   const snapshotKey = `dovun-harness-timeline:${id}`;
   const [{ snapshot, liveMessageId }, setOutput] = useState<{ snapshot: HarnessSnapshot | null; liveMessageId?: string }>(() => ({
     snapshot: load<HarnessSnapshot>(snapshotKey),
@@ -106,27 +108,68 @@ function useHarnessStream(id: string, threadId?: string | null) {
   const [receipt, setReceipt] = useState<Receipt | null>(null);
   const [unavailable, setUnavailable] = useState<string | null>(null);
   const [reconnectToken, setReconnectToken] = useState(0);
+  const [relayFailed, setRelayFailed] = useState(false);
+  const transport = harnessTransport(relayAvailable, relayFailed);
   const current = useRef(snapshot);
+  const relayRef = useRef<HarnessRelayClient | null>(null);
   useEffect(() => {
     let source: EventSource | null = null;
+    let relay: HarnessRelayClient | null = null;
     // A restored tab may still carry an old cursor. Never replay another thread on top of it.
     if (threadId && current.current && current.current.threadId !== threadId) {
       current.current = null;
       save(snapshotKey, null);
       setOutput({ snapshot: null });
     }
+    if (transport === 'wait') return;
     let receivedSnapshot = false;
+    let resetResume = false;
     // Always consume every sequence number, but paint at most once per frame during bursts.
     let paint = 0;
+    let live = false;
     function cancelPaint() {
       if (paint) cancelAnimationFrame(paint);
       paint = 0;
+    }
+    type StreamFrame = HarnessSnapshot | { type: 'event'; epoch: number; seq: number; event: HarnessEvent } | { type: 'receipt'; receipt: Receipt } | { type: 'unavailable'; epoch: number; error: string } | { type: 'caughtUp'; epoch: number; seq: number };
+    function apply(data: StreamFrame, stillCurrent: () => boolean) {
+      const previous = current.current;
+      if (data.type === 'receipt') { setReceipt(data.receipt); return; }
+      if (data.type === 'unavailable') {
+        if (!previous || data.epoch >= previous.epoch) { live = false; setUnavailable(data.error); setReady(false); }
+        return;
+      }
+      if (data.type === 'caughtUp') {
+        if (previous?.epoch === data.epoch && previous.seq === data.seq) { cancelPaint(); setOutput({ snapshot: previous }); live = true; setUnavailable(null); setReady(true); }
+        else if (!previous || data.epoch > previous.epoch || data.epoch === previous.epoch && data.seq > previous.seq) reconnectStream(true);
+        return;
+      }
+      if (data.type === 'snapshot') {
+        if (previous?.threadId === data.threadId && (data.epoch < previous.epoch || data.epoch === previous.epoch && data.seq < previous.seq)) return;
+        receivedSnapshot = true;
+        cancelPaint();
+        current.current = data;
+        setOutput({ snapshot: data });
+        live = true;
+        setUnavailable(null);
+        setReady(true);
+        return;
+      }
+      if (previous && (data.epoch < previous.epoch || data.epoch === previous.epoch && data.seq <= previous.seq)) return;
+      if (!previous || previous.epoch !== data.epoch || data.seq !== previous.seq + 1) { reconnectStream(true); return; }
+      const next = { ...previous, seq: data.seq, view: applyHarnessEvent(previous.view, data.event) };
+      current.current = next;
+      cancelPaint();
+      const output = { snapshot: next, liveMessageId: live && data.event.kind === 'delta' ? data.event.id : undefined };
+      if (data.event.kind === 'delta' || data.event.kind === 'toolOutput') {
+        paint = requestAnimationFrame(() => { paint = 0; if (stillCurrent()) setOutput(output); });
+      } else setOutput(output);
     }
     function connect(reset = false) {
       cancelPaint();
       source?.close();
       setReady(false);
-      let live = false;
+      live = false;
       const view = current.current;
       // Cached snapshots from builds that did not request settings need a full refresh.
       const after = !reset && view && (receivedSnapshot || threadId === view.threadId && view.view.settings) ? `&after=${view.epoch}:${view.seq}` : '';
@@ -134,51 +177,49 @@ function useHarnessStream(id: string, threadId?: string | null) {
       connection.onerror = () => { if (source === connection) { live = false; setReady(false); } };
       connection.onmessage = (event) => {
         if (source !== connection) return;
-        let data: HarnessSnapshot | { type: 'event'; epoch: number; seq: number; event: HarnessEvent } | { type: 'receipt'; receipt: Receipt } | { type: 'unavailable'; epoch: number; error: string } | { type: 'caughtUp'; epoch: number; seq: number };
+        let data: StreamFrame;
         try { data = JSON.parse(event.data); } catch { connect(true); return; }
-        const previous = current.current;
-        if (data.type === 'receipt') { setReceipt(data.receipt); return; }
-        if (data.type === 'unavailable') {
-          if (!previous || data.epoch >= previous.epoch) { live = false; setUnavailable(data.error); setReady(false); }
-          return;
-        }
-        if (data.type === 'caughtUp') {
-          if (previous?.epoch === data.epoch && previous.seq === data.seq) { cancelPaint(); setOutput({ snapshot: previous }); live = true; setUnavailable(null); setReady(true); }
-          else if (!previous || data.epoch > previous.epoch || data.epoch === previous.epoch && data.seq > previous.seq) connect(true);
-          return;
-        }
-        if (data.type === 'snapshot') {
-          if (previous?.threadId === data.threadId && (data.epoch < previous.epoch || data.epoch === previous.epoch && data.seq < previous.seq)) return;
-          receivedSnapshot = true;
-          cancelPaint();
-          current.current = data;
-          setOutput({ snapshot: data });
-          live = true;
-          setUnavailable(null);
-          setReady(true);
-          return;
-        }
-        if (previous && (data.epoch < previous.epoch || data.epoch === previous.epoch && data.seq <= previous.seq)) return;
-        if (!previous || previous.epoch !== data.epoch || data.seq !== previous.seq + 1) { connect(true); return; }
-        const next = { ...previous, seq: data.seq, view: applyHarnessEvent(previous.view, data.event) };
-        current.current = next;
-        cancelPaint();
-        const output = { snapshot: next, liveMessageId: live && data.event.kind === 'delta' ? data.event.id : undefined };
-        if (data.event.kind === 'delta' || data.event.kind === 'toolOutput') {
-          paint = requestAnimationFrame(() => { paint = 0; if (source === connection) setOutput(output); });
-        } else setOutput(output);
+        apply(data, () => source === connection);
       };
     }
+    function reconnectStream(reset = false) {
+      if (reset) resetResume = true;
+      if (transport === 'socket') relay?.reconnect();
+      else connect(reset);
+    }
     const remember = () => save(snapshotKey, current.current);
-    const resume = () => { if (document.visibilityState === 'visible') connect(); else remember(); };
+    const resume = () => {
+      if (document.visibilityState !== 'visible') { remember(); return; }
+      if (transport === 'socket') relay?.reconnect();
+      else connect();
+    };
     const offline = () => {
       cancelPaint();
+      if (transport === 'socket') relay?.pause();
       source?.close();
       source = null;
       setOutput({ snapshot: current.current });
       setReady(false);
     };
-    connect();
+    if (transport === 'socket') {
+      const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+      relay = connectHarnessRelay({
+        url: `${proto}//${location.host}${base}/${encodeURIComponent(id)}/relay?timeline=1&settings=1&workspace=1&permissions=1&advancedPermissions=1&modelSelection=1`,
+        sessionId: id,
+        onStream: (event) => apply(event as StreamFrame, () => relayRef.current === relay),
+        onFallback: () => setRelayFailed(true),
+        closedMessage: () => t('harness.relayClosed'),
+        failedMessage: () => t('harness.relayFailed'),
+        resume: () => {
+          const force = resetResume;
+          resetResume = false;
+          const view = current.current;
+          if (force || !view || !(receivedSnapshot || (threadId === view.threadId && view.view.settings))) return null;
+          return { epoch: view.epoch, seq: view.seq };
+        },
+      });
+      relayRef.current = relay;
+    } else connect();
     document.addEventListener('visibilitychange', resume);
     window.addEventListener('pagehide', remember);
     window.addEventListener('online', resume);
@@ -186,6 +227,8 @@ function useHarnessStream(id: string, threadId?: string | null) {
     return () => {
       remember();
       cancelPaint();
+      relay?.close();
+      if (relayRef.current === relay) relayRef.current = null;
       source?.close();
       source = null;
       document.removeEventListener('visibilitychange', resume);
@@ -193,8 +236,13 @@ function useHarnessStream(id: string, threadId?: string | null) {
       window.removeEventListener('online', resume);
       window.removeEventListener('offline', offline);
     };
-  }, [id, snapshotKey, reconnectToken, threadId]);
-  return { snapshot, liveMessageId, ready, receipt, unavailable, reconnect: () => setReconnectToken((value) => value + 1) };
+  }, [id, snapshotKey, reconnectToken, threadId, transport]);
+  return {
+    snapshot, liveMessageId, ready, receipt, unavailable, transport,
+    sendCommand: (body: unknown) => relayRef.current?.sendCommand(body) ?? Promise.reject(new HarnessRelayError(t('harness.relayClosed'))),
+    queryReceipt: (commandId: string) => relayRef.current?.queryReceipt(commandId) ?? Promise.reject(new HarnessRelayError(t('harness.relayClosed'))),
+    reconnect: () => { setRelayFailed(false); setReconnectToken((value) => value + 1); },
+  };
 }
 
 type SessionMetadata = { title?: string; pinned?: boolean; archived?: boolean; read?: boolean };
@@ -884,7 +932,8 @@ function HarnessDetail({ id, summary, harness, detail, phone, contextPanel, back
   }, []);
 
   const threadId = detail.data?.threadId ?? summary?.threadId;
-  const stream = useHarnessStream(id, threadId);
+  const relayAvailable = detail.isError ? false : detail.isSuccess ? detail.data.relayAvailable === true : null;
+  const stream = useHarnessStream(id, threadId, relayAvailable);
   const candidate = stream.snapshot ?? detail.data?.snapshot;
   const bound = !candidate || !threadId || candidate.threadId === threadId;
   const snapshot = bound ? candidate : null;
@@ -920,8 +969,10 @@ function HarnessDetail({ id, summary, harness, detail, phone, contextPanel, back
   const waitingForStart = !snapshot && detail.data?.status === 'creating' && !detail.data.native;
   const commandId = pending?.command.commandId ?? (waitingForStart ? startCommandId : undefined);
   const tracked = useQuery({
-    queryKey: ['harness-receipt', id, commandId], enabled: !!commandId,
-    queryFn: () => api<Receipt>(`${path}/commands/${encodeURIComponent(commandId!)}`),
+    queryKey: ['harness-receipt', id, commandId, stream.transport], enabled: !!commandId && stream.transport !== 'wait',
+    queryFn: async () => stream.transport === 'socket'
+      ? (await stream.queryReceipt(commandId!)).receipt as Receipt
+      : api<Receipt>(`${path}/commands/${encodeURIComponent(commandId!)}`),
     refetchInterval: 2_000, retry: false,
   });
 
@@ -1084,7 +1135,9 @@ function HarnessDetail({ id, summary, harness, detail, phone, contextPanel, back
     if (refreshingSettings) { setOpenCodeRefresh('loading'); setOpenCodeRefreshError(null); }
     else if (command.operation === 'configure') setSettingsError(null);
     try {
-      const result = await api<Receipt>(`${path}/commands?advancedPermissions=1`, { method: 'POST', body: json(command) });
+      const result = stream.transport === 'socket'
+        ? (await stream.sendCommand(command)).receipt as Receipt
+        : await api<Receipt>(`${path}/commands?advancedPermissions=1`, { method: 'POST', body: json(command) });
       if (mounted.current) observe(result);
     } catch (failure) {
       // A remounted thread owns its restored pending record and reconciles by command ID.
@@ -1093,7 +1146,7 @@ function HarnessDetail({ id, summary, harness, detail, phone, contextPanel, back
       setError(reason);
       if (refreshingSettings) { setOpenCodeRefresh('failed'); setOpenCodeRefreshError(reason); }
       else if (command.operation === 'configure') setSettingsError(reason);
-      if (failure instanceof ApiError && failure.status && failure.status < 500) {
+      if ((failure instanceof ApiError || failure instanceof HarnessRelayError) && failure.status && failure.status < 500) {
         if (pendingRef.current?.localMessage && isMessageCommand(command)) {
           rememberMessage({ command, status: 'rejected', error: reason });
         }

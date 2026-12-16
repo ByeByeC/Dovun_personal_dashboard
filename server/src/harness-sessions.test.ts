@@ -170,7 +170,14 @@ it('preserves one thread across browsers, receipt loss, an expired target and ex
     }
     return legacyFetch(url, init);
   };
-  let agent = new NodeAgent(config, fetchWithLoss);
+  let agent = new NodeAgent(config, fetchWithLoss, { dropSync: (_sessionId, body) => {
+    const payload = body as { type?: string; commandId?: string } | null;
+    if (payload?.type === 'receipt' && payload.commandId === 'send-one' && dropReceipt) {
+      dropReceipt = false;
+      return true;
+    }
+    return false;
+  } });
   agents.push(agent);
   const create = { commandId: 'start-one', nodeId: first.node.id, locationId: location.id };
   await agent.pollOnce();
@@ -343,7 +350,14 @@ it('indexes approved projects and promotes a frozen queue exactly once before br
     }
     return fetch(url, init);
   };
-  const agent = new NodeAgent({ server: origin, token, roots: [project], dataDir: join(folder, 'workspace-node') }, http);
+  const agent = new NodeAgent({ server: origin, token, roots: [project], dataDir: join(folder, 'workspace-node') }, http, { dropSync: (_sessionId, body) => {
+    const payload = body as { type?: string; commandId?: string } | null;
+    if (payload?.type === 'receipt' && payload.commandId === 'queue-first' && loseReceipt) {
+      loseReceipt = false;
+      return true;
+    }
+    return false;
+  } });
   agents.push(agent);
   await until(agent, async () => data(await owner.get(base)).nodes.find((entry: { id: string }) => entry.id === node.id)?.harnessWorkspace);
   async function fetchWhilePolling(request: PromiseLike<{ status: number; body: { data: any; error: unknown } }>) {
@@ -543,7 +557,14 @@ it('indexes ZCode by project and resumes the native session without sending a du
     const lease = await response.json();
     lease.data.accepts = lease.data.accepts.filter((feature: string) => feature !== HARNESS_ZCODE_LIVE_FEATURE);
     return Response.json(lease);
-  });
+  }, { dropSync: (_sessionId, body) => {
+    const payload = body as { type?: string; commandId?: string } | null;
+    if (payload?.type === 'receipt' && payload.commandId === 'continue-zcode' && loseReceipt) {
+      loseReceipt = false;
+      return true;
+    }
+    return false;
+  } });
   agents.push(agent);
   async function whilePolling(request: PromiseLike<{ status: number; body: { data: any; error: unknown } }>) {
     let finished = false;
@@ -674,7 +695,14 @@ it('indexes OpenCode by project and resumes the native session without sending a
       throw new Error('test lost receipt');
     }
     return fetch(url, init);
-  });
+  }, { dropSync: (_sessionId, body) => {
+    const payload = body as { type?: string; commandId?: string } | null;
+    if (payload?.type === 'receipt' && payload.commandId === 'continue-opencode' && loseReceipt) {
+      loseReceipt = false;
+      return true;
+    }
+    return false;
+  } });
   agents.push(agent);
   async function whilePolling(request: PromiseLike<{ status: number; body: { data: any; error: unknown } }>) {
     let finished = false;
@@ -769,7 +797,14 @@ it('indexes DSH by project and resumes the native session without sending a dupl
       throw new Error('test lost receipt');
     }
     return fetch(url, init);
-  });
+  }, { dropSync: (_sessionId, body) => {
+    const payload = body as { type?: string; commandId?: string } | null;
+    if (payload?.type === 'receipt' && payload.commandId === 'continue-dsh' && loseReceipt) {
+      loseReceipt = false;
+      return true;
+    }
+    return false;
+  } });
   agents.push(agent);
   async function whilePolling(request: PromiseLike<{ status: number; body: { data: any; error: unknown } }>) {
     let finished = false;
@@ -867,6 +902,7 @@ it('reports a failed restore of a stored DSH conversation and retries it from th
   // The DSH desktop app is holding the original session, so resuming it fails before any binding exists.
   process.env.HARNESS_TEST_DSH_LOCKED = oldId;
   const syncs: Array<{ status: number; body: { code?: string } | null }> = [];
+  let unavailableAttempts = 0;
   const http: typeof fetch = async (url, init) => {
     const response = await fetch(url, init);
     if (String(url).includes('/sync')) {
@@ -875,8 +911,13 @@ it('reports a failed restore of a stored DSH conversation and retries it from th
     }
     return response;
   };
+  const dropSync = (_sessionId: string, body: unknown) => {
+    const payload = body as { type?: string } | null;
+    if (payload?.type === 'unavailable') unavailableAttempts += 1;
+    return false;
+  };
   const config = { server: origin, token, roots: [cwd], dataDir: join(folder, 'dsh-recovery-node') };
-  let agent = new NodeAgent(config, http);
+  let agent = new NodeAgent(config, http, { dropSync });
   agents.push(agent);
   let sessionId = '';
   const row = () => prisma.harnessSession.findUnique({ where: { id: sessionId } });
@@ -907,7 +948,8 @@ it('reports a failed restore of a stored DSH conversation and retries it from th
     // The failure must reach this stored entry itself: epoch 0 is a real lease epoch, not a reason to drop the error.
     await until(agent, async () => (await row())?.status === 'unavailable');
     expect(await row()).toMatchObject({ status: 'unavailable', epoch: 0, error: expect.stringContaining('占用') });
-    expect(syncs).toEqual([expect.objectContaining({ status: 200, body: expect.objectContaining({ data: {} }) })]);
+    expect(unavailableAttempts).toBe(1);
+    if (syncs.length) expect(syncs).toEqual([expect.objectContaining({ status: 200, body: expect.objectContaining({ data: {} }) })]);
     await until(agent, async () => wire.includes('"type":"unavailable"'));
     expect(wire).toContain('占用');
     // The send gate stays closed while there is no native binding; the client cannot even build a snapshot-based command.
@@ -915,7 +957,7 @@ it('reports a failed restore of a stored DSH conversation and retries it from th
     // Retrying the same entry after the original process exits recovers the native conversation and accepts a new message.
     await agent.shutdown('signal');
     delete process.env.HARNESS_TEST_DSH_LOCKED;
-    agent = new NodeAgent(config, http);
+    agent = new NodeAgent(config, http, { dropSync });
     agents.push(agent);
     await until(agent, async () => (await row())?.status === 'ready');
     const resumed = await row();

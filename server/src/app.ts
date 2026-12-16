@@ -474,3 +474,12 @@ app.use((error: any, _req: Request, res: Response, _next: NextFunction) => {
   const status = Number(error?.status) || 500;
   res.status(status).json({ data: null, error: error?.message ?? '服务器错误', ...(error?.code ? { code: error.code } : {}), ...(error?.details ? { details: error.details } : {}) });
 });
+
+import { attachHarnessRelay } from './application/harness-relay.js';
+import type { Server } from 'node:http';
+const listen = app.listen.bind(app);
+app.listen = function (this: typeof app, ...args: Parameters<typeof app.listen>) {
+  const server = listen(...args) as Server;
+  attachHarnessRelay(server);
+  return server;
+} as typeof app.listen;

@@ -534,6 +534,8 @@
     "project": "Local project",
     "start": "Start {{harness}} session",
     "requestFailed": "Could not complete the request. Try again.",
+    "relayClosed": "The session connection closed.",
+    "relayFailed": "The session connection failed.",
     "unknownComputer": "Original computer",
     "back": "Back to sessions",
     "conversation": "Conversation messages",
