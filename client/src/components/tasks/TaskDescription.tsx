@@ -8,6 +8,7 @@ import { EntryMarkdownSource } from '@/components/documents/EntryMarkdownSource.
 import { isInternalEntryMarkdownEnabled } from '@/components/documents/markdown-live-loader.js';
 import { MarkdownView } from '@/components/shared/MarkdownView.js';
 import { MaterialReference } from '@/components/library/MaterialReference.js';
+import { TaskReadingTable } from './TaskReadingTable.js';
 import { ImageZoomDialog } from './ImageZoomDialog.js';
 import { Button } from '@/components/ui/button.js';
 import { enqueueTaskUpload, markUpload, runTaskUpload } from '@/lib/task-editor-runtime.js';
@@ -183,7 +184,12 @@ export function TaskDescription({ taskId, value, readonly, fill, openDescription
         const id = materialIdFromHref(href ?? '');
         return id ? <MaterialReference materialId={id} fallback={String(children)} /> : <a href={href} target="_blank" rel="noreferrer">{children}</a>;
       },
-      img: ({ src, alt }) => isTaskImageSrc(taskId, src ?? '') ? <Button variant="ghost" onClick={() => setZoomed(src ?? null)}><img src={src} alt={alt} /></Button> : <img src={src} alt={alt} />,
+      img: ({ src, alt }) => {
+        if (!isTaskImageSrc(taskId, src ?? '')) return <img src={src} alt={alt} />;
+        const zoom = () => setZoomed(src ?? null);
+        return <span className="task-image" onContextMenu={(event) => { event.preventDefault(); zoom(); }}><Button variant="ghost" onClick={zoom}><img src={src} alt={alt} /></Button></span>;
+      },
+      table: ({ children }) => <TaskReadingTable>{children}</TaskReadingTable>,
     }} />}
     <ImageZoomDialog src={zoomed} onClose={() => setZoomed(null)} />
   </div>;

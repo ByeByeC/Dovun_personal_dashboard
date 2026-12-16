@@ -967,6 +967,10 @@
   font-size: 14px;
   line-height: 24px;
   resize: vertical;
+  /* 正文是书写面，不用表单控件的 1px 边框。 */
+  border: 0;
+  background: transparent;
+  box-shadow: none;
 }
 
 .task-description-grow {
@@ -1196,6 +1200,39 @@
 .task-prose .tableWrapper:has(> [data-task-table-scroll-control]:focus-visible) {
   outline: 2px solid var(--ring);
   outline-offset: -2px;
+}
+
+.task-reading-table {
+  position: relative;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  max-width: 100%;
+  margin: 0 0 8px;
+}
+
+.task-reading-table [data-task-table-scroll-control] {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.task-reading-table:has(> [data-task-table-scroll-control]:focus-visible) {
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
+}
+
+.task-reading-table-grid {
+  width: max-content;
+  min-width: 100%;
+  border-collapse: collapse;
+}
+
+.task-reading-table-grid :is(th, td) {
+  min-width: 120px;
+}
+
+.markdown-body li::marker {
+  color: currentColor;
 }
 
 .task-prose table {
