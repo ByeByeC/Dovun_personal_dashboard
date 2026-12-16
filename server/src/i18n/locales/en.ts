@@ -1513,5 +1513,6 @@ export const en: Record<string, string> = {
   "这不是个人实体": "This is not a personal entity",
   "实体已经退役或并入": "The entity is retired or merged",
   "别名已有后续修改": "The alias has later changes",
-  "缺少可验证的别名版本": "No verifiable alias revision is available"
+  "缺少可验证的别名版本": "No verifiable alias revision is available",
+  "当前调用者无权读取这个图谱视角": "This caller is not allowed to read this graph perspective"
 };

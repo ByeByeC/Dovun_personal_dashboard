@@ -5,7 +5,8 @@
 import { Prisma } from '@prisma/client';
 import { personalStore } from '../../infrastructure/prisma.js';
 import { currentOwnerTimeline } from '../../personal/store.js';
-import { readEvidence, readLabels } from '../knowledge.js';
+import { knowledgeFailure, readEvidence, readLabels } from '../knowledge.js';
+import { assertTopicAccess, type Actor } from '../security.js';
 import { versionProjection } from '../resources/version.js';
 import { loadDenials } from './denial.js';
 import { DERIVED_RELATIONS, GRAPH_PERSPECTIVES, SUPPORTING_SOURCES, deniedBy, evidenceReadable, listAuthorized, normalizeName, readGraphEvidence, scopeAuthorized, type GraphPerspective } from './model.js';
@@ -13,7 +14,7 @@ import type { GraphEdge, GraphNode, NodeType } from '../knowledge-graph.js';
 
 export type EvidenceRow = { id: string; revision: number; identityId: string; topicId: string | null; kind: string; title: string; content: string; status: string; importance: number; labels: string; origin: string; evidence: string; createdAt: string; updatedAt: string };
 type EntityRow = { id: string; topicId: string | null; name: string; kind: string; description: string; revision: number; displayName: string | null; state: string; mergedIntoId: string | null; timelineId: string | null; createdAt: string };
-type LinkRow = { id: string; topicId: string | null; fromType: string; fromId: string; toType: string; toId: string; relation: string; note: string; sourceType: string; verification: string; verifiedScope: string | null; evidence: string };
+type LinkRow = { id: string; topicId: string | null; fromType: string; fromId: string; toType: string; toId: string; relation: string; note: string; sourceType: string; verification: string; verifiedScope: string | null; evidence: string; revision: number };
 type AliasRow = { id: string; entityId: string; alias: string; normalized: string; sourceType: string; evidence: string; state: string };
 
 export type UnifiedGraph = {
@@ -26,7 +27,7 @@ export type UnifiedGraph = {
   perspective: GraphPerspective;
   perspectives: readonly GraphPerspective[];
   /** 只有所有者的「我的全部」带：待核对的旧手工边、合并候选。 */
-  pendingLinks: Array<{ id: string; relation: string; from: string; to: string }>;
+  pendingLinks: Array<{ id: string; relation: string; from: string; to: string; revision: number }>;
   mergeCandidates: Array<{ key: string; entityIds: string[] }>;
 };
 
@@ -44,19 +45,23 @@ const audienceOf = (perspective: GraphPerspective): 'work' | 'study' | null => (
  * 学习视角只有授权给学习的共享事实；个人视角是时间线上的有效个人事实；
  * 所有者的「我的全部」沿用旧图的范围（当前清单）再加当前时间线。被拒版本在这里就剔除。
  */
-export async function readableEvidence(perspective: GraphPerspective, input: { topicId: string | null; timelineId: string | null; includeHistory: boolean }): Promise<Map<string, EvidenceRow>> {
+export async function readableEvidence(perspective: GraphPerspective, input: { topicId: string | null; timelineId: string | null; includeHistory: boolean; owner: boolean; exactWorkScope: boolean }): Promise<Map<string, EvidenceRow>> {
   const rows = new Map<string, EvidenceRow>();
   const history = input.includeHistory && perspective === 'all';
   if (perspective === 'all' || perspective === 'work') {
-    const scope = perspective === 'work' && input.topicId ? { OR: [{ topicId: null }, { topicId: input.topicId }] } : { topicId: input.topicId };
+    // 所有者助手视角：工作视角含收集箱与当前清单；所有者「我的全部」沿用当前清单。
+    // 连接/非所有者调用者只能读清单授权范围内的非个人记忆，不能带收集箱并集，也不能读个人时间线。
+    const scope = input.exactWorkScope
+      ? { topicId: input.topicId }
+      : perspective === 'work' && input.topicId ? { OR: [{ topicId: null }, { topicId: input.topicId }] } : { topicId: input.topicId };
     const work = await personalStore.memory.findMany({
-      where: { ...scope, identityId: perspective === 'work' ? 'work' : { not: 'personal' }, ...(history ? {} : { status: 'active' }) },
+      where: { ...scope, identityId: input.owner && perspective === 'work' ? 'work' : { not: 'personal' }, ...(history ? {} : { status: 'active' }) },
       select: { id: true, revision: true, identityId: true, topicId: true, kind: true, title: true, content: true, status: true, importance: true, labels: true, origin: true, evidence: true, createdAt: true, updatedAt: true },
     });
     for (const row of work) rows.set(row.id, row);
   }
-  // 工作视角还能读到时间线上共享给工作助手的个人事实（与工作助手的共享事实候选池一致）。
-  if (perspective === 'work') {
+  // 只有所有者视角的工作助手入口能读到时间线上共享给工作助手的个人事实；连接调用者没有个人时间线授权。
+  if (input.owner && perspective === 'work') {
     const sharedTimelineId = await ownerTimelineId();
     if (sharedTimelineId) {
       const shared = await personalStore.$queryRaw<EvidenceRow[]>`
@@ -66,7 +71,7 @@ export async function readableEvidence(perspective: GraphPerspective, input: { t
       for (const row of shared) rows.set(row.id, row);
     }
   }
-  if (input.timelineId && perspective !== 'work') {
+  if (input.owner && input.timelineId && perspective !== 'work') {
     const personal = await personalStore.$queryRaw<EvidenceRow[]>`
       SELECT m.id, m.revision, m.identity_id AS identityId, m.topicId, m.kind, m.title, m.content, m.status, m.importance, m.labels, m.origin, m.evidence, m.createdAt, m.updatedAt
       FROM PersonalFactAccess a JOIN Memory m ON m.id = a.memoryId
@@ -84,11 +89,16 @@ export async function readableEvidence(perspective: GraphPerspective, input: { t
 const isDerived = (link: LinkRow) => (DERIVED_RELATIONS as readonly string[]).includes(link.relation) && link.fromType === 'memory' && link.toType === 'entity';
 const supports = (link: LinkRow) => (SUPPORTING_SOURCES as readonly string[]).includes(link.sourceType);
 
-export async function readUnifiedGraph(input: { topicId: string | null; q: string; mode: 'fast' | 'smart'; range: number; focusType?: NodeType; focusId?: string; includeHistory: boolean; perspective: GraphPerspective }): Promise<UnifiedGraph> {
-  const { topicId, perspective } = input;
+export async function readUnifiedGraph(input: { actor: Actor; topicId: string | null; q: string; mode: 'fast' | 'smart'; range: number; focusType?: NodeType; focusId?: string; includeHistory: boolean; perspective: GraphPerspective }): Promise<UnifiedGraph> {
+  const { topicId, perspective, actor } = input;
+  // 视角授权跟随实际调用者：只有所有者会话能读个人时间线和学习/个人视角；连接账号只能在工作清单授权范围内读非个人证据。
+  const owner = actor.kind === 'user';
+  if (!owner && (perspective === 'study' || perspective === 'personal')) throw knowledgeFailure('SCOPE_DENIED', '当前调用者无权读取这个图谱视角', 403);
+  assertTopicAccess(actor, topicId);
+  const exactWorkScope = !owner;
   const history = input.includeHistory && perspective === 'all';
-  const timelineId = perspective === 'work' ? null : await ownerTimelineId();
-  const evidence = await readableEvidence(perspective, { topicId, timelineId, includeHistory: input.includeHistory });
+  const timelineId = owner && perspective !== 'work' ? await ownerTimelineId() : null;
+  const evidence = await readableEvidence(perspective, { topicId, timelineId, includeHistory: input.includeHistory, owner, exactWorkScope });
   const audience = audienceOf(perspective);
   const denials = await loadDenials(personalStore, [...evidence.keys()]);
   const readable = (ref: { id: string; revision: number }) => evidenceReadable(ref, evidence) && !deniedBy(denials, ref, audience);
@@ -110,11 +120,13 @@ export async function readUnifiedGraph(input: { topicId: string | null; q: strin
     for (const item of artifacts) add({ id: nodeKey('artifact', item.artifact.id), rawId: item.artifact.id, type: 'artifact', title: item.artifact.name, kind: item.artifact.kind, excerpt: excerpt(item.artifact.content ?? item.artifact.path ?? ''), createdAt: item.artifact.createdAt, text: `${item.artifact.name}\n${item.artifact.content ?? ''}` });
   }
 
-  // 候选实体：工作实体按清单取，个人实体按时间线取。学习、个人视角不取任何工作实体。
+  // 候选实体：工作实体按清单取，个人实体按时间线取。学习、个人视角不取任何工作实体；连接调用者不取个人实体。
   const workScope = perspective === 'work' && topicId ? { OR: [{ topicId: null }, { topicId }] } : { topicId };
-  const where = timelineId
-    ? { OR: [...(perspective === 'all' || perspective === 'work' ? [{ timelineId: null, ...workScope }] : []), { timelineId }] }
-    : { timelineId: null, ...workScope };
+  const where = !owner
+    ? { timelineId: null, topicId }
+    : timelineId
+      ? { OR: [...(perspective === 'all' || perspective === 'work' ? [{ timelineId: null, ...workScope }] : []), { timelineId }] }
+      : { timelineId: null, ...workScope };
   const entities = await personalStore.entity.findMany({ where }) as EntityRow[];
   const entityById = new Map(entities.map((entity) => [entity.id, entity]));
   const entityIds = entities.map((entity) => entity.id);
@@ -183,7 +195,7 @@ export async function readUnifiedGraph(input: { topicId: string | null; q: strin
       continue;
     }
     // 手工和已确认的关系：要已核验清单授权、这个视角带着那张清单的授权，两端都在图上。
-    if (!supports(link) || !scopeAuthorized(perspective, topicId, link)) continue;
+    if (!supports(link) || !scopeAuthorized(perspective, topicId, link, exactWorkScope)) continue;
     connect({ id: link.id, from: endpoint(link.fromType, link.fromId), to: endpoint(link.toType, link.toId), relation: link.relation, note: link.note, manual: true, source: link.sourceType as 'manual' | 'confirmed' });
   }
   for (const entity of visibleEntities) if (history && entity.state === 'merged' && entity.mergedIntoId && nodes.has(nodeKey('entity', entity.mergedIntoId))) connect({ id: `merged:${entity.id}:${entity.mergedIntoId}`, from: nodeKey('entity', entity.id), to: nodeKey('entity', entity.mergedIntoId), relation: 'merged_into', manual: false, source: 'confirmed' });
@@ -212,7 +224,7 @@ export async function readUnifiedGraph(input: { topicId: string | null; q: strin
 
   // 合并候选只在所有者的「我的全部」里出现：本名或可见别名归一化后相同、且都还没并入别的实体。
   const mergeCandidates: UnifiedGraph['mergeCandidates'] = [];
-  if (perspective === 'all') {
+  if (owner && perspective === 'all') {
     const groups = new Map<string, Set<string>>();
     for (const node of kept.filter((item) => item.type === 'entity' && item.state === 'active')) {
       for (const name of [node.title, ...(node.aliases ?? [])].map(normalizeName).filter(Boolean)) { const set = groups.get(name) ?? new Set<string>(); set.add(node.rawId); groups.set(name, set); }
@@ -222,8 +234,9 @@ export async function readUnifiedGraph(input: { topicId: string | null; q: strin
   }
   return {
     nodes: kept, edges: edges.filter((edge) => keptIds.has(edge.from) && keptIds.has(edge.to)), focusIds: seeds.filter((id) => keptIds.has(id)), truncated,
-    mode: input.mode, range: input.range, perspective, perspectives: history ? ['all'] : GRAPH_PERSPECTIVES,
-    pendingLinks: perspective === 'all' ? await pendingManualLinks(topicId) : [], mergeCandidates,
+    mode: input.mode, range: input.range, perspective,
+    perspectives: owner ? (history ? ['all'] : GRAPH_PERSPECTIVES) : (history ? ['all'] : ['all', 'work']),
+    pendingLinks: owner && perspective === 'all' ? await pendingManualLinks(topicId) : [], mergeCandidates,
   };
 }
 
@@ -237,5 +250,5 @@ export async function pendingManualLinks(topicId: string | null): Promise<Unifie
     if (type === 'material') return (await personalStore.material.findUnique({ where: { id }, select: { title: true } }))?.title ?? `material:${id}`;
     return `${type}:${id}`;
   };
-  return Promise.all(links.map(async (link) => ({ id: link.id, relation: link.relation, from: await titleOf(link.fromType, link.fromId), to: await titleOf(link.toType, link.toId) })));
+  return Promise.all(links.map(async (link) => ({ id: link.id, relation: link.relation, from: await titleOf(link.fromType, link.fromId), to: await titleOf(link.toType, link.toId), revision: link.revision })));
 }

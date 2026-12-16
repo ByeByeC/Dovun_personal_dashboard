@@ -45,13 +45,13 @@ export async function backfillMemoryGraph(db: Db): Promise<BackfillReport> {
     if ((DERIVED_RELATIONS as readonly string[]).includes(link.relation) && link.fromType === 'memory') {
       const memory = await db.memory.findUnique({ where: { id: link.fromId } });
       const source = memory ? await derivedLinkSource(db, memory) : { sourceType: 'derived', verification: 'not_required', verifiedScope: null, evidence: '[]', algorithm: GRAPH_ALGORITHM };
-      await db.graphLink.update({ where: { id: link.id }, data: { ...source, topicId: link.topicId } });
+      await db.graphLink.update({ where: { id: link.id }, data: { ...source, topicId: link.topicId, revision: { increment: 1 } } });
       report.derived += 1;
       continue;
     }
     // 手工边：证据保持空数组；核验过的只记清单授权，核验不过进入待核对。
     const scope = await verifyManualLink(db, link);
-    await db.graphLink.update({ where: { id: link.id }, data: { sourceType: 'manual', verification: scope ? 'verified' : 'pending', verifiedScope: scope, evidence: '[]', algorithm: GRAPH_ALGORITHM } });
+    await db.graphLink.update({ where: { id: link.id }, data: { sourceType: 'manual', verification: scope ? 'verified' : 'pending', verifiedScope: scope, evidence: '[]', algorithm: GRAPH_ALGORITHM, revision: { increment: 1 } } });
     if (scope) report.manualVerified += 1; else report.manualPending += 1;
   }
   return report;

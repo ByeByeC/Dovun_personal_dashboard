@@ -112,7 +112,7 @@ export class KnowledgeGraph {
     const query = graphQuery.parse(input);
     await checkKnowledgeScope(prisma, actor, input.topicId);
     // 统一图谱（#128）：开关打开时走带视角的读取，先按视角取证据再归并；关闭时读路径不看新列，和原来一样。
-    if (memoryGraphEnabled()) return readUnifiedGraph({ topicId: input.topicId, q: query.q, mode: query.mode, range: query.range, focusType: query.focusType, focusId: query.focusId, includeHistory: query.includeHistory, perspective: query.perspective ?? 'all' });
+    if (memoryGraphEnabled()) return readUnifiedGraph({ actor, topicId: input.topicId, q: query.q, mode: query.mode, range: query.range, focusType: query.focusType, focusId: query.focusId, includeHistory: query.includeHistory, perspective: query.perspective ?? 'all' });
     const topicId = input.topicId;
     const [memories, materials, tasks, entities, links] = await Promise.all([
       prisma.memory.findMany({ where: { topicId, ...(query.includeHistory ? {} : { status: 'active' }) } }),
@@ -202,7 +202,7 @@ async function undoGraphChange(tx: KnowledgeDb, actor: Actor, record: UndoRecord
     if (before && after) {
       const current = await tx.graphLink.findUnique({ where: { id: before.id } });
       if (!current || current.sourceType !== after.sourceType || current.verification !== after.verification) throw knowledgeFailure('UNDO_CONFLICT', '关系已有后续修改');
-      return tx.graphLink.update({ where: { id: before.id }, data: { sourceType: before.sourceType, verification: before.verification, verifiedScope: before.verifiedScope ?? null } });
+      return tx.graphLink.update({ where: { id: before.id }, data: { sourceType: before.sourceType, verification: before.verification, verifiedScope: before.verifiedScope ?? null, revision: { increment: 1 } } });
     }
     throw knowledgeFailure('UNDO_CONFLICT', '缺少可验证的关系版本');
   }

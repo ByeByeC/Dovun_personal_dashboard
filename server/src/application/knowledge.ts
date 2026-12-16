@@ -87,7 +87,7 @@ export async function syncLabelEntities(tx: KnowledgeDb, memory: { id: string; r
     const current = links.find((link) => link.relation === relation);
     if (!current) await tx.graphLink.create({ data: { topicId: memory.topicId, fromType: 'memory', fromId: memory.id, toType: 'entity', toId: entity.id, relation, createdAt: timestamp, ...source } });
     // 只修补尚未分类或仍是派生的边；用户改过来源类型的边不动。
-    else if (['legacy', 'derived'].includes(current.sourceType) && (current.sourceType === 'legacy' || current.evidence !== source.evidence)) await tx.graphLink.update({ where: { id: current.id }, data: source });
+    else if (['legacy', 'derived'].includes(current.sourceType) && (current.sourceType === 'legacy' || current.evidence !== source.evidence)) await tx.graphLink.update({ where: { id: current.id }, data: { ...source, revision: { increment: 1 } } });
     const stale = links.filter((link) => link.relation !== relation).map((link) => link.id);
     if (stale.length) await tx.graphLink.deleteMany({ where: { id: { in: stale } } });
   }

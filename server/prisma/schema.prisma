@@ -623,6 +623,8 @@ model GraphLink {
   relation String
   note String @default("")
   createdAt String
+  /// 关系行的乐观版本；核验、拒绝、回填和派生证据更新时递增，陈旧写入按版本冲突拒绝。
+  revision Int @default(1)
   /// legacy | derived | manual | confirmed | candidate | rejected。legacy 是迁移后还没回填分类的行，任何视角都看不到。
   sourceType String @default("legacy")
   /// pending | verified | not_required。手工边的清单授权核验状态。

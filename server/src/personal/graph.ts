@@ -59,7 +59,7 @@ export async function syncPersonalMentions(tx: Db, input: { timelineId: string; 
     if (!desired.has(link.toId)) await tx.graphLink.delete({ where: { id: link.id } });
     else if (link.sourceType === 'legacy' || link.sourceType === 'derived') {
       const [ref] = readGraphEvidence(link.evidence);
-      if (link.sourceType === 'legacy' || !ref || ref.revision !== input.memory.revision) await tx.graphLink.update({ where: { id: link.id }, data: source });
+      if (link.sourceType === 'legacy' || !ref || ref.revision !== input.memory.revision) await tx.graphLink.update({ where: { id: link.id }, data: { ...source, revision: { increment: 1 } } });
     }
   }
   const have = new Set(existing.filter((link) => desired.has(link.toId)).map((link) => link.toId));
@@ -83,7 +83,7 @@ export async function syncTimelineMentions(tx: Db, timelineId: string) {
     for (const entityId of desired) {
       const link = byMemory.get(`${fact.id}:${entityId}`);
       if (!link) await tx.graphLink.create({ data: { topicId: null, fromType: 'memory', fromId: fact.id, toType: 'entity', toId: entityId, relation: 'mentions', createdAt: timestamp, sourceType: 'derived', verification: 'not_required', verifiedScope: null, evidence, algorithm: GRAPH_ALGORITHM } });
-      else if ((link.sourceType === 'legacy' || link.sourceType === 'derived') && link.evidence !== evidence) await tx.graphLink.update({ where: { id: link.id }, data: { sourceType: 'derived', verification: 'not_required', evidence, algorithm: GRAPH_ALGORITHM } });
+      else if ((link.sourceType === 'legacy' || link.sourceType === 'derived') && link.evidence !== evidence) await tx.graphLink.update({ where: { id: link.id }, data: { sourceType: 'derived', verification: 'not_required', evidence, algorithm: GRAPH_ALGORITHM, revision: { increment: 1 } } });
     }
   }
 }

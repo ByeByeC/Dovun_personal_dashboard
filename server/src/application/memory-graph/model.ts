@@ -61,9 +61,12 @@ export function listAuthorized(perspective: GraphPerspective, topicId: string | 
 }
 
 /** 手工边的清单授权：已核验，并且这个视角带着那张清单的授权。 */
-export function scopeAuthorized(perspective: GraphPerspective, topicId: string | null, link: { verification: string; verifiedScope: string | null }): boolean {
+export function scopeAuthorized(perspective: GraphPerspective, topicId: string | null, link: { verification: string; verifiedScope: string | null }, exactScope = false): boolean {
   if (link.verification !== 'verified' || !link.verifiedScope) return false;
-  if (perspective === 'work') return link.verifiedScope === INBOX_SCOPE || link.verifiedScope === topicScope(topicId ?? '');
+  if (perspective === 'work') {
+    if (exactScope) return link.verifiedScope === (topicId ? topicScope(topicId) : INBOX_SCOPE);
+    return link.verifiedScope === INBOX_SCOPE || link.verifiedScope === topicScope(topicId ?? '');
+  }
   if (perspective === 'all') return link.verifiedScope === (topicId ? topicScope(topicId) : INBOX_SCOPE);
   return false;
 }

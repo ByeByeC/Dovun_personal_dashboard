@@ -298,7 +298,7 @@ describe('统一记忆图谱负向验收', () => {
     const verified = await legacy({});
     const dangling = await legacy({ fromId: 'g128-missing-entity', relation: 'about' });
     const decided = await legacy({ relation: 'contrasts', sourceType: 'rejected' });
-    await submit({ kind: 'entity.alias.add', targetId: zhouming.id, input: { entityId: zhouming.id, alias: '周工' } });
+    await submit({ kind: 'entity.alias.add', targetId: zhouming.id, expectedRevision: zhouming.revision, input: { entityId: zhouming.id, alias: '周工' } });
     const memoriesBefore = JSON.stringify(await db.memory.findMany({ orderBy: { id: 'asc' } }));
     const versionsBefore = await db.memoryVersion.count();
     const aliasBefore = JSON.stringify(await db.entityAlias.findMany({ orderBy: { id: 'asc' } }));
@@ -321,8 +321,9 @@ describe('统一记忆图谱负向验收', () => {
     const view = await readGraph({ topicId: T1, perspective: 'all' });
     expect(view.edges.some((edge) => edge.id === dangling.id)).toBe(false);
     expect(view.pendingLinks.map((link) => link.id)).toContain(dangling.id);
-    await expect(submit({ kind: 'graph.link.verify', targetId: dangling.id, input: {} })).rejects.toMatchObject({ code: 'LINK_UNVERIFIABLE' });
-    expect((await submit({ kind: 'graph.link.reject', targetId: dangling.id, input: {} })).status).toBe('applied');
+    const danglingCurrent = await db.graphLink.findUniqueOrThrow({ where: { id: dangling.id } });
+    await expect(submit({ kind: 'graph.link.verify', targetId: dangling.id, expectedRevision: danglingCurrent.revision, input: {} })).rejects.toMatchObject({ code: 'LINK_UNVERIFIABLE' });
+    expect((await submit({ kind: 'graph.link.reject', targetId: dangling.id, expectedRevision: danglingCurrent.revision, input: {} })).status).toBe('applied');
     expect((await readGraph({ topicId: T1, perspective: 'all' })).pendingLinks.map((link) => link.id)).not.toContain(dangling.id);
   });
 

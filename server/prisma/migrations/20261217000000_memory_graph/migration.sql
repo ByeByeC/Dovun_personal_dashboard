@@ -28,6 +28,7 @@ CREATE TABLE "EntityAlias" (
 CREATE UNIQUE INDEX "EntityAlias_entityId_alias_key" ON "EntityAlias"("entityId", "alias");
 CREATE INDEX "EntityAlias_normalized_state_idx" ON "EntityAlias"("normalized", "state");
 
+ALTER TABLE "GraphLink" ADD COLUMN "revision" INTEGER NOT NULL DEFAULT 1;
 ALTER TABLE "GraphLink" ADD COLUMN "sourceType" TEXT NOT NULL DEFAULT 'legacy';
 ALTER TABLE "GraphLink" ADD COLUMN "verification" TEXT NOT NULL DEFAULT 'pending';
 ALTER TABLE "GraphLink" ADD COLUMN "verifiedScope" TEXT;

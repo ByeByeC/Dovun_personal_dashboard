@@ -11,7 +11,8 @@ import { registerUndoHandler, type UndoRecord } from '../undo-registry.js';
 import { recordChange, type MutationContext } from '../workspace-store.js';
 import { assertOwner, type Actor } from '../security.js';
 import { knowledgeFailure, knowledgeNow } from '../knowledge.js';
-import { GRAPH_ALGORITHM, SUPPORTING_SOURCES, normalizeName, readGraphEvidence, personalTopicKey, type GraphEvidence } from './model.js';
+import { GRAPH_ALGORITHM, SUPPORTING_SOURCES, deniedBy, normalizeName, readGraphEvidence, personalTopicKey, type GraphEvidence } from './model.js';
+import { loadDenials } from './denial.js';
 import { verifyManualLink } from './backfill.js';
 import { currentOwnerTimeline } from '../../personal/store.js';
 import { syncTimelineMentions } from '../../personal/graph.js';
@@ -21,32 +22,73 @@ type EntityRow = { id: string; topicKey: string; topicId: string | null; name: s
 type AliasRow = { id: string; entityId: string; alias: string; normalized: string; sourceType: string; evidence: string; state: string; algorithm: string | null; createdAt: string; updatedAt: string };
 
 const failure = (code: string, message: string, status = 409) => knowledgeFailure(code, message, status);
+const requireCurrentRevision = (expected: number | undefined, actual: number) => {
+  if (!Number.isInteger(expected) || expected !== actual) throw failure('VERSION_CONFLICT', '内容已经变化，请刷新后重试');
+};
 
-/** 实体此刻的证据快照：支撑它的 label / mentions 边各自的来源记忆和当前版本。 */
+const evidenceStale = () => failure('EVIDENCE_STALE', '支撑这个实体的记忆已经变化，请刷新后重试');
+
+/** 实体此刻的证据快照：支撑它的 label / mentions 边各自登记的证据版本。边登记的证据格式不对或与来源不一致时直接判陈旧。 */
 export async function entityEvidence(db: Db, entityId: string): Promise<GraphEvidence[]> {
   // 已并入它的实体算同一个节点：在合并后的节点上做决议，证据快照带上两侧。
   const members = [entityId, ...(await db.entity.findMany({ where: { state: 'merged', mergedIntoId: entityId }, select: { id: true } })).map((entity) => entity.id)];
-  const links = await db.graphLink.findMany({ where: { fromType: 'memory', toType: 'entity', toId: { in: members }, relation: { in: ['label', 'mentions'] }, sourceType: { in: [...SUPPORTING_SOURCES] } }, select: { fromId: true } });
-  const ids = [...new Set(links.map((link) => link.fromId))];
-  if (!ids.length) return [];
-  // 跨范围合并要同时读到个人事实的证据：命令跑在带个人记录拦截的旧客户端上，这里用原始查询按编号读版本。
-  const rows = await db.$queryRaw<Array<{ id: string; revision: number }>>`SELECT id, revision FROM Memory WHERE id IN (${Prisma.join(ids)})`;
-  return rows.map((row) => ({ type: 'memory' as const, id: row.id, revision: row.revision }));
+  const links = await db.graphLink.findMany({ where: { fromType: 'memory', toType: 'entity', toId: { in: members }, relation: { in: ['label', 'mentions'] }, sourceType: { in: [...SUPPORTING_SOURCES] } }, select: { id: true, fromId: true, evidence: true } });
+  const refs = new Map<string, GraphEvidence>();
+  for (const link of links) {
+    const registered = readGraphEvidence(link.evidence);
+    // 派生边必须登记有效的来源版本；空证据（例如被拒版本或坏回填）不能支撑任何决议。
+    if (!registered.length) throw evidenceStale();
+    for (const ref of registered) {
+      if (ref.id !== link.fromId) throw evidenceStale();
+      const existing = refs.get(ref.id);
+      if (existing && existing.revision !== ref.revision) throw evidenceStale();
+      refs.set(ref.id, { type: 'memory', id: ref.id, revision: ref.revision });
+    }
+  }
+  return [...refs.values()];
 }
 
-/** 联合授权复核：每条证据的来源行此刻都在，版本与登记一致。任何一条读不到就整次失败。 */
+/**
+ * 联合授权复核：每条登记的证据都按其自身范围重新读取——行存在、版本与登记一致、仍是有效状态、
+ * 未被拒绝记录作废；个人事实还必须在当前所有者时间线的授权范围内。任何一条读不到就整次失败。
+ * 命令事务跑在带个人记录拦截的客户端上，因此这里用原始查询按编号读状态和授权。
+ */
 export async function assertEvidenceCurrent(db: Db, refs: GraphEvidence[]) {
+  if (!refs.length) return;
   const ids = [...new Set(refs.map((ref) => ref.id))];
-  const rows = ids.length ? await db.$queryRaw<Array<{ id: string; revision: number }>>`SELECT id, revision FROM Memory WHERE id IN (${Prisma.join(ids)})` : [];
-  const current = new Map(rows.map((row) => [row.id, row.revision]));
-  if (refs.some((ref) => current.get(ref.id) !== ref.revision)) throw failure('EVIDENCE_STALE', '支撑这个实体的记忆已经变化，请刷新后重试');
+  const rows = await db.$queryRaw<Array<{ id: string; revision: number; identityId: string; status: string }>>`SELECT id, revision, identity_id AS identityId, status FROM Memory WHERE id IN (${Prisma.join(ids)})`;
+  const current = new Map(rows.map((row) => [row.id, row]));
+  const denials = await loadDenials(db, ids);
+  let timelineId: string | null | undefined;
+  for (const ref of refs) {
+    const row = current.get(ref.id);
+    if (!row || row.revision !== ref.revision || row.status !== 'active') throw evidenceStale();
+    if (deniedBy(denials, ref)) throw evidenceStale();
+    if (row.identityId === 'personal') {
+      if (timelineId === undefined) timelineId = (await currentOwnerTimeline(db))?.id ?? null;
+      if (!timelineId) throw evidenceStale();
+      const access = await db.personalFactAccess.findFirst({ where: { memoryId: ref.id, timelineId }, select: { memoryId: true } });
+      if (!access) throw evidenceStale();
+    }
+  }
 }
 
-async function requireEntity(db: Db, id: string, expectedRevision?: number): Promise<EntityRow> {
+async function requireEntity(db: Db, id: string, expectedRevision: number | undefined): Promise<EntityRow> {
+  // 实体写入必须带当前版本；省略或过时都按版本冲突拒绝，不能跳过比较。
+  if (!Number.isInteger(expectedRevision) || (expectedRevision as number) <= 0) throw failure('VERSION_CONFLICT', '实体已经变化，请刷新后重试');
   const entity = (await db.entity.findUnique({ where: { id } })) as EntityRow | null;
   if (!entity) throw failure('NOT_FOUND', '实体不存在', 404);
-  if (expectedRevision !== undefined && entity.revision !== expectedRevision) throw failure('VERSION_CONFLICT', '实体已经变化，请刷新后重试');
+  if (entity.revision !== expectedRevision) throw failure('VERSION_CONFLICT', '实体已经变化，请刷新后重试');
+  // 个人实体只能操作当前所有者时间线上的对象；旧时间线的行不能用于新决议。
+  if (entity.timelineId && (await currentOwnerTimeline(db))?.id !== entity.timelineId) throw failure('NOT_FOUND', '个人时间线不存在', 404);
   return entity;
+}
+
+/** 条件更新实体版本；版本在读取后被改过时整次拒绝，不覆盖先写。 */
+async function commitEntity(tx: Db, entity: EntityRow, expectedRevision: number, data: Prisma.EntityUpdateManyMutationInput, timestamp: string): Promise<EntityRow> {
+  const changed = await tx.entity.updateMany({ where: { id: entity.id, revision: expectedRevision }, data: { ...data, updatedAt: timestamp } });
+  if (!changed.count) throw failure('VERSION_CONFLICT', '实体已经变化，请刷新后重试');
+  return (await tx.entity.findUniqueOrThrow({ where: { id: entity.id } })) as EntityRow;
 }
 
 /** 同一范围里已经有这个名称：别的实体的本名，或别的实体上有效的别名。比较一律用归一化形式。 */
@@ -65,7 +107,7 @@ async function addAlias(tx: Db, actor: Actor, entity: EntityRow, alias: string, 
   const normalized = normalizeName(alias);
   const timestamp = knowledgeNow();
   const row = (await tx.entityAlias.create({ data: { entityId: entity.id, alias, normalized, sourceType, evidence: JSON.stringify(evidence), algorithm: GRAPH_ALGORITHM, createdAt: timestamp, updatedAt: timestamp } })) as AliasRow;
-  await tx.entity.update({ where: { id: entity.id, revision: entity.revision }, data: { revision: { increment: 1 }, updatedAt: timestamp } });
+  await commitEntity(tx, entity, entity.revision, { revision: { increment: 1 } }, timestamp);
   await recordChange(tx, 'entityAlias', row.id, 'create', null, row, context);
   if (entity.timelineId) await syncTimelineMentions(tx, entity.timelineId);
   return row;
@@ -87,6 +129,7 @@ export function registerMemoryGraphCommands() {
       if (entity.state !== 'active') throw failure('ENTITY_NOT_ACTIVE', '已退役或已并入的实体不能加别名');
       const normalized = normalizeName(data.alias);
       if (normalized === normalizeName(entity.displayName ?? entity.name) || await aliasTaken(tx, entity.topicKey, normalized, { exceptEntityIds: [entity.id] })) throw failure('ALIAS_TAKEN', '这个范围里已经有同名实体或别名');
+      await assertEvidenceCurrent(tx, await entityEvidence(tx, entity.id));
       return { preconditions: { entityId: entity.id, revision: entity.revision, normalized }, preview: { entity: entity.displayName ?? entity.name, alias: data.alias } };
     },
     execute: async (tx, actor, command, context) => {
@@ -94,6 +137,8 @@ export function registerMemoryGraphCommands() {
       const data = aliasSchema.parse(command.input);
       const entity = await requireEntity(tx, data.entityId, command.expectedRevision);
       if (entity.state !== 'active') throw failure('ENTITY_NOT_ACTIVE', '已退役或已并入的实体不能加别名');
+      const normalized = normalizeName(data.alias);
+      if (normalized === normalizeName(entity.displayName ?? entity.name) || await aliasTaken(tx, entity.topicKey, normalized, { exceptEntityIds: [entity.id] })) throw failure('ALIAS_TAKEN', '这个范围里已经有同名实体或别名');
       const evidence = await entityEvidence(tx, entity.id);
       await assertEvidenceCurrent(tx, evidence);
       return addAlias(tx, actor, entity, data.alias, 'manual', evidence, context);
@@ -108,14 +153,22 @@ export function registerMemoryGraphCommands() {
       const alias = (await tx.entityAlias.findUnique({ where: { id: command.targetId } })) as AliasRow | null;
       if (!alias) throw failure('NOT_FOUND', '别名不存在', 404);
       if (alias.state !== 'active') throw failure('ALIAS_NOT_ACTIVE', '这个别名已经拒绝');
-      return { preconditions: { aliasId: alias.id, state: alias.state }, preview: { alias: alias.alias } };
+      const entity = await requireEntity(tx, alias.entityId, command.expectedRevision);
+      return { preconditions: { aliasId: alias.id, state: alias.state, entityId: entity.id, revision: entity.revision }, preview: { alias: alias.alias } };
     },
     execute: async (tx, actor, command, context) => {
       assertOwner(actor);
-      const alias = (await tx.entityAlias.findUniqueOrThrow({ where: { id: command.targetId } })) as AliasRow;
-      const rejected = (await tx.entityAlias.update({ where: { id: alias.id }, data: { state: 'rejected', updatedAt: knowledgeNow() } })) as AliasRow;
+      const alias = (await tx.entityAlias.findUnique({ where: { id: command.targetId } })) as AliasRow | null;
+      if (!alias) throw failure('NOT_FOUND', '别名不存在', 404);
+      if (alias.state !== 'active') throw failure('ALIAS_NOT_ACTIVE', '这个别名已经拒绝');
+      const entity = await requireEntity(tx, alias.entityId, command.expectedRevision);
+      const timestamp = knowledgeNow();
+      const changed = await tx.entityAlias.updateMany({ where: { id: alias.id, state: 'active' }, data: { state: 'rejected', updatedAt: timestamp } });
+      if (!changed.count) throw failure('ALIAS_NOT_ACTIVE', '这个别名已经拒绝');
+      // 别名的变化计入实体版本；并发的陈旧清理由同一个条件更新挡住。
+      await commitEntity(tx, entity, entity.revision, { revision: { increment: 1 } }, timestamp);
+      const rejected = (await tx.entityAlias.findUniqueOrThrow({ where: { id: alias.id } })) as AliasRow;
       await recordChange(tx, 'entityAlias', alias.id, 'reject', alias, rejected, context);
-      const entity = await tx.entity.findUniqueOrThrow({ where: { id: alias.entityId } });
       if (entity.timelineId) await syncTimelineMentions(tx, entity.timelineId);
       return rejected;
     },
@@ -142,8 +195,8 @@ export function registerMemoryGraphCommands() {
       if (merged.id === survivor.id || merged.state !== 'active' || survivor.state !== 'active') throw failure('INVALID_MERGE', '实体状态已变化，请刷新后重试');
       const evidence = await reviewMergeEvidence(tx, merged, survivor);
       const timestamp = knowledgeNow();
-      const mergedAfter = (await tx.entity.update({ where: { id: merged.id, revision: merged.revision }, data: { state: 'merged', mergedIntoId: survivor.id, revision: { increment: 1 }, updatedAt: timestamp } })) as EntityRow;
-      const survivorAfter = (await tx.entity.update({ where: { id: survivor.id, revision: survivor.revision }, data: { revision: { increment: 1 }, updatedAt: timestamp } })) as EntityRow;
+      const mergedAfter = await commitEntity(tx, merged, merged.revision, { state: 'merged', mergedIntoId: survivor.id, revision: { increment: 1 } }, timestamp);
+      const survivorAfter = await commitEntity(tx, survivor, survivor.revision, { revision: { increment: 1 } }, timestamp);
       // 被并入实体的本名成为幸存者的已确认别名，证据是双方的证据快照：只在读得到全部证据的视角出现。
       const name = merged.displayName ?? merged.name;
       const taken = normalizeName(name) === normalizeName(survivor.displayName ?? survivor.name) || await aliasTaken(tx, survivor.topicKey, normalizeName(name), { exceptEntityIds: [survivor.id, merged.id] });
@@ -157,7 +210,11 @@ export function registerMemoryGraphCommands() {
           const prior = await tx.changeRecord.findFirst({ where: { entityId: merged.id, entityType: 'entity', operation: 'merge', undoneAt: { not: null } }, orderBy: { createdAt: 'desc' } });
           const priorAliasId = prior?.afterSnapshot ? (JSON.parse(prior.afterSnapshot) as { aliasId?: string | null }).aliasId : null;
           const ownerRejected = await tx.changeRecord.count({ where: { entityId: existing.id, entityType: 'entityAlias', operation: 'reject', createdAt: { gte: prior?.createdAt ?? timestamp } } });
-          if (priorAliasId === existing.id && !ownerRejected) alias = (await tx.entityAlias.update({ where: { id: existing.id }, data: { state: 'active', evidence: JSON.stringify(evidence), updatedAt: timestamp } })) as AliasRow;
+          if (priorAliasId === existing.id && !ownerRejected) {
+            const restored = await tx.entityAlias.updateMany({ where: { id: existing.id, state: 'rejected' }, data: { state: 'active', evidence: JSON.stringify(evidence), updatedAt: timestamp } });
+            if (!restored.count) throw failure('VERSION_CONFLICT', '别名已有后续修改');
+            alias = (await tx.entityAlias.findUniqueOrThrow({ where: { id: existing.id } })) as AliasRow;
+          }
         }
       }
       await recordChange(tx, 'entity', merged.id, 'merge', merged, { ...mergedAfter, survivorId: survivor.id, survivorRevision: survivorAfter.revision, aliasId: alias?.id ?? null, evidence }, context);
@@ -173,16 +230,22 @@ export function registerMemoryGraphCommands() {
       assertOwner(actor);
       const link = await tx.graphLink.findUnique({ where: { id: command.targetId } });
       if (!link) throw failure('NOT_FOUND', '关系不存在', 404);
+      requireCurrentRevision(command.expectedRevision, link.revision);
       if (!['manual', 'confirmed'].includes(link.sourceType) || link.verification !== 'pending') throw failure('LINK_NOT_PENDING', '这条关系不在待核对里');
       if (!await verifyManualLink(tx, link)) throw failure('LINK_UNVERIFIABLE', '两端不在它当初的清单里，无法核验；可以拒绝这条关系');
-      return { preconditions: { linkId: link.id, verification: link.verification }, preview: { relation: link.relation, from: `${link.fromType}:${link.fromId}`, to: `${link.toType}:${link.toId}` } };
+      return { preconditions: { linkId: link.id, verification: link.verification, revision: link.revision }, preview: { relation: link.relation, from: `${link.fromType}:${link.fromId}`, to: `${link.toType}:${link.toId}` } };
     },
     execute: async (tx, actor, command, context) => {
       assertOwner(actor);
-      const link = await tx.graphLink.findUniqueOrThrow({ where: { id: command.targetId } });
+      const link = await tx.graphLink.findUnique({ where: { id: command.targetId } });
+      if (!link) throw failure('NOT_FOUND', '关系不存在', 404);
+      if (!['manual', 'confirmed'].includes(link.sourceType) || link.verification !== 'pending') throw failure('LINK_NOT_PENDING', '这条关系不在待核对里');
+      requireCurrentRevision(command.expectedRevision, link.revision);
       const scope = await verifyManualLink(tx, link);
       if (!scope) throw failure('LINK_UNVERIFIABLE', '两端不在它当初的清单里，无法核验；可以拒绝这条关系');
-      const after = await tx.graphLink.update({ where: { id: link.id }, data: { verification: 'verified', verifiedScope: scope, algorithm: GRAPH_ALGORITHM } });
+      const changed = await tx.graphLink.updateMany({ where: { id: link.id, revision: link.revision, verification: 'pending', sourceType: { in: ['manual', 'confirmed'] } }, data: { verification: 'verified', verifiedScope: scope, algorithm: GRAPH_ALGORITHM, revision: { increment: 1 } } });
+      if (!changed.count) throw failure('VERSION_CONFLICT', '内容已经变化，请刷新后重试');
+      const after = await tx.graphLink.findUniqueOrThrow({ where: { id: link.id } });
       await recordChange(tx, 'graphLink', link.id, 'verify', link, after, context);
       return after;
     },
@@ -195,13 +258,19 @@ export function registerMemoryGraphCommands() {
       assertOwner(actor);
       const link = await tx.graphLink.findUnique({ where: { id: command.targetId } });
       if (!link) throw failure('NOT_FOUND', '关系不存在', 404);
+      requireCurrentRevision(command.expectedRevision, link.revision);
       if (!['manual', 'confirmed'].includes(link.sourceType) || link.verification !== 'pending') throw failure('LINK_NOT_PENDING', '这条关系不在待核对里');
-      return { preconditions: { linkId: link.id, verification: link.verification }, preview: { relation: link.relation } };
+      return { preconditions: { linkId: link.id, verification: link.verification, revision: link.revision }, preview: { relation: link.relation } };
     },
     execute: async (tx, actor, command, context) => {
       assertOwner(actor);
-      const link = await tx.graphLink.findUniqueOrThrow({ where: { id: command.targetId } });
-      const after = await tx.graphLink.update({ where: { id: link.id }, data: { sourceType: 'rejected', algorithm: GRAPH_ALGORITHM } });
+      const link = await tx.graphLink.findUnique({ where: { id: command.targetId } });
+      if (!link) throw failure('NOT_FOUND', '关系不存在', 404);
+      if (!['manual', 'confirmed'].includes(link.sourceType) || link.verification !== 'pending') throw failure('LINK_NOT_PENDING', '这条关系不在待核对里');
+      requireCurrentRevision(command.expectedRevision, link.revision);
+      const changed = await tx.graphLink.updateMany({ where: { id: link.id, revision: link.revision, verification: 'pending', sourceType: { in: ['manual', 'confirmed'] } }, data: { sourceType: 'rejected', verification: 'not_required', algorithm: GRAPH_ALGORITHM, revision: { increment: 1 } } });
+      if (!changed.count) throw failure('VERSION_CONFLICT', '内容已经变化，请刷新后重试');
+      const after = await tx.graphLink.findUniqueOrThrow({ where: { id: link.id } });
       await recordChange(tx, 'graphLink', link.id, 'reject', link, after, context);
       return after;
     },
@@ -244,6 +313,7 @@ export function registerMemoryGraphCommands() {
       const data = personalRenameSchema.parse(command.input);
       const entity = await requireEntity(tx, command.targetId!, command.expectedRevision);
       if (!entity.timelineId) throw failure('NOT_PERSONAL_ENTITY', '这不是个人实体', 400);
+      if (entity.state !== 'active') throw failure('ENTITY_NOT_ACTIVE', '实体已经退役或并入');
       if (await tx.entity.findUnique({ where: { topicKey_name: { topicKey: entity.topicKey, name: data.name } } })) throw failure('ENTITY_NAME_TAKEN', '个人时间线上已经有同名实体');
       return { preconditions: { entityId: entity.id, revision: entity.revision }, preview: { from: entity.name, to: data.name } };
     },
@@ -252,7 +322,9 @@ export function registerMemoryGraphCommands() {
       const data = personalRenameSchema.parse(command.input);
       const entity = await requireEntity(tx, command.targetId!, command.expectedRevision);
       if (!entity.timelineId) throw failure('NOT_PERSONAL_ENTITY', '这不是个人实体', 400);
-      const after = (await tx.entity.update({ where: { id: entity.id, revision: entity.revision }, data: { name: data.name, revision: { increment: 1 }, updatedAt: knowledgeNow() } })) as EntityRow;
+      if (entity.state !== 'active') throw failure('ENTITY_NOT_ACTIVE', '实体已经退役或并入');
+      const timestamp = knowledgeNow();
+      const after = await commitEntity(tx, entity, entity.revision, { name: data.name, revision: { increment: 1 } }, timestamp);
       await recordChange(tx, 'entity', entity.id, 'update', entity, after, context);
       await syncTimelineMentions(tx, entity.timelineId);
       return after;
@@ -273,7 +345,7 @@ export function registerMemoryGraphCommands() {
       assertOwner(actor);
       const entity = await requireEntity(tx, command.targetId!, command.expectedRevision);
       if (!entity.timelineId || entity.state !== 'active') throw failure('ENTITY_NOT_ACTIVE', '实体已经退役或并入');
-      const after = (await tx.entity.update({ where: { id: entity.id, revision: entity.revision }, data: { state: 'retired', revision: { increment: 1 }, updatedAt: knowledgeNow() } })) as EntityRow;
+      const after = await commitEntity(tx, entity, entity.revision, { state: 'retired', revision: { increment: 1 } }, knowledgeNow());
       await recordChange(tx, 'entity', entity.id, 'retire', entity, after, context);
       await syncTimelineMentions(tx, entity.timelineId);
       return after;
@@ -285,16 +357,30 @@ export function registerMemoryGraphCommands() {
     const before = record.beforeSnapshot ? JSON.parse(record.beforeSnapshot) as AliasRow : null;
     const after = record.afterSnapshot ? JSON.parse(record.afterSnapshot) as AliasRow : null;
     const current = (await tx.entityAlias.findUnique({ where: { id: record.entityId } })) as AliasRow | null;
+    const bumpEntity = async (entityId: string, timestamp: string) => {
+      const entity = await tx.entity.findUnique({ where: { id: entityId } });
+      if (entity) await commitEntity(tx, entity as EntityRow, entity.revision, { revision: { increment: 1 } }, timestamp);
+      return entity;
+    };
     if (record.operation === 'create') {
       // 别名和边的归属行没被删过；撤销创建就是把它关掉，撤销拒绝就是把它打开。
       if (!current || current.state !== after?.state) throw failure('UNDO_CONFLICT', '别名已有后续修改');
-      const restored = (await tx.entityAlias.update({ where: { id: current.id }, data: { state: 'rejected' } })) as AliasRow;
-      if (current.entityId) { const entity = await tx.entity.findUnique({ where: { id: current.entityId } }); if (entity?.timelineId) await syncTimelineMentions(tx, entity.timelineId); }
+      const timestamp = knowledgeNow();
+      const changed = await tx.entityAlias.updateMany({ where: { id: current.id, state: current.state }, data: { state: 'rejected', updatedAt: timestamp } });
+      if (!changed.count) throw failure('UNDO_CONFLICT', '别名已有后续修改');
+      await bumpEntity(current.entityId, timestamp);
+      const restored = (await tx.entityAlias.findUniqueOrThrow({ where: { id: current.id } })) as AliasRow;
+      const entity = await tx.entity.findUnique({ where: { id: current.entityId } });
+      if (entity?.timelineId) await syncTimelineMentions(tx, entity.timelineId);
       return restored;
     }
     if (record.operation === 'reject') {
       if (!current || !before || current.state !== after?.state) throw failure('UNDO_CONFLICT', '别名已有后续修改');
-      const restored = (await tx.entityAlias.update({ where: { id: current.id }, data: { state: before.state } })) as AliasRow;
+      const timestamp = knowledgeNow();
+      const changed = await tx.entityAlias.updateMany({ where: { id: current.id, state: current.state }, data: { state: before.state, updatedAt: timestamp } });
+      if (!changed.count) throw failure('UNDO_CONFLICT', '别名已有后续修改');
+      await bumpEntity(current.entityId, timestamp);
+      const restored = (await tx.entityAlias.findUniqueOrThrow({ where: { id: current.id } })) as AliasRow;
       const entity = await tx.entity.findUnique({ where: { id: current.entityId } });
       if (entity?.timelineId) await syncTimelineMentions(tx, entity.timelineId);
       return restored;
