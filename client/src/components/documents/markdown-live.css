@@ -26,8 +26,10 @@
 [data-task-editor] .document-live-editor .cm-dropCursor {
   border-left-color: var(--foreground);
 }
+/* The task body is a writing surface, like the title field: the caret and selection show focus.
+   CodeMirror's base theme would otherwise bring back its own 1px dotted outline. */
 [data-task-editor] .document-live-editor .cm-editor.cm-focused {
-  outline: 1px solid var(--ring);
+  outline: none;
 }
 [data-task-editor] .document-text-actions {
   margin: 0 0 8px;

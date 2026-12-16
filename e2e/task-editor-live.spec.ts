@@ -56,7 +56,7 @@ test('生产同面预览用同一组模式，短正文跟资料，深色光标�
       codeFont: code ? getComputedStyle(code).fontFamily : '',
       caret: getComputedStyle(content).caretColor,
       text: getComputedStyle(content).color,
-      outline: focused ? getComputedStyle(focused).outlineColor : '',
+      outline: focused ? getComputedStyle(focused).outlineStyle : '',
       height: contentBox.height,
       gap: materials.getBoundingClientRect().top - contentBox.bottom,
       scrollerOverflow: scroller.scrollWidth - scroller.clientWidth,
@@ -68,7 +68,7 @@ test('生产同面预览用同一组模式，短正文跟资料，深色光标�
   expect(light!.scrollerFont).toBe(light!.buttonFont);
   expect(light!.codeFont.toLowerCase()).toContain('monospace');
   expect(light!.caret).toBe(light!.text);
-  expect(light!.outline).not.toBe('rgb(33, 33, 33)');
+  expect(light!.outline).toBe('none');
   expect(light!.height).toBeGreaterThanOrEqual(128);
   expect(light!.height).toBeLessThan(180);
   expect(light!.gap).toBeGreaterThanOrEqual(0);
@@ -84,13 +84,13 @@ test('生产同面预览用同一组模式，短正文跟资料，深色光标�
     return {
       caret: getComputedStyle(content).caretColor,
       text: getComputedStyle(content).color,
-      outline: getComputedStyle(focused).outlineColor,
+      outline: getComputedStyle(focused).outlineStyle,
     };
   });
   expect(dark).not.toBeNull();
   expect(dark!.caret).toBe('rgb(244, 241, 234)');
   expect(dark!.caret).toBe(dark!.text);
-  expect(dark!.outline).not.toBe('rgb(33, 33, 33)');
+  expect(dark!.outline).toBe('none');
 
   await modes.getByRole('button', { name: '源码', exact: true }).click();
   await expect(modes.getByRole('button', { name: '源码', exact: true })).toHaveAttribute('aria-pressed', 'true');
