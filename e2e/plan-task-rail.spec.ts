@@ -79,6 +79,8 @@ test('desktop Planning rail resizes, clamps to its container and remembers only 
   const writes: string[] = [];
   page.on('request', request => {
     const path = new URL(request.url()).pathname;
+    // Opening Plan and Inbox records usage. Those posts are not the rail width.
+    if (path === '/api/usage/events') return;
     if (path.startsWith('/api/') && !['GET', 'HEAD', 'OPTIONS'].includes(request.method())) writes.push(path);
   });
   const opener = await openPlanTask(page);
