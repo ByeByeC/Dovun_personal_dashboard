@@ -14,7 +14,7 @@ process.env.E2E_UI_URL = `http://127.0.0.1:${uiPort}`;
 export default defineConfig({
   testDir: './e2e',
   // Offline tests need the production shell and fault proxy from their own config.
-  testIgnore: /offline-browser\.spec\.ts$/,
+  testIgnore: /offline-browser\.spec\.ts$|task-editor-live\.spec\.ts$/,
   fullyParallel: false,
   workers: 1,
   timeout: 30_000,

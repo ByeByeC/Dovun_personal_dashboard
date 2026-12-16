@@ -11,6 +11,8 @@ export type MarkdownSourceHandle = {
   select: (range: Selection) => boolean;
   bookmark: () => Snapshot | null;
   replace: (range: Selection, insert: string, notify?: boolean) => string | null;
+  /** Live preview only. Returns false while an input method owns the selection. */
+  setSourceMode?: (source: boolean) => boolean;
 };
 
 export function MarkdownSource({ value, onChange, readOnly = false, label, onCompositionChange, onPasteFiles, fieldRef, ref, className }: {

@@ -191,12 +191,11 @@ test('长正文撑开编辑器，不盖住资料', async ({ page, request }) => 
   }
 });
 
-test('短正文保留可编辑留白，详情滚动可达资料', async ({ page, request }) => {
+test('短正文保留可编辑留白，资料紧跟正文', async ({ page, request }) => {
   await page.setViewportSize({ width: 1400, height: 900 });
   const detail = await openDetail(page, request, '短正文高度', '只有一行');
   await expectProseAboveMaterials(detail);
-  // 不写死像素：顶部操作按钮会随字体换行（CI 没有 Inter，回退 DejaVu Sans 时多一行，正文少 40px），
-  // 这里检查正文把剩余空间全部吃满：正文底部贴着填充区底部、信息行前没有留白、滚动区不溢出。
+  // 最少约 8rem，按内容增高。资料跟在正文后面，不再被撑满的书写区推下去。
   const metrics = await detail.evaluate((node) => {
     const prose = node.querySelector('[data-task-editor-prose]');
     const fill = prose?.closest('.task-description-fill');
@@ -208,6 +207,7 @@ test('短正文保留可编辑留白，详情滚动可达资料', async ({ page,
     const proseBox = prose.getBoundingClientRect();
     const range = document.createRange();
     range.selectNodeContents(prose);
+    const materials = node.querySelector('[data-testid="task-materials"]');
     const dialogBox = node.getBoundingClientRect();
     const focusBox = focus.getBoundingClientRect();
     return {
@@ -215,16 +215,21 @@ test('短正文保留可编辑留白，详情滚动可达资料', async ({ page,
       proseMinHeight: parseFloat(getComputedStyle(prose).minHeight) || 0,
       contentHeight: range.getBoundingClientRect().height,
       fillSlack: fill.getBoundingClientRect().bottom - proseBox.bottom,
+      materialsGap: materials instanceof HTMLElement ? materials.getBoundingClientRect().top - proseBox.bottom : 999,
       infoSlack: writing.getBoundingClientRect().top - infoRows.getBoundingClientRect().bottom,
       overflow: scroller.scrollHeight - scroller.clientHeight,
       bottomGap: dialogBox.bottom - focusBox.bottom,
+      rootFont: parseFloat(getComputedStyle(document.documentElement).fontSize) || 16,
     };
   });
   expect(metrics).not.toBeNull();
-  expect(metrics!.proseMinHeight).toBeGreaterThan(0);
+  expect(metrics!.proseMinHeight).toBeGreaterThanOrEqual(metrics!.rootFont * 8 - 1);
   expect(metrics!.proseHeight).toBeGreaterThanOrEqual(metrics!.proseMinHeight);
-  expect(metrics!.proseHeight).toBeGreaterThan(metrics!.contentHeight * 3);
+  expect(metrics!.proseHeight).toBeLessThan(200);
+  expect(metrics!.proseHeight).toBeGreaterThan(metrics!.contentHeight);
   expect(metrics!.fillSlack).toBeLessThanOrEqual(1);
+  expect(metrics!.materialsGap).toBeGreaterThanOrEqual(0);
+  expect(metrics!.materialsGap).toBeLessThan(160);
   expect(metrics!.infoSlack).toBeGreaterThanOrEqual(0);
   expect(metrics!.infoSlack).toBeLessThanOrEqual(20);
   // The shared right rail deliberately reserves a compact assistant below the detail.

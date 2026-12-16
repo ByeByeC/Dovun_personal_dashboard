@@ -171,6 +171,26 @@ const Toaster = ({ ...props }: ToasterProps) => {
   const mobileBanner = phone && ["inbox", "today", "board", "quadrant", "search", "tags", "topics", "plan"].includes(hashRouteHead(hash))
   const placement = useMobileBannerPlacement(mobileBanner)
   const offset = mobileBanner ? { top: placement.top, bottom: placement.bottom } : {}
+  // Sonner draws the action as its own button, and the list exists only while a
+  // toast is showing. The stable live region is watched so the public slot is
+  // present before paint. The click handler and toast geometry stay with Sonner.
+  useLayoutEffect(() => {
+    const mark = (root: ParentNode) => {
+      for (const button of root.querySelectorAll<HTMLButtonElement>("[data-sonner-toast] button:not([data-slot])")) {
+        button.setAttribute("data-slot", "button")
+      }
+    }
+    const regions = [...document.querySelectorAll<HTMLElement>("section[data-react-aria-top-layer]")]
+    if (!regions.length) return
+    const observer = new MutationObserver(() => {
+      for (const region of regions) mark(region)
+    })
+    for (const region of regions) {
+      mark(region)
+      observer.observe(region, { childList: true, subtree: true })
+    }
+    return () => observer.disconnect()
+  }, [])
 
   return (
     <Sonner

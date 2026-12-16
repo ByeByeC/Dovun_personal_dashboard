@@ -1,10 +1,11 @@
 import { Input } from '@/components/ui/input.js';
-import { useCallback, useEffect, useRef, useState, type MutableRefObject } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type MutableRefObject } from 'react';
 import { useTranslation } from 'react-i18next';
 import { BookOpen, Download, ImagePlus, Pencil } from 'lucide-react';
 import { toast } from 'sonner';
 import type { MarkdownSourceHandle } from '@/components/documents/MarkdownSource.js';
 import { EntryMarkdownSource } from '@/components/documents/EntryMarkdownSource.js';
+import { isInternalEntryMarkdownEnabled } from '@/components/documents/markdown-live-loader.js';
 import { MarkdownView } from '@/components/shared/MarkdownView.js';
 import { MaterialReference } from '@/components/library/MaterialReference.js';
 import { TaskReadingTable } from './TaskReadingTable.js';
@@ -80,6 +81,10 @@ export function TaskDescription({ taskId, value, readonly, fill, openDescription
 }) {
   const { t } = useTranslation('tasks');
   const [reading, setReading] = useState(false);
+  const [sourceVisible, setSourceVisible] = useState(false);
+  const [previewBlocked, setPreviewBlocked] = useState(false);
+  const [entryLive, setEntryLive] = useState(true);
+  const restoreFocus = useRef(false);
   const [composing, setComposing] = useState(false);
   const [zoomed, setZoomed] = useState<string | null>(null);
   const [uploading, setUploading] = useState(false);
@@ -127,6 +132,26 @@ export function TaskDescription({ taskId, value, readonly, fill, openDescription
     if (handle) editors.set(taskId, handle);
     else editors.delete(taskId);
   }, [taskId]);
+  const live = isInternalEntryMarkdownEnabled && entryLive;
+  const mode = reading ? 'read' : (sourceVisible || previewBlocked) ? 'source' : 'live';
+  const chooseMode = (next: 'live' | 'source' | 'read') => {
+    if (composing || (next === 'live' && previewBlocked)) return;
+    if (next === 'read') {
+      setReading(true);
+      return;
+    }
+    const applied = editors.get(taskId)?.setSourceMode?.(next === 'source');
+    if (applied === false) return;
+    setSourceVisible(next === 'source');
+    if (reading) restoreFocus.current = true;
+    setReading(false);
+  };
+  useLayoutEffect(() => {
+    if (!restoreFocus.current || reading) return;
+    restoreFocus.current = false;
+    editors.get(taskId)?.focus();
+  }, [reading, sourceVisible, taskId]);
+  const reportLiveFallback = useCallback(() => setEntryLive(false), []);
   return <div data-task-editor className={cn(fill && 'task-description-fill')} onDragOver={(event) => {
     if (!readonlySource && !reading && [...event.dataTransfer.items].some((item) => item.kind === 'file')) event.preventDefault();
   }} onDrop={(event) => {
@@ -135,8 +160,10 @@ export function TaskDescription({ taskId, value, readonly, fill, openDescription
     event.stopPropagation();
     void addImages([...event.dataTransfer.files]);
   }}>
-    <div data-description-tools data-task-editor className="mt-1 flex flex-wrap gap-1">
-      <Button variant="ghost" size="sm" disabled={composing} onClick={() => setReading(!reading)}>{reading ? <Pencil /> : <BookOpen />}{t(reading ? 'editor:source' : 'editor:reading')}</Button>
+    <div data-description-tools data-task-editor className="mt-1 flex flex-wrap items-center gap-1">
+      {live ? <div role="group" aria-label={t('editor:descriptionModes')} className="inline-flex flex-wrap gap-1">
+        {(['live', 'source', 'read'] as const).map((item) => <Button key={item} type="button" variant={mode === item ? 'secondary' : 'ghost'} size="sm" aria-pressed={mode === item} disabled={composing || (item === 'live' && previewBlocked)} onClick={() => chooseMode(item)}>{t(`editor:descriptionMode.${item}`)}</Button>)}
+      </div> : <Button variant="ghost" size="sm" disabled={composing} onClick={() => setReading(!reading)}>{reading ? <Pencil /> : <BookOpen />}{t(reading ? 'editor:source' : 'editor:reading')}</Button>}
       <Button variant="ghost" size="sm" onClick={() => downloadMarkdown(value, 'task.md')}><Download />{t('editor:exportSource')}</Button>
       {!readonlySource && !reading && <>
         <Button type="button" variant="ghost" size="sm" disabled={uploading || composing} onMouseDown={(event) => event.preventDefault()} onClick={() => fileRef.current?.click()}><ImagePlus />{t('taskDescription.image')}</Button>
@@ -146,6 +173,7 @@ export function TaskDescription({ taskId, value, readonly, fill, openDescription
     {markdownBuffer(value).readOnly && <p role="status">{t('editor:mixedLineEndings')}</p>}
     <div hidden={reading} className={fill && !reading ? 'task-description-source-fill' : undefined}>
       <EntryMarkdownSource viewKey={`task:${taskId}`} ref={attachEditor} fieldRef={markTaskSource} className="task-description-source" label={t('descriptionEditor.detailsLabel')} readOnly={readonlySource || reading}
+        sourceToggle={!live} onSourceModeChange={setSourceVisible} onPreviewSuppressed={setPreviewBlocked} onLiveFallback={reportLiveFallback}
         contentAttributes={{ 'data-task-source': '', 'data-task-editor-prose': '', 'data-task-live-description': taskId }}
         imageSource={path => isTaskImageSrc(taskId, path) ? path : undefined}
         value={value} onChange={onEdit} onPasteFiles={(files) => void addImages(files)}

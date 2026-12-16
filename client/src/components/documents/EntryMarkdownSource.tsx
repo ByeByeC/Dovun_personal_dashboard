@@ -9,11 +9,21 @@ type Props = ComponentProps<typeof MarkdownSource> & {
   contentAttributes?: Record<string, string>;
   imageSource?: (path: string) => string | undefined;
   initialParseLimit?: number;
+  /** False when the host draws the live/source/reading control itself. */
+  sourceToggle?: boolean;
+  onSourceModeChange?: (source: boolean) => void;
+  onPreviewSuppressed?: (suppressed: boolean) => void;
+  onLiveFallback?: () => void;
 };
+
+function plainSourceProps(props: Props) {
+  const { sourceToggle: _sourceToggle, onSourceModeChange: _onSourceModeChange, onPreviewSuppressed: _onPreviewSuppressed, onLiveFallback: _onLiveFallback, viewKey: _viewKey, contentAttributes: _contentAttributes, imageSource: _imageSource, initialParseLimit: _initialParseLimit, ...sourceProps } = props;
+  return sourceProps;
+}
 
 /** Keeps a task or note's existing draft and save owner behind the live editor. */
 export function EntryMarkdownSource(props: Props) {
-  return isInternalEntryMarkdownEnabled ? <LiveEntry {...props} /> : <MarkdownSource {...props} />;
+  return isInternalEntryMarkdownEnabled ? <LiveEntry {...props} /> : <MarkdownSource {...plainSourceProps(props)} />;
 }
 
 function LiveEntry(props: Props) {
@@ -30,14 +40,17 @@ function LiveEntry(props: Props) {
     );
     return () => { current = false; };
   }, [module]);
-  if (loadFailed) return <MarkdownSource {...props} />;
+  useEffect(() => {
+    if (loadFailed) props.onLiveFallback?.();
+  }, [loadFailed, props.onLiveFallback]);
+  if (loadFailed) return <MarkdownSource {...plainSourceProps(props)} />;
   if (!module) return <p role="status">{t('document.loading')}</p>;
   return <MountedLiveEntry {...props} module={module} />;
 }
 
 function MountedLiveEntry({
   module, value, readOnly = false, label, onChange, onCompositionChange, onPasteFiles,
-  contentAttributes, imageSource, initialParseLimit, viewKey, ref,
+  contentAttributes, imageSource, initialParseLimit, viewKey, ref, sourceToggle = true, onSourceModeChange, onPreviewSuppressed,
 }: Props & { module: typeof import('./MarkdownLiveEditor.js') }) {
   const onEdit = useRef(onChange);
   onEdit.current = onChange;
@@ -68,9 +81,10 @@ function MountedLiveEntry({
   }, [value, readOnly]);
 
   const Editor = module.default;
-  return <div data-entry-markdown-live className="min-w-0 flex-1">
+  return <div data-entry-markdown-live className={sourceToggle ? 'min-w-0 flex-1' : 'min-w-0'}>
     <Editor session={adapter.current} viewKey={viewKey} label={label} readOnly={false}
       editorRef={ref} contentAttributes={contentAttributes} imageSource={imageSource} initialParseLimit={initialParseLimit}
+      sourceToggle={sourceToggle} onSourceModeChange={onSourceModeChange} onPreviewSuppressed={onPreviewSuppressed}
       onCompositionChange={active => { composing.current = active; onCompositionChange?.(active); }}
       onPasteFiles={onPasteFiles} />
   </div>;

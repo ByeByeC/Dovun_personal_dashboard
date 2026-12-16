@@ -952,12 +952,13 @@
   flex-direction: column;
 }
 
-/* 基准高度按内容，只拉长不压矮。flex: 1 1 0% 会把正文收到 8rem，字会盖住下面的资料。 */
+/* 短正文按内容增高，最少约四到六行。不要把书写区撑满详情，资料才能紧跟正文。 */
 .task-description-fill,
 .task-description-source-fill {
   display: flex;
-  flex: 1 0 auto;
+  flex: 0 0 auto;
   min-width: 0;
+  flex-direction: column;
 }
 
 .task-description-source[data-slot="textarea"] {
