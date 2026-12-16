@@ -77,6 +77,14 @@ describe('统一记忆图谱复审回归', () => {
     const wang = await db.entity.findFirstOrThrow({ where: { name: '老王' } });
     const xiaowang = await workEntity('小王');
     expect((await submit({ kind: 'entity.merge', targetId: wang.id, expectedRevision: wang.revision, input: { survivorId: xiaowang.id, survivorRevision: xiaowang.revision } })).status).toBe('applied');
+    // 让所有者的「我的全部」确实有合并候选和待核对边，连接视角的空列表断言才有意义。
+    await seedWorkMemory({ id: 'g128-sec-other', title: '其他工作记忆', content: '其他工作内容', labels: ['其他'] });
+    await submit({ kind: 'personal.entity.create', input: { name: '小王', aliases: ['小王小号'] } });
+    const personalXiaowang = await db.entity.findFirstOrThrow({ where: { name: '小王', timelineId: { not: null } } });
+    const pendingLink = await db.graphLink.create({ data: { id: 'g128-sec-pending-owner', topicId: T1, fromType: 'memory', fromId: 'g128-sec-xiaowang', toType: 'memory', toId: 'g128-sec-other', relation: 'related', note: '', createdAt: STAMP, sourceType: 'manual', verification: 'pending', verifiedScope: null, evidence: '[]' } });
+    const ownerAll = await graph.read(owner, { topicId: T1, perspective: 'all', range: 5 }) as unknown as { mergeCandidates: Array<{ key: string; entityIds: string[] }>; pendingLinks: Array<{ id: string; revision: number }> };
+    expect(ownerAll.mergeCandidates.some((candidate) => candidate.key === '小王' && candidate.entityIds.includes(xiaowang.id) && candidate.entityIds.includes(personalXiaowang.id))).toBe(true);
+    expect(ownerAll.pendingLinks.some((link) => link.id === pendingLink.id && link.revision === 1)).toBe(true);
 
     const login = await request(app).post('/api/v1/auth/session').send({ bootstrapToken: createOwnerBootstrapToken() });
     const cookie = String(login.headers['set-cookie']![0]).split(';')[0];
@@ -123,6 +131,122 @@ describe('统一记忆图谱复审回归', () => {
     expect(direct.perspectives).toEqual(['all', 'work']);
     await expect(graph.read(connectionActor, { topicId: T1, perspective: 'personal' })).rejects.toMatchObject({ code: 'SCOPE_DENIED' });
     await expect(graph.read(connectionActor, { topicId: T1, perspective: 'study' })).rejects.toMatchObject({ code: 'SCOPE_DENIED' });
+  });
+
+  it('B1b 零个人证据的个人实体并入工作实体后，名称和同源别名不进入受限视角、检索和扩展', async () => {
+    setGraph(true);
+    await submit({ kind: 'personal.entity.create', input: { name: '无证据个人实体', aliases: ['无证据别名'] } });
+    const personal = await db.entity.findFirstOrThrow({ where: { name: '无证据个人实体' } });
+    expect(await db.graphLink.count({ where: { OR: [{ fromType: 'entity', fromId: personal.id }, { toType: 'entity', toId: personal.id }] } })).toBe(0);
+    await seedWorkMemory({ id: 'g128-sec-zerowork', title: '零证据合并工作实体', content: '零证据合并工作内容', labels: ['零证据合并工作'] });
+    const work = await workEntity('零证据合并工作');
+    expect((await submit({ kind: 'entity.merge', targetId: personal.id, expectedRevision: personal.revision, input: { survivorId: work.id, survivorRevision: work.revision } })).status).toBe('applied');
+    const alias = await db.entityAlias.findFirstOrThrow({ where: { entityId: work.id, alias: '无证据个人实体' } });
+    const evidence = JSON.parse(alias.evidence) as Array<{ type: string; id: string }>;
+    expect(evidence.some((ref) => ref.type === 'entity' && ref.id === personal.id)).toBe(true);
+    expect(evidence.some((ref) => ref.type === 'entity' && ref.id === work.id)).toBe(true);
+    expect(evidence.some((ref) => ref.type === 'memory' && ref.id === 'g128-sec-zerowork')).toBe(true);
+
+    const connectionRow = await db.connection.create({ data: { id: 'g128-sec-zero-conn', name: '零证据连接', host: 'codex', tokenHash: 'g128-sec-zero-conn-hash', topicIds: JSON.stringify([T1]), includeInbox: false, autoActions: '[]', createdAt: STAMP, updatedAt: STAMP } });
+    const connectionActor = (await import('./security.js')).actorFromConnection(connectionRow);
+    // 与 CR 复现探针一致的 HTTP 连接读取：默认 all 视角也不能返回零证据个人实体名称。
+    const login = await request(app).post('/api/v1/auth/session').send({ bootstrapToken: createOwnerBootstrapToken() });
+    const cookie = String(login.headers['set-cookie']![0]).split(';')[0];
+    const csrf = login.body.data.csrfToken as string;
+    const createdConnection = await request(app).post('/api/v1/connections').set('Cookie', cookie).set('X-CSRF-Token', csrf).send({ name: '零证据HTTP连接', host: 'codex', topicIds: [T1], autoActions: [], includeInbox: false });
+    expect(createdConnection.status).toBe(200);
+    const bearer = createdConnection.body.data.token as string;
+    const httpDefault = await request(app).get(`/api/v1/knowledge/graph?topicId=${T1}`).set('Authorization', `Bearer ${bearer}`);
+    expect(httpDefault.status, JSON.stringify(httpDefault.body)).toBe(200);
+    for (const marker of ['无证据个人实体', '无证据别名']) expect(JSON.stringify(httpDefault.body.data)).not.toContain(marker);
+    const httpNode = (httpDefault.body.data.nodes as Array<{ rawId: string; aliases?: string[] }>).find((node) => node.rawId === work.id);
+    expect(httpNode).toBeTruthy();
+    expect(httpNode?.aliases ?? []).not.toContain('无证据个人实体');
+    expect(httpNode?.aliases ?? []).not.toContain('无证据别名');
+    const httpSearch = await request(app).get(`/api/v1/knowledge/graph?topicId=${T1}&q=${encodeURIComponent('无证据个人实体')}`).set('Authorization', `Bearer ${bearer}`);
+    expect(httpSearch.status).toBe(200);
+    expect((httpSearch.body.data.nodes as Array<{ rawId: string }>).some((node) => node.rawId === work.id)).toBe(false);
+    const { expandWorkQuery, expandPersonalQuery } = await import('./memory-graph/recall.js');
+    const timeline = await db.personalTimeline.findFirstOrThrow({ select: { id: true } });
+    const hidden = ['无证据个人实体', '无证据别名'];
+    const assertRestrictedHidden = async (actor: typeof owner | typeof connectionActor, input: { topicId: string | null; perspective?: 'all' | 'work' | 'study' | 'personal'; range: number; q?: string }) => {
+      const view = await graph.read(actor, input as never) as unknown as { nodes: Array<{ rawId: string; aliases?: string[]; title: string }>; mergeCandidates: unknown[]; pendingLinks: unknown[]; perspectives: string[] };
+      for (const marker of hidden) expect(JSON.stringify(view)).not.toContain(marker);
+      const node = view.nodes.find((item) => item.rawId === work.id);
+      if (node) {
+        expect(node.aliases ?? []).not.toContain('无证据个人实体');
+        expect(node.aliases ?? []).not.toContain('无证据别名');
+      }
+      return view;
+    };
+    const connAll = await assertRestrictedHidden(connectionActor, { topicId: T1, range: 5 });
+    expect(connAll.nodes.some((node) => node.rawId === work.id)).toBe(true);
+    expect(connAll.mergeCandidates).toEqual([]);
+    expect(connAll.pendingLinks).toEqual([]);
+    const connSearch = await assertRestrictedHidden(connectionActor, { topicId: T1, range: 5, q: '无证据个人实体' });
+    expect(connSearch.nodes.some((node) => node.rawId === work.id)).toBe(false);
+    expect(connSearch.nodes.some((node) => node.rawId === personal.id)).toBe(false);
+    await assertRestrictedHidden(owner, { topicId: T1, perspective: 'work', range: 5 });
+    const workSearch = await assertRestrictedHidden(owner, { topicId: T1, perspective: 'work', range: 5, q: '无证据个人实体' });
+    expect(workSearch.nodes.some((node) => node.rawId === work.id)).toBe(false);
+
+    const workExpansion = await expandWorkQuery({ topicId: T1, userText: '无证据个人实体最近有什么安排' });
+    expect(workExpansion.entityIds).not.toContain(work.id);
+    expect(workExpansion.entityIds).not.toContain(personal.id);
+    expect(workExpansion.terms).toEqual([]);
+
+    // 合规所有者场景：主视角、个人视角仍能看到合并后的名称和个人时间线上的原实体与别名。
+    const allView = await graph.read(owner, { topicId: T1, perspective: 'all', range: 5 }) as unknown as { nodes: Array<{ rawId: string; aliases?: string[] }> };
+    const mergedNode = allView.nodes.find((node) => node.rawId === work.id);
+    expect(mergedNode?.aliases ?? []).toEqual(expect.arrayContaining(['无证据个人实体', '无证据别名']));
+    const personalView = await graph.read(owner, { topicId: T1, perspective: 'personal', range: 5 }) as unknown as { nodes: Array<{ rawId: string; title: string; state?: string; aliases?: string[] }> };
+    expect(personalView.nodes.find((node) => node.rawId === personal.id)).toMatchObject({ title: '无证据个人实体', state: 'active' });
+    expect(personalView.nodes.find((node) => node.rawId === personal.id)?.aliases).toContain('无证据别名');
+    const personalExpansion = await expandPersonalQuery(db, { timelineId: timeline.id, question: '无证据个人实体最近有什么安排' });
+    expect(personalExpansion.entityIds).toContain(personal.id);
+    const personalAliasExpansion = await expandPersonalQuery(db, { timelineId: timeline.id, question: '无证据别名最近有什么安排' });
+    expect(personalAliasExpansion.entityIds).toContain(personal.id);
+
+    // 已有合并记录/旧版本别名只登记了幸存者工作证据：按合并记录里的被并入实体做来源可见性检查。
+    await db.entityAlias.update({ where: { id: alias.id }, data: { evidence: JSON.stringify([{ type: 'memory', id: 'g128-sec-zerowork', revision: 1 }]) } });
+    await assertRestrictedHidden(connectionActor, { topicId: T1, range: 5 });
+    await assertRestrictedHidden(owner, { topicId: T1, perspective: 'work', range: 5 });
+    const legacyWorkExpansion = await expandWorkQuery({ topicId: T1, userText: '无证据个人实体最近有什么安排' });
+    expect(legacyWorkExpansion.entityIds).not.toContain(work.id);
+    const legacyAll = await graph.read(owner, { topicId: T1, perspective: 'all', range: 5 }) as unknown as { nodes: Array<{ rawId: string; aliases?: string[] }> };
+    expect(legacyAll.nodes.find((node) => node.rawId === work.id)?.aliases ?? []).toContain('无证据个人实体');
+
+    // 撤销合并与再次合并：重新启用别名时换成带来源实体的新证据，受限视角仍然不可见。
+    const record = await db.changeRecord.findFirstOrThrow({ where: { entityId: personal.id, entityType: 'entity', operation: 'merge', undoneAt: null } });
+    expect((await submit({ kind: 'change.undo', targetId: record.id, input: {} })).status).toBe('applied');
+    expect((await db.entity.findUniqueOrThrow({ where: { id: personal.id } })).state).toBe('active');
+    expect((await db.entityAlias.findUniqueOrThrow({ where: { id: alias.id } })).state).toBe('rejected');
+    const personalAgain = await db.entity.findUniqueOrThrow({ where: { id: personal.id } });
+    const workAgain = await db.entity.findUniqueOrThrow({ where: { id: work.id } });
+    expect((await submit({ kind: 'entity.merge', targetId: personal.id, expectedRevision: personalAgain.revision, input: { survivorId: work.id, survivorRevision: workAgain.revision } })).status).toBe('applied');
+    const reactivated = await db.entityAlias.findUniqueOrThrow({ where: { id: alias.id } });
+    expect(reactivated.state).toBe('active');
+    const reactivatedEvidence = JSON.parse(reactivated.evidence) as Array<{ type: string; id: string }>;
+    expect(reactivatedEvidence.some((ref) => ref.type === 'entity' && ref.id === personal.id)).toBe(true);
+    expect(reactivatedEvidence.some((ref) => ref.type === 'entity' && ref.id === work.id)).toBe(true);
+    await assertRestrictedHidden(connectionActor, { topicId: T1, range: 5 });
+    await assertRestrictedHidden(owner, { topicId: T1, perspective: 'work', range: 5 });
+    const allAfter = await graph.read(owner, { topicId: T1, perspective: 'all', range: 5 }) as unknown as { nodes: Array<{ rawId: string; aliases?: string[] }> };
+    expect(allAfter.nodes.find((node) => node.rawId === work.id)?.aliases ?? []).toContain('无证据个人实体');
+    expect(allAfter.nodes.find((node) => node.rawId === work.id)?.aliases ?? []).toContain('无证据别名');
+
+    // 合法的同域工作别名没有回退：两侧工作实体都在工作/连接视角可见时，合并别名照常显示并参与扩展。
+    await seedWorkMemory({ id: 'g128-sec-legal-a', title: '合法甲负责接口', content: '合法甲负责接口联调', labels: ['合法甲'] });
+    await seedWorkMemory({ id: 'g128-sec-legal-b', title: '合法乙负责接口', content: '合法乙负责接口验收', labels: ['合法乙'] });
+    const legalA = await workEntity('合法甲');
+    const legalB = await workEntity('合法乙');
+    expect((await submit({ kind: 'entity.merge', targetId: legalA.id, expectedRevision: legalA.revision, input: { survivorId: legalB.id, survivorRevision: legalB.revision } })).status).toBe('applied');
+    const workLegal = await graph.read(owner, { topicId: T1, perspective: 'work', range: 5 }) as unknown as { nodes: Array<{ rawId: string; aliases?: string[] }> };
+    expect(workLegal.nodes.find((node) => node.rawId === legalB.id)?.aliases ?? []).toContain('合法甲');
+    const connLegal = await graph.read(connectionActor, { topicId: T1, range: 5 }) as unknown as { nodes: Array<{ rawId: string; aliases?: string[] }> };
+    expect(connLegal.nodes.find((node) => node.rawId === legalB.id)?.aliases ?? []).toContain('合法甲');
+    const legalExpansion = await expandWorkQuery({ topicId: T1, userText: '合法甲那块接口怎么样' });
+    expect(legalExpansion.entityIds).toContain(legalB.id);
   });
 
   it('B2 退役、旧版本、坏登记和失去时间线授权的证据不能支撑别名或合并', async () => {

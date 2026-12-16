@@ -140,7 +140,7 @@ export async function readUnifiedGraph(input: { actor: Actor; topicId: string | 
     if (!isDerived(link) || !supports(link)) continue;
     derivedLinksOf.set(link.toId, [...(derivedLinksOf.get(link.toId) ?? []), link]);
     const refs = readGraphEvidence(link.evidence);
-    if (!refs.length || !refs.every(readable)) continue;
+    if (!refs.length || !refs.every((ref) => ref.type === 'memory' && readable(ref))) continue;
     visibleLinksOf.set(link.toId, [...(visibleLinksOf.get(link.toId) ?? []), link]);
   }
   const supported = (entity: EntityRow) => (visibleLinksOf.get(entity.id) ?? []).length > 0;
@@ -163,11 +163,34 @@ export async function readUnifiedGraph(input: { actor: Actor; topicId: string | 
   const groupOf = new Map<string, EntityRow[]>();
   for (const entity of visibleEntities) { const key = displayOf.get(entity.id)!; groupOf.set(key, [...(groupOf.get(key) ?? []), entity]); }
 
-  // 别名只对能读到它全部证据的读者显示和参与匹配；没有证据的别名跟着它所属的实体在这个视角的可见性走。
+  // 旧版本合并写下的已确认别名没有来源实体引用，只有工作侧记忆证据：按合并记录里的被并入实体做同样的来源可见性检查，
+  // 防止旧库、旧快照或再次合并留下的行只靠幸存者证据进入受限视角。
+  const legacyAliasIds = aliases
+    .filter((alias) => alias.sourceType === 'confirmed' && !readGraphEvidence(alias.evidence).some((ref) => ref.type === 'entity'))
+    .map((alias) => alias.id);
+  const legacyAliasSource = new Map<string, string>();
+  if (legacyAliasIds.length) {
+    const rows = await personalStore.$queryRaw<Array<{ aliasId: string | null; sourceId: string }>>`
+      SELECT CASE WHEN json_valid(c.after_snapshot) THEN json_extract(c.after_snapshot, '$.aliasId') END AS aliasId, c.entity_id AS sourceId
+      FROM change_records c
+      WHERE c.entity_type = 'entity' AND c.operation = 'merge'
+        AND CASE WHEN json_valid(c.after_snapshot) THEN json_extract(c.after_snapshot, '$.aliasId') END IN (${Prisma.join(legacyAliasIds)})
+      ORDER BY c.created_at DESC`;
+    for (const row of rows) if (row.aliasId && !legacyAliasSource.has(row.aliasId)) legacyAliasSource.set(row.aliasId, row.sourceId);
+  }
+
+  // 别名只对能读到它全部证据的读者显示和参与匹配：记忆证据按当前授权读，实体来源证据要求来源实体在这个视角同样可见；
+  // 没有证据的手工别名跟着它所属的实体在这个视角的可见性走。
   const visibleAliases = new Map<string, string[]>();
   for (const alias of aliases) {
     const refs = readGraphEvidence(alias.evidence);
-    const owner = refs.length ? refs.every(readable) : visibleIds.has(alias.entityId);
+    let owner = refs.length
+      ? refs.every((ref) => (ref.type === 'memory' ? readable(ref) : visibleIds.has(ref.id)))
+      : visibleIds.has(alias.entityId);
+    if (owner && alias.sourceType === 'confirmed' && !refs.some((ref) => ref.type === 'entity')) {
+      const source = legacyAliasSource.get(alias.id);
+      owner = Boolean(source && visibleIds.has(source));
+    }
     if (!owner) continue;
     const target = displayOf.get(alias.entityId);
     if (!target) continue;

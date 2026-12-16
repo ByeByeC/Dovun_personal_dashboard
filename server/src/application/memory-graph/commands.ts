@@ -11,7 +11,7 @@ import { registerUndoHandler, type UndoRecord } from '../undo-registry.js';
 import { recordChange, type MutationContext } from '../workspace-store.js';
 import { assertOwner, type Actor } from '../security.js';
 import { knowledgeFailure, knowledgeNow } from '../knowledge.js';
-import { GRAPH_ALGORITHM, SUPPORTING_SOURCES, deniedBy, normalizeName, readGraphEvidence, personalTopicKey, type GraphEvidence } from './model.js';
+import { GRAPH_ALGORITHM, SUPPORTING_SOURCES, deniedBy, entityEvidenceRefList, entityEvidenceRefs, memoryEvidenceRefs, normalizeName, readGraphEvidence, personalTopicKey, type GraphEvidence, type MemoryGraphEvidence } from './model.js';
 import { loadDenials } from './denial.js';
 import { verifyManualLink } from './backfill.js';
 import { currentOwnerTimeline } from '../../personal/store.js';
@@ -33,9 +33,9 @@ export async function entityEvidence(db: Db, entityId: string): Promise<GraphEvi
   // 已并入它的实体算同一个节点：在合并后的节点上做决议，证据快照带上两侧。
   const members = [entityId, ...(await db.entity.findMany({ where: { state: 'merged', mergedIntoId: entityId }, select: { id: true } })).map((entity) => entity.id)];
   const links = await db.graphLink.findMany({ where: { fromType: 'memory', toType: 'entity', toId: { in: members }, relation: { in: ['label', 'mentions'] }, sourceType: { in: [...SUPPORTING_SOURCES] } }, select: { id: true, fromId: true, evidence: true } });
-  const refs = new Map<string, GraphEvidence>();
+  const refs = new Map<string, MemoryGraphEvidence>();
   for (const link of links) {
-    const registered = readGraphEvidence(link.evidence);
+    const registered = memoryEvidenceRefs(readGraphEvidence(link.evidence));
     // 派生边必须登记有效的来源版本；空证据（例如被拒版本或坏回填）不能支撑任何决议。
     if (!registered.length) throw evidenceStale();
     for (const ref of registered) {
@@ -55,20 +55,37 @@ export async function entityEvidence(db: Db, entityId: string): Promise<GraphEvi
  */
 export async function assertEvidenceCurrent(db: Db, refs: GraphEvidence[]) {
   if (!refs.length) return;
-  const ids = [...new Set(refs.map((ref) => ref.id))];
-  const rows = await db.$queryRaw<Array<{ id: string; revision: number; identityId: string; status: string }>>`SELECT id, revision, identity_id AS identityId, status FROM Memory WHERE id IN (${Prisma.join(ids)})`;
-  const current = new Map(rows.map((row) => [row.id, row]));
-  const denials = await loadDenials(db, ids);
+  const memoryRefs = memoryEvidenceRefs(refs);
+  const entityRefs = entityEvidenceRefList(refs);
   let timelineId: string | null | undefined;
-  for (const ref of refs) {
-    const row = current.get(ref.id);
-    if (!row || row.revision !== ref.revision || row.status !== 'active') throw evidenceStale();
-    if (deniedBy(denials, ref)) throw evidenceStale();
-    if (row.identityId === 'personal') {
-      if (timelineId === undefined) timelineId = (await currentOwnerTimeline(db))?.id ?? null;
-      if (!timelineId) throw evidenceStale();
-      const access = await db.personalFactAccess.findFirst({ where: { memoryId: ref.id, timelineId }, select: { memoryId: true } });
-      if (!access) throw evidenceStale();
+  if (memoryRefs.length) {
+    const ids = [...new Set(memoryRefs.map((ref) => ref.id))];
+    const rows = await db.$queryRaw<Array<{ id: string; revision: number; identityId: string; status: string }>>`SELECT id, revision, identity_id AS identityId, status FROM Memory WHERE id IN (${Prisma.join(ids)})`;
+    const current = new Map(rows.map((row) => [row.id, row]));
+    const denials = await loadDenials(db, ids);
+    for (const ref of memoryRefs) {
+      const row = current.get(ref.id);
+      if (!row || row.revision !== ref.revision || row.status !== 'active') throw evidenceStale();
+      if (deniedBy(denials, ref)) throw evidenceStale();
+      if (row.identityId === 'personal') {
+        if (timelineId === undefined) timelineId = (await currentOwnerTimeline(db))?.id ?? null;
+        if (!timelineId) throw evidenceStale();
+        const access = await db.personalFactAccess.findFirst({ where: { memoryId: ref.id, timelineId }, select: { memoryId: true } });
+        if (!access) throw evidenceStale();
+      }
+    }
+  }
+  if (entityRefs.length) {
+    const ids = [...new Set(entityRefs.map((ref) => ref.id))];
+    const rows = await db.entity.findMany({ where: { id: { in: ids } }, select: { id: true, timelineId: true, state: true } });
+    const current = new Map(rows.map((row) => [row.id, row]));
+    for (const ref of entityRefs) {
+      const row = current.get(ref.id);
+      if (!row || !['active', 'merged'].includes(row.state)) throw evidenceStale();
+      if (row.timelineId) {
+        if (timelineId === undefined) timelineId = (await currentOwnerTimeline(db))?.id ?? null;
+        if (!timelineId || row.timelineId !== timelineId) throw evidenceStale();
+      }
     }
   }
 }
@@ -194,6 +211,8 @@ export function registerMemoryGraphCommands() {
       const survivor = await requireEntity(tx, data.survivorId, data.survivorRevision);
       if (merged.id === survivor.id || merged.state !== 'active' || survivor.state !== 'active') throw failure('INVALID_MERGE', '实体状态已变化，请刷新后重试');
       const evidence = await reviewMergeEvidence(tx, merged, survivor);
+      // 合并别名登记来源实体（被并入实体和幸存者）与记忆证据：受限视角看不到任一来源实体时，别名不可见。
+      const aliasEvidence: GraphEvidence[] = [...evidence, ...entityEvidenceRefs(merged.id, survivor.id)];
       const timestamp = knowledgeNow();
       const mergedAfter = await commitEntity(tx, merged, merged.revision, { state: 'merged', mergedIntoId: survivor.id, revision: { increment: 1 } }, timestamp);
       const survivorAfter = await commitEntity(tx, survivor, survivor.revision, { revision: { increment: 1 } }, timestamp);
@@ -205,19 +224,19 @@ export function registerMemoryGraphCommands() {
       let alias: AliasRow | null = null;
       if (!taken) {
         const existing = (await tx.entityAlias.findUnique({ where: { entityId_alias: { entityId: survivor.id, alias: name } } })) as AliasRow | null;
-        if (!existing) alias = await tx.entityAlias.create({ data: { entityId: survivor.id, alias: name, normalized: normalizeName(name), sourceType: 'confirmed', evidence: JSON.stringify(evidence), algorithm: GRAPH_ALGORITHM, createdAt: timestamp, updatedAt: timestamp } });
+        if (!existing) alias = await tx.entityAlias.create({ data: { entityId: survivor.id, alias: name, normalized: normalizeName(name), sourceType: 'confirmed', evidence: JSON.stringify(aliasEvidence), algorithm: GRAPH_ALGORITHM, createdAt: timestamp, updatedAt: timestamp } });
         else if (existing.state === 'rejected' && existing.sourceType === 'confirmed') {
           const prior = await tx.changeRecord.findFirst({ where: { entityId: merged.id, entityType: 'entity', operation: 'merge', undoneAt: { not: null } }, orderBy: { createdAt: 'desc' } });
           const priorAliasId = prior?.afterSnapshot ? (JSON.parse(prior.afterSnapshot) as { aliasId?: string | null }).aliasId : null;
           const ownerRejected = await tx.changeRecord.count({ where: { entityId: existing.id, entityType: 'entityAlias', operation: 'reject', createdAt: { gte: prior?.createdAt ?? timestamp } } });
           if (priorAliasId === existing.id && !ownerRejected) {
-            const restored = await tx.entityAlias.updateMany({ where: { id: existing.id, state: 'rejected' }, data: { state: 'active', evidence: JSON.stringify(evidence), updatedAt: timestamp } });
+            const restored = await tx.entityAlias.updateMany({ where: { id: existing.id, state: 'rejected' }, data: { state: 'active', evidence: JSON.stringify(aliasEvidence), updatedAt: timestamp } });
             if (!restored.count) throw failure('VERSION_CONFLICT', '别名已有后续修改');
             alias = (await tx.entityAlias.findUniqueOrThrow({ where: { id: existing.id } })) as AliasRow;
           }
         }
       }
-      await recordChange(tx, 'entity', merged.id, 'merge', merged, { ...mergedAfter, survivorId: survivor.id, survivorRevision: survivorAfter.revision, aliasId: alias?.id ?? null, evidence }, context);
+      await recordChange(tx, 'entity', merged.id, 'merge', merged, { ...mergedAfter, survivorId: survivor.id, survivorRevision: survivorAfter.revision, aliasId: alias?.id ?? null, evidence: aliasEvidence }, context);
       for (const timelineId of new Set([merged.timelineId, survivor.timelineId].filter((item): item is string => Boolean(item)))) await syncTimelineMentions(tx, timelineId);
       return { merged: mergedAfter, survivor: survivorAfter, alias };
     },

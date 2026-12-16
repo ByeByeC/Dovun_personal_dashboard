@@ -51,19 +51,35 @@ export async function expandWorkQuery(input: { topicId: string | null; userText:
       )))`;
   const aliases = await db.$queryRaw<Array<{ entityId: string; alias: string; normalized: string; evidence: string; unreadable: number | bigint }>>`
     SELECT a.entityId, a.alias, a.normalized, a.evidence,
-      (SELECT count(*) FROM json_each(a.evidence) x WHERE NOT EXISTS (
-        SELECT 1 FROM Memory m WHERE m.id = json_extract(x.value, '$.id') AND m.revision = json_extract(x.value, '$.revision')
-          AND m.status = 'active'
-          AND ((m.identity_id = 'work' AND (m.topicId IS NULL OR m.topicId = ${topicId}))
-            OR (m.identity_id = 'personal' AND EXISTS (SELECT 1 FROM PersonalFactAccess pa WHERE pa.memoryId = m.id AND pa.work = 1)))
-          AND NOT EXISTS (SELECT 1 FROM MemoryGraphDenial d WHERE d.memoryId = m.id AND d.revision >= m.revision AND (d.audience IS NULL OR d.audience = 'work'))
+      (SELECT count(*) FROM json_each(a.evidence) x WHERE NOT (
+        (json_extract(x.value, '$.type') = 'memory' AND EXISTS (
+          SELECT 1 FROM Memory m WHERE m.id = json_extract(x.value, '$.id') AND m.revision = json_extract(x.value, '$.revision')
+            AND m.status = 'active'
+            AND ((m.identity_id = 'work' AND (m.topicId IS NULL OR m.topicId = ${topicId}))
+              OR (m.identity_id = 'personal' AND EXISTS (SELECT 1 FROM PersonalFactAccess pa WHERE pa.memoryId = m.id AND pa.work = 1)))
+            AND NOT EXISTS (SELECT 1 FROM MemoryGraphDenial d WHERE d.memoryId = m.id AND d.revision >= m.revision AND (d.audience IS NULL OR d.audience = 'work'))
+        ))
+        OR (json_extract(x.value, '$.type') = 'entity' AND EXISTS (
+          SELECT 1 FROM Entity e WHERE e.id = json_extract(x.value, '$.id') AND e.timelineId IS NULL
+            AND (e.topicId IS NULL OR e.topicId = ${topicId}) AND e.state IN ('active', 'merged')
+        ))
       )) AS unreadable
     FROM EntityAlias a
     WHERE a.state = 'active' AND a.sourceType IN (${Prisma.join([...SUPPORTING_SOURCES])})
       AND a.entityId IN (SELECT e.id FROM Entity e WHERE e.timelineId IS NULL AND (e.topicId IS NULL OR e.topicId = ${topicId})
         AND (e.state = 'active' OR (e.state = 'merged' AND NOT EXISTS (
           SELECT 1 FROM Entity t WHERE t.id = e.mergedIntoId AND t.timelineId IS NULL AND t.state = 'active' AND (t.topicId IS NULL OR t.topicId = ${topicId})
-        ))))`;
+        ))))
+      AND (
+        a.sourceType <> 'confirmed'
+        OR EXISTS (SELECT 1 FROM json_each(a.evidence) x WHERE json_extract(x.value, '$.type') = 'entity')
+        OR EXISTS (
+          SELECT 1 FROM change_records c JOIN Entity src ON src.id = c.entity_id
+          WHERE c.entity_type = 'entity' AND c.operation = 'merge'
+            AND CASE WHEN json_valid(c.after_snapshot) THEN json_extract(c.after_snapshot, '$.aliasId') END = a.id
+            AND src.timelineId IS NULL AND (src.topicId IS NULL OR src.topicId = ${topicId}) AND src.state IN ('active', 'merged')
+        )
+      )`;
   const reads = 2;
   const byId = new Map(entities.map((entity) => [entity.id, entity]));
   const hits: Array<{ matched: string; entityId: string }> = [];
@@ -111,18 +127,33 @@ export async function expandPersonalQuery(tx: Db, input: { timelineId: string; q
       )))`;
   const aliases = await tx.$queryRaw<Array<{ entityId: string; alias: string; normalized: string; unreadable: number | bigint }>>`
     SELECT a.entityId, a.alias, a.normalized,
-      (SELECT count(*) FROM json_each(a.evidence) x WHERE NOT EXISTS (
-        SELECT 1 FROM PersonalFactAccess pa JOIN Memory m ON m.id = pa.memoryId
-        WHERE pa.timelineId = ${input.timelineId} AND m.identity_id = 'personal' AND m.status = 'active'
-          AND m.id = json_extract(x.value, '$.id') AND m.revision = json_extract(x.value, '$.revision')
-          AND NOT EXISTS (SELECT 1 FROM MemoryGraphDenial d WHERE d.memoryId = m.id AND d.revision >= m.revision AND d.audience IS NULL)
+      (SELECT count(*) FROM json_each(a.evidence) x WHERE NOT (
+        (json_extract(x.value, '$.type') = 'memory' AND EXISTS (
+          SELECT 1 FROM PersonalFactAccess pa JOIN Memory m ON m.id = pa.memoryId
+          WHERE pa.timelineId = ${input.timelineId} AND m.identity_id = 'personal' AND m.status = 'active'
+            AND m.id = json_extract(x.value, '$.id') AND m.revision = json_extract(x.value, '$.revision')
+            AND NOT EXISTS (SELECT 1 FROM MemoryGraphDenial d WHERE d.memoryId = m.id AND d.revision >= m.revision AND d.audience IS NULL)
+        ))
+        OR (json_extract(x.value, '$.type') = 'entity' AND EXISTS (
+          SELECT 1 FROM Entity e WHERE e.id = json_extract(x.value, '$.id') AND e.timelineId = ${input.timelineId} AND e.state IN ('active', 'merged')
+        ))
       )) AS unreadable
     FROM EntityAlias a
     WHERE a.state = 'active' AND a.sourceType IN (${Prisma.join([...SUPPORTING_SOURCES])})
       AND a.entityId IN (SELECT e.id FROM Entity e WHERE e.timelineId = ${input.timelineId}
         AND (e.state = 'active' OR (e.state = 'merged' AND NOT EXISTS (
           SELECT 1 FROM Entity t WHERE t.id = e.mergedIntoId AND t.timelineId = ${input.timelineId} AND t.state = 'active'
-        ))))`;
+        ))))
+      AND (
+        a.sourceType <> 'confirmed'
+        OR EXISTS (SELECT 1 FROM json_each(a.evidence) x WHERE json_extract(x.value, '$.type') = 'entity')
+        OR EXISTS (
+          SELECT 1 FROM change_records c JOIN Entity src ON src.id = c.entity_id
+          WHERE c.entity_type = 'entity' AND c.operation = 'merge'
+            AND CASE WHEN json_valid(c.after_snapshot) THEN json_extract(c.after_snapshot, '$.aliasId') END = a.id
+            AND src.timelineId = ${input.timelineId} AND src.state IN ('active', 'merged')
+        )
+      )`;
   const byId = new Map(entities.map((entity) => [entity.id, entity]));
   const hits: Array<{ matched: string; entityId: string }> = [];
   for (const entity of entities) {

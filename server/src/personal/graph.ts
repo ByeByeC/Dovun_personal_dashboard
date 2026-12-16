@@ -3,7 +3,7 @@
 // 这些函数只管数据，不注册命令；命令在 application/memory-graph/commands.ts，全部只对所有者开放。
 
 import { Prisma, type PrismaClient } from '@prisma/client';
-import { GRAPH_ALGORITHM, SUPPORTING_SOURCES, memoryEvidence, normalizeName, readGraphEvidence } from '../application/memory-graph/model.js';
+import { GRAPH_ALGORITHM, SUPPORTING_SOURCES, memoryEvidence, memoryEvidenceRefs, normalizeName, readGraphEvidence } from '../application/memory-graph/model.js';
 import { loadDenials } from '../application/memory-graph/denial.js';
 
 type Db = Prisma.TransactionClient | PrismaClient;
@@ -28,12 +28,28 @@ export async function personalNames(db: Db, timelineId: string): Promise<Persona
   const activeInTimeline = new Set(all.filter((entity) => entity.state === 'active').map((entity) => entity.id));
   const entities = all.filter((entity) => entity.state === 'active' || !entity.mergedIntoId || !activeInTimeline.has(entity.mergedIntoId));
   const aliases = entities.length ? await db.entityAlias.findMany({ where: { entityId: { in: entities.map((entity) => entity.id) }, state: 'active', sourceType: { in: [...SUPPORTING_SOURCES] } } }) : [];
-  const versions = await personalEvidenceVersions(db, timelineId, aliases.flatMap((alias) => readGraphEvidence(alias.evidence).map((ref) => ref.id)));
+  const memoryIds = aliases.flatMap((alias) => memoryEvidenceRefs(readGraphEvidence(alias.evidence)).map((ref) => ref.id));
+  const versions = await personalEvidenceVersions(db, timelineId, memoryIds);
+  const entityRefIds = new Set(all.map((entity) => entity.id));
+  // 旧版本合并别名没有来源实体引用：按合并记录里的被并入实体核对它是否在当前个人时间线上。
+  const legacyIds = aliases.filter((alias) => alias.sourceType === 'confirmed' && !readGraphEvidence(alias.evidence).some((ref) => ref.type === 'entity')).map((alias) => alias.id);
+  const legacySource = new Map<string, string>();
+  if (legacyIds.length) {
+    const rows = await db.$queryRaw<Array<{ aliasId: string | null; sourceId: string }>>`
+      SELECT CASE WHEN json_valid(c.after_snapshot) THEN json_extract(c.after_snapshot, '$.aliasId') END AS aliasId, c.entity_id AS sourceId
+      FROM change_records c
+      WHERE c.entity_type = 'entity' AND c.operation = 'merge'
+        AND CASE WHEN json_valid(c.after_snapshot) THEN json_extract(c.after_snapshot, '$.aliasId') END IN (${Prisma.join(legacyIds)})
+      ORDER BY c.created_at DESC`;
+    for (const row of rows) if (row.aliasId && !legacySource.has(row.aliasId)) legacySource.set(row.aliasId, row.sourceId);
+  }
   const names: PersonalName[] = entities.map((entity) => ({ entityId: entity.id, name: entity.displayName ?? entity.name, normalized: normalizeName(entity.displayName ?? entity.name), kind: 'name' as const }));
   for (const alias of aliases) {
     const refs = readGraphEvidence(alias.evidence);
-    // 没有证据的别名跟着实体走（所有者刚建的）；有证据的必须全部读得到，跨域带来的别名不进个人视角。
-    if (refs.length && !refs.every((ref) => versions.get(ref.id) === ref.revision)) continue;
+    // 没有证据的手工别名跟着实体走（所有者刚建的）；有证据的必须全部读得到，实体来源别名还要求来源实体在本时间线可见。
+    let readable = refs.length ? refs.every((ref) => (ref.type === 'memory' ? versions.get(ref.id) === ref.revision : entityRefIds.has(ref.id))) : true;
+    if (readable && alias.sourceType === 'confirmed' && !refs.some((ref) => ref.type === 'entity')) readable = entityRefIds.has(legacySource.get(alias.id) ?? '');
+    if (!readable) continue;
     names.push({ entityId: alias.entityId, name: alias.alias, normalized: alias.normalized, kind: 'alias' });
   }
   return names.filter((item) => item.normalized.length > 0);
@@ -58,7 +74,7 @@ export async function syncPersonalMentions(tx: Db, input: { timelineId: string; 
   for (const link of existing) {
     if (!desired.has(link.toId)) await tx.graphLink.delete({ where: { id: link.id } });
     else if (link.sourceType === 'legacy' || link.sourceType === 'derived') {
-      const [ref] = readGraphEvidence(link.evidence);
+      const ref = memoryEvidenceRefs(readGraphEvidence(link.evidence))[0];
       if (link.sourceType === 'legacy' || !ref || ref.revision !== input.memory.revision) await tx.graphLink.update({ where: { id: link.id }, data: { ...source, revision: { increment: 1 } } });
     }
   }
