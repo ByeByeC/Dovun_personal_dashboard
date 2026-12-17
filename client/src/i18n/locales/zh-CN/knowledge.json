@@ -137,7 +137,10 @@
     "includeHistory": "包含历史记忆和归档材料",
 
     "perspective": "视角",
-    "perspectives": {"all": "我的全部", "work": "工作助手", "study": "学习助手", "personal": "个人助手"},    "sidebar": "图谱侧栏",
+    "perspectives": {"all": "我的全部", "work": "工作助手", "study": "学习助手", "personal": "个人助手"},
+    "personalEntry": "图谱",
+    "personalTitle": "个人图谱",
+    "sidebar": "图谱侧栏",
     "panels": {
       "read": "解读",
       "open": "查看",

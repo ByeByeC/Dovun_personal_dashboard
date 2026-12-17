@@ -9,6 +9,7 @@ import { assertOwner, type Actor } from './security.js';
 import { currentLocale, localize } from '../i18n/index.js';
 import { checkKnowledgeScope, knowledgeFailure, knowledgeHash, knowledgeNow, mentionNames, memoryOrigin, persistMemory, readEvidence, readLabels, syncLabelEntities, type EvidenceRef, type KnowledgeDb } from './knowledge.js';
 import { GRAPH_ALGORITHM, GRAPH_PERSPECTIVES, INBOX_SCOPE, isGraphPerspective, topicScope } from './memory-graph/model.js';
+import { graphPerspectives } from './memory-graph/capabilities.js';
 import { memoryGraphEnabled } from './memory-graph/flag.js';
 import { readUnifiedGraph } from './memory-graph/read.js';
 import { registerMemoryGraphCommands } from './memory-graph/commands.js';
@@ -108,11 +109,18 @@ export class KnowledgeGraph {
     return { branches, entries };
   }
 
+  /** 当前调用者可用的图谱视角；界面入口只跟这份声明同步，不自行探测开关。 */
+  async capabilities(actor: Actor) {
+    return { perspectives: graphPerspectives(actor) };
+  }
+
   async read(actor: Actor, input: { topicId: string | null; q?: string; mode?: 'fast' | 'smart'; range?: number; focusType?: NodeType; focusId?: string; includeHistory?: boolean; perspective?: (typeof GRAPH_PERSPECTIVES)[number] }) {
     const query = graphQuery.parse(input);
     await checkKnowledgeScope(prisma, actor, input.topicId);
     // 统一图谱（#128）：开关打开时走带视角的读取，先按视角取证据再归并；关闭时读路径不看新列，和原来一样。
     if (memoryGraphEnabled()) return readUnifiedGraph({ actor, topicId: input.topicId, q: query.q, mode: query.mode, range: query.range, focusType: query.focusType, focusId: query.focusId, includeHistory: query.includeHistory, perspective: query.perspective ?? 'all' });
+    // 关闭态保持原工作图可读，但没有个人/学习视角：显式请求不支持的视角必须明确拒绝，不能忽略参数静默返回工作记忆。
+    if (query.perspective && !graphPerspectives(actor).includes(query.perspective)) throw knowledgeFailure('GRAPH_PERSPECTIVE_UNAVAILABLE', '当前图谱不支持这个视角', 409);
     const topicId = input.topicId;
     const [memories, materials, tasks, entities, links] = await Promise.all([
       prisma.memory.findMany({ where: { topicId, ...(query.includeHistory ? {} : { status: 'active' }) } }),
