@@ -2,6 +2,9 @@ import { assemblePreviewMessages } from '../src/agent/assemble.js';
 import { contextFromRequest } from '../src/agent/chat-context.js';
 import { PERSONAL_FACTS, startMemoryWorld, stableText, STAMP } from './memory-fixture.js';
 
+// 合成环境的类型入口：src 下的 TS 测试从这里拿到带类型的夹具，夹具本身留在 test/ 里。
+export { bulkMemories, requestText, stableRequest, startMemoryWorld, STAMP } from './memory-fixture.js';
+
 /**
  * 等价护航用的固定输入：一组覆盖三类助手、多轮工具调用、清单范围、续聊历史、预览和撤回之后的合成对话。
  * 抽共用入口之前（提交 f758473）用它捕获出 memory-access-golden.json；之后每次测试重放同一组输入，

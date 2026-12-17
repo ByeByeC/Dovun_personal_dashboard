@@ -141,7 +141,9 @@
     "nodesLabel": "Nodes in the graph",
     "noNodes": "This graph has no nodes yet.",
     "includeHistory": "Include historical memory and archived materials",
-    "sidebar": "Graph sidebar",
+
+    "perspective": "Perspective",
+    "perspectives": {"all": "All of mine", "work": "Work assistant", "study": "Study assistant", "personal": "Personal assistant"},    "sidebar": "Graph sidebar",
     "panels": {
       "read": "Explain",
       "open": "Open",
@@ -159,6 +161,7 @@
     },
     "nodeMeta": "{{type}} · {{kind}}",
     "noExcerpt": "No further summary.",
+    "aliases": "Aliases: {{aliases}}",
     "neighbors": "Direct neighbors",
     "noNeighbors": "No directly connected nodes.",
     "selectNode": "Select a node to see it and its neighbors.",

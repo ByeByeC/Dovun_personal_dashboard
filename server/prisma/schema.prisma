@@ -569,6 +569,8 @@ model MemoryVersion {
   memory Memory @relation(fields: [memoryId], references: [id], onDelete: Restrict)
   @@unique([memoryId, revision])
 }
+/// 一个实体空间：工作实体的 topicKey 是清单编号（收集箱为空串），个人实体的 topicKey 是「@personal:时间线」。
+/// name 是范围内的名称键；显示名、限定词、别名只是属性，身份只看 id。
 model Entity {
   id String @id @default(cuid())
   topicKey String
@@ -579,9 +581,38 @@ model Entity {
   revision Int @default(1)
   createdAt String
   updatedAt String
+  displayName String?
+  qualifier String?
+  /// active | retired | merged
+  state String @default("active")
+  mergedIntoId String?
+  timelineId String?
+  aliases EntityAlias[]
   @@unique([topicKey, name])
   @@index([topicId, kind])
+  @@index([timelineId, state])
+  @@index([mergedIntoId])
 }
+
+/// 每个别名自带证据。手工别名的证据是做决议时实体的证据快照，读不到全部证据的视角看不到这个别名。
+model EntityAlias {
+  id String @id @default(cuid())
+  entityId String
+  alias String
+  normalized String
+  /// derived | manual | confirmed | candidate | rejected
+  sourceType String @default("manual")
+  evidence String @default("[]")
+  /// active | rejected
+  state String @default("active")
+  algorithm String?
+  createdAt String
+  updatedAt String
+  entity Entity @relation(fields: [entityId], references: [id], onDelete: Cascade)
+  @@unique([entityId, alias])
+  @@index([normalized, state])
+}
+
 model GraphLink {
   id String @id @default(cuid())
   topicId String?
@@ -592,9 +623,33 @@ model GraphLink {
   relation String
   note String @default("")
   createdAt String
+  /// 关系行的乐观版本；核验、拒绝、回填和派生证据更新时递增，陈旧写入按版本冲突拒绝。
+  revision Int @default(1)
+  /// legacy | derived | manual | confirmed | candidate | rejected。legacy 是迁移后还没回填分类的行，任何视角都看不到。
+  sourceType String @default("legacy")
+  /// pending | verified | not_required。手工边的清单授权核验状态。
+  verification String @default("pending")
+  /// 核验通过时记下的清单授权：topic:<编号> 或 inbox。
+  verifiedScope String?
+  /// 来源记忆编号、版本、哈希。手工边保持空数组，不补造记忆证据。
+  evidence String @default("[]")
+  algorithm String?
   @@unique([fromType, fromId, toType, toId, relation])
   @@index([fromId, fromType])
   @@index([toId, toType])
+}
+
+/// 拒绝记录：撤回、退役、硬删除按「记忆编号 + 版本」登记。回填、副本并入和图读取遇到被拒版本一律丢弃。
+/// 只追加；版本大于拒绝版本的行不受影响。
+model MemoryGraphDenial {
+  id String @id
+  memoryId String
+  revision Int
+  /// retire | delete | revoke
+  reason String
+  audience String?
+  createdAt String
+  @@index([memoryId, revision])
 }
 model WorkingBrief {
   id String @id @default(cuid())

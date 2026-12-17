@@ -4,6 +4,8 @@ import { personalStore as db } from '../infrastructure/prisma.js';
 import { DomainError } from '../domain/task.js';
 import { z } from 'zod';
 import { currentOwnerTimeline, missing } from './store.js';
+import { recordDenial } from '../application/memory-graph/denial.js';
+import { syncPersonalMentions } from './graph.js';
 
 export const factInput = z
   .object({
@@ -79,7 +81,12 @@ export async function applyFact(tx: Prisma.TransactionClient, row: PersonalTurn,
     if (!result.count) throw new DomainError('VERSION_CONFLICT', '记忆已变更，请刷新后再操作', 409);
     fact = await tx.memory.findUniqueOrThrow({ where: { id: memoryId } });
     await tx.personalFactAccess.update({ where: { memoryId }, data: { ...grants, sourceSeq: row.seq } });
+    // 拒绝记录（统一图谱 A2）：退役登记整条；被取消的受众登记撤回，这个版本及更早的证据对该受众作废。
+    if (action === 'retire') await recordDenial(tx, { memoryId: fact.id, revision: fact.revision, reason: 'retire', now: stamp });
+    for (const audience of ['work', 'study'] as const) if (access[audience] && !grants[audience]) await recordDenial(tx, { memoryId: fact.id, revision: fact.revision, reason: 'revoke', audience, now: stamp });
   }
+  // 个人事实的提及边按正文里精确出现的实体本名和别名重算；确定性规则，不需要确认。
+  await syncPersonalMentions(tx, { timelineId, memory: fact });
   const {
     id,
     identityId: _identity,

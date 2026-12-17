@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Activity, BookOpen, CalendarClock, Laptop, PanelLeft, Search } from 'lucide-react';
+import { Activity, BookOpen, CalendarClock, Laptop, Network, PanelLeft, Search } from 'lucide-react';
 import { api, ApiError } from '@/lib/api.js';
 import { Button } from '@/components/ui/button.js';
 import { NavIconButton } from '@/components/ui/nav-buttons.js';
@@ -12,6 +12,7 @@ import { SourcePreview } from '@/components/chat/SourceLinks.js';
 import { Surface } from '@/components/ui/surface.js';
 import mark from '@/assets/dovun-mark.svg';
 import type { AssistantSource } from '../../../../server/src/domain/assistant-source.js';
+import { KnowledgeGraph } from '@/components/workspace/KnowledgeGraph.js';
 import { PersonalDevicePicker } from './PersonalDevicePicker.js';
 import { PersonalTools, type Tool } from './PersonalTools.js';
 import { PersonalSchedules } from './PersonalSchedules.js';
@@ -57,7 +58,7 @@ function PersonalTimeline({ scope, mobile, openNavigation }: PersonalPageProps) 
   const [sending, setSending] = useState(false);
   const [error, setError] = useState('');
   const [menu, setMenu] = useState(false);
-  const [tool, setTool] = useState<Tool | 'activity' | 'schedules'>();
+  const [tool, setTool] = useState<Tool | 'activity' | 'schedules' | 'graph'>();
   const [pickerRow, setPickerRow] = useState<Turn>();
   const [quote, setQuote] = useState<Turn>();
   const [original, setOriginal] = useState<Turn>();
@@ -311,6 +312,9 @@ function PersonalTimeline({ scope, mobile, openNavigation }: PersonalPageProps) 
                 {v2 && <Button type="button" variant="row" size="bare" className="workspace-row flex min-h-11 items-center gap-3 px-2 py-2 text-left" onClick={() => choose('schedules')}>
                   <CalendarClock size={17} aria-hidden="true" />{t('personal.schedule.title')}
                 </Button>}
+                <Button type="button" variant="row" size="bare" className="workspace-row flex min-h-11 items-center gap-3 px-2 py-2 text-left" onClick={() => choose('graph')}>
+                  <Network size={17} aria-hidden="true" />{t('knowledge:graph.personalEntry')}
+                </Button>
               </Surface>
             </ConversationSheet>
           )}
@@ -321,6 +325,13 @@ function PersonalTimeline({ scope, mobile, openNavigation }: PersonalPageProps) 
             />
           )}
           {line && v2 && tool === 'schedules' && <PersonalSchedules key={line} line={line} returnFocus={toolsTrigger} close={() => setTool(undefined)} />}
+          {tool === 'graph' && (
+            <ConversationSheet title={t('knowledge:graph.personalTitle')} onClose={() => setTool(undefined)} returnFocus={toolsTrigger}>
+              <div className="min-w-0 p-4">
+                <KnowledgeGraph topicId={null} initialPerspective="personal" hideWritePanels />
+              </div>
+            </ConversationSheet>
+          )}
           {v2 && tool === 'activity' && (
             <ConversationSheet title={p('activity')} onClose={() => setTool(undefined)} returnFocus={activityTrigger}>
               <div className="grid gap-2 overflow-y-auto px-4 pb-4">

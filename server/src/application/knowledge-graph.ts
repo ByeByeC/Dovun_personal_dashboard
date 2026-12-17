@@ -8,15 +8,21 @@ import { recordChange, type MutationContext } from './workspace-store.js';
 import { assertOwner, type Actor } from './security.js';
 import { currentLocale, localize } from '../i18n/index.js';
 import { checkKnowledgeScope, knowledgeFailure, knowledgeHash, knowledgeNow, mentionNames, memoryOrigin, persistMemory, readEvidence, readLabels, syncLabelEntities, type EvidenceRef, type KnowledgeDb } from './knowledge.js';
+import { GRAPH_ALGORITHM, GRAPH_PERSPECTIVES, INBOX_SCOPE, isGraphPerspective, topicScope } from './memory-graph/model.js';
+import { memoryGraphEnabled } from './memory-graph/flag.js';
+import { readUnifiedGraph } from './memory-graph/read.js';
+import { registerMemoryGraphCommands } from './memory-graph/commands.js';
+import { verifyManualLink } from './memory-graph/backfill.js';
+import { syncTimelineMentions } from '../personal/graph.js';
 
 const entityKinds = ['concept', 'person', 'tool', 'project', 'other'] as const;
 const nodeTypes = ['memory', 'material', 'task', 'artifact', 'entity'] as const;
-type NodeType = typeof nodeTypes[number];
+export type NodeType = typeof nodeTypes[number];
 const entitySchema = z.object({ topicId: z.string().min(1).nullable().default(null), name: z.string().trim().min(1).max(80), kind: z.enum(entityKinds).default('concept'), description: z.string().max(2000).default('') }).strict();
 const entityUpdateSchema = z.object({ name: z.string().trim().min(1).max(80).optional(), kind: z.enum(entityKinds).optional(), description: z.string().max(2000).optional() }).strict();
 const linkSchema = z.object({ topicId: z.string().min(1).nullable().default(null), fromType: z.enum(nodeTypes), fromId: z.string().min(1), toType: z.enum(nodeTypes), toId: z.string().min(1), relation: z.enum(['related', 'about', 'contrasts']), note: z.string().max(500).default('') }).strict();
 const crystalSchema = z.object({ topicId: z.string().min(1).nullable().default(null), entityId: z.string().min(1), title: z.string().trim().min(1).max(300).optional(), content: z.string().min(1).max(500_000).optional(), reason: z.string().trim().min(1).max(1000).default('多条记忆沉淀为稳定参考') }).strict();
-const graphQuery = z.object({ q: z.string().max(500).default(''), mode: z.enum(['fast', 'smart']).default('fast'), range: z.number().int().min(1).max(5).default(1), focusType: z.enum(nodeTypes).optional(), focusId: z.string().min(1).optional(), includeHistory: z.boolean().default(false) });
+const graphQuery = z.object({ q: z.string().max(500).default(''), mode: z.enum(['fast', 'smart']).default('fast'), range: z.number().int().min(1).max(5).default(1), focusType: z.enum(nodeTypes).optional(), focusId: z.string().min(1).optional(), includeHistory: z.boolean().default(false), perspective: z.enum([...GRAPH_PERSPECTIVES]).optional() });
 
 const nodeKey = (type: string, id: string) => `${type}:${id}`;
 const normalize = (value: string) => value.normalize('NFKC').toLocaleLowerCase('en-US').replace(/\s+/g, ' ').trim();
@@ -24,14 +30,15 @@ const dayKey = (iso: string) => iso.slice(0, 10);
 const dayLabel = (key: string) => { const [year, month, day] = key.split('-'); return currentLocale() === 'en' ? `${new Date(Date.UTC(Number(year), Number(month) - 1, 1)).toLocaleString('en-US', { month: 'short', timeZone: 'UTC' })} ${Number(day)}, ${year}` : `${year}年${Number(month)}月${Number(day)}日`; };
 const excerpt = (value: string, size = 240) => value.replace(/\s+/g, ' ').trim().slice(0, size);
 
-export type GraphNode = { id: string; rawId: string; type: NodeType; title: string; kind?: string; status?: string; excerpt?: string; description?: string; importance?: number; labels?: string[]; origin?: string; revision?: number; memoryCount?: number; createdAt?: string };
-export type GraphEdge = { id: string; from: string; to: string; relation: string; note?: string; manual: boolean };
+export type GraphNode = { id: string; rawId: string; type: NodeType; title: string; kind?: string; status?: string; excerpt?: string; description?: string; importance?: number; labels?: string[]; origin?: string; revision?: number; memoryCount?: number; createdAt?: string; aliases?: string[]; state?: string; mergedFrom?: string[]; mergedInto?: string };
+export type GraphEdge = { id: string; from: string; to: string; relation: string; note?: string; manual: boolean; source?: 'derived' | 'manual' | 'confirmed' };
 
+/** 节点所属的清单；个人实体没有清单，带 timelineId。 */
 async function located(tx: KnowledgeDb, type: NodeType, id: string) {
   if (type === 'memory') { const row = await tx.memory.findUnique({ where: { id } }); return row && { topicId: row.topicId, title: row.title }; }
   if (type === 'material') { const row = await tx.material.findUnique({ where: { id } }); return row && { topicId: row.topicId, title: row.title }; }
   if (type === 'task') { const row = await tx.task.findUnique({ where: { id } }); return row && { topicId: row.topicId, title: row.title }; }
-  if (type === 'entity') { const row = await tx.entity.findUnique({ where: { id } }); return row && { topicId: row.topicId, title: row.name }; }
+  if (type === 'entity') { const row = await tx.entity.findUnique({ where: { id } }); return row && { topicId: row.topicId, title: row.name, timelineId: row.timelineId }; }
   const row = await tx.artifact.findUnique({ where: { id }, include: { run: { include: { handoff: true } } } });
   if (!row) return null;
   const task = await tx.task.findUnique({ where: { id: row.run.handoff.taskId } });
@@ -101,15 +108,17 @@ export class KnowledgeGraph {
     return { branches, entries };
   }
 
-  async read(actor: Actor, input: { topicId: string | null; q?: string; mode?: 'fast' | 'smart'; range?: number; focusType?: NodeType; focusId?: string; includeHistory?: boolean }) {
+  async read(actor: Actor, input: { topicId: string | null; q?: string; mode?: 'fast' | 'smart'; range?: number; focusType?: NodeType; focusId?: string; includeHistory?: boolean; perspective?: (typeof GRAPH_PERSPECTIVES)[number] }) {
     const query = graphQuery.parse(input);
     await checkKnowledgeScope(prisma, actor, input.topicId);
+    // 统一图谱（#128）：开关打开时走带视角的读取，先按视角取证据再归并；关闭时读路径不看新列，和原来一样。
+    if (memoryGraphEnabled()) return readUnifiedGraph({ actor, topicId: input.topicId, q: query.q, mode: query.mode, range: query.range, focusType: query.focusType, focusId: query.focusId, includeHistory: query.includeHistory, perspective: query.perspective ?? 'all' });
     const topicId = input.topicId;
     const [memories, materials, tasks, entities, links] = await Promise.all([
       prisma.memory.findMany({ where: { topicId, ...(query.includeHistory ? {} : { status: 'active' }) } }),
       prisma.material.findMany({ where: { topicId, sourceTaskId: null, ...(query.includeHistory ? {} : { archivedAt: null }) }, include: { versions: { orderBy: { revision: 'desc' }, take: 1 } } }),
       prisma.task.findMany({ where: { topicId, ...(query.includeHistory ? {} : { deletedAt: null }) } }),
-      prisma.entity.findMany({ where: { topicId } }),
+      prisma.entity.findMany({ where: { topicId, timelineId: null } }),
       prisma.graphLink.findMany({ where: { topicId } }),
     ]);
     const taskIds = new Set(tasks.map((task) => task.id));
@@ -162,10 +171,10 @@ export class KnowledgeGraph {
     return { nodes: kept, edges: edges.filter((edge) => keptIds.has(edge.from) && keptIds.has(edge.to)), focusIds: seeds.filter((id) => keptIds.has(id)), truncated, mode: query.mode, range: query.range };
   }
 
-  async answer(actor: Actor, input: { topicId: string | null; question: string; mode?: 'fast' | 'smart'; range?: number }, complete: (messages: Array<{ role: 'system' | 'user'; content: string }>) => Promise<string>) {
+  async answer(actor: Actor, input: { topicId: string | null; question: string; mode?: 'fast' | 'smart'; range?: number; perspective?: (typeof GRAPH_PERSPECTIVES)[number] }, complete: (messages: Array<{ role: 'system' | 'user'; content: string }>) => Promise<string>) {
     const question = z.string().trim().min(1).max(1000).parse(input.question);
-    const matched = await this.read(actor, { topicId: input.topicId, q: question, mode: input.mode ?? 'smart', range: input.range ?? 1 });
-    const fallback = matched.nodes.length ? null : await this.read(actor, { topicId: input.topicId, q: '', mode: 'smart', range: 1 });
+    const matched = await this.read(actor, { topicId: input.topicId, q: question, mode: input.mode ?? 'smart', range: input.range ?? 1, perspective: input.perspective });
+    const fallback = matched.nodes.length ? null : await this.read(actor, { topicId: input.topicId, q: '', mode: 'smart', range: 1, perspective: input.perspective });
     const source = fallback ?? matched;
     const cited = (fallback ? source.nodes.filter((node) => node.type === 'memory').slice(0, 8) : source.nodes).slice(0, 16);
     const packet = cited.map((node) => `[${node.type}:${node.rawId}] ${node.title}\n${node.excerpt ?? node.description ?? ''}`).join('\n\n').slice(0, 12_000);
@@ -189,6 +198,12 @@ async function undoGraphChange(tx: KnowledgeDb, actor: Actor, record: UndoRecord
       if (await tx.graphLink.findUnique({ where: { id: before.id } })) throw knowledgeFailure('UNDO_CONFLICT', '关系已重新建立');
       return tx.graphLink.create({ data: before });
     }
+    // 核验或拒绝的撤销：行还在，而且没人再改过来源类型和核验状态时，把这几项复位（统一图谱 A3）。
+    if (before && after) {
+      const current = await tx.graphLink.findUnique({ where: { id: before.id } });
+      if (!current || current.sourceType !== after.sourceType || current.verification !== after.verification) throw knowledgeFailure('UNDO_CONFLICT', '关系已有后续修改');
+      return tx.graphLink.update({ where: { id: before.id }, data: { sourceType: before.sourceType, verification: before.verification, verifiedScope: before.verifiedScope ?? null, revision: { increment: 1 } } });
+    }
     throw knowledgeFailure('UNDO_CONFLICT', '缺少可验证的关系版本');
   }
   const current = await tx.entity.findUnique({ where: { id: record.entityId } });
@@ -204,29 +219,47 @@ async function undoGraphChange(tx: KnowledgeDb, actor: Actor, record: UndoRecord
     return { id: current.id };
   }
   if (!current || !after || current.revision !== after.revision) throw knowledgeFailure('UNDO_CONFLICT', '实体已有后续修改');
+  const timestamp = knowledgeNow();
+  // 合并的撤销（统一图谱 A1）：两个实体的版本都没被后续改过才成功；只把指向复位，别名和边的归属行不动。
+  if (record.operation === 'merge') {
+    const survivor = after.survivorId ? await tx.entity.findUnique({ where: { id: after.survivorId } }) : null;
+    if (!survivor || survivor.revision !== after.survivorRevision) throw knowledgeFailure('UNDO_CONFLICT', '对方实体已有后续修改');
+    const restored = await tx.entity.update({ where: { id: current.id, revision: current.revision }, data: { state: 'active', mergedIntoId: null, revision: { increment: 1 }, updatedAt: timestamp } });
+    await tx.entity.update({ where: { id: survivor.id, revision: survivor.revision }, data: { revision: { increment: 1 }, updatedAt: timestamp } });
+    if (after.aliasId) await tx.entityAlias.updateMany({ where: { id: after.aliasId, state: 'active' }, data: { state: 'rejected', updatedAt: timestamp } });
+    for (const timelineId of [current.timelineId, survivor.timelineId].filter((item): item is string => Boolean(item))) await syncTimelineMentions(tx, timelineId);
+    return restored;
+  }
+  // 个人实体的退役是软删除：撤销把状态复位，版本加一。
+  if (record.operation === 'retire') {
+    const restored = await tx.entity.update({ where: { id: current.id, revision: current.revision }, data: { state: 'active', revision: { increment: 1 }, updatedAt: timestamp } });
+    if (current.timelineId) await syncTimelineMentions(tx, current.timelineId);
+    return restored;
+  }
   const rewrites = Array.isArray(after.memoryRewrites) ? after.memoryRewrites as Array<{ id: string; title: string; content: string; labels: string[]; toRevision: number }> : [];
   for (const rewrite of rewrites) {
     const memory = await tx.memory.findUnique({ where: { id: rewrite.id } });
     if (!memory || memory.revision !== rewrite.toRevision) throw knowledgeFailure('UNDO_CONFLICT', '更名涉及的记忆已有后续修改');
   }
-  const timestamp = knowledgeNow();
   const restored = await tx.entity.update({ where: { id: current.id, revision: current.revision }, data: { name: before.name, kind: before.kind, description: before.description, revision: { increment: 1 }, updatedAt: timestamp } });
   for (const rewrite of rewrites) {
     const memory = await tx.memory.update({ where: { id: rewrite.id, revision: rewrite.toRevision }, data: { title: rewrite.title, content: rewrite.content, labels: JSON.stringify(rewrite.labels), revision: { increment: 1 }, updatedAt: timestamp } });
     await tx.memoryVersion.create({ data: { memoryId: memory.id, revision: memory.revision, title: memory.title, content: memory.content, kind: memory.kind, status: memory.status, health: memory.health, evidence: memory.evidence, importance: memory.importance, labels: memory.labels, origin: memory.origin, reason: '撤销本体更名', createdAt: timestamp } });
     await syncLabelEntities(tx, { ...memory, labels: rewrite.labels });
   }
+  // 个人实体改名不改写记忆，撤销后提及边按恢复的本名重算。
+  if (restored.timelineId) await syncTimelineMentions(tx, restored.timelineId);
   return restored;
 }
 
 export function registerGraphCommands() {
   const graph = new KnowledgeGraph();
   registerCommandHandler('entity.create', { description: '在当前清单建立一个本体实体。同名实体不能重复。', inputSchema: jsonSchema(entitySchema), forceProposal: true, inspect: async (tx, actor, command) => { const data = entitySchema.parse(command.input); await checkKnowledgeScope(tx, actor, data.topicId, true); if (await tx.entity.findUnique({ where: { topicKey_name: { topicKey: data.topicId ?? '', name: data.name } } })) throw knowledgeFailure('ENTITY_NAME_TAKEN', '这个范围里已经有同名实体'); return { preconditions: { name: data.name }, preview: data }; }, execute: async (tx, actor, command, context) => { const data = entitySchema.parse(command.input); await checkKnowledgeScope(tx, actor, data.topicId, true); const timestamp = knowledgeNow(); const entity = await tx.entity.create({ data: { ...(context.entityId || command.entityId ? { id: context.entityId ?? command.entityId } : {}), topicKey: data.topicId ?? '', topicId: data.topicId, name: data.name, kind: data.kind, description: data.description, createdAt: timestamp, updatedAt: timestamp } }); await recordChange(tx, 'entity', entity.id, 'create', null, entity, context); return entity; } });
-  registerCommandHandler('entity.update', { description: '修改实体名称、类别或说明。改名会同步标签和 [[名称]]，并保留记忆版本。', inputSchema: jsonSchema(entityUpdateSchema), forceProposal: true, inspect: async (tx, actor, command) => { const data = entityUpdateSchema.parse(command.input); const entity = await tx.entity.findUnique({ where: { id: command.targetId } }); if (!entity) throw knowledgeFailure('NOT_FOUND', '实体不存在', 404); await checkKnowledgeScope(tx, actor, entity.topicId, true); if (!command.expectedRevision || entity.revision !== command.expectedRevision) throw knowledgeFailure('VERSION_CONFLICT', '实体已经变化，请刷新后重试'); if (data.name && data.name !== entity.name && await tx.entity.findUnique({ where: { topicKey_name: { topicKey: entity.topicKey, name: data.name } } })) throw knowledgeFailure('ENTITY_NAME_TAKEN', '这个范围里已经有同名实体'); return { preconditions: { id: entity.id, revision: entity.revision }, preview: { ...data, previousName: entity.name } }; }, execute: async (tx, actor, command, context) => { const data = entityUpdateSchema.parse(command.input); const entity = await tx.entity.findUniqueOrThrow({ where: { id: command.targetId } }); const next = data.name ?? entity.name; const rewrites = next === entity.name ? [] : await replaceEntityName(tx, entity, next); const updated = await tx.entity.update({ where: { id: entity.id, revision: command.expectedRevision }, data: { name: next, kind: data.kind ?? entity.kind, description: data.description ?? entity.description, revision: { increment: 1 }, updatedAt: knowledgeNow() } }); for (const rewrite of rewrites) { const memory = await tx.memory.findUniqueOrThrow({ where: { id: rewrite.id } }); await syncLabelEntities(tx, { ...memory, labels: readLabels(memory.labels) }); } await recordChange(tx, 'entity', updated.id, 'update', entity, { ...updated, memoryRewrites: rewrites }, context); return { ...updated, memoryRewrites: rewrites }; } });
+  registerCommandHandler('entity.update', { description: '修改实体名称、类别或说明。改名会同步标签和 [[名称]]，并保留记忆版本。', inputSchema: jsonSchema(entityUpdateSchema), forceProposal: true, inspect: async (tx, actor, command) => { const data = entityUpdateSchema.parse(command.input); const entity = await tx.entity.findUnique({ where: { id: command.targetId } }); if (!entity) throw knowledgeFailure('NOT_FOUND', '实体不存在', 404); await checkKnowledgeScope(tx, actor, entity.topicId, true); if (!command.expectedRevision || entity.revision !== command.expectedRevision) throw knowledgeFailure('VERSION_CONFLICT', '实体已经变化，请刷新后重试'); if (data.name && data.name !== entity.name && await tx.entity.findUnique({ where: { topicKey_name: { topicKey: entity.topicKey, name: data.name } } })) throw knowledgeFailure('ENTITY_NAME_TAKEN', '这个范围里已经有同名实体'); return { preconditions: { id: entity.id, revision: entity.revision }, preview: { ...data, previousName: entity.name } }; }, execute: async (tx, actor, command, context) => { const data = entityUpdateSchema.parse(command.input); const entity = await tx.entity.findUniqueOrThrow({ where: { id: command.targetId } }); const next = data.name ?? entity.name; const rewrites = next === entity.name || entity.timelineId ? [] : await replaceEntityName(tx, entity, next); const updated = await tx.entity.update({ where: { id: entity.id, revision: command.expectedRevision }, data: { name: next, kind: data.kind ?? entity.kind, description: data.description ?? entity.description, revision: { increment: 1 }, updatedAt: knowledgeNow() } }); for (const rewrite of rewrites) { const memory = await tx.memory.findUniqueOrThrow({ where: { id: rewrite.id } }); await syncLabelEntities(tx, { ...memory, labels: readLabels(memory.labels) }); } if (updated.timelineId) await syncTimelineMentions(tx, updated.timelineId); await recordChange(tx, 'entity', updated.id, 'update', entity, { ...updated, memoryRewrites: rewrites }, context); return { ...updated, memoryRewrites: rewrites }; } });
   registerCommandHandler('entity.delete', { description: '删除没有关系引用的实体。', inputSchema: jsonSchema(z.object({}).strict()), forceProposal: true, inspect: async (tx, actor, command) => { z.object({}).strict().parse(command.input ?? {}); const entity = await tx.entity.findUnique({ where: { id: command.targetId } }); if (!entity) throw knowledgeFailure('NOT_FOUND', '实体不存在', 404); await checkKnowledgeScope(tx, actor, entity.topicId, true); if (!command.expectedRevision || entity.revision !== command.expectedRevision) throw knowledgeFailure('VERSION_CONFLICT', '实体已经变化，请刷新后重试'); if (await tx.graphLink.count({ where: { OR: [{ fromType: 'entity', fromId: entity.id }, { toType: 'entity', toId: entity.id }] } })) throw knowledgeFailure('ENTITY_IN_USE', '仍有记忆或关系使用这个实体'); return { preconditions: { id: entity.id, revision: entity.revision }, preview: { name: entity.name } }; }, execute: async (tx, actor, command, context) => { const entity = await tx.entity.findUniqueOrThrow({ where: { id: command.targetId } }); const deleted = await tx.entity.deleteMany({ where: { id: entity.id, revision: command.expectedRevision } }); if (!deleted.count) throw knowledgeFailure('VERSION_CONFLICT', '实体已经变化，请刷新后重试'); await recordChange(tx, 'entity', entity.id, 'delete', entity, null, context); return { id: entity.id }; } });
-  registerCommandHandler('graph.link', { description: '在两个已有节点之间建立 related、about 或 contrasts 关系。', inputSchema: jsonSchema(linkSchema), forceProposal: true, inspect: async (tx, actor, command) => { const data = linkSchema.parse(command.input); await checkKnowledgeScope(tx, actor, data.topicId, true); if (data.fromType === data.toType && data.fromId === data.toId) throw knowledgeFailure('INVALID_LINK', '不能把节点连到自己', 400); const from = await located(tx, data.fromType, data.fromId); const to = await located(tx, data.toType, data.toId); if (!from || !to || from.topicId !== data.topicId || to.topicId !== data.topicId) throw knowledgeFailure('SOURCE_SCOPE_MISMATCH', '关系两端必须属于当前清单', 403); if (await tx.graphLink.findFirst({ where: { fromType: data.fromType, fromId: data.fromId, toType: data.toType, toId: data.toId, relation: data.relation } })) throw knowledgeFailure('LINK_EXISTS', '这条关系已经存在'); return { preconditions: data, preview: { ...data, from: from.title, to: to.title } }; }, execute: async (tx, actor, command, context) => { const data = linkSchema.parse(command.input); const link = await tx.graphLink.create({ data: { ...(context.entityId || command.entityId ? { id: context.entityId ?? command.entityId } : {}), topicId: data.topicId, fromType: data.fromType, fromId: data.fromId, toType: data.toType, toId: data.toId, relation: data.relation, note: data.note, createdAt: knowledgeNow() } }); await recordChange(tx, 'graphLink', link.id, 'create', null, link, context); return link; } });
+  registerCommandHandler('graph.link', { description: '在两个已有节点之间建立 related、about 或 contrasts 关系。', inputSchema: jsonSchema(linkSchema), forceProposal: true, inspect: async (tx, actor, command) => { const data = linkSchema.parse(command.input); await checkKnowledgeScope(tx, actor, data.topicId, true); if (data.fromType === data.toType && data.fromId === data.toId) throw knowledgeFailure('INVALID_LINK', '不能把节点连到自己', 400); const from = await located(tx, data.fromType, data.fromId); const to = await located(tx, data.toType, data.toId); if (!from || !to || from.topicId !== data.topicId || to.topicId !== data.topicId) throw knowledgeFailure('SOURCE_SCOPE_MISMATCH', '关系两端必须属于当前清单', 403); if ('timelineId' in from && from.timelineId || 'timelineId' in to && to.timelineId) throw knowledgeFailure('SOURCE_SCOPE_MISMATCH', '个人实体不参与清单内的手工关系', 403); if (await tx.graphLink.findFirst({ where: { fromType: data.fromType, fromId: data.fromId, toType: data.toType, toId: data.toId, relation: data.relation } })) throw knowledgeFailure('LINK_EXISTS', '这条关系已经存在'); return { preconditions: data, preview: { ...data, from: from.title, to: to.title } }; }, execute: async (tx, actor, command, context) => { const data = linkSchema.parse(command.input); const link = await tx.graphLink.create({ data: { ...(context.entityId || command.entityId ? { id: context.entityId ?? command.entityId } : {}), topicId: data.topicId, fromType: data.fromType, fromId: data.fromId, toType: data.toType, toId: data.toId, relation: data.relation, note: data.note, createdAt: knowledgeNow(), sourceType: 'manual', verification: 'verified', verifiedScope: data.topicId ? topicScope(data.topicId) : INBOX_SCOPE, evidence: '[]', algorithm: GRAPH_ALGORITHM } }); await recordChange(tx, 'graphLink', link.id, 'create', null, link, context); return link; } });
   registerCommandHandler('graph.unlink', { description: '移除一条手工关系。标签和证据关系要改记忆本身。', inputSchema: jsonSchema(z.object({}).strict()), forceProposal: true, inspect: async (tx, actor, command) => { z.object({}).strict().parse(command.input ?? {}); const link = await tx.graphLink.findUnique({ where: { id: command.targetId } }); if (!link) throw knowledgeFailure('NOT_FOUND', '关系不存在', 404); await checkKnowledgeScope(tx, actor, link.topicId, true); if (['label', 'mentions'].includes(link.relation)) throw knowledgeFailure('DERIVED_LINK', '标签和提及由记忆内容维护', 400); return { preconditions: { id: link.id }, preview: link }; }, execute: async (tx, actor, command, context) => { const link = await tx.graphLink.findUniqueOrThrow({ where: { id: command.targetId } }); await tx.graphLink.delete({ where: { id: link.id } }); await recordChange(tx, 'graphLink', link.id, 'delete', link, null, context); return { id: link.id }; } });
-  registerCommandHandler('memory.crystallize', { description: '把同一实体下至少三条活跃记忆摘录成一条结晶记忆。证据由服务端固定，不能自行指定。', inputSchema: jsonSchema(crystalSchema), forceProposal: true, inspect: async (tx, actor, command) => { const data = crystalSchema.parse(command.input); const entity = await tx.entity.findUnique({ where: { id: data.entityId } }); if (!entity || entity.topicId !== data.topicId) throw knowledgeFailure('NOT_FOUND', '实体不存在', 404); await checkKnowledgeScope(tx, actor, data.topicId, true); const sources = await crystalSources(tx, entity); if (sources.length < 3) throw knowledgeFailure('CRYSTAL_SOURCES', '至少需要三条独立的活跃记忆才能沉淀', 400); return { preconditions: { entityId: entity.id, sources: sources.map((source) => ({ id: source.id, revision: source.revision })) }, preview: { title: data.title ?? `关于${entity.name}的稳定认识`, sourceCount: sources.length } }; }, execute: async (tx, actor, command, context) => {
+  registerCommandHandler('memory.crystallize', { description: '把同一实体下至少三条活跃记忆摘录成一条结晶记忆。证据由服务端固定，不能自行指定。', inputSchema: jsonSchema(crystalSchema), forceProposal: true, inspect: async (tx, actor, command) => { const data = crystalSchema.parse(command.input); const entity = await tx.entity.findUnique({ where: { id: data.entityId } }); if (!entity || entity.topicId !== data.topicId || entity.timelineId) throw knowledgeFailure('NOT_FOUND', '实体不存在', 404); await checkKnowledgeScope(tx, actor, data.topicId, true); const sources = await crystalSources(tx, entity); if (sources.length < 3) throw knowledgeFailure('CRYSTAL_SOURCES', '至少需要三条独立的活跃记忆才能沉淀', 400); return { preconditions: { entityId: entity.id, sources: sources.map((source) => ({ id: source.id, revision: source.revision })) }, preview: { title: data.title ?? `关于${entity.name}的稳定认识`, sourceCount: sources.length } }; }, execute: async (tx, actor, command, context) => {
     const data = crystalSchema.parse(command.input);
     const entity = await tx.entity.findUniqueOrThrow({ where: { id: data.entityId } });
     const sources = await crystalSources(tx, entity);
@@ -241,5 +274,6 @@ export function registerGraphCommands() {
   } });
   registerUndoHandler('entity', undoGraphChange);
   registerUndoHandler('graphLink', undoGraphChange);
+  registerMemoryGraphCommands();
   return graph;
 }

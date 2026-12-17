@@ -115,7 +115,7 @@ export function personalContextReads(tx: Tx, modelWindowTokens?: number | null, 
     async readFacts(range) {
       // The one entry for long-term memory: it checks that the claim's timeline and owner are the
       // session's, then reads PersonalFactAccess + Memory for the personal audience.
-      return personalContextFacts(tx, memoryScopeFor({ identityId: 'personal', timelineId: range.scope.timelineId }), range);
+      return personalContextFacts(tx, memoryScopeFor({ identityId: 'personal', timelineId: range.scope.timelineId }), range, { graph: true });
     },
     async readTaskGoal(input) {
       const cp = await currentTask(tx, input);

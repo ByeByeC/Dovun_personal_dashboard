@@ -3,6 +3,7 @@ import { migrateLibrary } from './application/library/migrate.js';
 import { backfillTaskCompletion } from './application/task-completion-backfill.js';
 import { migrateChangeNames } from './application/change-list.js';
 import { migrateDocumentResources } from './application/resources/migrate.js';
+import { backfillMemoryGraph } from './application/memory-graph/backfill.js';
 import 'dotenv/config';
 import { execFileSync } from 'node:child_process';
 import { realpathSync } from 'node:fs';
@@ -56,6 +57,8 @@ export async function migrateDatabase(datasourceUrl = process.env.DATABASE_URL) 
     await migrateLibrary(prisma);
     await migrateDocumentResources(prisma);
     await migrateChangeNames(prisma);
+    // 统一图谱回填紧跟迁移：只分类 legacy 边，幂等，重跑无变化。
+    await backfillMemoryGraph(prisma);
   } finally {
     await prisma.$disconnect();
   }

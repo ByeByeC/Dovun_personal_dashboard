@@ -15,16 +15,19 @@ import { t as translate } from '../../i18n/index.js';
 import { BLOB_PAD, communityColors, communityOutline, communityRadius, fittedScale, layoutClusterCenters, memberRing, projectGround } from './graph-layout.js';
 import { entityKindKeys, entityKindLabel, isEntityKind, relationLabel } from './memory-view.js';
 
-type GraphNode = { id: string; rawId: string; type: 'memory' | 'material' | 'task' | 'artifact' | 'entity'; title: string; kind?: string; status?: string; excerpt?: string; description?: string; importance?: number; labels?: string[]; origin?: string; revision?: number; memoryCount?: number; createdAt?: string };
+type GraphNode = { id: string; rawId: string; type: 'memory' | 'material' | 'task' | 'artifact' | 'entity'; title: string; kind?: string; status?: string; excerpt?: string; description?: string; importance?: number; labels?: string[]; origin?: string; revision?: number; memoryCount?: number; createdAt?: string; aliases?: string[]; state?: string };
 type GraphEdge = { id: string; from: string; to: string; relation: string; manual: boolean };
-type GraphData = { nodes: GraphNode[]; edges: GraphEdge[]; focusIds: string[]; truncated: boolean; mode: string; range: number };
+type GraphPerspective = 'all' | 'work' | 'study' | 'personal';
+type GraphData = { nodes: GraphNode[]; edges: GraphEdge[]; focusIds: string[]; truncated: boolean; mode: string; range: number; perspective?: GraphPerspective };
 const colors: Record<string, string> = { entity: 'hsl(262 28% 64%)', memory: 'hsl(206 22% 64%)', material: 'hsl(150 16% 56%)', thread: 'hsl(28 22% 60%)', task: 'hsl(40 20% 60%)', artifact: 'hsl(345 16% 62%)', crystal: 'hsl(262 14% 74%)' };
 const colorOf = (node: GraphNode) => node.type === 'memory' && node.kind === 'crystal' ? colors.crystal : node.type === 'material' && node.kind === 'thread' ? colors.thread : colors[node.type] ?? '#94a3b8';
 const nodeTypes = ['memory', 'material', 'task', 'artifact', 'entity'] as const;
 const typeLabel = (type: string) => (nodeTypes as readonly string[]).includes(type) ? translate(`knowledge:graph.types.${type}`) : type;
 
-export function KnowledgeGraph({ topicId }: { topicId: string | null }) {
+export function KnowledgeGraph({ topicId, initialPerspective = 'all', hideWritePanels = false }: { topicId: string | null; initialPerspective?: GraphPerspective; hideWritePanels?: boolean }) {
   const { t } = useTranslation('knowledge');
+  const [perspective, setPerspective] = useState<GraphPerspective>(initialPerspective);
+  const panels = hideWritePanels ? (['read', 'open'] as const) : (['read', 'open', 'ontology', 'maintain'] as const);
   const [draft, setDraft] = useState('');
   const [q, setQ] = useState('');
   const [mode, setMode] = useState<'fast' | 'smart'>('smart');
@@ -38,7 +41,7 @@ export function KnowledgeGraph({ topicId }: { topicId: string | null }) {
   const [answer, setAnswer] = useState<{ mode: string; answer: string | null; notice?: string; citations: GraphNode[] } | null>(null);
   const [asking, setAsking] = useState(false);
   const scope = `topicId=${encodeURIComponent(topicId || 'inbox')}`;
-  const query = useQuery({ queryKey: ['knowledge-graph', topicId, q, mode, range, focus, history], queryFn: () => api<GraphData>(`/api/v1/knowledge/graph?${scope}&q=${encodeURIComponent(q)}&mode=${mode}&range=${range}&includeHistory=${history}${focus ? `&focusType=${focus.type}&focusId=${encodeURIComponent(focus.id)}` : ''}`) });
+  const query = useQuery({ queryKey: ['knowledge-graph', topicId, q, mode, range, focus, history, perspective], queryFn: () => api<GraphData>(`/api/v1/knowledge/graph?${scope}&q=${encodeURIComponent(q)}&mode=${mode}&range=${range}&includeHistory=${history}&perspective=${perspective}${focus ? `&focusType=${focus.type}&focusId=${encodeURIComponent(focus.id)}` : ''}`) });
   const nodes = query.data?.nodes ?? [];
   const edges = query.data?.edges ?? [];
   const selected = nodes.find((node) => node.id === selectedId) ?? null;
@@ -49,7 +52,7 @@ export function KnowledgeGraph({ topicId }: { topicId: string | null }) {
   async function ask() {
     if (!question.trim()) return;
     setAsking(true);
-    try { setAnswer(await api('/api/v1/knowledge/graph/ask', { method: 'POST', body: json({ topicId, question, mode, range }) })); }
+    try { setAnswer(await api('/api/v1/knowledge/graph/ask', { method: 'POST', body: json({ topicId, question, mode, range, perspective }) })); }
     catch (error) { toast.error(error instanceof Error ? error.message : t('graph.askFailed')); }
     finally { setAsking(false); }
   }
@@ -64,6 +67,10 @@ export function KnowledgeGraph({ topicId }: { topicId: string | null }) {
         <Button size="sm" variant={spatial === '3d' ? 'secondary' : 'ghost'} aria-pressed={spatial === '3d'} onClick={() => setSpatial('3d')}>3D</Button>
         <Button size="sm" variant="ghost" onClick={() => { setQ(''); setDraft(''); setFocus(null); setSelectedId(''); }}>{t('graph.fullGraph')}</Button>
       </div>
+      <div className="flex flex-wrap items-center gap-1" role="group" aria-label={t('graph.perspective')}>
+        <span className="text-xs text-muted-foreground">{t('graph.perspective')}</span>
+        {(['all', 'work', 'study', 'personal'] as const).map((id) => <Button key={id} size="sm" variant={perspective === id ? 'secondary' : 'ghost'} aria-pressed={perspective === id} onClick={() => { setPerspective(id); setSelectedId(''); setFocus(null); }}>{t(`graph.perspectives.${id}`)}</Button>)}
+      </div>
       {query.error && <p role="alert" className="text-sm text-destructive">{query.error.message}</p>}
       {query.data?.truncated && <p className="text-xs text-muted-foreground">{t('graph.truncated')}</p>}
       <GraphCanvas nodes={nodes} edges={edges} selectedId={selectedId} spatial={spatial} onSelect={(node) => { setSelectedId(node.id); setFocus({ type: node.type, id: node.rawId }); }} />
@@ -72,11 +79,12 @@ export function KnowledgeGraph({ topicId }: { topicId: string | null }) {
       <label className="flex items-center gap-2 text-xs text-muted-foreground"><Checkbox  checked={history} onChange={(event) => setHistory(event.target.checked)} />{t('graph.includeHistory')}</label>
     </div>
     <Surface as="aside" tone="subtle" className="min-w-0 space-y-3 rounded-xl p-4 [overflow-wrap:anywhere]">
-      <div className="flex flex-wrap gap-1" role="tablist" aria-label={t('graph.sidebar')}>{(['read', 'open', 'ontology', 'maintain'] as const).map((id) => <Button key={id} size="sm" variant={panel === id ? 'secondary' : 'ghost'} onClick={() => setPanel(id)}>{t(`graph.panels.${id}`)}</Button>)}</div>
-      {panel === 'read' && <div className="space-y-3 text-sm">{selected ? <><h2 className="font-semibold">{selected.title}</h2><p className="text-xs text-muted-foreground">{selected.kind ? t('graph.nodeMeta', { type: typeLabel(selected.type), kind: entityKindLabel(selected.kind) }) : typeLabel(selected.type)}</p><BodyText text={selected.excerpt || selected.description || t('graph.noExcerpt')} className="text-muted-foreground" /><h3 className="text-xs font-semibold">{t('graph.neighbors')}</h3><ul className="space-y-2">{neighbors.map(({ edge, node }) => <li key={edge.id}><Button variant="row" size="bare" type="button" className="text-left" onClick={() => node && setSelectedId(node.id)}>{node?.title}</Button><span className="ml-2 text-xs text-muted-foreground">{relationLabel(edge.relation)}</span></li>)}{!neighbors.length && <li className="text-xs text-muted-foreground">{t('graph.noNeighbors')}</li>}</ul></> : <p className="text-muted-foreground">{t('graph.selectNode')}</p>}</div>}
+      <div className="flex flex-wrap gap-1" role="tablist" aria-label={t('graph.sidebar')}>{panels.map((id) => <Button key={id} size="sm" variant={panel === id ? 'secondary' : 'ghost'} onClick={() => setPanel(id)}>{t(`graph.panels.${id}`)}</Button>)}</div>
+      {panel === 'read' && <div className="space-y-3 text-sm">{selected ? <><h2 className="font-semibold">{selected.title}</h2><p className="text-xs text-muted-foreground">{selected.kind ? t('graph.nodeMeta', { type: typeLabel(selected.type), kind: entityKindLabel(selected.kind) }) : typeLabel(selected.type)}</p>
+        {selected.aliases && selected.aliases.length > 0 && <p className="text-xs text-muted-foreground">{t('graph.aliases', { aliases: selected.aliases.join(', ') })}</p>}<BodyText text={selected.excerpt || selected.description || t('graph.noExcerpt')} className="text-muted-foreground" /><h3 className="text-xs font-semibold">{t('graph.neighbors')}</h3><ul className="space-y-2">{neighbors.map(({ edge, node }) => <li key={edge.id}><Button variant="row" size="bare" type="button" className="text-left" onClick={() => node && setSelectedId(node.id)}>{node?.title}</Button><span className="ml-2 text-xs text-muted-foreground">{relationLabel(edge.relation)}</span></li>)}{!neighbors.length && <li className="text-xs text-muted-foreground">{t('graph.noNeighbors')}</li>}</ul></> : <p className="text-muted-foreground">{t('graph.selectNode')}</p>}</div>}
       {panel === 'open' && <div className="space-y-2 text-sm">{!selected && <p className="text-muted-foreground">{t('graph.selectRecord')}</p>}{selected && <h2 className="font-semibold">{selected.title}</h2>}{detail.data?.content && <BodyText text={detail.data.content} />}{selected?.type === 'entity' && <BodyText text={selected.description || t('graph.noEntityDescription')} />}{selected && !['memory', 'material', 'entity'].includes(selected.type) && <BodyText text={selected.excerpt ?? ''} className="text-muted-foreground" />}</div>}
-      {panel === 'ontology' && <Ontology topicId={topicId} nodes={nodes.filter((node) => node.type === 'entity')} busy={busy} run={run} />}
-      {panel === 'maintain' && <Maintain topicId={topicId} nodes={nodes} selected={selected} edges={neighbors} busy={busy} run={run} />}
+      {!hideWritePanels && panel === 'ontology' && <Ontology topicId={topicId} nodes={nodes.filter((node) => node.type === 'entity')} busy={busy} run={run} />}
+      {!hideWritePanels && panel === 'maintain' && <Maintain topicId={topicId} nodes={nodes} selected={selected} edges={neighbors} busy={busy} run={run} />}
       <form className="space-y-2 border-t pt-3" onSubmit={(event) => { event.preventDefault(); void ask(); }}>
         <Textarea aria-label={t('graph.askLabel')} placeholder={t('graph.askPlaceholder')} value={question} onChange={(event) => setQuestion(event.target.value)} rows={3} />
         <Button size="sm" disabled={asking || !question.trim()}>{asking ? t('graph.searching') : t('graph.ask')}</Button>
