@@ -4,6 +4,7 @@ import { projectBlocks } from '../../server/src/agent/content-projection.js';
 import type { ContentBlock } from './lib/message-blocks.js';
 import type { ChatContextV2, ChatContextV3 } from '../../server/src/domain/chat-context.js';
 import type { AssistantSource } from '../../server/src/domain/assistant-source.js';
+import { mergeGraphActivity, type GraphActivity, type GraphActivityEvidence } from '../../server/src/domain/graph-activity.js';
 import type { AppOutcome, AppReview, BatchOutcome, TaskBatchPreview } from '../../server/src/domain/task-batch-types.js';
 import { MODEL_CALL_ID_PATTERN as DIAGNOSTIC_ID, type AssistantFailure } from '../../server/src/domain/assistant-failure.js';
 import { t } from './i18n/index.js';
@@ -74,6 +75,7 @@ export type ChatPart = ExternalPromptPart | WorktreeCleanupPart | LearningCardPa
 
 export type ChatMessage = {
   runId?: string;
+  graphActivity?: GraphActivity;
   reasoning?: AssistantReasoning;
   blocks?: ContentBlock[];
   blocksJson?: string | null;
@@ -139,6 +141,7 @@ export type SseEvent = {
   citationSources?: AssistantSource[];
   reasoning?: Omit<AssistantReasoning, 'text'>;
   contextStats?: import('./lib/context-usage.js').ContextUsage;
+  graphActivity?: GraphActivityEvidence;
   blockId?: string;
   studySupport?: 'hint' | 'solution';
   renderMode?: 'fragments';
@@ -177,7 +180,7 @@ export type SseEvent = {
   diagnosticId?: string;
 };
 
-const READ_ONLY_TOOLS = new Set(['show_learning_card', 'learning_read', 'load_tools', 'read_context_source', 'image_search', 'web_search', 'read_webpage', 'present_reply', 'read_app_knowledge', 'read_page_state', 'list_topics', 'get_topic', 'get_topic_progress', 'list_tasks', 'get_task', 'conversation_search', 'get_time', 'list_plan_time_bands', 'get_work_context', 'query_tasks', 'query_topics', 'get_task_activity', 'search_workspace', 'library_read', 'memory_read', 'get_change_schema', 'orchestration_read', 'orchestration_stats']);
+const READ_ONLY_TOOLS = new Set(['show_learning_card', 'learning_read', 'load_tools', 'read_context_source', 'image_search', 'web_search', 'read_webpage', 'present_reply', 'read_app_knowledge', 'read_page_state', 'list_topics', 'get_topic', 'get_topic_progress', 'list_tasks', 'get_task', 'conversation_search', 'get_time', 'list_plan_time_bands', 'get_work_context', 'query_tasks', 'query_topics', 'get_task_activity', 'search_workspace', 'library_read', 'memory_read', 'graph_read', 'get_change_schema', 'orchestration_read', 'orchestration_stats']);
 const PREVIEW_MAX = 80;
 
 const LIBRARY_READS = new Set(['list', 'search', 'read', 'content', 'linked_tasks', 'task_materials', 'folders', 'tags', 'ask']);
@@ -238,6 +241,11 @@ export function toolPreview(name: string, args: Record<string, unknown> = {}, re
   if (status === 'rejected') return t('chat:toolPreview.rejected');
   if (name === 'load_skill') return skillUsagePreview(args, result, status);
   if (name === 'load_tools') return t('chat:toolPreview.loadingTools');
+  if (name === 'graph_read') {
+    const data = result?.data && typeof result.data === 'object' ? result.data as { matched?: unknown; items?: unknown[] } : {};
+    const count = typeof data.matched === 'number' ? data.matched : Array.isArray(data.items) ? data.items.length : null;
+    return count === null ? t('chat:toolPreview.graphReading') : t('chat:toolPreview.graphResults', { count });
+  }
   if (name === 'read_context_source') return t('chat:toolPreview.readingSource');
   if (status === 'error' || result?.success === false) return clip(result?.error || t('chat:toolPreview.runFailed'));
   if (name === 'propose_changes') return clip(typeof args.summary === 'string' && args.summary.trim() ? args.summary : t('chat:toolPreview.waitingConfirm'));
@@ -490,6 +498,11 @@ function withTool(messages: ChatMessage[], messageId: string | undefined, toolCa
 }
 
 export function applyMessageEvent(messages: ChatMessage[], event: SseEvent): ChatMessage[] {
+  if (event.type === 'graph_activity' && event.graphActivity) {
+    const index = event.messageId ? messages.findIndex(item => item.id === event.messageId) : messages.reduce((last, item, index) => item.role === 'assistant' && item.runId === event.runId ? index : last, -1);
+    if (index < 0) return messages;
+    return messages.map((item, itemIndex) => itemIndex === index ? { ...item, graphActivity: mergeGraphActivity(item.graphActivity, event.graphActivity!) } : item);
+  }
   if (event.type === 'user_context' && event.context) {
     const found = messages.findIndex((item) => item.id === event.messageId);
     const index = found >= 0 ? found : messages.reduce((last, item, index) => item.role === 'user' && !item.id ? index : last, -1);

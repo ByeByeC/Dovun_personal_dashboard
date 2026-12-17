@@ -17,6 +17,7 @@ function recordPersonalPayload(body, raw) {
 }
 // Requests that an interactive html block must never be able to make; the html e2e asserts this stays 0.
 let htmlLeaks = 0;
+let graph137FailureRemaining = 1;
 const json = (res, status, body) => { res.writeHead(status, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(body)); };
 const stream = (res, chunks) => {
   // Deterministic model fixture learns the same lazy-loading protocol as a real
@@ -29,7 +30,7 @@ const stream = (res, chunks) => {
       calls.set(part.index, { name: part.function?.name || old.name, arguments: old.arguments + (part.function?.arguments ?? '') });
     }
     const required = new Set();
-    const groupFor = { dispatch_harness: 'dispatch', present_reply: 'media', image_search: 'media', web_search: 'web', read_webpage: 'web', library_read: 'library', memory_read: 'memory', get_work_context: 'memory', orchestration_read: 'orchestration', orchestration_stats: 'orchestration', propose_worktree_cleanup: 'orchestration', prepare_external_prompt: 'external', query_tasks: 'tasks', query_topics: 'tasks', get_task_activity: 'tasks', list_plan_time_bands: 'tasks' };
+    const groupFor = { graph_read: 'memory', dispatch_harness: 'dispatch', present_reply: 'media', image_search: 'media', web_search: 'web', read_webpage: 'web', library_read: 'library', memory_read: 'memory', get_work_context: 'memory', orchestration_read: 'orchestration', orchestration_stats: 'orchestration', propose_worktree_cleanup: 'orchestration', prepare_external_prompt: 'external', query_tasks: 'tasks', query_topics: 'tasks', get_task_activity: 'tasks', list_plan_time_bands: 'tasks' };
     for (const call of calls.values()) {
       if (call.name === 'propose_changes') {
         let args = {}; try { args = JSON.parse(call.arguments); } catch {}
@@ -88,6 +89,18 @@ export const mockOpenAIHandler = async (req, res) => {
     return calls.length ? [{ ...m, tool_calls: calls }] : m.content ? [{ ...m, tool_calls: undefined }] : [];
   });
   const latestUser = String([...messages].reverse().find((item) => item.role === 'user')?.content ?? '');
+  if (latestUser.includes('[g137-graph')) {
+    const miss = latestUser.includes(':miss]');
+    const fail = latestUser.includes(':retry]');
+    const lastUser = messages.findLastIndex(item => item.role === 'user');
+    const alreadyRead = messages.slice(lastUser + 1).some(message => message.role === 'tool' && message.tool_call_id === 'g137-graph-call');
+    if (!alreadyRead) return stream(res, [{ choices: [{ delta: { tool_calls: [{ index: 0, id: 'g137-graph-call', function: { name: 'graph_read', arguments: JSON.stringify({ q: miss ? '完全不存在的合成节点' : '小王', range: 2, limit: 8 }) } }] }, finish_reason: 'tool_calls' }] }]);
+    if (fail && graph137FailureRemaining > 0) {
+      graph137FailureRemaining -= 1;
+      return json(res, 502, { error: { message: 'synthetic graph follow-up failure' } });
+    }
+    return stream(res, [{ choices: [{ delta: { content: miss ? '图谱没有找到这一项。' : '图谱验收回答 [1](#source-1)' }, finish_reason: 'stop' }] }]);
+  }
   if (latestUser.includes('[item23-dispatch]')) {
     if (messages.some(message => message.tool_call_id === 'item23-plan')) {
       return stream(res, [{ choices: [{ delta: { content: '已提出待确认的方案。' }, finish_reason: 'stop' }] }]);

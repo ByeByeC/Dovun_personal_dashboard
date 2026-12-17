@@ -64,8 +64,8 @@ export type MemoryContext = {
     coreChars: number;
     recallChars: number;
     skipped: 'trivial' | 'all-fit' | null;
-    /** 只在统一图谱的实体扩展实际做过索引读时出现；关闭或没走到排序时没有这个键。 */
-    graph?: { reads: number; entityIds: string[] };
+    /** 实体扩展实际检查过或检查失败时出现；关闭或没走到排序时没有这个键。activity 不含实体证据。 */
+    graph?: { reads: number; entityIds: string[]; activity: { status: 'checked_no_contribution' | 'contributed' | 'failure'; contributions: number } };
   };
 };
 
@@ -384,28 +384,44 @@ export async function buildMemoryContext(input: { topicId: string | null; identi
   }
 
   // 统一图谱的实体扩展只在排序路径上做；模块按需加载，开关关闭时不多加载任何东西。
-  const expansion = input.graph ? await (await import('./memory-graph/recall.js')).expandWorkQuery({ topicId: input.topicId, userText: input.userText }) : null;
+  // 图读取失败时 fail closed 到无图排序：不返回图候选，也不阻断原有字面记忆召回。
+  let expansion: import('./memory-graph/recall.js').QueryExpansion | null = null;
+  let graphFailed = false;
+  if (input.graph) {
+    try { expansion = await (await import('./memory-graph/recall.js')).expandWorkQuery({ topicId: input.topicId, userText: input.userText }); }
+    catch { graphFailed = true; }
+  }
   const ranked = expansion?.terms.length ? rankMemoriesExpanded(input.userText, expansion.terms, new Set(expansion.linkedIds), pool) : rankMemories(input.userText, pool);
-  // 相对分数截断：得分低于首条 RECALL_MIN_SCORE_RATIO 倍的条目只进标题索引，避免高频词拖进无关正文。
-  const floor = ranked.length ? ranked[0].score * RECALL_MIN_SCORE_RATIO : 0;
   const rankedById = new Map(candidates.map((entry) => [entry.id, entry]));
-  const aboveFloor = ranked.filter((item) => item.score >= floor);
-  const chosen = input.promoteFirst ? promoteFirst(ranked, aboveFloor, input.promoteFirst) : aboveFloor;
-  const top = chosen.slice(0, RECALL_TOP_K).map((item) => rankedById.get(item.id)).filter((entry): entry is MemoryCandidateRow => Boolean(entry));
-  const recall = renderRecall(top);
-  const recalledIds = new Set(recall.includedIds);
-  // 标题索引按常驻排序规则（候选已按 importance desc, updatedAt desc, id asc 取数）。
-  const index = renderIndex(pool.filter((entry) => !recalledIds.has(entry.id)));
+  const select = (ordered: RankedMemory[]) => {
+    // 相对分数截断、Top K、渲染和标题索引都进入反事实，不能把候选或裁掉条目算成贡献。
+    const floor = ordered.length ? ordered[0].score * RECALL_MIN_SCORE_RATIO : 0;
+    const aboveFloor = ordered.filter((item) => item.score >= floor);
+    const chosen = input.promoteFirst ? promoteFirst(ordered, aboveFloor, input.promoteFirst) : aboveFloor;
+    const top = chosen.slice(0, RECALL_TOP_K).map((item) => rankedById.get(item.id)).filter((entry): entry is MemoryCandidateRow => Boolean(entry));
+    const recall = renderRecall(top);
+    const recalledIds = new Set(recall.includedIds);
+    // 标题索引按常驻排序规则（候选已按 importance desc, updatedAt desc, id asc 取数）。
+    const index = renderIndex(pool.filter((entry) => !recalledIds.has(entry.id)));
+    const remaining = pool.length - recall.includedIds.length - index.includedIds.length;
+    const parts = [recall.text, index.text, remaining > 0 ? RECALL_REMAINING_NOTE(remaining) : ''].filter(Boolean);
+    return { floor, top, recall, index, recallText: parts.length ? parts.join('\n') : EMPTY_RECALL_TEXT };
+  };
+  const selected = select(ranked);
+  const baseline = expansion ? select(rankMemories(input.userText, pool)) : null;
+  const baselineRecall = new Set(baseline?.recall.includedIds ?? []);
+  const linked = new Set(expansion?.linkedIds ?? []);
+  const contributions = expansion ? selected.recall.includedIds.filter(id => linked.has(id) && !baselineRecall.has(id)).length : 0;
   observe?.(selectionTrace(candidates, core, {
-    kind: 'ranked', pool, included: recall.includedIds, top: top.map((entry) => entry.id),
-    ranked: ranked.map((item) => item.id), belowFloor: new Set(ranked.filter((item) => item.score < floor).map((item) => item.id)), index: index.includedIds,
+    kind: 'ranked', pool, included: selected.recall.includedIds, top: selected.top.map((entry) => entry.id),
+    ranked: ranked.map((item) => item.id), belowFloor: new Set(ranked.filter((item) => item.score < selected.floor).map((item) => item.id)), index: selected.index.includedIds,
   }));
-  const remaining = pool.length - recall.includedIds.length - index.includedIds.length;
-  const parts = [recall.text, index.text, remaining > 0 ? RECALL_REMAINING_NOTE(remaining) : ''].filter(Boolean);
-  const recallText = parts.length ? parts.join('\n') : EMPTY_RECALL_TEXT;
+  const activity = graphFailed
+    ? { status: 'failure' as const, contributions: 0 }
+    : expansion ? { status: contributions ? 'contributed' as const : 'checked_no_contribution' as const, contributions } : null;
   return {
     coreText: core.text,
-    recallText,
-    stats: { candidates: candidates.length, coreIds: core.includedIds, recallIds: recall.includedIds, indexIds: index.includedIds, coreChars: codePointLength(core.text), recallChars: codePointLength(recallText), skipped: null, ...(expansion ? { graph: { reads: expansion.reads, entityIds: expansion.entityIds } } : {}) },
+    recallText: selected.recallText,
+    stats: { candidates: candidates.length, coreIds: core.includedIds, recallIds: selected.recall.includedIds, indexIds: selected.index.includedIds, coreChars: codePointLength(core.text), recallChars: codePointLength(selected.recallText), skipped: null, ...((expansion || graphFailed) ? { graph: { reads: expansion?.reads ?? 0, entityIds: expansion?.entityIds ?? [], activity: activity! } } : {}) },
   };
 }

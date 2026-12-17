@@ -175,3 +175,23 @@ it('keeps a resumed request citation mapping separate from a later user request'
   expect(shown[3].sources).toEqual([b]);
   expect(shown[4].sources).toEqual([a]); expect(shown[4].citationSources).toEqual([a]);
 });
+
+describe('graph activity live events', () => {
+  it('associates attempts with their own run and survives active result updates', () => {
+    let messages = applyMessageEvent([], { type: 'message_start', messageId: 'a1', runId: 'r1' });
+    messages = applyMessageEvent(messages, { type: 'graph_activity', messageId: 'a1', runId: 'r1', graphActivity: { schemaVersion: 1, attemptId: 'attempt-1', automatic: 'contributed', contributions: 1 } });
+    messages = applyMessageEvent(messages, { type: 'graph_activity', messageId: 'a1', runId: 'r1', graphActivity: { schemaVersion: 1, attemptId: 'attempt-1', active: 'success', queries: 1, results: 2 } });
+    messages = applyMessageEvent(messages, { type: 'message_start', messageId: 'a2', runId: 'r1' });
+    messages = applyMessageEvent(messages, { type: 'graph_activity', messageId: 'a2', runId: 'r1', graphActivity: { schemaVersion: 1, attemptId: 'attempt-2', automatic: 'not_used', active: 'not_called' } });
+    const first = messages.find(message => message.id === 'a1')?.graphActivity;
+    expect(first?.attempts).toHaveLength(1);
+    expect(first).toMatchObject({ automatic: 'contributed', active: 'success', queries: 1, results: 2 });
+    expect(messages.find(message => message.id === 'a2')?.graphActivity?.attempts[0]?.attemptId).toBe('attempt-2');
+    expect(messages[0]?.runId).toBe('r1');
+  });
+
+  it('does not put a late run event on another run assistant message', () => {
+    const messages = applyMessageEvent([{ id: 'other', role: 'assistant', runId: 'r2', content: '', status: 'completed' }], { type: 'graph_activity', messageId: 'missing', runId: 'r1', graphActivity: { schemaVersion: 1, attemptId: 'a1', automatic: 'not_used' } });
+    expect(messages[0]?.graphActivity).toBeUndefined();
+  });
+});

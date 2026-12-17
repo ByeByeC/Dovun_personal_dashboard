@@ -6,6 +6,8 @@ import { requireLiveLearningMap } from './application/learning.js';
 import { parseMessageBlocks, projectBlocks } from './agent/content-blocks.js';
 import type { ChatContextV2, ChatContextV3 } from './agent/chat-context.js';
 import type { AssistantSource } from './agent/assistant-sources.js';
+import { mergeGraphActivity, type GraphActivity, type GraphActivityEvidence } from './domain/graph-activity.js';
+import type { Prisma } from '@prisma/client';
 import { createHash } from 'node:crypto';
 import { ToolService, type ToolResult } from './application/tool-registry.js';
 import type { ToolCall } from './application/workspace.js';
@@ -41,9 +43,10 @@ export type ChatEvent = {
   citationSources?: AssistantSource[];
   reasoning?: Omit<AssistantReasoning, 'text'>;
   contextStats?: import('./agent/context-stats.js').ContextStats;
+  graphActivity?: GraphActivityEvidence;
   context?: ChatContextV2 | ChatContextV3;
   sources?: AssistantSource[];
-  type: 'reasoning_delta' | 'reasoning_end' | 'context_stats' | 'block_start' | 'block_delta' | 'block_source_delta' | 'block_chart_preview' | 'block_commit' | 'block_error' | 'user_context' | 'sources' | 'message_start' | 'message_delta' | 'message_end' | 'tool_call' | 'tool_result' | 'approval_required' | 'approval_resolved' | 'run_state' | 'external_prompt' | 'error' | 'done';
+  type: 'reasoning_delta' | 'reasoning_end' | 'context_stats' | 'graph_activity' | 'block_start' | 'block_delta' | 'block_source_delta' | 'block_chart_preview' | 'block_commit' | 'block_error' | 'user_context' | 'sources' | 'message_start' | 'message_delta' | 'message_end' | 'tool_call' | 'tool_result' | 'approval_required' | 'approval_resolved' | 'run_state' | 'external_prompt' | 'error' | 'done';
   conversationId?: string;
   messageId?: string;
   delta?: string;
@@ -617,6 +620,7 @@ export class AgentService {
       const messages = await tx.message.findMany({ where: { conversationId }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }] });
       const runs = await tx.agentRun.findMany({ where: { conversationId }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }], select: { id: true, state: true, pauseReason: true, errorCode: true, errorMessage: true, nextEventSeq: true, sourceUserMessageId: true, contextJson: true, cursorJson: true } });
       const runById = new Map(runs.map(run => [run.id, run]));
+      const graphActivities = await readGraphActivities(tx, runs.map(run => run.id));
       const approvals = await tx.approval.findMany({ where: { conversationId }, orderBy: { createdAt: 'asc' } });
       const active = runs.find((run) => run.id === conversation.activeRunId) ?? null;
       const contextEvent = active
@@ -628,7 +632,7 @@ export class AgentService {
         identityId: conversation.identityId,
         webSearchEnabled: conversation.webSearchEnabled,
         learningMapId: conversation.learningMapId,
-        messages: messages.map((message) => projectSnapshotMessage(message, liveMessageId, runById, contexts)),
+        messages: messages.map((message) => projectSnapshotMessage(message, liveMessageId, runById, contexts, graphActivities)),
         approvals,
         contextStats: contextEvent ? JSON.parse(contextEvent.dataJson).contextStats : null,
         watermarks: Object.fromEntries(runs.map((run) => [run.id, run.nextEventSeq])),
@@ -659,6 +663,7 @@ export class AgentService {
       const contextEvent = active
         ? await tx.agentRunEvent.findFirst({ where: { runId: active.id, type: 'context_stats' }, orderBy: { seq: 'desc' }, select: { dataJson: true } })
         : await tx.agentRunEvent.findFirst({ where: { run: { conversationId }, type: 'context_stats' }, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], select: { dataJson: true } });
+      const graphActivities = await readGraphActivities(tx, runs.map(run => run.id));
       const liveMessageId = active && ['queued', 'running'].includes(active.state) ? (JSON.parse(active.cursorJson) as { assistantMessageId?: string }).assistantMessageId : null;
       const contexts = runContexts(runs.filter(run => ids.includes(run.sourceUserMessageId)));
       const approvals = await approvalsForWindow(tx, conversationId, await tx.approval.findMany({ where: { conversationId }, orderBy: { createdAt: 'asc' } }), rows);
@@ -667,7 +672,7 @@ export class AgentService {
         identityId: conversation.identityId,
         webSearchEnabled: conversation.webSearchEnabled,
         learningMapId: conversation.learningMapId,
-        messages: rows.map((message) => ({ ...projectSnapshotMessage(message, liveMessageId, runById, contexts), ...(outside.has(message.id) ? { pairedOutside: true } : {}) })),
+        messages: rows.map((message) => ({ ...projectSnapshotMessage(message, liveMessageId, runById, contexts, graphActivities), ...(outside.has(message.id) ? { pairedOutside: true } : {}) })),
         approvals,
         contextStats: contextEvent ? JSON.parse(contextEvent.dataJson).contextStats : null,
         watermarks: Object.fromEntries(runs.map((run) => [run.id, run.nextEventSeq])),
@@ -686,12 +691,13 @@ export class AgentService {
       const cited = [...citationRunIds(rows)];
       const runs = ids.length ? await tx.agentRun.findMany({ where: { conversationId, OR: [{ sourceUserMessageId: { in: ids } }, { id: { in: cited } }] }, select: { id: true, state: true, pauseReason: true, errorCode: true, errorMessage: true, sourceUserMessageId: true, contextJson: true } }) : [];
       const runById = new Map(runs.map(run => [run.id, run]));
+      const graphActivities = await readGraphActivities(tx, runs.map(run => run.id));
       const approvals = approvalsForPage(await tx.approval.findMany({ where: { conversationId }, orderBy: { createdAt: 'asc' } }), rows);
       const outside = await toolRowsPairedOutside(tx, conversationId, rows);
       const contexts = runContexts(runs);
       // Older pages never hold the live reply, so nothing here is still streaming.
       return {
-        messages: rows.map((message) => ({ ...projectSnapshotMessage(message, null, runById, contexts), ...(outside.has(message.id) ? { pairedOutside: true } : {}) })),
+        messages: rows.map((message) => ({ ...projectSnapshotMessage(message, null, runById, contexts, graphActivities), ...(outside.has(message.id) ? { pairedOutside: true } : {}) })),
         approvals,
         startCursor: rows[0] ? encodeHistoryCursor(rows[0]) : null,
         hasOlder,
@@ -704,12 +710,23 @@ export class AgentService {
 type MessageRow = import('@prisma/client').Message;
 type SnapshotRun = { id: string; state: string; pauseReason: string | null; errorCode: string | null; errorMessage: string | null };
 
+async function readGraphActivities(tx: Prisma.TransactionClient, runIds: string[]) {
+  const result = new Map<string, GraphActivity>();
+  if (!runIds.length) return result;
+  const events = await tx.agentRunEvent.findMany({ where: { runId: { in: runIds }, type: 'graph_activity' }, orderBy: { seq: 'asc' }, select: { runId: true, dataJson: true } });
+  for (const event of events) {
+    const evidence = (JSON.parse(event.dataJson) as { graphActivity?: GraphActivityEvidence }).graphActivity;
+    if (evidence) result.set(event.runId, mergeGraphActivity(result.get(event.runId), evidence));
+  }
+  return result;
+}
+
 function runContexts(runs: Array<{ sourceUserMessageId: string; contextJson: string }>) {
   return new Map(runs.map((run) => [run.sourceUserMessageId, (() => { const { timeZoneSource, ...context } = JSON.parse(run.contextJson); return context; })()]));
 }
 
 /** One stored message as the assistant UI reads it (shared by full and paged snapshots). */
-function projectSnapshotMessage(message: MessageRow, liveMessageId: string | null | undefined, runById: Map<string, SnapshotRun>, contexts: Map<string, unknown>) {
+function projectSnapshotMessage(message: MessageRow, liveMessageId: string | null | undefined, runById: Map<string, SnapshotRun>, contexts: Map<string, unknown>, graphActivities: ReadonlyMap<string, GraphActivity>) {
   const stale = message.status !== 'streaming' || message.id !== liveMessageId;
   const blocks = parseMessageBlocks(message.blocksJson).map((block) => stale && block.status === 'pending' ? { ...block, status: 'error' as const, error: '回复已中断，内容未完成' } : block);
   const citationPart = (JSON.parse(message.partsJson || '[]') as Array<{ type: string; runId?: string; sources?: AssistantSource[] }>).find(part => part.type === 'assistant_citations');
@@ -717,7 +734,7 @@ function projectSnapshotMessage(message: MessageRow, liveMessageId: string | nul
   if (reasoning?.status === 'streaming' && stale) { reasoning.status = 'interrupted'; }
   return ({ ...message,
     ...(reasoning ? { reasoning } : {}),
-    ...(citationPart ? { runId: citationPart.runId, citationSources: citationPart.sources ?? [] } : {}),
+    ...(citationPart ? { runId: citationPart.runId, citationSources: citationPart.sources ?? [], ...(citationPart.runId && graphActivities.has(citationPart.runId) ? { graphActivity: graphActivities.get(citationPart.runId) } : {}) } : {}),
     ...(blocks.length ? { blocksJson: JSON.stringify({ schemaVersion: 1, blocks }), content: projectBlocks(blocks) } : {}),
     status: message.status === 'streaming' && message.id !== liveMessageId ? 'completed' : message.status,
     ...(message.role === 'assistant' && message.status === 'failed' ? { failure: assistantFailure(message.partsJson, citationPart?.runId ? runById.get(citationPart.runId) : undefined) } : {}),

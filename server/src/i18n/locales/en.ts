@@ -1515,5 +1515,10 @@ export const en: Record<string, string> = {
   "别名已有后续修改": "The alias has later changes",
   "缺少可验证的别名版本": "No verifiable alias revision is available",
   "当前调用者无权读取这个图谱视角": "This caller is not allowed to read this graph perspective",
+  "图谱查询只接受 q、1–2 跳 range 和 1–12 条 limit": "Graph queries accept only q, a range of 1–2 hops, and a limit of 1–12 items",
+  "当前工作上下文不能读取图谱": "The current work context cannot read the graph",
+  "只有当前执行的工作助手可以读取图谱": "Only the work assistant executing this run can read the graph",
+  "统一图谱未开启，或当前执行端是绑定副本": "The unified graph is disabled or this executor is a bound replica",
+  "图谱工具只读取收集箱和当前授权清单": "The graph tool reads only the inbox and the current authorized list",
   "当前图谱不支持这个视角": "This graph does not support this perspective"
 };

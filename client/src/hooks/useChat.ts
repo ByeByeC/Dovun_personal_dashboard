@@ -38,7 +38,7 @@ const idleHistory: HistoryView = { hasOlder: false, loading: false, error: '' };
 
 /** A stored row as the thread reads it, before tool pairing. */
 function storedRow(message: ChatMessage): ChatMessage {
-  return { id: message.id, createdAt: message.createdAt, runId: message.runId, citationSources: message.citationSources, role: message.role, content: message.content, status: message.status, toolCalls: message.toolCalls, toolCallId: message.toolCallId, parts: parseExternalParts(message.partsJson), context: message.context, sources: message.sources, reasoning: message.reasoning, blocks: readMessageBlocks(message.blocksJson), ...(message.failure ? { failure: message.failure } : {}), ...(message.pairedOutside ? { pairedOutside: true } : {}) };
+  return { id: message.id, createdAt: message.createdAt, runId: message.runId, graphActivity: message.graphActivity, citationSources: message.citationSources, role: message.role, content: message.content, status: message.status, toolCalls: message.toolCalls, toolCallId: message.toolCallId, parts: parseExternalParts(message.partsJson), context: message.context, sources: message.sources, reasoning: message.reasoning, blocks: readMessageBlocks(message.blocksJson), ...(message.failure ? { failure: message.failure } : {}), ...(message.pairedOutside ? { pairedOutside: true } : {}) };
 }
 
 export type { View };

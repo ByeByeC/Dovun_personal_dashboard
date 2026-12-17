@@ -306,6 +306,8 @@
     "lists_one": "{{count}} list",
     "lists_other": "{{count}} lists",
     "loadingTools": "Load capabilities on demand",
+    "graphReading": "Query authorized graph",
+    "graphResults": "Graph returned {{count}} items",
     "readingSource": "Read original conversation content",
     "searchingWeb": "Searching the web",
     "readingWebpage": "Reading the webpage"
@@ -956,7 +958,26 @@
     "preview": "Execution history preview. Failed records are only shown when expanded.",
     "order": "In chronological order",
     "responding": "Preparing response",
-    "queried": "Queried {{count}} items"
+    "queried": "Queried {{count}} items",
+    "graph": {
+    "title": "Graph activity",
+    "attempt": "Model attempt {{count}}",
+    "evidenceHint": "System evidence describes retrieval and outbound context only; it does not imply model acceptance.",
+    "active": {
+      "unrecorded": "Active query: unrecorded",
+      "not_called": "Active query: not called",
+      "success": "Active query: results returned ({{count}} calls, {{results}} items)",
+      "miss": "Active query: no matches ({{count}} calls)",
+      "failure": "Active query: failed ({{count}} calls)"
+    },
+    "automatic": {
+      "unrecorded": "Automatic recall: unrecorded",
+      "not_used": "Automatic recall: graph not used",
+      "checked_no_contribution": "Automatic recall: graph index checked, no outbound contribution",
+      "contributed": "Automatic recall: {{count}} memories included in the outbound request",
+      "failure": "Automatic recall: graph failed; fell back to non-graph recall"
+    }
+    }
   },
   "studyTopic": {
     "tools": "Study tools",
