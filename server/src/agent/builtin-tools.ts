@@ -336,6 +336,7 @@ export async function executeBuiltinTool(input: {
   toolCallId: string;
   clock?: Clock;
   loadSkill?: boolean;
+  graphOwnerVerified?: boolean;
 }): Promise<BuiltinResult> {
   try {
     if (input.name === 'load_skill') {
@@ -384,7 +385,7 @@ export async function executeBuiltinTool(input: {
       return { success: true, data: redact({ ...data, ...(revision && args.action === 'read' ? { viewedRevision: revision, note: '正文使用本次发送时的 viewedRevision；revision 是资料当前最新版本。' } : {}) }) };
     }
     if (input.name === 'memory_read') return redact(await memoryRead(args, input.context)) as BuiltinResult;
-    if (input.name === 'graph_read') return { success: true, data: await readAssistantGraph(args, input.context, input.run.conversationId) };
+    if (input.name === 'graph_read') return { success: true, data: await readAssistantGraph(args, input.context, input.run.conversationId, input.graphOwnerVerified === true) };
     if (input.name === 'learning_read') {
       if (input.context.identityId !== 'study') return CAPABILITY_UNAVAILABLE;
       const extended = ['guided_unit','guided_settlement','guided_reviews','overview', 'practice_session', 'practice_item', 'practice_history', 'practice_grades', 'reviews', 'practice_job', 'search'].includes(String(args.action));

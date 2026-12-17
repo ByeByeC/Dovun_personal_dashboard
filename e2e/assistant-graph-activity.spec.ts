@@ -9,7 +9,7 @@ async function send(page: import('@playwright/test').Page, text: string) {
   await panel.getByRole('button', { name: '发送', exact: true }).click();
 }
 async function expandLastProcess(page: import('@playwright/test').Page) {
-  const process = page.getByTestId('ai-assistant').getByTestId('assistant-process').last();
+  const process = page.getByTestId('ai-assistant').getByTestId('assistant-process').filter({ visible: true }).last();
   await process.locator(':scope > summary').click();
   return process;
 }
@@ -33,6 +33,8 @@ test('per-run graph activity survives switching, reopen, retry and legacy histor
   await e2eDatabase.message.create({ data: { id: `${legacyId}-assistant`, conversationId: legacyId, role: 'assistant', content: '旧回答', status: 'completed', toolCalls: JSON.stringify([{ id: 'legacy-read', type: 'function', function: { name: 'read_app_knowledge', arguments: '{}' } }]), partsJson: JSON.stringify([{ type: 'assistant_citations', runId: `${legacyId}-run`, sources: [] }]), createdAt: '2026-12-01T00:00:01.000Z' } });
   await e2eDatabase.message.create({ data: { id: `${legacyId}-tool`, conversationId: legacyId, role: 'tool', content: JSON.stringify({ toolName: 'read_app_knowledge', success: true, data: { items: [] } }), status: 'completed', toolCallId: 'legacy-read', createdAt: '2026-12-01T00:00:02.000Z' } });
 
+  await e2eDatabase.message.create({ data: { id: `${legacyId}-text`, conversationId: legacyId, role: 'assistant', content: '旧纯文本回答', status: 'completed', createdAt: '2026-12-01T00:00:03.000Z' } });
+
   await page.goto('/#/chat');
   await send(page, '[g137-graph] 查询小王');
   await expect(page.getByText('图谱验收回答', { exact: false })).toBeVisible({ timeout: 15_000 });
@@ -41,6 +43,17 @@ test('per-run graph activity survives switching, reopen, retry and legacy histor
   await expect(success.getByTestId('graph-automatic-status')).toHaveText('自动召回：未使用图谱');
   await expect(success.getByTestId('graph-attempts').locator('li')).toHaveCount(2);
   await expect(page.getByTestId('ai-assistant').getByTestId('assistant-sources')).toBeVisible();
+
+  const conversations = await (await request.get(`${process.env.E2E_API_URL}/api/conversations?identityId=work`)).json();
+  const current = conversations.data.items.find((item: { title: string }) => item.title.includes('[g137-graph] 查询小王'));
+  const publicSnapshot = await (await request.get(`${process.env.E2E_API_URL}/api/conversations/${current.id}/snapshot?limit=40`)).json();
+  const graphToolRow = publicSnapshot.data.messages.find((message: { role: string; content: string }) => message.role === 'tool' && message.content.includes('graph_read'));
+  expect(graphToolRow.content).toContain('"matched":2');
+  expect(graphToolRow.content).not.toContain('小王');
+  expect(graphToolRow.content).not.toContain('edges');
+  const graphCaller = publicSnapshot.data.messages.find((message: { role: string; toolCalls?: string }) => message.role === 'assistant' && message.toolCalls?.includes('graph_read'));
+  expect(graphCaller.toolCalls).toContain('"arguments":"{}"');
+  expect(graphCaller.toolCalls).not.toContain('小王');
 
   await (await assistantHeaderAction(page, '新对话')).click();
   await send(page, '[g137-graph:miss] 查询不存在');
@@ -66,10 +79,23 @@ test('per-run graph activity survives switching, reopen, retry and legacy histor
   await expect(failed.getByTestId('graph-active-status')).toHaveText('主动查询：有结果（1 次，2 项）');
   await send(page, '[g137-graph:retry] 查询小王');
   await expect(page.getByText('图谱验收回答', { exact: false })).toBeVisible({ timeout: 15_000 });
-  await expect(page.getByTestId('ai-assistant').getByTestId('assistant-process')).toHaveCount(2);
+  await expect(page.getByTestId('ai-assistant').getByTestId('assistant-process').filter({ visible: true })).toHaveCount(2);
   const retried = await expandLastProcess(page);
   await expect(retried.getByTestId('graph-active-status')).toHaveText('主动查询：有结果（1 次，2 项）');
   await expect(retried.getByTestId('graph-attempts').locator('li')).toHaveCount(2);
+
+  await (await assistantHeaderAction(page, '新对话')).click();
+  await send(page, '[g137-graph:block] 查询小王');
+  const blocked = await expandLastProcess(page);
+  await expect(blocked.getByTestId('graph-active-status')).toHaveText('主动查询：有结果（1 次，2 项）', { timeout: 15_000 });
+  await expect(blocked.getByTestId('graph-attempts').locator('li')).toHaveCount(2);
+  await expect(page.getByText('图谱验收回答', { exact: false })).toHaveCount(0);
+  expect((await request.post(`http://127.0.0.1:${process.env.E2E_MOCK_PORT}/g137/release`)).ok()).toBe(true);
+  await expect(page.getByText('图谱验收回答', { exact: false })).toBeVisible({ timeout: 15_000 });
+  await page.reload();
+  const released = await expandLastProcess(page);
+  await expect(released.getByTestId('graph-active-status')).toHaveText('主动查询：有结果（1 次，2 项）');
+  await expect(released.getByTestId('graph-attempts').locator('li')).toHaveCount(2);
 
   await openHistory(page, '[g137-graph:miss] 查询不存在');
   const switchedMiss = await expandLastProcess(page);

@@ -17,6 +17,7 @@ let resetRunSchedulerState: typeof import('./runs.js').resetRunSchedulerState;
 let ContextService: typeof import('../application/conversation.js').ContextService;
 let AgentService: typeof import('../agent.js').AgentService;
 let buildMemoryContext: typeof import('../application/memory-recall.js').buildMemoryContext;
+let owner: typeof import('../application/security.js').ownerActor;
 
 const T1 = 'g137-topic-current';
 const T2 = 'g137-topic-hidden';
@@ -37,7 +38,7 @@ function toolRun(conversationId = workConversation) {
   return { id: 'g137-direct-run', leaseToken: 'g137-lease', conversationId, assistantMessageId: 'g137-assistant', sourceUserMessageId: 'g137-user' };
 }
 async function direct(q: string, extra: Record<string, unknown> = {}, ctx = context(T1), conversationId = workConversation) {
-  return executeBuiltinTool({ name: 'graph_read', args: { q, ...extra }, context: ctx, run: toolRun(conversationId), toolCallId: 'g137-direct-call' });
+  return executeBuiltinTool({ name: 'graph_read', args: { q, ...extra }, context: ctx, run: toolRun(conversationId), toolCallId: 'g137-direct-call', graphOwnerVerified: true });
 }
 async function settle(runId: string) {
   for (let i = 0; i < 300; i++) {
@@ -49,7 +50,7 @@ async function settle(runId: string) {
 }
 async function dispatch(q: string, expectedActive: 'success' | 'miss' | 'failure') {
   const { timeZoneSource: _timeZoneSource, ...requestContext } = context(T1);
-  const started = await startChat({ message: `请查图谱：${q}`, context: requestContext, requestKey: `g137-${randomUUID()}` });
+  const started = await startChat({ message: `请查图谱：${q}`, context: requestContext, requestKey: `g137-${randomUUID()}` }, owner);
   let calls = 0;
   const stream: ModelStream = async function* (messages, _signal, _include, tools) {
     calls += 1;
@@ -92,6 +93,7 @@ beforeAll(async () => {
   ContextService = (await import('../application/conversation.js')).ContextService;
   AgentService = (await import('../agent.js')).AgentService;
   buildMemoryContext = (await import('../application/memory-recall.js')).buildMemoryContext;
+  owner = (await import('../application/security.js')).ownerActor;
   for (const [id, name] of [[T1, '当前合成清单'], [T2, '隐藏合成清单']]) await db.topic.create({ data: { id, name, createdAt: STAMP, updatedAt: STAMP } });
   workConversation = (await db.conversation.create({ data: { identityId: 'work', createdAt: STAMP, updatedAt: STAMP } })).id;
   studyConversation = (await db.conversation.create({ data: { identityId: 'study', createdAt: STAMP, updatedAt: STAMP } })).id;
@@ -148,7 +150,10 @@ describe('work assistant graph tool authorization and projection', () => {
     expect((await direct('x'.repeat(201))).code).toBe('INVALID_TOOL_ARGUMENTS');
     expect((await direct('小王', {}, context(T1, 'study'), studyConversation)).code).toBe('CAPABILITY_UNAVAILABLE');
     const all = { ...context(T1), scope: { kind: 'all' } } as StoredChatContext;
-    expect((await direct('小王', {}, all)).code).toBe('SCOPE_DENIED');
+    const inboxOnly = await direct('小王', {}, all);
+    expect(inboxOnly.success).toBe(true);
+    expect(JSON.stringify(inboxOnly.data)).not.toContain('g137-work-wang');
+    expect((await executeBuiltinTool({ name: 'graph_read', args: { q: '小王' }, context: context(T1), run: toolRun(), toolCallId: 'missing-proof' })).code).toBe('CAPABILITY_UNAVAILABLE');
     setGraph(false);
     expect((await direct('小王')).code).toBe('GRAPH_UNAVAILABLE');
     setGraph(true);
@@ -165,6 +170,14 @@ describe('actual graph tool dispatch and minimal run evidence', () => {
     const { snapshot, events } = await dispatch('小王', 'success');
     const assistant = snapshot.messages.find(message => message.role === 'assistant' && message.content.includes('授权图谱'));
     expect(assistant?.citationSources).toEqual([expect.objectContaining({ kind: 'memory', id: 'g137-work-wang' })]);
+    const graphTool = snapshot.messages.find(message => message.role === 'tool' && message.content.includes('graph_read'));
+    expect(graphTool?.content).toContain('"matched":2');
+    expect(graphTool?.content).not.toContain('小王');
+    expect(graphTool?.content).not.toContain('g137-work-wang');
+    expect(graphTool?.content).not.toContain('edges');
+    const callingAssistant = snapshot.messages.find(message => message.role === 'assistant' && message.toolCalls?.includes('graph_read'));
+    expect(callingAssistant?.toolCalls).toContain('"arguments":"{}"');
+    expect(callingAssistant?.toolCalls).not.toContain('小王');
     const graphEvents = events.filter(event => event.type === 'graph_activity').map(event => event.dataJson).join('\n');
     expect(graphEvents).not.toContain('g137-work-wang');
     expect(graphEvents).not.toContain('小王');
@@ -173,6 +186,19 @@ describe('actual graph tool dispatch and minimal run evidence', () => {
   it('records a failure when the toggle is off', async () => {
     setGraph(false);
     try { await dispatch('小王', 'failure'); } finally { setGraph(true); }
+  });
+});
+
+describe('identity-scoped activity generation', () => {
+  it('does not generate graph activity for study runs', async () => {
+    const { timeZoneSource: _timeZoneSource, ...base } = context(T1, 'study');
+    const started = await startChat({ identityId: 'study', message: '讲解一个合成概念', context: { ...base, identityId: 'study' }, requestKey: `g137-study-${randomUUID()}` }, owner);
+    scheduleRun(started.id, async function* () { yield { text: '学习助手回答。' }; }, new ContextService());
+    expect((await settle(started.id)).state).toBe('completed');
+    expect(await db.agentRunEvent.count({ where: { runId: started.id, type: 'graph_activity' } })).toBe(0);
+    const snapshot = await new AgentService().snapshot(started.conversationId);
+    expect(snapshot.messages.every(message => message.identityId === 'study')).toBe(true);
+    expect(snapshot.messages.every(message => message.graphActivity === undefined)).toBe(true);
   });
 });
 
@@ -197,6 +223,24 @@ describe('automatic recall counterfactual contribution', () => {
     expect(result.recallText).toContain(`id=${ids[0]} `);
     const baseline = await buildMemoryContext({ topicId: T1, identityId: 'work', userText: '周工那块活儿啥时候弄完', graph: false });
     expect(baseline.recallText).not.toContain(`id=${ids[0]} `);
+  });
+
+  it('ties contributed status to the exact run payload crossing into the model fixture', async () => {
+    const { timeZoneSource: _timeZoneSource, ...requestContext } = context(T1);
+    const started = await startChat({ message: '周工那块活儿啥时候弄完', context: requestContext, requestKey: `g137-outbound-${randomUUID()}` }, owner);
+    let outbound = '';
+    const stream: ModelStream = async function* (messages) {
+      outbound = JSON.stringify(messages);
+      expect(outbound).toContain('id=g137-one-target-0 r1');
+      expect(outbound).toContain('周明负责第 0 个交付窗口');
+      const events = await db.agentRunEvent.findMany({ where: { runId: started.id, type: 'graph_activity' } });
+      const automatic = events.map(event => JSON.parse(event.dataJson).graphActivity).filter(activity => activity.attemptId);
+      expect(automatic.at(-1)).toMatchObject({ automatic: 'contributed', contributions: 1 });
+      yield { text: '已回答合成问题。' };
+    };
+    scheduleRun(started.id, stream, new ContextService());
+    expect((await settle(started.id)).state).toBe('completed');
+    expect(outbound).toContain('id=g137-one-target-0 r1');
   });
 
   it('distinguishes an index check with no new outbound contribution', async () => {

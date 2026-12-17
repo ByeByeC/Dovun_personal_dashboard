@@ -18,6 +18,7 @@ function recordPersonalPayload(body, raw) {
 // Requests that an interactive html block must never be able to make; the html e2e asserts this stays 0.
 let htmlLeaks = 0;
 let graph137FailureRemaining = 1;
+let graph137Release = null;
 const json = (res, status, body) => { res.writeHead(status, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(body)); };
 const stream = (res, chunks) => {
   // Deterministic model fixture learns the same lazy-loading protocol as a real
@@ -70,6 +71,7 @@ export const mockOpenAIHandler = async (req, res) => {
     }
     return json(res, 404, { error: 'capture unavailable' });
   }
+  if (req.url === '/g137/release') { graph137Release?.(); graph137Release = null; return json(res, 200, { ok: true }); }
   if (req.url === '/health') return json(res, 200, { ok: true });
   if (req.url === '/html-leaks') return json(res, 200, { count: htmlLeaks });
   if (req.url === '/cdn/probe@1.0.0/ok.js') { res.writeHead(200, { 'Content-Type': 'text/javascript' }); return res.end("document.getElementById('cdn-ok').textContent = 'loaded';"); }
@@ -99,6 +101,7 @@ export const mockOpenAIHandler = async (req, res) => {
       graph137FailureRemaining -= 1;
       return json(res, 502, { error: { message: 'synthetic graph follow-up failure' } });
     }
+    if (latestUser.includes(':block]')) await new Promise(resolve => { graph137Release = resolve; });
     return stream(res, [{ choices: [{ delta: { content: miss ? '图谱没有找到这一项。' : '图谱验收回答 [1](#source-1)' }, finish_reason: 'stop' }] }]);
   }
   if (latestUser.includes('[item23-dispatch]')) {

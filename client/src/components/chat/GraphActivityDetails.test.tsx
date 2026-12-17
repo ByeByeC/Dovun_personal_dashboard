@@ -15,8 +15,8 @@ describe('graph activity execution detail', () => {
 
   it('renders per-attempt contribution and active results without private evidence', () => {
     const activity: GraphActivity = {
-      schemaVersion: 1, automatic: 'contributed', active: 'success', queries: 1, results: 3, contributions: 2,
-      attempts: [{ attemptId: 'attempt-internal', automatic: 'contributed', active: 'success', queries: 1, results: 3, contributions: 2 }],
+      schemaVersion: 1, automatic: 'contributed', active: 'success', queries: 1, results: 3, contributions: 2, successes: 1, misses: 0, failures: 0,
+      attempts: [{ attemptId: 'attempt-internal', automatic: 'contributed', active: 'success', queries: 1, results: 3, contributions: 2, successes: 1, misses: 0, failures: 0 }],
     };
     const html = renderToStaticMarkup(<GraphActivityDetails activity={activity} />);
     expect(html).toContain('主动查询：有结果（1 次，3 项）');

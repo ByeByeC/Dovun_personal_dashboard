@@ -924,23 +924,24 @@
     "responding": "正在整理回答",
     "queried": "已查询 {{count}} 项",
     "graph": {
-    "title": "图谱活动",
-    "attempt": "第 {{count}} 次模型请求",
-    "evidenceHint": "系统证据只说明查询和出站内容，不代表模型采纳。",
-    "active": {
-      "unrecorded": "主动查询：未记录",
-      "not_called": "主动查询：未调用",
-      "success": "主动查询：有结果（{{count}} 次，{{results}} 项）",
-      "miss": "主动查询：未命中（{{count}} 次）",
-      "failure": "主动查询：失败（{{count}} 次）"
-    },
-    "automatic": {
-      "unrecorded": "自动召回：未记录",
-      "not_used": "自动召回：未使用图谱",
-      "checked_no_contribution": "自动召回：已检查图索引，无出站贡献",
-      "contributed": "自动召回：{{count}} 条记忆实际进入出站请求",
-      "failure": "自动召回：图谱失败，已回退无图召回"
-    }
+      "title": "图谱活动",
+      "attempt": "第 {{count}} 次模型请求",
+      "evidenceHint": "系统证据只说明查询和出站内容，不代表模型采纳。",
+      "active": {
+        "prefix": "主动查询：",
+        "unrecorded": "主动查询：未记录",
+        "not_called": "主动查询：未调用",
+        "success": "有结果（{{count}} 次，{{results}} 项）",
+        "miss": "未命中（{{count}} 次）",
+        "failure": "失败（{{count}} 次）"
+      },
+      "automatic": {
+        "unrecorded": "自动召回：未记录",
+        "not_used": "自动召回：未使用图谱",
+        "checked_no_contribution": "自动召回：已检查图索引，无出站贡献",
+        "contributed": "自动召回：{{count}} 条记忆实际进入出站请求",
+        "failure": "自动召回：图谱失败，已回退无图召回"
+      }
     }
   },
   "studyTopic": {

@@ -120,7 +120,8 @@ export function MessageItem({ message, processMessages, hideProcess = false, pro
   const streaming = message.status === 'streaming';
   const failed = message.status === 'failed';
   const process = processMessages ?? [message];
-  const turnHasProcess = process.some(item => item.reasoning?.text || item.graphActivity || item.tools?.some(isProcessTool));
+  const workGraphRun = role === 'assistant' && process.some(item => item.identityId === 'work');
+  const turnHasProcess = workGraphRun || process.some(item => item.reasoning?.text || item.tools?.some(isProcessTool));
   const content = message.content || (streaming && !turnHasProcess && !message.reasoning?.text && !message.tools?.length ? t('messageItem.streaming') : '');
   const approvalFor = (activity: ToolActivity) => approvals.find((item) => item.approvalId === activity.approvalId || item.toolCallId === activity.toolCallId);
   const tools = (message.tools ?? []).filter(tool => !isProcessTool(tool));

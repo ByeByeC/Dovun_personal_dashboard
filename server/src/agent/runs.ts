@@ -76,6 +76,7 @@ export const runCursorSchema = z.object({
   budgetEndRound: z.number().int().min(0),
   assistantMessageId: z.string().nullable(),
   currentAttemptId: z.string().optional(),
+  graphOwnerProof: z.literal(true).optional(),
   graphAutomatic: z.object({ status: z.enum(['not_used', 'checked_no_contribution', 'contributed', 'failure']), contributions: z.number().int().nonnegative() }).optional(),
   nextToolIndex: z.number().int().min(0),
   loadSkill: z.boolean().optional(),
@@ -434,7 +435,7 @@ async function ensureMessages(runId: string, token: string, contextService: Cont
     skills,
     onSummary: async metric => { summaryCalls.push(metric); },
     ...(trace ? { onMemorySelection: (selection: MemorySelectionTrace) => { trace.selection = selection; } } : {}),
-    onGraphAutomatic: evidence => { graphAutomatic = evidence; },
+    ...(identityId === 'work' ? { onGraphAutomatic: (evidence: { status: 'not_used' | 'checked_no_contribution' | 'contributed' | 'failure'; contributions: number }) => { graphAutomatic = evidence; } } : {}),
     ...(scenario && attemptId ? { shadow: { runId, attemptId, scenario, workspaceId: await registeredWorkspaceId() } } : {}),
   });
   await ownsLease(runId, token);
@@ -516,7 +517,7 @@ async function modelTurn(runId: string, token: string, stream: ModelStream, cont
   const assistant = await prisma.message.create({ data: { conversationId: owned.conversationId, role: 'assistant', content: '', status: 'streaming', partsJson: JSON.stringify([{ type: 'assistant_citations', runId, sources: citationSources }]), createdAt: nowIso() } });
   const nextCursor = { ...cursor, assistantMessageId: assistant.id, currentAttemptId: attemptId, offeredToolGroups: cursor.toolGroups, offeredPlugins: tools.map(t=>t.function.name).filter(n=>n.startsWith(pluginPrefix)) };
   await saveCursor(runId, token, nextCursor);
-  await recordEvent(runId, token, { type: 'message_start', conversationId: owned.conversationId, messageId: assistant.id, citationSources });
+  await recordEvent(runId, token, { type: 'message_start', conversationId: owned.conversationId, messageId: assistant.id, identityId: identityId === 'study' ? 'study' : 'work', citationSources });
   const controller = new AbortController();
   const trace: ModelCallTrace = { runId, round: cursor.round, purpose: 'chat' };
   activeModelControllers.set(runId, controller);
@@ -721,7 +722,8 @@ async function toolTurn(runId: string, token: string, contextService: ContextSer
     } catch { invalid = true; }
     const pluginCall = call.function.name.startsWith(pluginPrefix);
     const loggedArgs = pluginCall || call.function.name === 'graph_read' ? {} : args;
-    await recordEvent(runId, token, { type: 'tool_call', conversationId: run.conversationId, messageId: assistantMessageId, toolCallId: call.id, toolName: call.function.name, arguments: loggedArgs });
+    const publicCallId = call.function.name === 'graph_read' ? builtinToolMessageId(runId, assistantMessageId, call.id) : call.id;
+    await recordEvent(runId, token, { type: 'tool_call', conversationId: run.conversationId, messageId: assistantMessageId, toolCallId: publicCallId, toolName: call.function.name, arguments: loggedArgs });
     let result: BuiltinResult;
     if (invalid) result = { success: false, code: 'INVALID_TOOL_ARGUMENTS', error: 'Tool 参数不是有效 JSON' };
     else if (cursor.pluginResultReceived || mixedPluginCalls) result = CAPABILITY_UNAVAILABLE;
@@ -788,9 +790,9 @@ async function toolTurn(runId: string, token: string, contextService: ContextSer
     else if (call.function.name === 'propose_changes') {
       sawPropose = true;
       await saveCursor(runId, token, { ...cursor, nextToolIndex: index });
-      result = await executeBuiltinTool({ name: call.function.name, args, context, run: { id: runId, leaseToken: token, conversationId: run.conversationId, assistantMessageId, sourceUserMessageId: run.sourceUserMessageId }, toolCallId: call.id, loadSkill: cursor.loadSkill === true });
+      result = await executeBuiltinTool({ name: call.function.name, args, context, run: { id: runId, leaseToken: token, conversationId: run.conversationId, assistantMessageId, sourceUserMessageId: run.sourceUserMessageId }, toolCallId: call.id, loadSkill: cursor.loadSkill === true, graphOwnerVerified: cursor.graphOwnerProof === true });
     } else {
-      result = await executeBuiltinTool({ name: call.function.name, args, context, run: { id: runId, leaseToken: token, conversationId: run.conversationId, assistantMessageId, sourceUserMessageId: run.sourceUserMessageId }, toolCallId: call.id, loadSkill: cursor.loadSkill === true });
+      result = await executeBuiltinTool({ name: call.function.name, args, context, run: { id: runId, leaseToken: token, conversationId: run.conversationId, assistantMessageId, sourceUserMessageId: run.sourceUserMessageId }, toolCallId: call.id, loadSkill: cursor.loadSkill === true, graphOwnerVerified: cursor.graphOwnerProof === true });
     }
     if (result.success && call.function.name === 'get_change_schema' && cursor.toolGroups) {
       const group = `${String(args.family)}_write` as ToolGroup;
@@ -813,7 +815,7 @@ async function toolTurn(runId: string, token: string, contextService: ContextSer
         const conversation = await tx.conversation.findUnique({ where: { id: owned.conversationId }, select: { activeRunId: true } });
         if (conversation?.activeRunId !== runId) throw new DomainError('RUN_SUPERSEDED', '已有更新的请求', 409);
         const row = await tx.message.findUniqueOrThrow({ where: { id: assistantMessageId }, select: { partsJson: true } });
-        const partId = `sources:${call.id}`;
+        const partId = call.function.name === 'graph_read' ? `sources:${builtinToolMessageId(runId, assistantMessageId, call.id)}` : `sources:${call.id}`;
         const parts = (JSON.parse(row.partsJson || '[]') as Array<{ type: string; id?: string; sources?: typeof sources }>).filter((part) => part.id !== partId);
         parts.push({ type: 'assistant_sources', id: partId, sources });
         await tx.message.update({ where: { id: assistantMessageId }, data: { partsJson: JSON.stringify(parts) } });
@@ -825,7 +827,7 @@ async function toolTurn(runId: string, token: string, contextService: ContextSer
     await writeToolRow(runId, run.conversationId, assistantMessageId, call.id, content);
     messages.push({ role: 'tool', tool_call_id: call.id, content });
     await saveMessages(runId, token, messages);
-    await recordSettled(runId, { type: 'tool_result', conversationId: run.conversationId, messageId: assistantMessageId, toolCallId: call.id, toolName: call.function.name, arguments: loggedArgs, result: telemetryResult(call.function.name, result) });
+    await recordSettled(runId, { type: 'tool_result', conversationId: run.conversationId, messageId: assistantMessageId, toolCallId: publicCallId, toolName: call.function.name, arguments: loggedArgs, result: telemetryResult(call.function.name, result) });
     if (result.part) await recordSettled(runId, { type: 'external_prompt', conversationId: run.conversationId, messageId: assistantMessageId, toolCallId: call.id, part: result.part });
     if (result.approval) {
       for (let rest = index + 1; rest < calls.length; rest += 1) {
@@ -1039,6 +1041,7 @@ export async function startChat(input: { conversationId?: string; message: strin
         contextJson: JSON.stringify(stored), modelMessagesJson: '[]',
         cursorJson: JSON.stringify({
           ...initialCursor(),
+          ...(identityId === 'work' && actor?.kind === 'user' ? { graphOwnerProof: true as const } : {}),
           ...(subscription ? { subscriptionTurnId: subscription.id } : {}),
           ...(requestSubscriptionProfileId !== undefined ? { requestSubscriptionProfileId } : {}),
           ...(modelPin ? { modelPin, contextWindowPin: modelPin.contextWindow } : {}),

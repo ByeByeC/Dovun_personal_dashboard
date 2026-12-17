@@ -8,6 +8,7 @@ import type { ChatContextV2, ChatContextV3 } from './agent/chat-context.js';
 import type { AssistantSource } from './agent/assistant-sources.js';
 import { mergeGraphActivity, type GraphActivity, type GraphActivityEvidence } from './domain/graph-activity.js';
 import type { Prisma } from '@prisma/client';
+import { graphToolCallsForSnapshot, graphToolContentForSnapshot } from './agent/graph-read.js';
 import { createHash } from 'node:crypto';
 import { ToolService, type ToolResult } from './application/tool-registry.js';
 import type { ToolCall } from './application/workspace.js';
@@ -44,6 +45,7 @@ export type ChatEvent = {
   reasoning?: Omit<AssistantReasoning, 'text'>;
   contextStats?: import('./agent/context-stats.js').ContextStats;
   graphActivity?: GraphActivityEvidence;
+  identityId?: 'work' | 'study';
   context?: ChatContextV2 | ChatContextV3;
   sources?: AssistantSource[];
   type: 'reasoning_delta' | 'reasoning_end' | 'context_stats' | 'graph_activity' | 'block_start' | 'block_delta' | 'block_source_delta' | 'block_chart_preview' | 'block_commit' | 'block_error' | 'user_context' | 'sources' | 'message_start' | 'message_delta' | 'message_end' | 'tool_call' | 'tool_result' | 'approval_required' | 'approval_resolved' | 'run_state' | 'external_prompt' | 'error' | 'done';
@@ -562,7 +564,7 @@ export class AgentService {
   }
   async setConversationWebSearch(conversationId: string, input: { webSearchEnabled?: unknown }) {
     if (typeof input?.webSearchEnabled !== 'boolean') throw new DomainError('INVALID_CONVERSATION_PATCH', 'webSearchEnabled 必须是布尔值', 400);
-    const existing = await prisma.conversation.findUnique({ where: { id: conversationId }, select: { id: true } });
+    const existing = await prisma.conversation.findUnique({ where: { id: conversationId }, select: { id: true, identityId: true } });
     if (!existing) throw Object.assign(new Error('会话不存在'), { status: 404 });
     await prisma.conversation.update({ where: { id: conversationId }, data: { webSearchEnabled: input.webSearchEnabled, updatedAt: new Date().toISOString() } });
     return { id: conversationId, webSearchEnabled: input.webSearchEnabled };
@@ -632,7 +634,7 @@ export class AgentService {
         identityId: conversation.identityId,
         webSearchEnabled: conversation.webSearchEnabled,
         learningMapId: conversation.learningMapId,
-        messages: messages.map((message) => projectSnapshotMessage(message, liveMessageId, runById, contexts, graphActivities)),
+        messages: messages.map((message) => projectSnapshotMessage(message, liveMessageId, runById, contexts, graphActivities, conversation.identityId)),
         approvals,
         contextStats: contextEvent ? JSON.parse(contextEvent.dataJson).contextStats : null,
         watermarks: Object.fromEntries(runs.map((run) => [run.id, run.nextEventSeq])),
@@ -672,7 +674,7 @@ export class AgentService {
         identityId: conversation.identityId,
         webSearchEnabled: conversation.webSearchEnabled,
         learningMapId: conversation.learningMapId,
-        messages: rows.map((message) => ({ ...projectSnapshotMessage(message, liveMessageId, runById, contexts, graphActivities), ...(outside.has(message.id) ? { pairedOutside: true } : {}) })),
+        messages: rows.map((message) => ({ ...projectSnapshotMessage(message, liveMessageId, runById, contexts, graphActivities, conversation.identityId), ...(outside.has(message.id) ? { pairedOutside: true } : {}) })),
         approvals,
         contextStats: contextEvent ? JSON.parse(contextEvent.dataJson).contextStats : null,
         watermarks: Object.fromEntries(runs.map((run) => [run.id, run.nextEventSeq])),
@@ -684,7 +686,7 @@ export class AgentService {
   /** One older page, read backwards from `before` (a row cursor from `snapshot` or a previous page). */
   async history(conversationId: string, before: HistoryCursor, limit = HISTORY_PAGE_DEFAULT) {
     return prisma.$transaction(async (tx) => {
-      const conversation = await tx.conversation.findUnique({ where: { id: conversationId }, select: { id: true } });
+      const conversation = await tx.conversation.findUnique({ where: { id: conversationId }, select: { id: true, identityId: true } });
       if (!conversation) throw Object.assign(new Error('会话不存在'), { status: 404 });
       const { rows, hasOlder } = await readHistoryTail<MessageRow>(tx, conversationId, limit, before);
       const ids = rows.map(row => row.id);
@@ -697,7 +699,7 @@ export class AgentService {
       const contexts = runContexts(runs);
       // Older pages never hold the live reply, so nothing here is still streaming.
       return {
-        messages: rows.map((message) => ({ ...projectSnapshotMessage(message, null, runById, contexts, graphActivities), ...(outside.has(message.id) ? { pairedOutside: true } : {}) })),
+        messages: rows.map((message) => ({ ...projectSnapshotMessage(message, null, runById, contexts, graphActivities, conversation.identityId), ...(outside.has(message.id) ? { pairedOutside: true } : {}) })),
         approvals,
         startCursor: rows[0] ? encodeHistoryCursor(rows[0]) : null,
         hasOlder,
@@ -726,13 +728,15 @@ function runContexts(runs: Array<{ sourceUserMessageId: string; contextJson: str
 }
 
 /** One stored message as the assistant UI reads it (shared by full and paged snapshots). */
-function projectSnapshotMessage(message: MessageRow, liveMessageId: string | null | undefined, runById: Map<string, SnapshotRun>, contexts: Map<string, unknown>, graphActivities: ReadonlyMap<string, GraphActivity>) {
+function projectSnapshotMessage(message: MessageRow, liveMessageId: string | null | undefined, runById: Map<string, SnapshotRun>, contexts: Map<string, unknown>, graphActivities: ReadonlyMap<string, GraphActivity>, identityId: string) {
   const stale = message.status !== 'streaming' || message.id !== liveMessageId;
   const blocks = parseMessageBlocks(message.blocksJson).map((block) => stale && block.status === 'pending' ? { ...block, status: 'error' as const, error: '回复已中断，内容未完成' } : block);
   const citationPart = (JSON.parse(message.partsJson || '[]') as Array<{ type: string; runId?: string; sources?: AssistantSource[] }>).find(part => part.type === 'assistant_citations');
   const reasoning = readAssistantReasoning(message.partsJson);
   if (reasoning?.status === 'streaming' && stale) { reasoning.status = 'interrupted'; }
-  return ({ ...message,
+  return ({ ...message, identityId,
+    toolCalls: graphToolCallsForSnapshot(message.toolCalls, citationPart?.runId ?? '', message.id),
+    content: message.role === 'tool' ? graphToolContentForSnapshot(message.content) : message.content,
     ...(reasoning ? { reasoning } : {}),
     ...(citationPart ? { runId: citationPart.runId, citationSources: citationPart.sources ?? [], ...(citationPart.runId && graphActivities.has(citationPart.runId) ? { graphActivity: graphActivities.get(citationPart.runId) } : {}) } : {}),
     ...(blocks.length ? { blocksJson: JSON.stringify({ schemaVersion: 1, blocks }), content: projectBlocks(blocks) } : {}),

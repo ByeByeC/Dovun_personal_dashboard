@@ -75,6 +75,7 @@ export type ChatPart = ExternalPromptPart | WorktreeCleanupPart | LearningCardPa
 
 export type ChatMessage = {
   runId?: string;
+  identityId?: 'work' | 'study';
   graphActivity?: GraphActivity;
   reasoning?: AssistantReasoning;
   blocks?: ContentBlock[];
@@ -142,6 +143,7 @@ export type SseEvent = {
   reasoning?: Omit<AssistantReasoning, 'text'>;
   contextStats?: import('./lib/context-usage.js').ContextUsage;
   graphActivity?: GraphActivityEvidence;
+  identityId?: 'work' | 'study';
   blockId?: string;
   studySupport?: 'hint' | 'solution';
   renderMode?: 'fragments';
@@ -572,7 +574,7 @@ export function applyMessageEvent(messages: ChatMessage[], event: SseEvent): Cha
   if (event.type === 'message_start') {
     const index = event.messageId ? messages.findIndex((item) => item.id === event.messageId) : -1;
     if (index >= 0) return messages;
-    return [...messages, { id: event.messageId, role: 'assistant', content: '', status: 'streaming', ...(event.runId ? { runId: event.runId } : {}), ...(event.citationSources ? { citationSources: event.citationSources } : {}) }];
+    return [...messages, { id: event.messageId, role: 'assistant', content: '', status: 'streaming', ...(event.runId ? { runId: event.runId } : {}), ...(event.identityId ? { identityId: event.identityId } : {}), ...(event.citationSources ? { citationSources: event.citationSources } : {}) }];
   }
   if (event.type === 'message_delta') {
     const index = event.messageId ? messages.findIndex((item) => item.id === event.messageId) : messages.length - 1;
