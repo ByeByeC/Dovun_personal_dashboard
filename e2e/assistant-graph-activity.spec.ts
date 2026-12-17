@@ -105,13 +105,13 @@ test('per-run graph activity survives switching, reopen, retry and legacy histor
   await expect(legacy.getByTestId('graph-active-status')).toHaveText('主动查询：未记录');
   await expect(legacy.getByTestId('graph-automatic-status')).toHaveText('自动召回：未记录');
 
-  // English, dark mode and a narrow viewport retain the same evidence without raw graph content.
-  await page.evaluate(() => { localStorage.setItem('dovun.language', 'en'); document.documentElement.classList.add('dark'); });
+  // English and a narrow viewport retain the same evidence without raw graph content.
+  await page.evaluate(() => { localStorage.setItem('dovun.language', 'en'); });
   await page.setViewportSize({ width: 390, height: 844 });
   await page.reload();
   const english = await expandLastProcess(page);
   await expect(english.getByTestId('graph-active-status')).toHaveText('Active query: unrecorded');
   await expect(english.getByTestId('graph-automatic-status')).toHaveText('Automatic recall: unrecorded');
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
-  await page.screenshot({ path: test.info().outputPath('graph-activity-dark-mobile.png'), fullPage: true });
+  await page.screenshot({ path: test.info().outputPath('graph-activity-english-mobile.png'), fullPage: true });
 });
