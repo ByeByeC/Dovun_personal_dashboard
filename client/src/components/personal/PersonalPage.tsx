@@ -13,6 +13,7 @@ import { Surface } from '@/components/ui/surface.js';
 import mark from '@/assets/dovun-mark.svg';
 import type { AssistantSource } from '../../../../server/src/domain/assistant-source.js';
 import { KnowledgeGraph } from '@/components/workspace/KnowledgeGraph.js';
+import { useGraphPerspectives } from '@/hooks/useGraphPerspectives.js';
 import { PersonalDevicePicker } from './PersonalDevicePicker.js';
 import { PersonalTools, type Tool } from './PersonalTools.js';
 import { PersonalSchedules } from './PersonalSchedules.js';
@@ -75,6 +76,7 @@ function PersonalTimeline({ scope, mobile, openNavigation }: PersonalPageProps) 
   const focusSeq = source?.row.seq ?? original?.seq ?? pickerRow?.seq ?? locatedSeq ?? quote?.seq;
   const timeline = usePersonalTimeline(scope, cursor, focusSeq, offlinePage?.timelineId);
   const { latest, history, activity, line, v2, displayed, rowAt, unavailable } = timeline;
+  const personalGraphAvailable = useGraphPerspectives().includes('personal');
 
   useEffect(() => {
     const page = latest.data;
@@ -312,9 +314,9 @@ function PersonalTimeline({ scope, mobile, openNavigation }: PersonalPageProps) 
                 {v2 && <Button type="button" variant="row" size="bare" className="workspace-row flex min-h-11 items-center gap-3 px-2 py-2 text-left" onClick={() => choose('schedules')}>
                   <CalendarClock size={17} aria-hidden="true" />{t('personal.schedule.title')}
                 </Button>}
-                <Button type="button" variant="row" size="bare" className="workspace-row flex min-h-11 items-center gap-3 px-2 py-2 text-left" onClick={() => choose('graph')}>
+                {personalGraphAvailable && <Button type="button" variant="row" size="bare" className="workspace-row flex min-h-11 items-center gap-3 px-2 py-2 text-left" onClick={() => choose('graph')}>
                   <Network size={17} aria-hidden="true" />{t('knowledge:graph.personalEntry')}
-                </Button>
+                </Button>}
               </Surface>
             </ConversationSheet>
           )}
@@ -325,7 +327,7 @@ function PersonalTimeline({ scope, mobile, openNavigation }: PersonalPageProps) 
             />
           )}
           {line && v2 && tool === 'schedules' && <PersonalSchedules key={line} line={line} returnFocus={toolsTrigger} close={() => setTool(undefined)} />}
-          {tool === 'graph' && (
+          {tool === 'graph' && personalGraphAvailable && (
             <ConversationSheet title={t('knowledge:graph.personalTitle')} onClose={() => setTool(undefined)} returnFocus={toolsTrigger}>
               <div className="min-w-0 p-4">
                 <KnowledgeGraph topicId={null} initialPerspective="personal" hideWritePanels />

@@ -143,7 +143,10 @@
     "includeHistory": "Include historical memory and archived materials",
 
     "perspective": "Perspective",
-    "perspectives": {"all": "All of mine", "work": "Work assistant", "study": "Study assistant", "personal": "Personal assistant"},    "sidebar": "Graph sidebar",
+    "perspectives": {"all": "All of mine", "work": "Work assistant", "study": "Study assistant", "personal": "Personal assistant"},
+    "personalEntry": "Graph",
+    "personalTitle": "Personal graph",
+    "sidebar": "Graph sidebar",
     "panels": {
       "read": "Explain",
       "open": "Open",

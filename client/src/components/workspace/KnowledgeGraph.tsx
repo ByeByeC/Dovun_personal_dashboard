@@ -12,12 +12,12 @@ import { Button } from '@/components/ui/button.js';
 import { Input } from '@/components/ui/input.js';
 import { Textarea } from '@/components/ui/textarea.js';
 import { t as translate } from '../../i18n/index.js';
+import { useGraphPerspectives, type GraphPerspective } from '@/hooks/useGraphPerspectives.js';
 import { BLOB_PAD, communityColors, communityOutline, communityRadius, fittedScale, layoutClusterCenters, memberRing, projectGround } from './graph-layout.js';
 import { entityKindKeys, entityKindLabel, isEntityKind, relationLabel } from './memory-view.js';
 
 type GraphNode = { id: string; rawId: string; type: 'memory' | 'material' | 'task' | 'artifact' | 'entity'; title: string; kind?: string; status?: string; excerpt?: string; description?: string; importance?: number; labels?: string[]; origin?: string; revision?: number; memoryCount?: number; createdAt?: string; aliases?: string[]; state?: string };
 type GraphEdge = { id: string; from: string; to: string; relation: string; manual: boolean };
-type GraphPerspective = 'all' | 'work' | 'study' | 'personal';
 type GraphData = { nodes: GraphNode[]; edges: GraphEdge[]; focusIds: string[]; truncated: boolean; mode: string; range: number; perspective?: GraphPerspective };
 const colors: Record<string, string> = { entity: 'hsl(262 28% 64%)', memory: 'hsl(206 22% 64%)', material: 'hsl(150 16% 56%)', thread: 'hsl(28 22% 60%)', task: 'hsl(40 20% 60%)', artifact: 'hsl(345 16% 62%)', crystal: 'hsl(262 14% 74%)' };
 const colorOf = (node: GraphNode) => node.type === 'memory' && node.kind === 'crystal' ? colors.crystal : node.type === 'material' && node.kind === 'thread' ? colors.thread : colors[node.type] ?? '#94a3b8';
@@ -27,6 +27,9 @@ const typeLabel = (type: string) => (nodeTypes as readonly string[]).includes(ty
 export function KnowledgeGraph({ topicId, initialPerspective = 'all', hideWritePanels = false }: { topicId: string | null; initialPerspective?: GraphPerspective; hideWritePanels?: boolean }) {
   const { t } = useTranslation('knowledge');
   const [perspective, setPerspective] = useState<GraphPerspective>(initialPerspective);
+  const capabilities = useGraphPerspectives();
+  // 旧工作图没有视角切换；只有能力声明包含个人视角的统一图谱才显示视角按钮。
+  const perspectiveChoices = capabilities.includes('personal') ? capabilities : [];
   const panels = hideWritePanels ? (['read', 'open'] as const) : (['read', 'open', 'ontology', 'maintain'] as const);
   const [draft, setDraft] = useState('');
   const [q, setQ] = useState('');
@@ -67,10 +70,10 @@ export function KnowledgeGraph({ topicId, initialPerspective = 'all', hideWriteP
         <Button size="sm" variant={spatial === '3d' ? 'secondary' : 'ghost'} aria-pressed={spatial === '3d'} onClick={() => setSpatial('3d')}>3D</Button>
         <Button size="sm" variant="ghost" onClick={() => { setQ(''); setDraft(''); setFocus(null); setSelectedId(''); }}>{t('graph.fullGraph')}</Button>
       </div>
-      <div className="flex flex-wrap items-center gap-1" role="group" aria-label={t('graph.perspective')}>
+      {perspectiveChoices.length > 0 && <div className="flex flex-wrap items-center gap-1" role="group" aria-label={t('graph.perspective')}>
         <span className="text-xs text-muted-foreground">{t('graph.perspective')}</span>
-        {(['all', 'work', 'study', 'personal'] as const).map((id) => <Button key={id} size="sm" variant={perspective === id ? 'secondary' : 'ghost'} aria-pressed={perspective === id} onClick={() => { setPerspective(id); setSelectedId(''); setFocus(null); }}>{t(`graph.perspectives.${id}`)}</Button>)}
-      </div>
+        {perspectiveChoices.map((id) => <Button key={id} size="sm" variant={perspective === id ? 'secondary' : 'ghost'} aria-pressed={perspective === id} onClick={() => { setPerspective(id); setSelectedId(''); setFocus(null); }}>{t(`graph.perspectives.${id}`)}</Button>)}
+      </div>}
       {query.error && <p role="alert" className="text-sm text-destructive">{query.error.message}</p>}
       {query.data?.truncated && <p className="text-xs text-muted-foreground">{t('graph.truncated')}</p>}
       <GraphCanvas nodes={nodes} edges={edges} selectedId={selectedId} spatial={spatial} onSelect={(node) => { setSelectedId(node.id); setFocus({ type: node.type, id: node.rawId }); }} />
