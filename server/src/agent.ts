@@ -8,7 +8,7 @@ import type { ChatContextV2, ChatContextV3 } from './agent/chat-context.js';
 import type { AssistantSource } from './agent/assistant-sources.js';
 import { mergeGraphActivity, type GraphActivity, type GraphActivityEvidence } from './domain/graph-activity.js';
 import type { Prisma } from '@prisma/client';
-import { graphToolCallsForSnapshot, graphToolContentForSnapshot, publicToolCallIdForToolContent } from './agent/graph-read.js';
+import { graphToolCallsForSnapshot, loadGraphPublicProjection, type GraphPublicProjection } from './agent/graph-read.js';
 import { createHash } from 'node:crypto';
 import { ToolService, type ToolResult } from './application/tool-registry.js';
 import type { ToolCall } from './application/workspace.js';
@@ -626,17 +626,19 @@ export class AgentService {
       const approvals = await tx.approval.findMany({ where: { conversationId }, orderBy: { createdAt: 'asc' } });
       const active = runs.find((run) => run.id === conversation.activeRunId) ?? null;
       const contextEvent = active
-        ? await tx.agentRunEvent.findFirst({ where: { runId: active.id, type: 'context_stats' }, orderBy: { seq: 'desc' }, select: { dataJson: true } })
-        : await tx.agentRunEvent.findFirst({ where: { runId: { in: runs.map(run => run.id) }, type: 'context_stats' }, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], select: { dataJson: true } });
+        ? await tx.agentRunEvent.findFirst({ where: { runId: active.id, type: 'context_stats' }, orderBy: { seq: 'desc' }, select: { dataJson: true, runId: true } })
+        : await tx.agentRunEvent.findFirst({ where: { runId: { in: runs.map(run => run.id) }, type: 'context_stats' }, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], select: { dataJson: true, runId: true } });
       const liveMessageId = active && ['queued', 'running'].includes(active.state) ? (JSON.parse(active.cursorJson) as { assistantMessageId?: string }).assistantMessageId : null;
       const contexts = runContexts(runs);
+      const graphProjection = await loadGraphPublicProjection(tx, conversationId, { includeEvents: true });
+      const contextEventData = contextEvent ? JSON.parse(contextEvent.dataJson) as { contextStats?: import('./agent/context-stats.js').ContextStats; runId?: string } : null;
       return {
         identityId: conversation.identityId,
         webSearchEnabled: conversation.webSearchEnabled,
         learningMapId: conversation.learningMapId,
-        messages: messages.map((message) => projectSnapshotMessage(message, liveMessageId, runById, contexts, graphActivities, conversation.identityId)),
+        messages: messages.map((message) => projectSnapshotMessage(message, liveMessageId, runById, contexts, graphActivities, conversation.identityId, graphProjection)),
         approvals,
-        contextStats: contextEvent ? JSON.parse(contextEvent.dataJson).contextStats : null,
+        contextStats: contextEventData?.contextStats ? graphProjection.projectContextStats(contextEventData.contextStats, contextEventData.runId ?? contextEvent?.runId ?? null) as any : null,
         watermarks: Object.fromEntries(runs.map((run) => [run.id, run.nextEventSeq])),
         activeRun: active ? { id: active.id, state: active.state, pauseReason: active.pauseReason } : null,
       };
@@ -663,20 +665,22 @@ export class AgentService {
       const runById = new Map(runs.map(run => [run.id, run]));
       const active = runs.find((run) => run.id === conversation.activeRunId) ?? null;
       const contextEvent = active
-        ? await tx.agentRunEvent.findFirst({ where: { runId: active.id, type: 'context_stats' }, orderBy: { seq: 'desc' }, select: { dataJson: true } })
-        : await tx.agentRunEvent.findFirst({ where: { run: { conversationId }, type: 'context_stats' }, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], select: { dataJson: true } });
+        ? await tx.agentRunEvent.findFirst({ where: { runId: active.id, type: 'context_stats' }, orderBy: { seq: 'desc' }, select: { dataJson: true, runId: true } })
+        : await tx.agentRunEvent.findFirst({ where: { run: { conversationId }, type: 'context_stats' }, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], select: { dataJson: true, runId: true } });
       const graphActivities = await readGraphActivities(tx, runs.map(run => run.id));
       const liveMessageId = active && ['queued', 'running'].includes(active.state) ? (JSON.parse(active.cursorJson) as { assistantMessageId?: string }).assistantMessageId : null;
       const contexts = runContexts(runs.filter(run => ids.includes(run.sourceUserMessageId)));
       const approvals = await approvalsForWindow(tx, conversationId, await tx.approval.findMany({ where: { conversationId }, orderBy: { createdAt: 'asc' } }), rows);
       const outside = await toolRowsPairedOutside(tx, conversationId, rows);
+      const graphProjection = await loadGraphPublicProjection(tx, conversationId, { includeEvents: true });
+      const contextEventData = contextEvent ? JSON.parse(contextEvent.dataJson) as { contextStats?: import('./agent/context-stats.js').ContextStats; runId?: string } : null;
       return {
         identityId: conversation.identityId,
         webSearchEnabled: conversation.webSearchEnabled,
         learningMapId: conversation.learningMapId,
-        messages: rows.map((message) => ({ ...projectSnapshotMessage(message, liveMessageId, runById, contexts, graphActivities, conversation.identityId), ...(outside.has(message.id) ? { pairedOutside: true } : {}) })),
+        messages: rows.map((message) => ({ ...projectSnapshotMessage(message, liveMessageId, runById, contexts, graphActivities, conversation.identityId, graphProjection), ...(outside.has(message.id) ? { pairedOutside: true } : {}) })),
         approvals,
-        contextStats: contextEvent ? JSON.parse(contextEvent.dataJson).contextStats : null,
+        contextStats: contextEventData?.contextStats ? graphProjection.projectContextStats(contextEventData.contextStats, contextEventData.runId ?? contextEvent?.runId ?? null) as any : null,
         watermarks: Object.fromEntries(runs.map((run) => [run.id, run.nextEventSeq])),
         activeRun: active ? { id: active.id, state: active.state, pauseReason: active.pauseReason } : null,
         history: { startCursor: rows[0] ? encodeHistoryCursor(rows[0]) : null, hasOlder: page.hasOlder, ...(reset ? { reset: true } : {}) },
@@ -697,9 +701,10 @@ export class AgentService {
       const approvals = approvalsForPage(await tx.approval.findMany({ where: { conversationId }, orderBy: { createdAt: 'asc' } }), rows);
       const outside = await toolRowsPairedOutside(tx, conversationId, rows);
       const contexts = runContexts(runs);
+      const graphProjection = await loadGraphPublicProjection(tx, conversationId);
       // Older pages never hold the live reply, so nothing here is still streaming.
       return {
-        messages: rows.map((message) => ({ ...projectSnapshotMessage(message, null, runById, contexts, graphActivities, conversation.identityId), ...(outside.has(message.id) ? { pairedOutside: true } : {}) })),
+        messages: rows.map((message) => ({ ...projectSnapshotMessage(message, null, runById, contexts, graphActivities, conversation.identityId, graphProjection), ...(outside.has(message.id) ? { pairedOutside: true } : {}) })),
         approvals,
         startCursor: rows[0] ? encodeHistoryCursor(rows[0]) : null,
         hasOlder,
@@ -728,16 +733,17 @@ function runContexts(runs: Array<{ sourceUserMessageId: string; contextJson: str
 }
 
 /** One stored message as the assistant UI reads it (shared by full and paged snapshots). */
-function projectSnapshotMessage(message: MessageRow, liveMessageId: string | null | undefined, runById: Map<string, SnapshotRun>, contexts: Map<string, unknown>, graphActivities: ReadonlyMap<string, GraphActivity>, identityId: string) {
+function projectSnapshotMessage(message: MessageRow, liveMessageId: string | null | undefined, runById: Map<string, SnapshotRun>, contexts: Map<string, unknown>, graphActivities: ReadonlyMap<string, GraphActivity>, identityId: string, graphProjection: GraphPublicProjection) {
   const stale = message.status !== 'streaming' || message.id !== liveMessageId;
   const blocks = parseMessageBlocks(message.blocksJson).map((block) => stale && block.status === 'pending' ? { ...block, status: 'error' as const, error: '回复已中断，内容未完成' } : block);
   const citationPart = (JSON.parse(message.partsJson || '[]') as Array<{ type: string; runId?: string; sources?: AssistantSource[] }>).find(part => part.type === 'assistant_citations');
   const reasoning = readAssistantReasoning(message.partsJson);
   if (reasoning?.status === 'streaming' && stale) { reasoning.status = 'interrupted'; }
-  const toolCallId = message.role === 'tool' ? publicToolCallIdForToolContent(message.content) : null;
+  const projectedTool = message.role === 'tool' ? graphProjection.projectToolRow(message) : null;
+  const toolCallId = projectedTool?.toolCallId ?? null;
   return ({ ...message, identityId,
-    toolCalls: graphToolCallsForSnapshot(message.toolCalls, citationPart?.runId ?? '', message.id),
-    content: message.role === 'tool' ? graphToolContentForSnapshot(message.content) : message.content,
+    toolCalls: graphToolCallsForSnapshot(message.toolCalls, citationPart?.runId ?? '', message.id, (assistantId, rawCallId) => graphProjection.publicIdForAssistantCall(assistantId, rawCallId)),
+    content: message.role === 'tool' ? (projectedTool?.content ?? message.content) : message.content,
     ...(toolCallId ? { toolCallId } : {}),
     ...(reasoning ? { reasoning } : {}),
     ...(citationPart ? { runId: citationPart.runId, citationSources: citationPart.sources ?? [], ...(citationPart.runId && graphActivities.has(citationPart.runId) ? { graphActivity: graphActivities.get(citationPart.runId) } : {}) } : {}),

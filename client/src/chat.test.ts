@@ -232,4 +232,24 @@ describe('graph activity live events', () => {
     expect(failed[0].tools?.[0]).toMatchObject({ status: 'error', error: '统一图谱未开启', preview: '统一图谱未开启' });
     expect(toolPreview('graph_read', {}, { success: false, code: 'GRAPH_UNAVAILABLE', error: '统一图谱未开启' }, 'error')).toBe('统一图谱未开启');
   });
+
+  it('pairs a legacy approval-skipped read_context_source row once without duplicating the activity', () => {
+    const assistantId = 'assistant-legacy';
+    const publicId = `tool_${'c'.repeat(24)}`;
+    const skipped = { toolName: 'read_context_source', toolCallId: publicId, sourceMessageId: publicId, assistantMessageId: assistantId, success: false, code: 'NOT_EXECUTED', error: '已生成待确认方案，这一轮其余调用未执行。' };
+    const rows: ChatMessage[] = [
+      { id: 'user-legacy', role: 'user', content: '旧审批跳过请求' },
+      { id: assistantId, role: 'assistant', content: '', status: 'completed', toolCalls: JSON.stringify([{ id: publicId, type: 'function', function: { name: 'read_context_source', arguments: JSON.stringify({ messageId: 'tool_other', offset: 0, limit: 2000 }) } }]) },
+      { id: publicId, role: 'tool', toolCallId: publicId, status: 'completed', content: JSON.stringify(skipped) },
+    ];
+    const replayed = pairToolMessages(rows);
+    expect(replayed.some(message => message.role === 'tool')).toBe(false);
+    expect(replayed[1].tools).toHaveLength(1);
+    expect(replayed[1].tools?.[0]).toMatchObject({ toolCallId: publicId, name: 'read_context_source', status: 'error', error: '已生成待确认方案，这一轮其余调用未执行。', preview: '已生成待确认方案，这一轮其余调用未执行。' });
+    let live = applyMessageEvent([], { type: 'message_start', messageId: assistantId, runId: 'legacy-run' });
+    live = applyMessageEvent(live, { type: 'tool_call', messageId: assistantId, toolCallId: publicId, toolName: 'read_context_source', arguments: { messageId: 'tool_other', offset: 0, limit: 2000 } });
+    live = applyMessageEvent(live, { type: 'tool_result', messageId: assistantId, toolCallId: publicId, toolName: 'read_context_source', arguments: { messageId: 'tool_other', offset: 0, limit: 2000 }, result: { success: false, code: 'NOT_EXECUTED', error: '已生成待确认方案，这一轮其余调用未执行。' } });
+    expect(live[0]?.tools).toHaveLength(1);
+    expect(live[0]?.tools?.[0]).toMatchObject({ toolCallId: publicId, status: 'error', preview: '已生成待确认方案，这一轮其余调用未执行。' });
+  });
 });

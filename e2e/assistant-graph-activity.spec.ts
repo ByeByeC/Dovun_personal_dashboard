@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { test, expect } from './fixtures.js';
 import { resetE2eDatabase, e2eDatabase } from './database.js';
 import { assistantHeaderAction } from './assistant-toolbar.js';
+import { builtinToolMessageId } from '../server/src/agent/ids.js';
 
 async function send(page: import('@playwright/test').Page, text: string) {
   const panel = page.getByTestId('ai-assistant');
@@ -222,4 +223,107 @@ test('graph readback stays redacted in live and replayed browser views while non
   const plainResult = plainEvents.find((event: { type: string; data: { toolName?: string } }) => event.type === 'tool_result' && event.data.toolName === 'read_context_source');
   expect(plainResult.data.toolCallId).toBe(plainRow.toolCallId);
   expect(plainResult.data.result.data.content).toBe(plainBody.data.content);
+});
+
+test('legacy graph records keep safe pairing and redaction across browser reload and HTTP replay', async ({ page, request }) => {
+  await resetE2eDatabase();
+  const stamp = (offset: number) => new Date(Date.UTC(2026, 11, 2) + offset).toISOString();
+
+  const skippedId = 'legacy-skip-conversation';
+  const skippedUser = 'legacy-skip-user';
+  const skippedAssistant = 'legacy-skip-assistant';
+  const skippedRun = 'legacy-skip-run';
+  const rawSkipped = 'call-legacy-skip-小王';
+  const skippedPublic = builtinToolMessageId(skippedRun, skippedAssistant, rawSkipped);
+  await e2eDatabase.conversation.create({ data: { id: skippedId, identityId: 'work', createdAt: stamp(0), updatedAt: stamp(7) } });
+  await e2eDatabase.agentRun.create({ data: { id: skippedRun, conversationId: skippedId, sourceUserMessageId: skippedUser, requestKey: `legacy-skip-${skippedId}`, requestHash: 'legacy', state: 'completed', contextJson: '{}', modelMessagesJson: '[]', cursorJson: '{}', createdAt: stamp(0), updatedAt: stamp(7) } });
+  await e2eDatabase.message.create({ data: { id: skippedUser, conversationId: skippedId, role: 'user', content: '旧审批跳过回读', status: 'completed', createdAt: stamp(1) } });
+  await e2eDatabase.message.create({ data: { id: skippedAssistant, conversationId: skippedId, role: 'assistant', content: '', status: 'completed', createdAt: stamp(2), toolCalls: JSON.stringify([{ id: rawSkipped, type: 'function', function: { name: 'read_context_source', arguments: JSON.stringify({ messageId: skippedAssistant, offset: 0, limit: 2000 }) } }]), partsJson: JSON.stringify([{ type: 'assistant_citations', runId: skippedRun, sources: [] }]) } });
+  await e2eDatabase.message.create({ data: { id: skippedPublic, conversationId: skippedId, role: 'tool', toolCallId: rawSkipped, status: 'completed', createdAt: stamp(3), content: JSON.stringify({ toolName: 'read_context_source', toolCallId: rawSkipped, assistantMessageId: skippedAssistant, success: false, code: 'NOT_EXECUTED', error: '已生成待确认方案，这一轮其余调用未执行。' }) } });
+  await e2eDatabase.agentRunEvent.createMany({ data: [
+    { runId: skippedRun, seq: 1, type: 'tool_call', createdAt: stamp(4), dataJson: JSON.stringify({ type: 'tool_call', conversationId: skippedId, runId: skippedRun, messageId: skippedAssistant, toolCallId: rawSkipped, toolName: 'read_context_source', arguments: { messageId: skippedAssistant, offset: 0, limit: 2000 } }) },
+    { runId: skippedRun, seq: 2, type: 'tool_result', createdAt: stamp(5), dataJson: JSON.stringify({ type: 'tool_result', conversationId: skippedId, runId: skippedRun, messageId: skippedAssistant, toolCallId: rawSkipped, toolName: 'read_context_source', arguments: { messageId: skippedAssistant, offset: 0, limit: 2000 }, result: { success: false, code: 'NOT_EXECUTED', error: '已生成待确认方案，这一轮其余调用未执行。' } }) },
+    { runId: skippedRun, seq: 3, type: 'context_stats', createdAt: stamp(6), dataJson: JSON.stringify({ type: 'context_stats', conversationId: skippedId, runId: skippedRun, contextStats: { schemaVersion: 2, runId: skippedRun, round: 0, toolResults: [{ sourceId: `call:${skippedRun}:${skippedAssistant}:${rawSkipped}`, toolCallId: rawSkipped, tokens: 10, inclusion: 'first' }], totals: {} } }) },
+  ] });
+
+  const secretId = 'legacy-secret-conversation';
+  const secretUser = 'legacy-secret-user';
+  const secretAssistant = 'legacy-secret-assistant';
+  const secretRun = 'legacy-secret-run';
+  const rawGraph = 'call-legacy-graph-小王';
+  const rawRead = 'call-legacy-read-小王';
+  const graphPublic = builtinToolMessageId(secretRun, secretAssistant, rawGraph);
+  const readPublic = builtinToolMessageId(secretRun, secretAssistant, rawRead);
+  const secretText = '旧图谱机密正文';
+  const rawGraphContent = JSON.stringify({ toolName: 'graph_read', toolCallId: rawGraph, sourceMessageId: graphPublic, assistantMessageId: secretAssistant, success: true, data: { items: [{ type: 'memory', id: 'legacy-secret-id', title: '旧图谱秘密', excerpt: secretText }], edges: [{ relation: 'about' }], matched: 1, truncated: false } });
+  await e2eDatabase.conversation.create({ data: { id: secretId, identityId: 'work', createdAt: stamp(10), updatedAt: stamp(17) } });
+  await e2eDatabase.agentRun.create({ data: { id: secretRun, conversationId: secretId, sourceUserMessageId: secretUser, requestKey: `legacy-secret-${secretId}`, requestHash: 'legacy', state: 'completed', contextJson: '{}', modelMessagesJson: '[]', cursorJson: '{}', createdAt: stamp(10), updatedAt: stamp(17) } });
+  await e2eDatabase.message.create({ data: { id: secretUser, conversationId: secretId, role: 'user', content: '旧图谱机密回读', status: 'completed', createdAt: stamp(11) } });
+  await e2eDatabase.message.create({ data: { id: secretAssistant, conversationId: secretId, role: 'assistant', content: '旧图谱回答', status: 'completed', createdAt: stamp(12), toolCalls: JSON.stringify([
+    { id: rawGraph, type: 'function', function: { name: 'graph_read', arguments: JSON.stringify({ q: '小王', range: 1, limit: 8 }) } },
+    { id: rawRead, type: 'function', function: { name: 'read_context_source', arguments: JSON.stringify({ messageId: graphPublic, offset: 0, limit: 2000 }) } },
+  ]), partsJson: JSON.stringify([{ type: 'assistant_citations', runId: secretRun, sources: [] }]) } });
+  await e2eDatabase.message.create({ data: { id: graphPublic, conversationId: secretId, role: 'tool', toolCallId: rawGraph, status: 'completed', createdAt: stamp(13), content: rawGraphContent } });
+  await e2eDatabase.message.create({ data: { id: readPublic, conversationId: secretId, role: 'tool', toolCallId: rawRead, status: 'completed', createdAt: stamp(14), content: JSON.stringify({ toolName: 'read_context_source', toolCallId: rawRead, sourceMessageId: readPublic, assistantMessageId: secretAssistant, success: true, data: { messageId: graphPublic, role: 'tool', offset: 0, totalCharacters: rawGraphContent.length, content: rawGraphContent, nextOffset: null } }) } });
+  await e2eDatabase.agentRunEvent.createMany({ data: [
+    { runId: secretRun, seq: 1, type: 'tool_call', createdAt: stamp(15), dataJson: JSON.stringify({ type: 'tool_call', conversationId: secretId, runId: secretRun, messageId: secretAssistant, toolCallId: rawGraph, toolName: 'graph_read', arguments: { q: '小王', range: 1, limit: 8 } }) },
+    { runId: secretRun, seq: 2, type: 'tool_result', createdAt: stamp(15), dataJson: JSON.stringify({ type: 'tool_result', conversationId: secretId, runId: secretRun, messageId: secretAssistant, toolCallId: rawGraph, toolName: 'graph_read', arguments: {}, result: { success: true, data: { items: [{ id: 'legacy-secret-id', excerpt: secretText }], edges: [{ relation: 'about' }], matched: 1, truncated: false } } }) },
+    { runId: secretRun, seq: 3, type: 'tool_result', createdAt: stamp(16), dataJson: JSON.stringify({ type: 'tool_result', conversationId: secretId, runId: secretRun, messageId: secretAssistant, toolCallId: rawRead, toolName: 'read_context_source', arguments: { messageId: graphPublic, offset: 0, limit: 2000 }, result: { success: true, data: { messageId: graphPublic, role: 'tool', offset: 0, totalCharacters: rawGraphContent.length, content: rawGraphContent, nextOffset: null } } }) },
+    { runId: secretRun, seq: 4, type: 'context_stats', createdAt: stamp(16), dataJson: JSON.stringify({ type: 'context_stats', conversationId: secretId, runId: secretRun, contextStats: { schemaVersion: 2, runId: secretRun, round: 0, toolResults: [{ sourceId: `message:${graphPublic}`, toolCallId: rawGraph, tokens: 10, inclusion: 'first' }, { sourceId: `message:${readPublic}`, toolCallId: rawRead, tokens: 10, inclusion: 'first' }], totals: {} } }) },
+  ] });
+
+  await page.goto('/#/chat');
+  await openHistory(page, '旧审批跳过回读');
+  await expect(page.getByRole('heading', { name: '旧审批跳过回读' })).toBeVisible({ timeout: 15_000 });
+  const skippedProcess = await expandLastProcess(page);
+  const skippedRows = skippedProcess.locator('.assistant-process-step').filter({ hasText: 'read_context_source' });
+  await expect(skippedRows).toHaveCount(1);
+  await expect(skippedRows).toContainText('已生成待确认方案，这一轮其余调用未执行。');
+  await expect(skippedRows).not.toContainText('没有返回结果');
+  await expect(skippedProcess.getByTestId('graph-active-status')).toHaveText('主动查询：未记录');
+  const skippedSnapshot = (await (await request.get(`${process.env.E2E_API_URL}/api/conversations/${skippedId}/snapshot?limit=40`)).json()).data;
+  expect(JSON.stringify(skippedSnapshot)).not.toContain(rawSkipped);
+  expect(skippedSnapshot.messages.find((message: { id: string }) => message.id === skippedPublic).toolCallId).toBe(skippedPublic);
+  expect(skippedSnapshot.contextStats.toolResults[0]).toMatchObject({ sourceId: `message:${skippedPublic}`, toolCallId: skippedPublic });
+  const skippedEvents = (await (await request.get(`${process.env.E2E_API_URL}/api/agent/runs/${skippedRun}/events`)).json()).data;
+  expect(JSON.stringify(skippedEvents)).not.toContain(rawSkipped);
+  await page.reload();
+  const skippedReplayed = await expandLastProcess(page);
+  await expect(skippedReplayed.locator('.assistant-process-step').filter({ hasText: 'read_context_source' })).toHaveCount(1);
+  await expect(skippedReplayed.locator('.assistant-process-step').filter({ hasText: 'read_context_source' })).toContainText('已生成待确认方案，这一轮其余调用未执行。');
+
+  await openHistory(page, '旧图谱机密回读');
+  await expect(page.getByRole('heading', { name: '旧图谱机密回读' })).toBeVisible({ timeout: 15_000 });
+  await expect(page.getByText('旧图谱回答', { exact: true })).toBeVisible({ timeout: 15_000 });
+  const secretProcess = await expandLastProcess(page);
+  await expectSingleGraphTool(secretProcess, '图谱返回 1 项');
+  await expect(secretProcess.locator('.assistant-process-step').filter({ hasText: '回读对话原文' })).toHaveCount(1);
+  expect(await page.getByTestId('ai-assistant').innerText()).not.toContain(secretText);
+  const secretSnapshot = (await (await request.get(`${process.env.E2E_API_URL}/api/conversations/${secretId}/snapshot?limit=40`)).json()).data;
+  expect(JSON.stringify(secretSnapshot)).not.toContain(secretText);
+  expect(JSON.stringify(secretSnapshot)).not.toContain('legacy-secret-id');
+  expect(JSON.stringify(secretSnapshot)).not.toContain(rawGraph);
+  expect(JSON.stringify(secretSnapshot)).not.toContain(rawRead);
+  const secretReadRow = secretSnapshot.messages.find((message: { id: string }) => message.id === readPublic);
+  expect(secretReadRow.toolCallId).toBe(readPublic);
+  expect(JSON.parse(secretReadRow.content)).toMatchObject({ toolName: 'read_context_source', toolCallId: readPublic, data: { redacted: true } });
+  expect(JSON.parse(secretReadRow.content).data.content).toBeUndefined();
+  expect(secretSnapshot.contextStats.toolResults).toEqual([
+    expect.objectContaining({ sourceId: `message:${graphPublic}`, toolCallId: graphPublic }),
+    expect.objectContaining({ sourceId: `message:${readPublic}`, toolCallId: readPublic }),
+  ]);
+  const secretEvents = (await (await request.get(`${process.env.E2E_API_URL}/api/agent/runs/${secretRun}/events`)).json()).data;
+  expect(JSON.stringify(secretEvents)).not.toContain(secretText);
+  expect(JSON.stringify(secretEvents)).not.toContain('legacy-secret-id');
+  expect(JSON.stringify(secretEvents)).not.toContain(rawGraph);
+  expect(JSON.stringify(secretEvents)).not.toContain(rawRead);
+  const secretReadResult = secretEvents.find((event: { type: string; data: { toolName?: string } }) => event.type === 'tool_result' && event.data.toolName === 'read_context_source');
+  expect(secretReadResult.data.toolCallId).toBe(readPublic);
+  expect(secretReadResult.data.result).toMatchObject({ success: true, data: { messageId: graphPublic, redacted: true } });
+  expect(secretReadResult.data.result.data.content).toBeUndefined();
+  await page.reload();
+  const secretReplayed = await expandLastProcess(page);
+  await expectSingleGraphTool(secretReplayed, '图谱返回 1 项');
+  await expect(secretReplayed.locator('.assistant-process-step').filter({ hasText: '回读对话原文' })).toHaveCount(1);
+  expect(await page.getByTestId('ai-assistant').innerText()).not.toContain(secretText);
 });

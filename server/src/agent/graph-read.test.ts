@@ -3,6 +3,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { useScratchDatabase } from '../../test/scratch-db.mjs';
 import type { ModelStream } from './runs.js';
 import type { StoredChatContext } from './chat-context.js';
+import { builtinToolMessageId } from './ids.js';
 
 let scratch: Awaited<ReturnType<typeof useScratchDatabase>>;
 let db: typeof import('../infrastructure/prisma.js').prisma;
@@ -14,6 +15,7 @@ let sourcesFromTool: typeof import('./assistant-sources.js').sourcesFromTool;
 let startChat: typeof import('./runs.js').startChat;
 let scheduleRun: typeof import('./runs.js').scheduleRun;
 let resetRunSchedulerState: typeof import('./runs.js').resetRunSchedulerState;
+let followRun: typeof import('./runs.js').followRun;
 let ContextService: typeof import('../application/conversation.js').ContextService;
 let AgentService: typeof import('../agent.js').AgentService;
 let buildMemoryContext: typeof import('../application/memory-recall.js').buildMemoryContext;
@@ -91,7 +93,7 @@ beforeAll(async () => {
   contextFromRequest = (await import('./chat-context.js')).contextFromRequest;
   executeBuiltinTool = (await import('./builtin-tools.js')).executeBuiltinTool;
   sourcesFromTool = (await import('./assistant-sources.js')).sourcesFromTool;
-  ({ startChat, scheduleRun, resetRunSchedulerState } = await import('./runs.js'));
+  ({ startChat, scheduleRun, resetRunSchedulerState, followRun } = await import('./runs.js'));
   ContextService = (await import('../application/conversation.js')).ContextService;
   AgentService = (await import('../agent.js')).AgentService;
   buildMemoryContext = (await import('../application/memory-recall.js')).buildMemoryContext;
@@ -368,6 +370,262 @@ describe('public graph pairing and readback privacy boundary', () => {
     expect(plainResult.data.toolCallId).toBe(plainRow.toolCallId);
     expect(plainResult.data.result.data.content).toBe('普通来源正常回读');
     expect(JSON.stringify(plainEvents.body.data)).not.toContain('call-read-plain');
+  });
+});
+
+describe('legacy graph records read-time public projection', () => {
+  const at = (offset: number) => new Date(Date.parse(STAMP) + offset).toISOString();
+
+  it('projects approval-skipped legacy read_context_source rows, events and context_stats consistently', async () => {
+    const conversationId = `g137-legacy-skip-${randomUUID()}`;
+    const userMessageId = `${conversationId}-user`;
+    const assistantId = `${conversationId}-assistant`;
+    const runId = `${conversationId}-run`;
+    const rawTime = 'call-legacy-time';
+    const rawPropose = 'call-legacy-propose';
+    const rawRead = 'call-legacy-小王';
+    const timePublic = builtinToolMessageId(runId, assistantId, rawTime);
+    const proposePublic = builtinToolMessageId(runId, assistantId, rawPropose);
+    const readPublic = builtinToolMessageId(runId, assistantId, rawRead);
+    await db.conversation.create({ data: { id: conversationId, identityId: 'work', createdAt: STAMP, updatedAt: STAMP } });
+    await db.agentRun.create({ data: { id: runId, conversationId, sourceUserMessageId: userMessageId, requestKey: `legacy-skip-${conversationId}`, requestHash: 'legacy', state: 'completed', contextJson: '{}', modelMessagesJson: '[]', cursorJson: '{}', createdAt: STAMP, updatedAt: STAMP } });
+    await db.message.create({ data: { id: userMessageId, conversationId, role: 'user', content: '旧审批跳过回读', status: 'completed', createdAt: at(0) } });
+    await db.message.create({ data: {
+      id: assistantId, conversationId, role: 'assistant', content: '', status: 'completed', createdAt: at(1),
+      toolCalls: JSON.stringify([
+        { id: rawTime, type: 'function', function: { name: 'get_time', arguments: '{}' } },
+        { id: rawPropose, type: 'function', function: { name: 'propose_changes', arguments: '{}' } },
+        { id: rawRead, type: 'function', function: { name: 'read_context_source', arguments: JSON.stringify({ messageId: timePublic, offset: 0, limit: 2000 }) } },
+      ]),
+      // Even an older assistant row without a citation runId falls back to the stored tool row's safe ID.
+      partsJson: '[]',
+    } });
+    await db.message.create({ data: { id: timePublic, conversationId, role: 'tool', toolCallId: rawTime, status: 'completed', createdAt: at(2), content: JSON.stringify({ toolName: 'get_time', toolCallId: rawTime, sourceMessageId: timePublic, assistantMessageId: assistantId, success: true, data: { localTime: '12:00' } }) } });
+    await db.message.create({ data: { id: proposePublic, conversationId, role: 'tool', toolCallId: rawPropose, status: 'completed', createdAt: at(3), content: JSON.stringify({ toolName: 'propose_changes', toolCallId: rawPropose, sourceMessageId: proposePublic, assistantMessageId: assistantId, success: true, data: { summary: '旧方案' } }) } });
+    // Legacy skipped row written before sourceMessageId existed.
+    await db.message.create({ data: { id: readPublic, conversationId, role: 'tool', toolCallId: rawRead, status: 'completed', createdAt: at(4), content: JSON.stringify({ toolName: 'read_context_source', toolCallId: rawRead, assistantMessageId: assistantId, success: false, code: 'NOT_EXECUTED', error: '已生成待确认方案，这一轮其余调用未执行。' }) } });
+    await db.agentRunEvent.createMany({ data: [
+      { runId, seq: 1, type: 'tool_call', createdAt: at(5), dataJson: JSON.stringify({ type: 'tool_call', conversationId, runId, messageId: assistantId, toolCallId: rawRead, toolName: 'read_context_source', arguments: { messageId: timePublic, offset: 0, limit: 2000 } }) },
+      { runId, seq: 2, type: 'tool_result', createdAt: at(6), dataJson: JSON.stringify({ type: 'tool_result', conversationId, runId, messageId: assistantId, toolCallId: rawRead, toolName: 'read_context_source', arguments: { messageId: timePublic, offset: 0, limit: 2000 }, result: { success: false, code: 'NOT_EXECUTED', error: '已生成待确认方案，这一轮其余调用未执行。' } }) },
+      { runId, seq: 3, type: 'context_stats', createdAt: at(7), dataJson: JSON.stringify({ type: 'context_stats', conversationId, runId, contextStats: {
+        schemaVersion: 2, runId, round: 0, recordedAt: at(7), estimator: 'mixed-text-v1', estimatedInputTokens: 1, estimatedOutputTokens: 0, contextWindow: null, historyBudget: 4000, historyOverBudget: false,
+        categories: [], tools: [], loadedGroups: [], toolResults: [
+          { sourceId: `call:${runId}:${assistantId}:${rawRead}`, toolCallId: rawRead, tokens: 10, inclusion: 'first' },
+          { sourceId: `message:${timePublic}`, toolCallId: rawTime, tokens: 5, inclusion: 'first' },
+        ],
+        baseline: { estimatedInputTokens: 1, toolTokens: 0, note: 'same-messages-full-tools' }, actual: null, summaryCalls: [], durationMs: 0,
+        totals: { requests: 1, usageReceipts: 0, estimatedInputTokens: 1, estimatedOutputTokens: 0, actualInputTokens: null, actualOutputTokens: null, cachedInputTokens: null, reasoningOutputTokens: null, cachedInputReports: 0, reasoningOutputReports: 0, usageComplete: false, durationMs: 0, input: { actualTokens: null, estimatedGapTokens: 1, preferredTokens: 1, measuredAttempts: 0, estimatedAttempts: 1 }, output: { actualTokens: null, estimatedGapTokens: 0, preferredTokens: 0, measuredAttempts: 0, estimatedAttempts: 1 }, toolActions: 2, toolResultTokens: 15, firstToolResultTokens: 15, repeatToolResultTokens: 0, unknownToolResultTokens: 0 },
+      } }) },
+    ] });
+
+    const agent = new AgentService();
+    const snapshot = await agent.snapshot(conversationId);
+    const assistant = snapshot.messages.find(message => message.id === assistantId)!;
+    const calls = JSON.parse(assistant.toolCalls!) as Array<{ id: string; function: { name: string } }>;
+    expect(calls.find(call => call.function.name === 'read_context_source')?.id).toBe(readPublic);
+    expect(calls.find(call => call.function.name === 'get_time')?.id).toBe(rawTime);
+    const readRow = snapshot.messages.find(message => message.id === readPublic)!;
+    expect(readRow.toolCallId).toBe(readPublic);
+    expect(JSON.parse(readRow.content)).toMatchObject({ toolName: 'read_context_source', toolCallId: readPublic, sourceMessageId: readPublic, success: false, code: 'NOT_EXECUTED' });
+    expect(JSON.stringify(snapshot)).not.toContain(rawRead);
+    expect(snapshot.contextStats.toolResults).toEqual([
+      expect.objectContaining({ sourceId: `message:${readPublic}`, toolCallId: readPublic }),
+      expect.objectContaining({ sourceId: `message:${timePublic}`, toolCallId: rawTime }),
+    ]);
+    // Non-graph rows keep their original public call display.
+    const timeRow = snapshot.messages.find(message => message.id === timePublic)!;
+    expect(timeRow.toolCallId).toBe(rawTime);
+    expect(timeRow.content).toContain(rawTime);
+    const proposeRow = snapshot.messages.find(message => message.id === proposePublic)!;
+    expect(proposeRow.toolCallId).toBe(rawPropose);
+    expect(proposeRow.content).toContain('旧方案');
+    const windowSnapshot = await agent.snapshot(conversationId, { limit: 40 });
+    expect(windowSnapshot.messages.find(message => message.id === readPublic)?.toolCallId).toBe(readPublic);
+    expect(JSON.stringify(windowSnapshot)).not.toContain(rawRead);
+    const historyPage = await agent.history(conversationId, { createdAt: at(100), id: 'zzzz' }, 40);
+    expect(historyPage.messages.find(message => message.id === readPublic)?.toolCallId).toBe(readPublic);
+    expect(JSON.stringify(historyPage)).not.toContain(rawRead);
+    expect(JSON.stringify(await agent.snapshot(conversationId))).toBe(JSON.stringify(snapshot));
+
+    const httpSnapshot = await ownerRequest(app).get(`/api/conversations/${conversationId}/snapshot?limit=40`);
+    expect(httpSnapshot.status).toBe(200);
+    expect(httpSnapshot.body.data.messages.find((message: { id: string }) => message.id === readPublic).toolCallId).toBe(readPublic);
+    expect(httpSnapshot.body.data.contextStats.toolResults[0]).toMatchObject({ sourceId: `message:${readPublic}`, toolCallId: readPublic });
+    expect(JSON.stringify(httpSnapshot.body.data)).not.toContain(rawRead);
+    const httpEvents = await ownerRequest(app).get(`/api/agent/runs/${runId}/events`);
+    expect(httpEvents.status).toBe(200);
+    const projectedEvents = httpEvents.body.data as Array<{ type: string; data: any }>;
+    expect(projectedEvents.find(event => event.type === 'tool_call')?.data.toolCallId).toBe(readPublic);
+    expect(projectedEvents.find(event => event.type === 'tool_result')?.data.toolCallId).toBe(readPublic);
+    expect(projectedEvents.find(event => event.type === 'context_stats')?.data.contextStats.toolResults[0]).toMatchObject({ sourceId: `message:${readPublic}`, toolCallId: readPublic });
+    expect(projectedEvents.find(event => event.type === 'context_stats')?.data.contextStats.toolResults[1]).toMatchObject({ sourceId: `message:${timePublic}`, toolCallId: rawTime });
+    expect(JSON.stringify(projectedEvents)).not.toContain(rawRead);
+    expect(JSON.stringify(projectedEvents)).toContain(rawTime);
+    const followed: unknown[] = [];
+    for await (const event of followRun(runId)) followed.push(event);
+    expect(JSON.stringify(followed)).not.toContain(rawRead);
+    expect((followed.find((event: any) => event.type === 'tool_call') as any)?.toolCallId).toBe(readPublic);
+  });
+
+  it('redacts legacy graph-derived readbacks and projects persisted events/context_stats while preserving non-graph sources', async () => {
+    const conversationId = `g137-legacy-graph-${randomUUID()}`;
+    const userMessageId = `${conversationId}-user`;
+    const assistantId = `${conversationId}-assistant`;
+    const runId = `${conversationId}-run`;
+    const rawGraph = 'call-legacy-graph-小王';
+    const rawRead = 'call-legacy-read-小王';
+    const rawPlain = 'call-legacy-plain-小王';
+    const rawTime = 'call-legacy-time';
+    const graphPublic = builtinToolMessageId(runId, assistantId, rawGraph);
+    const readPublic = builtinToolMessageId(runId, assistantId, rawRead);
+    const plainPublic = builtinToolMessageId(runId, assistantId, rawPlain);
+    const timePublic = builtinToolMessageId(runId, assistantId, rawTime);
+    const secret = '旧图谱机密正文';
+    const rawGraphContent = JSON.stringify({ toolName: 'graph_read', toolCallId: rawGraph, sourceMessageId: graphPublic, assistantMessageId: assistantId, success: true, data: { items: [{ type: 'memory', id: 'legacy-secret-id', title: '旧图谱秘密', excerpt: secret }], edges: [{ relation: 'about', from: graphPublic, to: 'legacy-entity' }], matched: 1, truncated: false, range: 1 } });
+    await db.conversation.create({ data: { id: conversationId, identityId: 'work', createdAt: STAMP, updatedAt: STAMP } });
+    await db.agentRun.create({ data: { id: runId, conversationId, sourceUserMessageId: userMessageId, requestKey: `legacy-graph-${conversationId}`, requestHash: 'legacy', state: 'completed', contextJson: '{}', modelMessagesJson: '[]', cursorJson: '{}', createdAt: STAMP, updatedAt: STAMP } });
+    await db.message.create({ data: { id: userMessageId, conversationId, role: 'user', content: '旧普通原文', status: 'completed', createdAt: at(0) } });
+    await db.message.create({ data: {
+      id: assistantId, conversationId, role: 'assistant', content: '', status: 'completed', createdAt: at(1),
+      toolCalls: JSON.stringify([
+        { id: rawGraph, type: 'function', function: { name: 'graph_read', arguments: JSON.stringify({ q: '小王', range: 1, limit: 8 }) } },
+        { id: rawRead, type: 'function', function: { name: 'read_context_source', arguments: JSON.stringify({ messageId: graphPublic, offset: 0, limit: 2000 }) } },
+        { id: rawPlain, type: 'function', function: { name: 'read_context_source', arguments: JSON.stringify({ messageId: userMessageId, offset: 0, limit: 2000 }) } },
+        { id: rawTime, type: 'function', function: { name: 'get_time', arguments: '{}' } },
+      ]),
+      partsJson: JSON.stringify([
+        { type: 'assistant_citations', runId, sources: [] },
+        { type: 'assistant_sources', id: `sources:${graphPublic}`, sources: [{ kind: 'memory', id: 'g137-work-wang', title: '报销接口负责人', revision: 1 }] },
+      ]),
+    } });
+    await db.message.create({ data: { id: graphPublic, conversationId, role: 'tool', toolCallId: rawGraph, status: 'completed', createdAt: at(2), content: rawGraphContent } });
+    // Legacy readback has no publicProjection marker and contains the raw graph result body.
+    await db.message.create({ data: { id: readPublic, conversationId, role: 'tool', toolCallId: rawRead, status: 'completed', createdAt: at(3), content: JSON.stringify({ toolName: 'read_context_source', toolCallId: rawRead, sourceMessageId: readPublic, assistantMessageId: assistantId, success: true, data: { messageId: graphPublic, role: 'tool', offset: 0, totalCharacters: rawGraphContent.length, content: rawGraphContent, nextOffset: null } }) } });
+    await db.message.create({ data: { id: plainPublic, conversationId, role: 'tool', toolCallId: rawPlain, status: 'completed', createdAt: at(4), content: JSON.stringify({ toolName: 'read_context_source', toolCallId: rawPlain, sourceMessageId: plainPublic, assistantMessageId: assistantId, success: true, data: { messageId: userMessageId, role: 'user', offset: 0, totalCharacters: 5, content: '旧普通原文', nextOffset: null } }) } });
+    await db.message.create({ data: { id: timePublic, conversationId, role: 'tool', toolCallId: rawTime, status: 'completed', createdAt: at(5), content: JSON.stringify({ toolName: 'get_time', toolCallId: rawTime, sourceMessageId: timePublic, assistantMessageId: assistantId, success: true, data: { localTime: '12:00' } }) } });
+    await db.agentRunEvent.createMany({ data: [
+      { runId, seq: 1, type: 'tool_call', createdAt: at(6), dataJson: JSON.stringify({ type: 'tool_call', conversationId, runId, messageId: assistantId, toolCallId: rawGraph, toolName: 'graph_read', arguments: { q: '小王', range: 1, limit: 8 } }) },
+      { runId, seq: 2, type: 'tool_result', createdAt: at(7), dataJson: JSON.stringify({ type: 'tool_result', conversationId, runId, messageId: assistantId, toolCallId: rawGraph, toolName: 'graph_read', arguments: {}, result: { success: true, data: { items: [{ id: 'legacy-secret-id', excerpt: secret }], edges: [{ relation: 'about' }], matched: 1, truncated: false } } }) },
+      { runId, seq: 3, type: 'tool_call', createdAt: at(8), dataJson: JSON.stringify({ type: 'tool_call', conversationId, runId, messageId: assistantId, toolCallId: rawRead, toolName: 'read_context_source', arguments: { messageId: graphPublic, offset: 0, limit: 2000 } }) },
+      { runId, seq: 4, type: 'tool_result', createdAt: at(9), dataJson: JSON.stringify({ type: 'tool_result', conversationId, runId, messageId: assistantId, toolCallId: rawRead, toolName: 'read_context_source', arguments: { messageId: graphPublic, offset: 0, limit: 2000 }, result: { success: true, data: { messageId: graphPublic, role: 'tool', offset: 0, totalCharacters: rawGraphContent.length, content: rawGraphContent, nextOffset: null } } }) },
+      { runId, seq: 5, type: 'tool_call', createdAt: at(10), dataJson: JSON.stringify({ type: 'tool_call', conversationId, runId, messageId: assistantId, toolCallId: rawPlain, toolName: 'read_context_source', arguments: { messageId: userMessageId, offset: 0, limit: 2000 } }) },
+      { runId, seq: 6, type: 'tool_result', createdAt: at(11), dataJson: JSON.stringify({ type: 'tool_result', conversationId, runId, messageId: assistantId, toolCallId: rawPlain, toolName: 'read_context_source', arguments: { messageId: userMessageId, offset: 0, limit: 2000 }, result: { success: true, data: { messageId: userMessageId, role: 'user', offset: 0, totalCharacters: 5, content: '旧普通原文', nextOffset: null } } }) },
+      { runId, seq: 7, type: 'tool_call', createdAt: at(12), dataJson: JSON.stringify({ type: 'tool_call', conversationId, runId, messageId: assistantId, toolCallId: rawTime, toolName: 'get_time', arguments: {} }) },
+      { runId, seq: 8, type: 'tool_result', createdAt: at(13), dataJson: JSON.stringify({ type: 'tool_result', conversationId, runId, messageId: assistantId, toolCallId: rawTime, toolName: 'get_time', arguments: {}, result: { success: true, data: { localTime: '12:00' } } }) },
+      { runId, seq: 9, type: 'context_stats', createdAt: at(14), dataJson: JSON.stringify({ type: 'context_stats', conversationId, runId, contextStats: {
+        schemaVersion: 2, runId, round: 0, recordedAt: at(14), estimator: 'mixed-text-v1', estimatedInputTokens: 1, estimatedOutputTokens: 0, contextWindow: null, historyBudget: 4000, historyOverBudget: false,
+        categories: [], tools: [], loadedGroups: [], toolResults: [
+          { sourceId: `message:${graphPublic}`, toolCallId: rawGraph, tokens: 10, inclusion: 'first' },
+          { sourceId: `message:${readPublic}`, toolCallId: rawRead, tokens: 10, inclusion: 'first' },
+          { sourceId: `message:${plainPublic}`, toolCallId: rawPlain, tokens: 10, inclusion: 'first' },
+          { sourceId: `message:${timePublic}`, toolCallId: rawTime, tokens: 5, inclusion: 'first' },
+        ],
+        baseline: { estimatedInputTokens: 1, toolTokens: 0, note: 'same-messages-full-tools' }, actual: null, summaryCalls: [], durationMs: 0,
+        totals: { requests: 1, usageReceipts: 0, estimatedInputTokens: 1, estimatedOutputTokens: 0, actualInputTokens: null, actualOutputTokens: null, cachedInputTokens: null, reasoningOutputTokens: null, cachedInputReports: 0, reasoningOutputReports: 0, usageComplete: false, durationMs: 0, input: { actualTokens: null, estimatedGapTokens: 1, preferredTokens: 1, measuredAttempts: 0, estimatedAttempts: 1 }, output: { actualTokens: null, estimatedGapTokens: 0, preferredTokens: 0, measuredAttempts: 0, estimatedAttempts: 1 }, toolActions: 4, toolResultTokens: 35, firstToolResultTokens: 35, repeatToolResultTokens: 0, unknownToolResultTokens: 0 },
+      } }) },
+    ] });
+
+    const agent = new AgentService();
+    const snapshot = await agent.snapshot(conversationId);
+    const assistant = snapshot.messages.find(message => message.id === assistantId)!;
+    const calls = JSON.parse(assistant.toolCalls!) as Array<{ id: string; function: { name: string; arguments: string } }>;
+    expect(calls.find(call => call.function.name === 'graph_read')).toMatchObject({ id: graphPublic, function: { arguments: '{}' } });
+    expect(calls.find(call => call.id === readPublic)?.function.name).toBe('read_context_source');
+    expect(calls.find(call => call.id === plainPublic)?.function.name).toBe('read_context_source');
+    expect(calls.find(call => call.function.name === 'get_time')?.id).toBe(rawTime);
+    expect(assistant.sources).toEqual([expect.objectContaining({ kind: 'memory', id: 'g137-work-wang' })]);
+    expect(snapshot.messages.find(message => message.id === graphPublic)).toMatchObject({ toolCallId: graphPublic });
+    expect(JSON.parse(snapshot.messages.find(message => message.id === graphPublic)!.content)).toMatchObject({ toolName: 'graph_read', toolCallId: graphPublic, success: true, data: { matched: 1, truncated: false } });
+    const readRow = snapshot.messages.find(message => message.id === readPublic)!;
+    expect(readRow.toolCallId).toBe(readPublic);
+    expect(JSON.parse(readRow.content)).toMatchObject({ toolName: 'read_context_source', toolCallId: readPublic, sourceMessageId: readPublic, success: true, data: { messageId: graphPublic, redacted: true } });
+    expect(JSON.parse(readRow.content).data.content).toBeUndefined();
+    expect(JSON.parse(readRow.content).publicProjection).toBeUndefined();
+    const plainRow = snapshot.messages.find(message => message.id === plainPublic)!;
+    expect(plainRow.toolCallId).toBe(plainPublic);
+    expect(JSON.parse(plainRow.content)).toMatchObject({ toolName: 'read_context_source', toolCallId: plainPublic, data: { messageId: userMessageId, role: 'user', content: '旧普通原文' } });
+    expect(JSON.parse(plainRow.content).data.redacted).toBeUndefined();
+    const timeRow = snapshot.messages.find(message => message.id === timePublic)!;
+    expect(timeRow.toolCallId).toBe(rawTime);
+    expect(timeRow.content).toContain(rawTime);
+    const serialized = JSON.stringify(snapshot);
+    expect(serialized).not.toContain(rawGraph);
+    expect(serialized).not.toContain(rawRead);
+    expect(serialized).not.toContain(rawPlain);
+    expect(serialized).not.toContain(secret);
+    expect(serialized).not.toContain('legacy-secret-id');
+    expect(serialized).toContain(rawTime);
+    expect(serialized).toContain('旧普通原文');
+    expect(snapshot.contextStats.toolResults).toEqual([
+      expect.objectContaining({ sourceId: `message:${graphPublic}`, toolCallId: graphPublic }),
+      expect.objectContaining({ sourceId: `message:${readPublic}`, toolCallId: readPublic }),
+      expect.objectContaining({ sourceId: `message:${plainPublic}`, toolCallId: plainPublic }),
+      expect.objectContaining({ sourceId: `message:${timePublic}`, toolCallId: rawTime }),
+    ]);
+    expect(JSON.stringify(snapshot.contextStats)).not.toContain(rawGraph);
+    expect(JSON.stringify(snapshot.contextStats)).not.toContain(rawRead);
+    expect(JSON.stringify(snapshot.contextStats)).not.toContain(rawPlain);
+    const windowSnapshot = await agent.snapshot(conversationId, { limit: 40 });
+    expect(windowSnapshot.messages.find(message => message.id === readPublic)?.toolCallId).toBe(readPublic);
+    expect(JSON.stringify(windowSnapshot)).not.toContain(secret);
+    const historyPage = await agent.history(conversationId, { createdAt: at(100), id: 'zzzz' }, 40);
+    expect(historyPage.messages.find(message => message.id === readPublic)?.toolCallId).toBe(readPublic);
+    expect(JSON.stringify(historyPage)).not.toContain(secret);
+    expect(JSON.stringify(historyPage)).not.toContain(rawGraph);
+    expect(JSON.stringify(historyPage)).toContain('旧普通原文');
+    expect(JSON.stringify(await agent.snapshot(conversationId))).toBe(serialized);
+
+    const httpSnapshot = await ownerRequest(app).get(`/api/conversations/${conversationId}/snapshot?limit=40`);
+    expect(httpSnapshot.status).toBe(200);
+    expect(JSON.stringify(httpSnapshot.body.data)).not.toContain(secret);
+    expect(JSON.stringify(httpSnapshot.body.data)).not.toContain(rawGraph);
+    expect(JSON.stringify(httpSnapshot.body.data)).not.toContain(rawRead);
+    expect(JSON.stringify(httpSnapshot.body.data)).not.toContain(rawPlain);
+    expect(httpSnapshot.body.data.messages.find((message: { id: string }) => message.id === readPublic).content).not.toContain(secret);
+    expect(httpSnapshot.body.data.contextStats.toolResults[0].toolCallId).toBe(graphPublic);
+    expect(httpSnapshot.body.data.contextStats.toolResults[3].toolCallId).toBe(rawTime);
+    const httpEvents = await ownerRequest(app).get(`/api/agent/runs/${runId}/events`);
+    expect(httpEvents.status).toBe(200);
+    const projected = httpEvents.body.data as Array<{ type: string; data: any }>;
+    const graphCall = projected.find(event => event.type === 'tool_call' && event.data.toolName === 'graph_read')!;
+    const graphResult = projected.find(event => event.type === 'tool_result' && event.data.toolName === 'graph_read')!;
+    expect(graphCall.data.toolCallId).toBe(graphPublic);
+    expect(graphCall.data.arguments).toEqual({});
+    expect(graphResult.data.toolCallId).toBe(graphPublic);
+    expect(graphResult.data.result).toMatchObject({ success: true, data: { matched: 1, truncated: false } });
+    expect(JSON.stringify(graphResult.data.result)).not.toContain(secret);
+    const readResults = projected.filter(event => event.type === 'tool_result' && event.data.toolName === 'read_context_source');
+    expect(readResults).toHaveLength(2);
+    const secretRead = readResults.find(event => event.data.toolCallId === readPublic)!;
+    expect(secretRead.data.result).toMatchObject({ success: true, data: { messageId: graphPublic, redacted: true } });
+    expect(secretRead.data.result.data.content).toBeUndefined();
+    const plainRead = readResults.find(event => event.data.toolCallId === plainPublic)!;
+    expect(plainRead.data.toolCallId).toBe(plainPublic);
+    expect(plainRead.data.result.data).toMatchObject({ messageId: userMessageId, content: '旧普通原文' });
+    const timeRead = projected.find(event => event.type === 'tool_result' && event.data.toolName === 'get_time')!;
+    expect(timeRead.data.toolCallId).toBe(rawTime);
+    expect(timeRead.data.result.data).toMatchObject({ localTime: '12:00' });
+    const stats = projected.find(event => event.type === 'context_stats')!.data.contextStats;
+    expect(stats.toolResults).toEqual([
+      expect.objectContaining({ sourceId: `message:${graphPublic}`, toolCallId: graphPublic }),
+      expect.objectContaining({ sourceId: `message:${readPublic}`, toolCallId: readPublic }),
+      expect.objectContaining({ sourceId: `message:${plainPublic}`, toolCallId: plainPublic }),
+      expect.objectContaining({ sourceId: `message:${timePublic}`, toolCallId: rawTime }),
+    ]);
+    const eventsSerialized = JSON.stringify(projected);
+    expect(eventsSerialized).not.toContain(rawGraph);
+    expect(eventsSerialized).not.toContain(rawRead);
+    expect(eventsSerialized).not.toContain(rawPlain);
+    expect(eventsSerialized).not.toContain(secret);
+    expect(eventsSerialized).not.toContain('legacy-secret-id');
+    expect(eventsSerialized).toContain('旧普通原文');
+    expect(eventsSerialized).toContain(rawTime);
+    const followed: any[] = [];
+    for await (const event of followRun(runId)) followed.push(event);
+    expect(JSON.stringify(followed)).not.toContain(rawGraph);
+    expect(JSON.stringify(followed)).not.toContain(rawRead);
+    expect(JSON.stringify(followed)).not.toContain(secret);
+    expect(followed.find(event => event.type === 'tool_result' && event.toolName === 'get_time')?.toolCallId).toBe(rawTime);
   });
 });
 

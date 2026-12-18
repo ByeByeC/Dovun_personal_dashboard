@@ -46,7 +46,7 @@ import { contextFromRequest, validateScopeAndResolveIds, type StoredChatContext 
 import { recoverExpiredDecisions } from './decision.js';
 import { appendRunEvent } from './events.js';
 import { builtinToolMessageId, isGraphScopedTool } from './ids.js';
-import { GRAPH_SOURCE_PROJECTION, isGraphDerivedToolContent, redactGraphDerivedResult } from './graph-read.js';
+import { GRAPH_SOURCE_PROJECTION, isGraphDerivedToolContent, loadGraphPublicProjection, redactGraphDerivedResult } from './graph-read.js';
 import { waitRuns } from './wake.js';
 import { TextBatcher } from './text-batcher.js';
 import { currentLocale } from '../i18n/index.js';
@@ -1083,13 +1083,20 @@ export async function startChat(input: { conversationId?: string; message: strin
 }
 
 export async function *followRun(runId: string): AsyncGenerator<ChatEvent> {
+  const initial = await prisma.agentRun.findUnique({ where: { id: runId }, select: { id: true, conversationId: true } });
+  if (!initial) throw new DomainError('NOT_FOUND', '请求不存在', 404);
+  const graphProjection = await loadGraphPublicProjection(prisma, initial.conversationId);
   let after = 0;
   for (;;) {
     const events = await prisma.agentRunEvent.findMany({ where: { runId, seq: { gt: after } }, orderBy: { seq: 'asc' } });
-    for (const event of events) {
+    const batch = events.map((event) => {
       after = event.seq;
-      const data = JSON.parse(event.dataJson) as ChatEvent;
-      yield { ...data, runId, seq: event.seq };
+      return { seq: event.seq, data: JSON.parse(event.dataJson) as ChatEvent };
+    });
+    for (const item of batch) graphProjection.addGraphEvent(item.data, runId);
+    for (const item of batch) {
+      const projected = graphProjection.projectEventData(item.data.type, item.data, runId) as ChatEvent;
+      yield { ...projected, runId, seq: item.seq };
     }
     const run = await prisma.agentRun.findUnique({ where: { id: runId } });
     if (!run) throw new DomainError('NOT_FOUND', '请求不存在', 404);
@@ -1244,8 +1251,11 @@ export async function runView(runId: string) {
 }
 
 export async function runEvents(runId: string, after: number) {
-  const run = await prisma.agentRun.findUnique({ where: { id: runId }, select: { id: true } });
+  const run = await prisma.agentRun.findUnique({ where: { id: runId }, select: { id: true, conversationId: true } });
   if (!run) throw new DomainError('NOT_FOUND', '请求不存在', 404);
   const events = await prisma.agentRunEvent.findMany({ where: { runId, seq: { gt: after } }, orderBy: { seq: 'asc' } });
-  return events.map((event) => ({ seq: event.seq, type: event.type, data: JSON.parse(event.dataJson), createdAt: event.createdAt }));
+  const parsed = events.map((event) => ({ seq: event.seq, type: event.type, data: JSON.parse(event.dataJson) as any, createdAt: event.createdAt }));
+  const graphProjection = await loadGraphPublicProjection(prisma, run.conversationId);
+  for (const event of parsed) graphProjection.addGraphEvent(event.data, runId);
+  return parsed.map((event) => ({ ...event, data: graphProjection.projectEventData(event.type, event.data, runId) }));
 }
