@@ -28,7 +28,10 @@ import { MarkdownView } from '@/components/shared/MarkdownView.js';
 import { FailureNotice } from './FailureNotice.js';
 
 function payloadText(activity: ToolActivity, argumentsLabel: string, resultLabel: string) {
-  if (activity.name === 'graph_read') return '';
+  if (activity.name === 'graph_read') {
+    if (activity.status !== 'error' || !activity.error) return '';
+    return activity.error.length > 1200 ? `${activity.error.slice(0, 1200)}\n…` : activity.error;
+  }
   const parts: string[] = [];
   if (Object.keys(activity.arguments).length) parts.push(`${argumentsLabel}\n${JSON.stringify(activity.arguments, null, 2)}`);
   if (activity.result !== undefined) parts.push(`${resultLabel}\n${JSON.stringify(activity.result, null, 2)}`);

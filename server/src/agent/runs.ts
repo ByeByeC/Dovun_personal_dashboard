@@ -45,7 +45,8 @@ import { cleanupWebResources, executeSessionWeb, webSessionState } from './web-s
 import { contextFromRequest, validateScopeAndResolveIds, type StoredChatContext } from './chat-context.js';
 import { recoverExpiredDecisions } from './decision.js';
 import { appendRunEvent } from './events.js';
-import { builtinToolMessageId } from './ids.js';
+import { builtinToolMessageId, isGraphScopedTool } from './ids.js';
+import { GRAPH_SOURCE_PROJECTION, isGraphDerivedToolContent, redactGraphDerivedResult } from './graph-read.js';
 import { waitRuns } from './wake.js';
 import { TextBatcher } from './text-batcher.js';
 import { currentLocale } from '../i18n/index.js';
@@ -282,7 +283,8 @@ async function saveMessages(runId: string, token: string, messages: ModelMessage
   });
 }
 
-function telemetryResult(name: string, result: BuiltinResult): ReturnType<typeof publicResult> {
+function telemetryResult(name: string, result: BuiltinResult, graphDerived = false): ReturnType<typeof publicResult> {
+  if (name === 'read_context_source' && graphDerived) return redactGraphDerivedResult(result) as ReturnType<typeof publicResult>;
   if (name !== 'graph_read') return publicResult(result);
   const data = result.data && typeof result.data === 'object' ? result.data as { items?: unknown[]; truncated?: boolean } : null;
   return { success: result.success, ...(result.success ? { data: { matched: data?.items?.length ?? 0, truncated: data?.truncated === true } } : {}), ...(result.error ? { error: result.error } : {}), ...(result.code ? { code: result.code } : {}) };
@@ -722,7 +724,9 @@ async function toolTurn(runId: string, token: string, contextService: ContextSer
     } catch { invalid = true; }
     const pluginCall = call.function.name.startsWith(pluginPrefix);
     const loggedArgs = pluginCall || call.function.name === 'graph_read' ? {} : args;
-    const publicCallId = call.function.name === 'graph_read' ? builtinToolMessageId(runId, assistantMessageId, call.id) : call.id;
+    const toolRowId = builtinToolMessageId(runId, assistantMessageId, call.id);
+    const publicCallId = isGraphScopedTool(call.function.name) ? toolRowId : call.id;
+    let graphSource = false;
     await recordEvent(runId, token, { type: 'tool_call', conversationId: run.conversationId, messageId: assistantMessageId, toolCallId: publicCallId, toolName: call.function.name, arguments: loggedArgs });
     let result: BuiltinResult;
     if (invalid) result = { success: false, code: 'INVALID_TOOL_ARGUMENTS', error: 'Tool 参数不是有效 JSON' };
@@ -773,6 +777,7 @@ async function toolTurn(runId: string, token: string, contextService: ContextSer
         const row = await prisma.message.findFirst({ where: { id: parsed.data.messageId, conversationId: run.conversationId } });
         if (!row) result = { success: false, code: 'NOT_FOUND', error: '当前会话没有这条消息' };
         else {
+          graphSource = row.role === 'tool' && isGraphDerivedToolContent(row.content);
           const [attached] = await withChatAttachments([row]);
           const content = attached.content;
           const end = Math.min(content.length, parsed.data.offset + parsed.data.limit);
@@ -815,7 +820,7 @@ async function toolTurn(runId: string, token: string, contextService: ContextSer
         const conversation = await tx.conversation.findUnique({ where: { id: owned.conversationId }, select: { activeRunId: true } });
         if (conversation?.activeRunId !== runId) throw new DomainError('RUN_SUPERSEDED', '已有更新的请求', 409);
         const row = await tx.message.findUniqueOrThrow({ where: { id: assistantMessageId }, select: { partsJson: true } });
-        const partId = call.function.name === 'graph_read' ? `sources:${builtinToolMessageId(runId, assistantMessageId, call.id)}` : `sources:${call.id}`;
+        const partId = call.function.name === 'graph_read' ? `sources:${toolRowId}` : `sources:${call.id}`;
         const parts = (JSON.parse(row.partsJson || '[]') as Array<{ type: string; id?: string; sources?: typeof sources }>).filter((part) => part.id !== partId);
         parts.push({ type: 'assistant_sources', id: partId, sources });
         await tx.message.update({ where: { id: assistantMessageId }, data: { partsJson: JSON.stringify(parts) } });
@@ -823,21 +828,23 @@ async function toolTurn(runId: string, token: string, contextService: ContextSer
       });
     }
     if (cursor.webPolicy === 2 && ['web_search', 'read_webpage'].includes(call.function.name) && !result.budget) result = { ...result, budget: (await webSessionState(runId)).budget };
-    const content = JSON.stringify({ toolName: call.function.name, toolCallId: call.id, sourceMessageId: builtinToolMessageId(runId, assistantMessageId, call.id), assistantMessageId, ...publicResult(result) });
+    const content = JSON.stringify({ toolName: call.function.name, toolCallId: call.id, sourceMessageId: toolRowId, assistantMessageId, ...(graphSource ? { publicProjection: GRAPH_SOURCE_PROJECTION } : {}), ...publicResult(result) });
     await writeToolRow(runId, run.conversationId, assistantMessageId, call.id, content);
     messages.push({ role: 'tool', tool_call_id: call.id, content });
     await saveMessages(runId, token, messages);
-    await recordSettled(runId, { type: 'tool_result', conversationId: run.conversationId, messageId: assistantMessageId, toolCallId: publicCallId, toolName: call.function.name, arguments: loggedArgs, result: telemetryResult(call.function.name, result) });
-    if (result.part) await recordSettled(runId, { type: 'external_prompt', conversationId: run.conversationId, messageId: assistantMessageId, toolCallId: call.id, part: result.part });
+    await recordSettled(runId, { type: 'tool_result', conversationId: run.conversationId, messageId: assistantMessageId, toolCallId: publicCallId, toolName: call.function.name, arguments: loggedArgs, result: telemetryResult(call.function.name, result, graphSource) });
+    if (result.part) await recordSettled(runId, { type: 'external_prompt', conversationId: run.conversationId, messageId: assistantMessageId, toolCallId: publicCallId, part: result.part });
     if (result.approval) {
       for (let rest = index + 1; rest < calls.length; rest += 1) {
         const later = calls[rest];
         if (!later) continue;
         const skipped = { success: false, code: 'NOT_EXECUTED', error: '已生成待确认方案，这一轮其余调用未执行。' };
-        const skippedContent = JSON.stringify({ toolName: later.function.name, toolCallId: later.id, assistantMessageId, ...skipped });
+        const skippedRowId = builtinToolMessageId(runId, assistantMessageId, later.id);
+        const skippedPublicCallId = isGraphScopedTool(later.function.name) ? skippedRowId : later.id;
+        const skippedContent = JSON.stringify({ toolName: later.function.name, toolCallId: later.id, ...(isGraphScopedTool(later.function.name) ? { sourceMessageId: skippedRowId } : {}), assistantMessageId, ...skipped });
         await writeToolRow(runId, run.conversationId, assistantMessageId, later.id, skippedContent);
         messages.push({ role: 'tool', tool_call_id: later.id, content: skippedContent });
-        await recordSettled(runId, { type: 'tool_result', conversationId: run.conversationId, messageId: assistantMessageId, toolCallId: later.id, toolName: later.function.name, result: skipped });
+        await recordSettled(runId, { type: 'tool_result', conversationId: run.conversationId, messageId: assistantMessageId, toolCallId: skippedPublicCallId, toolName: later.function.name, result: skipped });
       }
       await saveMessages(runId, token, messages);
       return 'waiting' as const;

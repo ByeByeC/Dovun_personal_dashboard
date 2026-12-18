@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { presentChatMessages, applyApprovalEvent, reviewStatusCopy, applyMessageEvent, approvalsOnMessage, groupToolActivities, isReadOnlyTool, pairToolMessages, parseSseFrame, toolPreview, unplacedApprovals, type ToolActivity } from './chat.js';
+import { presentChatMessages, applyApprovalEvent, reviewStatusCopy, applyMessageEvent, approvalsOnMessage, groupToolActivities, isReadOnlyTool, pairToolMessages, parseSseFrame, toolPreview, unplacedApprovals, type ChatMessage, type ToolActivity } from './chat.js';
 
 describe('chat SSE state', () => {
   it('parses a framed SSE delta and incrementally completes an assistant message', () => {
@@ -193,5 +193,43 @@ describe('graph activity live events', () => {
   it('does not put a late run event on another run assistant message', () => {
     const messages = applyMessageEvent([{ id: 'other', role: 'assistant', runId: 'r2', content: '', status: 'completed' }], { type: 'graph_activity', messageId: 'missing', runId: 'r1', graphActivity: { schemaVersion: 1, attemptId: 'a1', automatic: 'not_used' } });
     expect(messages[0]?.graphActivity).toBeUndefined();
+  });
+
+  it('pairs projected graph and context-source rows with live events using the same safe ID and shows failures', () => {
+    const assistantId = 'assistant-graph';
+    const graphId = `tool_${'a'.repeat(24)}`;
+    const readId = `tool_${'b'.repeat(24)}`;
+    const graphBody = { toolName: 'graph_read', toolCallId: graphId, sourceMessageId: graphId, assistantMessageId: assistantId, success: true, data: { matched: 2, truncated: false } };
+    const readBody = { toolName: 'read_context_source', toolCallId: readId, sourceMessageId: readId, assistantMessageId: assistantId, success: true, data: { messageId: graphId, role: 'tool', offset: 0, totalCharacters: 10, nextOffset: null, redacted: true } };
+    const snapshotRows: ChatMessage[] = [
+      { id: 'user-1', role: 'user', content: '查询图谱' },
+      { id: assistantId, role: 'assistant', content: '', status: 'completed', toolCalls: JSON.stringify([
+        { id: graphId, type: 'function', function: { name: 'graph_read', arguments: '{}' } },
+        { id: readId, type: 'function', function: { name: 'read_context_source', arguments: JSON.stringify({ messageId: graphId, offset: 0, limit: 2000 }) } },
+      ]) },
+      { id: graphId, role: 'tool', toolCallId: graphId, status: 'completed', content: JSON.stringify(graphBody) },
+      { id: readId, role: 'tool', toolCallId: readId, status: 'completed', content: JSON.stringify(readBody) },
+    ];
+    const replayed = pairToolMessages(snapshotRows);
+    expect(pairToolMessages(snapshotRows)).toEqual(replayed);
+    expect(replayed.some(message => message.role === 'tool')).toBe(false);
+    expect(replayed[1].tools).toHaveLength(2);
+    expect(replayed[1].tools?.[0]).toMatchObject({ toolCallId: graphId, name: 'graph_read', status: 'done', preview: '图谱返回 2 项', result: { matched: 2, truncated: false } });
+    expect(replayed[1].tools?.[1]).toMatchObject({ toolCallId: readId, name: 'read_context_source', status: 'done', preview: '回读对话原文' });
+
+    let live = applyMessageEvent([], { type: 'message_start', messageId: assistantId, runId: 'run-1' });
+    live = applyMessageEvent(live, { type: 'tool_call', messageId: assistantId, toolCallId: graphId, toolName: 'graph_read', arguments: {} });
+    live = applyMessageEvent(live, { type: 'tool_result', messageId: assistantId, toolCallId: graphId, toolName: 'graph_read', arguments: {}, result: { success: true, data: { matched: 2, truncated: false } } });
+    live = applyMessageEvent(live, { type: 'tool_call', messageId: assistantId, toolCallId: readId, toolName: 'read_context_source', arguments: { messageId: graphId, offset: 0, limit: 2000 } });
+    live = applyMessageEvent(live, { type: 'tool_result', messageId: assistantId, toolCallId: readId, toolName: 'read_context_source', arguments: { messageId: graphId, offset: 0, limit: 2000 }, result: { success: true, data: { messageId: graphId, role: 'tool', offset: 0, totalCharacters: 10, nextOffset: null, redacted: true } } });
+    expect(live[0]?.tools).toHaveLength(2);
+    expect(live[0]?.tools?.map(tool => [tool.toolCallId, tool.status, tool.preview])).toEqual(replayed[1].tools?.map(tool => [tool.toolCallId, tool.status, tool.preview]));
+
+    const failed = pairToolMessages([
+      { id: assistantId, role: 'assistant', content: '', status: 'completed', toolCalls: JSON.stringify([{ id: graphId, type: 'function', function: { name: 'graph_read', arguments: '{}' } }]) },
+      { id: graphId, role: 'tool', toolCallId: graphId, status: 'completed', content: JSON.stringify({ toolName: 'graph_read', toolCallId: graphId, assistantMessageId: assistantId, success: false, code: 'GRAPH_UNAVAILABLE', error: '统一图谱未开启' }) },
+    ]);
+    expect(failed[0].tools?.[0]).toMatchObject({ status: 'error', error: '统一图谱未开启', preview: '统一图谱未开启' });
+    expect(toolPreview('graph_read', {}, { success: false, code: 'GRAPH_UNAVAILABLE', error: '统一图谱未开启' }, 'error')).toBe('统一图谱未开启');
   });
 });

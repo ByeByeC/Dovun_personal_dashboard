@@ -8,7 +8,7 @@ import type { ChatContextV2, ChatContextV3 } from './agent/chat-context.js';
 import type { AssistantSource } from './agent/assistant-sources.js';
 import { mergeGraphActivity, type GraphActivity, type GraphActivityEvidence } from './domain/graph-activity.js';
 import type { Prisma } from '@prisma/client';
-import { graphToolCallsForSnapshot, graphToolContentForSnapshot } from './agent/graph-read.js';
+import { graphToolCallsForSnapshot, graphToolContentForSnapshot, publicToolCallIdForToolContent } from './agent/graph-read.js';
 import { createHash } from 'node:crypto';
 import { ToolService, type ToolResult } from './application/tool-registry.js';
 import type { ToolCall } from './application/workspace.js';
@@ -734,9 +734,11 @@ function projectSnapshotMessage(message: MessageRow, liveMessageId: string | nul
   const citationPart = (JSON.parse(message.partsJson || '[]') as Array<{ type: string; runId?: string; sources?: AssistantSource[] }>).find(part => part.type === 'assistant_citations');
   const reasoning = readAssistantReasoning(message.partsJson);
   if (reasoning?.status === 'streaming' && stale) { reasoning.status = 'interrupted'; }
+  const toolCallId = message.role === 'tool' ? publicToolCallIdForToolContent(message.content) : null;
   return ({ ...message, identityId,
     toolCalls: graphToolCallsForSnapshot(message.toolCalls, citationPart?.runId ?? '', message.id),
     content: message.role === 'tool' ? graphToolContentForSnapshot(message.content) : message.content,
+    ...(toolCallId ? { toolCallId } : {}),
     ...(reasoning ? { reasoning } : {}),
     ...(citationPart ? { runId: citationPart.runId, citationSources: citationPart.sources ?? [], ...(citationPart.runId && graphActivities.has(citationPart.runId) ? { graphActivity: graphActivities.get(citationPart.runId) } : {}) } : {}),
     ...(blocks.length ? { blocksJson: JSON.stringify({ schemaVersion: 1, blocks }), content: projectBlocks(blocks) } : {}),

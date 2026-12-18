@@ -49,22 +49,79 @@ export async function readAssistantGraph(args: Record<string, unknown>, context:
   };
 }
 
-/** Browser telemetry for graph_read. The full authorized result stays only in model execution history. */
+/** Marker stored only on internal tool envelopes so public projections can redact graph-derived readbacks. */
+export const GRAPH_SOURCE_PROJECTION = 'graph-source' as const;
+
+type PublicResultLike = { success?: unknown; data?: unknown; error?: unknown; code?: unknown };
+
+/** Safe public metadata of a read_context_source result derived from graph content. */
+export function redactGraphDerivedResult(value: PublicResultLike) {
+  const data = value.data && typeof value.data === 'object' && !Array.isArray(value.data) ? value.data as Record<string, unknown> : null;
+  return {
+    success: value.success === true,
+    ...(value.success === true ? {
+      data: {
+        ...(typeof data?.messageId === 'string' ? { messageId: data.messageId } : {}),
+        ...(typeof data?.role === 'string' ? { role: data.role } : {}),
+        ...(typeof data?.offset === 'number' ? { offset: data.offset } : {}),
+        ...(typeof data?.totalCharacters === 'number' ? { totalCharacters: data.totalCharacters } : {}),
+        ...(data && (typeof data.nextOffset === 'number' || data.nextOffset === null) ? { nextOffset: data.nextOffset } : {}),
+        redacted: true,
+      },
+    } : {}),
+    ...(typeof value.error === 'string' ? { error: value.error } : {}),
+    ...(typeof value.code === 'string' ? { code: value.code } : {}),
+  };
+}
+
+/** Whether a stored tool row is graph_read or a read_context_source derived from graph content. */
+export function isGraphDerivedToolContent(raw: string): boolean {
+  try {
+    const row = JSON.parse(raw) as Record<string, unknown>;
+    return row.toolName === 'graph_read' || (row.toolName === 'read_context_source' && row.publicProjection === GRAPH_SOURCE_PROJECTION);
+  } catch { return false; }
+}
+
+/** Safe public pairing ID carried by a stored graph-scoped tool row, if present. */
+export function publicToolCallIdForToolContent(raw: string): string | null {
+  try {
+    const row = JSON.parse(raw) as Record<string, unknown>;
+    if ((row.toolName === 'graph_read' || row.toolName === 'read_context_source') && typeof row.sourceMessageId === 'string') return row.sourceMessageId;
+    return null;
+  } catch { return null; }
+}
+
+/** Browser telemetry for graph tools. The full authorized result stays only in model execution history. */
 export function graphToolContentForSnapshot(raw: string): string {
   try {
     const row = JSON.parse(raw) as Record<string, unknown>;
-    if (row.toolName !== 'graph_read') return raw;
-    const data = row.data && typeof row.data === 'object' ? row.data as { items?: unknown[]; truncated?: boolean } : null;
-    return JSON.stringify({
-      toolName: 'graph_read',
-      ...(typeof row.sourceMessageId === 'string' ? { toolCallId: row.sourceMessageId } : {}),
-      ...(typeof row.sourceMessageId === 'string' ? { sourceMessageId: row.sourceMessageId } : {}),
-      ...(typeof row.assistantMessageId === 'string' ? { assistantMessageId: row.assistantMessageId } : {}),
-      success: row.success === true,
-      ...(row.success === true ? { data: { matched: data?.items?.length ?? 0, truncated: data?.truncated === true } } : {}),
-      ...(typeof row.error === 'string' ? { error: row.error } : {}),
-      ...(typeof row.code === 'string' ? { code: row.code } : {}),
-    });
+    if (row.toolName === 'graph_read') {
+      const data = row.data && typeof row.data === 'object' ? row.data as { items?: unknown[]; truncated?: boolean } : null;
+      return JSON.stringify({
+        toolName: 'graph_read',
+        ...(typeof row.sourceMessageId === 'string' ? { toolCallId: row.sourceMessageId } : {}),
+        ...(typeof row.sourceMessageId === 'string' ? { sourceMessageId: row.sourceMessageId } : {}),
+        ...(typeof row.assistantMessageId === 'string' ? { assistantMessageId: row.assistantMessageId } : {}),
+        success: row.success === true,
+        ...(row.success === true ? { data: { matched: data?.items?.length ?? 0, truncated: data?.truncated === true } } : {}),
+        ...(typeof row.error === 'string' ? { error: row.error } : {}),
+        ...(typeof row.code === 'string' ? { code: row.code } : {}),
+      });
+    }
+    if (row.toolName === 'read_context_source') {
+      const safeId = typeof row.sourceMessageId === 'string' ? row.sourceMessageId : undefined;
+      if (row.publicProjection === GRAPH_SOURCE_PROJECTION) {
+        return JSON.stringify({
+          toolName: 'read_context_source',
+          ...(safeId ? { toolCallId: safeId, sourceMessageId: safeId } : {}),
+          ...(typeof row.assistantMessageId === 'string' ? { assistantMessageId: row.assistantMessageId } : {}),
+          ...redactGraphDerivedResult(row),
+        });
+      }
+      const { publicProjection: _privateMarker, ...rest } = row;
+      return JSON.stringify({ ...rest, ...(safeId ? { toolCallId: safeId } : {}) });
+    }
+    return raw;
   } catch { return raw; }
 }
 
@@ -76,9 +133,14 @@ export function graphToolCallsForSnapshot(raw: string | null, runId: string, ass
     if (!Array.isArray(calls)) return raw;
     let changed = false;
     const projected = calls.map(call => {
-      if (call.function?.name !== 'graph_read') return call;
+      const name = call.function?.name;
+      if (name !== 'graph_read' && name !== 'read_context_source') return call;
       changed = true;
-      return { ...call, id: builtinToolMessageId(runId, assistantMessageId, (call as { id?: string }).id ?? ''), function: { ...call.function, arguments: '{}' } };
+      return {
+        ...call,
+        id: builtinToolMessageId(runId, assistantMessageId, (call as { id?: string }).id ?? ''),
+        function: { ...call.function, ...(name === 'graph_read' ? { arguments: '{}' } : {}) },
+      };
     });
     return changed ? JSON.stringify(projected) : raw;
   } catch { return raw; }

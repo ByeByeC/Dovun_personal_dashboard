@@ -97,10 +97,14 @@ describe('context optimization contracts', () => {
       yield { text: '原文已核对。' };
     });
     const result = await agent.chat({ conversationId: conversation.id, message: '核对原文' });
-    const read = result.events.find(e => e.type === 'tool_result' && e.toolCallId === 'source')!.result!.data as any;
+    const reads = result.events.filter(e => e.type === 'tool_result' && e.toolName === 'read_context_source');
+    expect(reads).toHaveLength(2);
+    expect(reads.every(event => /^tool_[0-9a-f]{24}$/.test(event.toolCallId ?? ''))).toBe(true);
+    expect(reads.some(event => event.toolCallId === 'source' || event.toolCallId === 'foreign')).toBe(false);
+    const read = reads.find(event => event.result?.success)!.result!.data as any;
     expect(read.content).toBe(original.content.slice(20, 1620));
     expect(read.nextOffset).toBe(1620);
-    expect(result.events.find(e => e.type === 'tool_result' && e.toolCallId === 'foreign')!.result!.code).toBe('NOT_FOUND');
+    expect(reads.find(event => !event.result?.success)!.result!.code).toBe('NOT_FOUND');
     expect((await prisma.message.findUniqueOrThrow({ where: { id: original.id } })).content).toBe(original.content);
     const page = JSON.stringify({ toolName: 'read_context_source', sourceMessageId: 'tool-row', data: { content: original.content.slice(0, 1600), nextOffset: 1600 } });
     const packedPage = packModelMessages([{ role: 'user', content: '续读原文' }, { role: 'assistant', content: null, tool_calls: [{ id: 'read', type: 'function', function: { name: 'read_context_source', arguments: '{}' } }] }, { role: 'tool', tool_call_id: 'read', content: page }]);

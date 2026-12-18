@@ -94,15 +94,39 @@ export const mockOpenAIHandler = async (req, res) => {
   if (latestUser.includes('[g137-graph')) {
     const miss = latestUser.includes(':miss]');
     const fail = latestUser.includes(':retry]');
+    const readback = latestUser.includes(':context]');
+    const graphCallId = 'g137-graph-call-小王';
+    const readCallId = 'g137-read-call-小王';
     const lastUser = messages.findLastIndex(item => item.role === 'user');
-    const alreadyRead = messages.slice(lastUser + 1).some(message => message.role === 'tool' && message.tool_call_id === 'g137-graph-call');
-    if (!alreadyRead) return stream(res, [{ choices: [{ delta: { tool_calls: [{ index: 0, id: 'g137-graph-call', function: { name: 'graph_read', arguments: JSON.stringify({ q: miss ? '完全不存在的合成节点' : '小王', range: 2, limit: 8 }) } }] }, finish_reason: 'tool_calls' }] }]);
+    const afterUser = messages.slice(lastUser + 1);
+    const graphTools = afterUser.filter(message => message.role === 'tool' && message.tool_call_id === graphCallId);
+    if (!graphTools.length) return stream(res, [{ choices: [{ delta: { tool_calls: [{ index: 0, id: graphCallId, function: { name: 'graph_read', arguments: JSON.stringify({ q: miss ? '完全不存在的合成节点' : '小王', range: 2, limit: 8 }) } }] }, finish_reason: 'tool_calls' }] }]);
+    if (readback && !afterUser.some(message => message.role === 'tool' && message.tool_call_id === readCallId)) {
+      let messageId = '';
+      try { messageId = JSON.parse(String(graphTools[0].content)).sourceMessageId; } catch { /* fixture only */ }
+      return stream(res, [{ choices: [{ delta: { tool_calls: [{ index: 0, id: readCallId, function: { name: 'read_context_source', arguments: JSON.stringify({ messageId, offset: 0, limit: 2000 }) } }] }, finish_reason: 'tool_calls' }] }]);
+    }
     if (fail && graph137FailureRemaining > 0) {
       graph137FailureRemaining -= 1;
       return json(res, 502, { error: { message: 'synthetic graph follow-up failure' } });
     }
     if (latestUser.includes(':block]')) await new Promise(resolve => { graph137Release = resolve; });
-    return stream(res, [{ choices: [{ delta: { content: miss ? '图谱没有找到这一项。' : '图谱验收回答 [1](#source-1)' }, finish_reason: 'stop' }] }]);
+    const answer = miss ? '图谱没有找到这一项。' : readback ? '图谱回读回答 [1](#source-1)' : '图谱验收回答 [1](#source-1)';
+    return stream(res, [{ choices: [{ delta: { content: answer }, finish_reason: 'stop' }] }]);
+  }
+  if (latestUser.includes('[g137-plain]')) {
+    const timeCallId = 'g137-plain-time';
+    const readCallId = 'g137-plain-read';
+    const lastUser = messages.findLastIndex(item => item.role === 'user');
+    const afterUser = messages.slice(lastUser + 1);
+    const timeTools = afterUser.filter(message => message.role === 'tool' && message.tool_call_id === timeCallId);
+    if (!timeTools.length) return stream(res, [{ choices: [{ delta: { tool_calls: [{ index: 0, id: timeCallId, function: { name: 'get_time', arguments: '{}' } }] }, finish_reason: 'tool_calls' }] }]);
+    if (!afterUser.some(message => message.role === 'tool' && message.tool_call_id === readCallId)) {
+      let messageId = '';
+      try { messageId = JSON.parse(String(timeTools[0].content)).sourceMessageId; } catch { /* fixture only */ }
+      return stream(res, [{ choices: [{ delta: { tool_calls: [{ index: 0, id: readCallId, function: { name: 'read_context_source', arguments: JSON.stringify({ messageId, offset: 0, limit: 2000 }) } }] }, finish_reason: 'tool_calls' }] }]);
+    }
+    return stream(res, [{ choices: [{ delta: { content: '普通来源已回读。' }, finish_reason: 'stop' }] }]);
   }
   if (latestUser.includes('[item23-dispatch]')) {
     if (messages.some(message => message.tool_call_id === 'item23-plan')) {

@@ -18,6 +18,8 @@ let ContextService: typeof import('../application/conversation.js').ContextServi
 let AgentService: typeof import('../agent.js').AgentService;
 let buildMemoryContext: typeof import('../application/memory-recall.js').buildMemoryContext;
 let owner: typeof import('../application/security.js').ownerActor;
+let app: typeof import('../app.js').app;
+let ownerRequest: typeof import('../test-auth.js').default;
 
 const T1 = 'g137-topic-current';
 const T2 = 'g137-topic-hidden';
@@ -94,6 +96,8 @@ beforeAll(async () => {
   AgentService = (await import('../agent.js')).AgentService;
   buildMemoryContext = (await import('../application/memory-recall.js')).buildMemoryContext;
   owner = (await import('../application/security.js')).ownerActor;
+  app = (await import('../app.js')).app;
+  ownerRequest = (await import('../test-auth.js')).default;
   for (const [id, name] of [[T1, '当前合成清单'], [T2, '隐藏合成清单']]) await db.topic.create({ data: { id, name, createdAt: STAMP, updatedAt: STAMP } });
   workConversation = (await db.conversation.create({ data: { identityId: 'work', createdAt: STAMP, updatedAt: STAMP } })).id;
   studyConversation = (await db.conversation.create({ data: { identityId: 'study', createdAt: STAMP, updatedAt: STAMP } })).id;
@@ -186,6 +190,184 @@ describe('actual graph tool dispatch and minimal run evidence', () => {
   it('records a failure when the toggle is off', async () => {
     setGraph(false);
     try { await dispatch('小王', 'failure'); } finally { setGraph(true); }
+  });
+});
+
+describe('public graph pairing and readback privacy boundary', () => {
+  it('reuses one safe pairing ID across events, context stats and refreshed history for success and failure', async () => {
+    const rawCallId = 'call-小王';
+    const { started, events, snapshot } = await dispatch('小王', 'success');
+    const graphRow = snapshot.messages.find(message => message.role === 'tool' && message.content.includes('graph_read'))!;
+    const publicId = graphRow.toolCallId;
+    expect(publicId).toMatch(/^tool_[0-9a-f]{24}$/);
+    expect(publicId).toBe(graphRow.id);
+    const rowBody = JSON.parse(graphRow.content);
+    expect(rowBody.toolCallId).toBe(publicId);
+    expect(rowBody.sourceMessageId).toBe(publicId);
+    const caller = snapshot.messages.find(message => message.role === 'assistant' && message.toolCalls?.includes('graph_read'))!;
+    const graphCall = JSON.parse(caller.toolCalls!).find((call: { function: { name: string } }) => call.function.name === 'graph_read');
+    expect(graphCall.id).toBe(publicId);
+    expect(JSON.stringify(snapshot)).not.toContain(rawCallId);
+    expect(snapshot.contextStats?.toolResults?.some((result: { toolCallId: string | null }) => result.toolCallId === publicId)).toBe(true);
+    expect(JSON.stringify(snapshot.contextStats)).not.toContain(rawCallId);
+    const callEvent = events.find(event => event.type === 'tool_call')!;
+    const resultEvent = events.find(event => event.type === 'tool_result')!;
+    expect(JSON.parse(callEvent.dataJson).toolCallId).toBe(publicId);
+    expect(JSON.parse(resultEvent.dataJson).toolCallId).toBe(publicId);
+    const statsEvents = events.filter(event => event.type === 'context_stats').map(event => event.dataJson);
+    expect(statsEvents.length).toBeGreaterThan(0);
+    expect(statsEvents.join('\n')).not.toContain(rawCallId);
+    expect(statsEvents.some(data => JSON.parse(data).contextStats.toolResults.some((result: { toolCallId: string | null }) => result.toolCallId === publicId))).toBe(true);
+
+    // The same public projection is what HTTP snapshot and run-event consumers receive.
+    const httpSnapshot = await ownerRequest(app).get(`/api/conversations/${started.conversationId}/snapshot?limit=40`);
+    expect(httpSnapshot.status).toBe(200);
+    const httpGraphRow = httpSnapshot.body.data.messages.find((message: { role: string; content: string }) => message.role === 'tool' && message.content.includes('graph_read'));
+    expect(httpGraphRow.toolCallId).toBe(publicId);
+    expect(JSON.stringify(httpSnapshot.body.data)).not.toContain(rawCallId);
+    const httpEvents = await ownerRequest(app).get(`/api/agent/runs/${started.id}/events`);
+    expect(httpEvents.status).toBe(200);
+    expect(JSON.stringify(httpEvents.body.data)).not.toContain(rawCallId);
+
+    // A new attempt or retry with the same model call ID gets its own safe ID and does not blend counters.
+    const retried = await dispatch('小王', 'success');
+    const retriedRow = retried.snapshot.messages.find(message => message.role === 'tool' && message.content.includes('graph_read'))!;
+    expect(retriedRow.toolCallId).toMatch(/^tool_[0-9a-f]{24}$/);
+    expect(retriedRow.toolCallId).not.toBe(publicId);
+    expect(retried.snapshot.messages.find(message => message.graphActivity)?.graphActivity?.queries).toBe(1);
+
+    setGraph(false);
+    try {
+      const failed = await dispatch('小王', 'failure');
+      expect(JSON.stringify(failed.snapshot)).not.toContain(rawCallId);
+      expect(JSON.stringify(failed.events.map(event => event.dataJson))).not.toContain(rawCallId);
+      const failedRow = failed.snapshot.messages.find(message => message.role === 'tool' && message.content.includes('graph_read'))!;
+      expect(failedRow.toolCallId).toMatch(/^tool_[0-9a-f]{24}$/);
+    } finally { setGraph(true); }
+  });
+
+  it('redacts graph-derived read_context_source projections while preserving internal reads, citations and non-graph sources', async () => {
+    const { timeZoneSource: _timeZoneSource, ...requestContext } = context(T1);
+    const started = await startChat({ message: '先查图谱再回读原文', context: requestContext, requestKey: `g137-b2-${randomUUID()}` }, owner);
+    const bodyOf = (raw: string) => JSON.parse(raw) as { sourceMessageId: string; toolCallId: string; content?: string; data?: { content?: string } };
+    let calls = 0;
+    let graphRowId = '';
+    let readRowId = '';
+    let internalRead = '';
+    const stream: ModelStream = async function* (messages) {
+      calls += 1;
+      if (calls === 1) {
+        yield { toolCalls: [{ id: 'call-小王', name: 'graph_read', arguments: { q: '小王', range: 2, limit: 8 } }] };
+        return;
+      }
+      const lastTool = [...messages].reverse().find(message => message.role === 'tool');
+      if (calls === 2) {
+        const body = JSON.parse(String(lastTool?.content));
+        graphRowId = body.sourceMessageId;
+        expect(String(lastTool?.content)).toContain('小王负责报销接口');
+        yield { toolCalls: [{ id: 'call-read-graph', name: 'read_context_source', arguments: { messageId: graphRowId, offset: 0, limit: 2000 } }] };
+        return;
+      }
+      if (calls === 3) {
+        internalRead = String(lastTool?.content);
+        expect(internalRead).toContain('小王负责报销接口');
+        const body = JSON.parse(internalRead);
+        readRowId = body.sourceMessageId;
+        yield { toolCalls: [{ id: 'call-read-again', name: 'read_context_source', arguments: { messageId: readRowId, offset: 0, limit: 2000 } }] };
+        return;
+      }
+      expect(calls).toBe(4);
+      expect(String(lastTool?.content)).toContain('小王负责报销接口');
+      yield { text: '已核对授权图谱内容。' };
+    };
+    scheduleRun(started.id, stream, new ContextService());
+    expect((await settle(started.id)).state).toBe('completed');
+    // The model's own execution history keeps authorized raw content and raw protocol call IDs.
+    const internal = await db.agentRun.findUniqueOrThrow({ where: { id: started.id } });
+    expect(internal.modelMessagesJson).toContain('小王负责报销接口');
+    expect(internal.modelMessagesJson).toContain('"tool_call_id":"call-小王"');
+    expect(internal.modelMessagesJson).toContain('"tool_call_id":"call-read-graph"');
+
+    const snapshot = await new AgentService().snapshot(started.conversationId);
+    const graphRow = snapshot.messages.find(message => message.role === 'tool' && message.content.includes('graph_read'))!;
+    expect(graphRow.toolCallId).toBe(graphRowId);
+    expect(graphRow.toolCallId).toMatch(/^tool_[0-9a-f]{24}$/);
+    const readRows = snapshot.messages.filter(message => message.role === 'tool' && message.content.includes('read_context_source'));
+    expect(readRows).toHaveLength(2);
+    for (const row of readRows) {
+      expect(row.toolCallId).toMatch(/^tool_[0-9a-f]{24}$/);
+      expect(row.toolCallId).not.toBe('call-read-graph');
+      expect(row.toolCallId).not.toBe('call-read-again');
+      const body = bodyOf(row.content);
+      expect(body).toMatchObject({ toolName: 'read_context_source', toolCallId: row.toolCallId, sourceMessageId: row.toolCallId, success: true, data: { redacted: true } });
+      expect(body.data?.content).toBeUndefined();
+      expect(row.content).not.toContain('小王负责报销接口');
+      expect(row.content).not.toContain('g137-work-wang');
+      expect(row.content).not.toContain('"items"');
+      expect(row.content).not.toContain('"edges"');
+    }
+    const readCalls = snapshot.messages
+      .filter(message => message.role === 'assistant' && message.toolCalls?.includes('read_context_source'))
+      .flatMap(message => JSON.parse(message.toolCalls!) as Array<{ id: string; function: { name: string } }>)
+      .filter(call => call.function.name === 'read_context_source');
+    expect(readCalls.map(call => call.id).sort()).toEqual(readRows.map(row => row.toolCallId).sort());
+    expect(snapshot.messages.some(message => message.citationSources?.some(source => source.kind === 'memory' && source.id === 'g137-work-wang'))).toBe(true);
+
+    // Public HTTP snapshot and run events never carry the graph readback body or raw call IDs.
+    const httpSnapshot = await ownerRequest(app).get(`/api/conversations/${started.conversationId}/snapshot?limit=40`);
+    expect(httpSnapshot.status).toBe(200);
+    expect(JSON.stringify(httpSnapshot.body.data)).not.toContain('小王负责报销接口');
+    expect(JSON.stringify(httpSnapshot.body.data)).not.toContain('call-小王');
+    expect(JSON.stringify(httpSnapshot.body.data)).not.toContain('call-read-graph');
+    expect(JSON.stringify(httpSnapshot.body.data)).not.toContain('call-read-again');
+    for (const row of readRows) {
+      const stats = httpSnapshot.body.data.contextStats?.toolResults ?? [];
+      expect(stats.some((result: { toolCallId: string | null }) => result.toolCallId === row.toolCallId)).toBe(true);
+    }
+    const httpEvents = await ownerRequest(app).get(`/api/agent/runs/${started.id}/events`);
+    expect(httpEvents.status).toBe(200);
+    expect(JSON.stringify(httpEvents.body.data)).not.toContain('小王负责报销接口');
+    expect(JSON.stringify(httpEvents.body.data)).not.toContain('call-小王');
+    expect(JSON.stringify(httpEvents.body.data)).not.toContain('call-read-graph');
+    expect(JSON.stringify(httpEvents.body.data)).not.toContain('call-read-again');
+    const readEvents = httpEvents.body.data.filter((event: { type: string; data: { toolName?: string } }) => event.type === 'tool_result' && event.data.toolName === 'read_context_source');
+    expect(readEvents).toHaveLength(2);
+    for (const event of readEvents) {
+      expect(event.data.toolCallId).toMatch(/^tool_[0-9a-f]{24}$/);
+      expect(event.data.result).toMatchObject({ success: true, data: { redacted: true } });
+      expect(event.data.result.data.content).toBeUndefined();
+      expect(JSON.stringify(event)).not.toContain('小王负责报销接口');
+    }
+
+    // Non-graph sources still read and project their content normally, with the same safe pairing ID.
+    const plain = await startChat({ message: '普通来源正常回读', context: requestContext, requestKey: `g137-b2-plain-${randomUUID()}` }, owner);
+    let plainCalls = 0;
+    let seenPlain = '';
+    const plainStream: ModelStream = async function* (messages) {
+      plainCalls += 1;
+      if (plainCalls === 1) {
+        yield { toolCalls: [{ id: 'call-read-plain', name: 'read_context_source', arguments: { messageId: plain.sourceUserMessageId, offset: 0, limit: 2000 } }] };
+        return;
+      }
+      seenPlain = String([...messages].reverse().find(message => message.role === 'tool')?.content);
+      expect(seenPlain).toContain('普通来源正常回读');
+      yield { text: '普通来源已回读。' };
+    };
+    scheduleRun(plain.id, plainStream, new ContextService());
+    expect((await settle(plain.id)).state).toBe('completed');
+    const plainSnapshot = await new AgentService().snapshot(plain.conversationId);
+    const plainRow = plainSnapshot.messages.find(message => message.role === 'tool' && message.content.includes('read_context_source'))!;
+    expect(plainRow.toolCallId).toMatch(/^tool_[0-9a-f]{24}$/);
+    expect(plainRow.toolCallId).not.toBe('call-read-plain');
+    const plainBody = JSON.parse(plainRow.content);
+    expect(plainBody).toMatchObject({ toolName: 'read_context_source', toolCallId: plainRow.toolCallId, data: { messageId: plain.sourceUserMessageId, role: 'user', content: '普通来源正常回读' } });
+    expect(plainBody.data.redacted).toBeUndefined();
+    const plainEvents = await ownerRequest(app).get(`/api/agent/runs/${plain.id}/events`);
+    expect(plainEvents.status).toBe(200);
+    const plainResult = plainEvents.body.data.find((event: { type: string; data: { toolName?: string } }) => event.type === 'tool_result' && event.data.toolName === 'read_context_source');
+    expect(plainResult.data.toolCallId).toBe(plainRow.toolCallId);
+    expect(plainResult.data.result.data.content).toBe('普通来源正常回读');
+    expect(JSON.stringify(plainEvents.body.data)).not.toContain('call-read-plain');
   });
 });
 

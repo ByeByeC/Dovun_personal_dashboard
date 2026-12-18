@@ -243,13 +243,13 @@ export function toolPreview(name: string, args: Record<string, unknown> = {}, re
   if (status === 'rejected') return t('chat:toolPreview.rejected');
   if (name === 'load_skill') return skillUsagePreview(args, result, status);
   if (name === 'load_tools') return t('chat:toolPreview.loadingTools');
+  if (status === 'error' || result?.success === false) return clip(result?.error || t('chat:toolPreview.runFailed'));
   if (name === 'graph_read') {
     const data = result?.data && typeof result.data === 'object' ? result.data as { matched?: unknown; items?: unknown[] } : {};
     const count = typeof data.matched === 'number' ? data.matched : Array.isArray(data.items) ? data.items.length : null;
     return count === null ? t('chat:toolPreview.graphReading') : t('chat:toolPreview.graphResults', { count });
   }
   if (name === 'read_context_source') return t('chat:toolPreview.readingSource');
-  if (status === 'error' || result?.success === false) return clip(result?.error || t('chat:toolPreview.runFailed'));
   if (name === 'propose_changes') return clip(typeof args.summary === 'string' && args.summary.trim() ? args.summary : t('chat:toolPreview.waitingConfirm'));
   if (name === 'prepare_external_prompt') return t('chat:toolPreview.promptReady');
   if (name === 'web_search') return clip(typeof args.query === 'string' && args.query.trim() ? args.query : (status === 'running' ? t('chat:toolPreview.searchingWeb') : t('chat:toolPreview.read')));
