@@ -1,6 +1,7 @@
 import type { ModelMessage, ModelToolDefinition, ModelUsage } from '../agent.js';
 import type { SummaryMetric } from '../application/conversation.js';
 import { ESTIMATOR, HISTORY_TOKEN_BUDGET, isBackground, messageTokens, messagesTokens, textTokens } from './context-budget.js';
+import { builtinToolMessageId, isGraphScopedTool } from './ids.js';
 import { hasModelUsage } from './model-usage.js';
 
 export type ContextCategory = 'messages' | 'toolResults' | 'tools' | 'system' | 'skills' | 'manual' | 'work' | 'summary';
@@ -63,7 +64,12 @@ function toolResult(runId: string, message: ModelMessage, seen: ReadonlySet<stri
   } catch { /* Legacy or non-JSON tool content still contributes its exact projected size. */ }
   const sourceMessageId = typeof body.sourceMessageId === 'string' ? body.sourceMessageId : null;
   const assistantMessageId = typeof body.assistantMessageId === 'string' ? body.assistantMessageId : null;
-  const toolCallId = message.tool_call_id ?? (typeof body.toolCallId === 'string' ? body.toolCallId : null);
+  const rawToolCallId = message.tool_call_id ?? (typeof body.toolCallId === 'string' ? body.toolCallId : null);
+  // Public context stats use the same safe pairing ID as events and snapshots;
+  // the raw model call ID remains only in internal execution messages.
+  const toolCallId = isGraphScopedTool(typeof body.toolName === 'string' ? body.toolName : null)
+    ? sourceMessageId ?? (rawToolCallId ? builtinToolMessageId(runId, assistantMessageId ?? '', rawToolCallId) : null)
+    : rawToolCallId;
   const sourceId = sourceMessageId ? `message:${sourceMessageId}` : assistantMessageId && toolCallId ? `call:${runId}:${assistantMessageId}:${toolCallId}` : null;
   return {
     sourceId,

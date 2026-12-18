@@ -45,13 +45,15 @@ import { cleanupWebResources, executeSessionWeb, webSessionState } from './web-s
 import { contextFromRequest, validateScopeAndResolveIds, type StoredChatContext } from './chat-context.js';
 import { recoverExpiredDecisions } from './decision.js';
 import { appendRunEvent } from './events.js';
-import { builtinToolMessageId } from './ids.js';
+import { builtinToolMessageId, isGraphScopedTool } from './ids.js';
+import { GRAPH_SOURCE_PROJECTION, isGraphDerivedToolContent, loadGraphPublicProjection, redactGraphDerivedResult } from './graph-read.js';
 import { waitRuns } from './wake.js';
 import { TextBatcher } from './text-batcher.js';
 import { currentLocale } from '../i18n/index.js';
 import { hasModelUsage, mergeModelUsage } from './model-usage.js';
 import { isModelCallId, type ModelCallTrace } from './model-diagnostics.js';
 import { saveReasoningReplay } from '../application/reasoning-replay-store.js';
+import type { GraphActivityEvidence, GraphAutomaticStatus } from '../domain/graph-activity.js';
 
 const LEASE_MS = 120_000;
 const MODEL_TIMEOUT_MS = 90_000;
@@ -74,6 +76,9 @@ export const runCursorSchema = z.object({
   round: z.number().int().min(0),
   budgetEndRound: z.number().int().min(0),
   assistantMessageId: z.string().nullable(),
+  currentAttemptId: z.string().optional(),
+  graphOwnerProof: z.literal(true).optional(),
+  graphAutomatic: z.object({ status: z.enum(['not_used', 'checked_no_contribution', 'contributed', 'failure']), contributions: z.number().int().nonnegative() }).optional(),
   nextToolIndex: z.number().int().min(0),
   loadSkill: z.boolean().optional(),
   toolGroups: z.array(toolGroupSchema).optional(),
@@ -278,6 +283,13 @@ async function saveMessages(runId: string, token: string, messages: ModelMessage
   });
 }
 
+function telemetryResult(name: string, result: BuiltinResult, graphDerived = false): ReturnType<typeof publicResult> {
+  if (name === 'read_context_source' && graphDerived) return redactGraphDerivedResult(result) as ReturnType<typeof publicResult>;
+  if (name !== 'graph_read') return publicResult(result);
+  const data = result.data && typeof result.data === 'object' ? result.data as { items?: unknown[]; truncated?: boolean } : null;
+  return { success: result.success, ...(result.success ? { data: { matched: data?.items?.length ?? 0, truncated: data?.truncated === true } } : {}), ...(result.error ? { error: result.error } : {}), ...(result.code ? { code: result.code } : {}) };
+}
+
 function publicResult(result: BuiltinResult) {
   return {
     success: result.success,
@@ -410,6 +422,7 @@ async function ensureMessages(runId: string, token: string, contextService: Cont
   const summaryCalls: SummaryMetric[] = [];
   // Diagnostics only: the observer receives what the recall selected; it never changes the request.
   const trace = attemptId && memoryTraceApplies(identityId) ? { selection: undefined as MemorySelectionTrace | undefined } : undefined;
+  let graphAutomatic = cursor.graphAutomatic;
   const context = readContext(run.contextJson);
   // Shadow policy only: the work assistant's recall suggestions are compared beside the selection this attempt really uses.
   const scenario = attemptId && memoryShadowEnabled() ? recallScenarioFor({ identityId, page: context.page, section: 'section' in context ? context.section : null, scope: context.scope }) : null;
@@ -424,6 +437,7 @@ async function ensureMessages(runId: string, token: string, contextService: Cont
     skills,
     onSummary: async metric => { summaryCalls.push(metric); },
     ...(trace ? { onMemorySelection: (selection: MemorySelectionTrace) => { trace.selection = selection; } } : {}),
+    ...(identityId === 'work' ? { onGraphAutomatic: (evidence: { status: 'not_used' | 'checked_no_contribution' | 'contributed' | 'failure'; contributions: number }) => { graphAutomatic = evidence; } } : {}),
     ...(scenario && attemptId ? { shadow: { runId, attemptId, scenario, workspaceId: await registeredWorkspaceId() } } : {}),
   });
   await ownsLease(runId, token);
@@ -432,7 +446,7 @@ async function ensureMessages(runId: string, token: string, contextService: Cont
   const initialGroups = initialToolGroups(source?.content ?? '', context.page, identityId);
   // 会话级联网开关：用户显式开启时 web 组随本轮初始加载，越过身份白名单。
   if (cursor.webEnabled && !initialGroups.includes('web')) initialGroups.push('web');
-  await saveCursor(runId, token, { ...cursor, loadSkill: skills.length > 0, toolGroups: initialGroups, summaryCalls });
+  await saveCursor(runId, token, { ...cursor, loadSkill: skills.length > 0, toolGroups: initialGroups, summaryCalls, ...(graphAutomatic ? { graphAutomatic } : {}) });
   if (trace?.selection) await traceMemorySelection({ runId, turnId: run.sourceUserMessageId, round: cursor.round, attemptId: attemptId!, identityId, selection: trace.selection, workspaceId: await registeredWorkspaceId() });
   return messages;
 }
@@ -503,9 +517,9 @@ async function modelTurn(runId: string, token: string, stream: ModelStream, cont
   await recordEvent(runId, token, { type: 'context_stats', contextStats: stats });
   const modelStarted = Date.now();
   const assistant = await prisma.message.create({ data: { conversationId: owned.conversationId, role: 'assistant', content: '', status: 'streaming', partsJson: JSON.stringify([{ type: 'assistant_citations', runId, sources: citationSources }]), createdAt: nowIso() } });
-  const nextCursor = { ...cursor, assistantMessageId: assistant.id, offeredToolGroups: cursor.toolGroups, offeredPlugins: tools.map(t=>t.function.name).filter(n=>n.startsWith(pluginPrefix)) };
+  const nextCursor = { ...cursor, assistantMessageId: assistant.id, currentAttemptId: attemptId, offeredToolGroups: cursor.toolGroups, offeredPlugins: tools.map(t=>t.function.name).filter(n=>n.startsWith(pluginPrefix)) };
   await saveCursor(runId, token, nextCursor);
-  await recordEvent(runId, token, { type: 'message_start', conversationId: owned.conversationId, messageId: assistant.id, citationSources });
+  await recordEvent(runId, token, { type: 'message_start', conversationId: owned.conversationId, messageId: assistant.id, identityId: identityId === 'study' ? 'study' : 'work', citationSources });
   const controller = new AbortController();
   const trace: ModelCallTrace = { runId, round: cursor.round, purpose: 'chat' };
   activeModelControllers.set(runId, controller);
@@ -544,6 +558,10 @@ async function modelTurn(runId: string, token: string, stream: ModelStream, cont
     if (callMessages !== messages) await failAutoMemoryTurn(owned.sourceUserMessageId, nowIso());
     // Last outbound position: evidence is taken from the exact request that is about to be sent.
     await traceMemorySent({ runId, turnId: owned.sourceUserMessageId, round: cursor.round, attemptId, identityId, topicId: memoryTopicId, request: callMessages, sharedFacts: outbound.facts, workspaceId });
+    if (cursor.graphAutomatic) {
+      const graphActivity: GraphActivityEvidence = { schemaVersion: 1, attemptId, automatic: cursor.graphAutomatic.status, active: 'not_called', contributions: cursor.graphAutomatic.contributions };
+      await recordEvent(runId, token, { type: 'graph_activity', conversationId: owned.conversationId, messageId: assistant.id, graphActivity });
+    }
     for await (const chunk of stream(callMessages, controller.signal, !cursor.pluginResultReceived, tools, identityId, trace, cursor.modelPin)) {
       if (controller.signal.aborted) throw new DomainError('LEASE_LOST', '请求已停止', 409);
       if (chunk.reasoning) {
@@ -705,8 +723,11 @@ async function toolTurn(runId: string, token: string, contextService: ContextSer
       else args = parsed as Record<string, unknown>;
     } catch { invalid = true; }
     const pluginCall = call.function.name.startsWith(pluginPrefix);
-    const loggedArgs = pluginCall ? {} : args;
-    await recordEvent(runId, token, { type: 'tool_call', conversationId: run.conversationId, messageId: assistantMessageId, toolCallId: call.id, toolName: call.function.name, arguments: loggedArgs });
+    const loggedArgs = pluginCall || call.function.name === 'graph_read' ? {} : args;
+    const toolRowId = builtinToolMessageId(runId, assistantMessageId, call.id);
+    const publicCallId = isGraphScopedTool(call.function.name) ? toolRowId : call.id;
+    let graphSource = false;
+    await recordEvent(runId, token, { type: 'tool_call', conversationId: run.conversationId, messageId: assistantMessageId, toolCallId: publicCallId, toolName: call.function.name, arguments: loggedArgs });
     let result: BuiltinResult;
     if (invalid) result = { success: false, code: 'INVALID_TOOL_ARGUMENTS', error: 'Tool 参数不是有效 JSON' };
     else if (cursor.pluginResultReceived || mixedPluginCalls) result = CAPABILITY_UNAVAILABLE;
@@ -756,6 +777,7 @@ async function toolTurn(runId: string, token: string, contextService: ContextSer
         const row = await prisma.message.findFirst({ where: { id: parsed.data.messageId, conversationId: run.conversationId } });
         if (!row) result = { success: false, code: 'NOT_FOUND', error: '当前会话没有这条消息' };
         else {
+          graphSource = row.role === 'tool' && isGraphDerivedToolContent(row.content);
           const [attached] = await withChatAttachments([row]);
           const content = attached.content;
           const end = Math.min(content.length, parsed.data.offset + parsed.data.limit);
@@ -773,13 +795,19 @@ async function toolTurn(runId: string, token: string, contextService: ContextSer
     else if (call.function.name === 'propose_changes') {
       sawPropose = true;
       await saveCursor(runId, token, { ...cursor, nextToolIndex: index });
-      result = await executeBuiltinTool({ name: call.function.name, args, context, run: { id: runId, leaseToken: token, conversationId: run.conversationId, assistantMessageId, sourceUserMessageId: run.sourceUserMessageId }, toolCallId: call.id, loadSkill: cursor.loadSkill === true });
+      result = await executeBuiltinTool({ name: call.function.name, args, context, run: { id: runId, leaseToken: token, conversationId: run.conversationId, assistantMessageId, sourceUserMessageId: run.sourceUserMessageId }, toolCallId: call.id, loadSkill: cursor.loadSkill === true, graphOwnerVerified: cursor.graphOwnerProof === true });
     } else {
-      result = await executeBuiltinTool({ name: call.function.name, args, context, run: { id: runId, leaseToken: token, conversationId: run.conversationId, assistantMessageId, sourceUserMessageId: run.sourceUserMessageId }, toolCallId: call.id, loadSkill: cursor.loadSkill === true });
+      result = await executeBuiltinTool({ name: call.function.name, args, context, run: { id: runId, leaseToken: token, conversationId: run.conversationId, assistantMessageId, sourceUserMessageId: run.sourceUserMessageId }, toolCallId: call.id, loadSkill: cursor.loadSkill === true, graphOwnerVerified: cursor.graphOwnerProof === true });
     }
     if (result.success && call.function.name === 'get_change_schema' && cursor.toolGroups) {
       const group = `${String(args.family)}_write` as ToolGroup;
       if (toolGroupSchema.safeParse(group).success && isGroupAllowedFor(identityId, group)) { cursor = { ...cursor, toolGroups: [...new Set([...cursor.toolGroups, group])] }; await saveCursor(runId, token, cursor); }
+    }
+    if (call.function.name === 'graph_read' && offered.has(call.function.name) && cursor.currentAttemptId) {
+      const data = result.data && typeof result.data === 'object' ? result.data as { items?: unknown[] } : null;
+      const results = result.success ? data?.items?.length ?? 0 : 0;
+      const graphActivity: GraphActivityEvidence = { schemaVersion: 1, attemptId: cursor.currentAttemptId, active: !result.success ? 'failure' : results ? 'success' : 'miss', queries: 1, results };
+      await recordEvent(runId, token, { type: 'graph_activity', conversationId: run.conversationId, messageId: assistantMessageId, graphActivity });
     }
     const ref = pluginCall && result.data ? (result.data as { id: string; title: string }) : undefined;
     const sources: AssistantSource[] = ref
@@ -792,7 +820,7 @@ async function toolTurn(runId: string, token: string, contextService: ContextSer
         const conversation = await tx.conversation.findUnique({ where: { id: owned.conversationId }, select: { activeRunId: true } });
         if (conversation?.activeRunId !== runId) throw new DomainError('RUN_SUPERSEDED', '已有更新的请求', 409);
         const row = await tx.message.findUniqueOrThrow({ where: { id: assistantMessageId }, select: { partsJson: true } });
-        const partId = `sources:${call.id}`;
+        const partId = call.function.name === 'graph_read' ? `sources:${toolRowId}` : `sources:${call.id}`;
         const parts = (JSON.parse(row.partsJson || '[]') as Array<{ type: string; id?: string; sources?: typeof sources }>).filter((part) => part.id !== partId);
         parts.push({ type: 'assistant_sources', id: partId, sources });
         await tx.message.update({ where: { id: assistantMessageId }, data: { partsJson: JSON.stringify(parts) } });
@@ -800,21 +828,23 @@ async function toolTurn(runId: string, token: string, contextService: ContextSer
       });
     }
     if (cursor.webPolicy === 2 && ['web_search', 'read_webpage'].includes(call.function.name) && !result.budget) result = { ...result, budget: (await webSessionState(runId)).budget };
-    const content = JSON.stringify({ toolName: call.function.name, toolCallId: call.id, sourceMessageId: builtinToolMessageId(runId, assistantMessageId, call.id), assistantMessageId, ...publicResult(result) });
+    const content = JSON.stringify({ toolName: call.function.name, toolCallId: call.id, sourceMessageId: toolRowId, assistantMessageId, ...(graphSource ? { publicProjection: GRAPH_SOURCE_PROJECTION } : {}), ...publicResult(result) });
     await writeToolRow(runId, run.conversationId, assistantMessageId, call.id, content);
     messages.push({ role: 'tool', tool_call_id: call.id, content });
     await saveMessages(runId, token, messages);
-    await recordSettled(runId, { type: 'tool_result', conversationId: run.conversationId, messageId: assistantMessageId, toolCallId: call.id, toolName: call.function.name, arguments: loggedArgs, result: publicResult(result) });
-    if (result.part) await recordSettled(runId, { type: 'external_prompt', conversationId: run.conversationId, messageId: assistantMessageId, toolCallId: call.id, part: result.part });
+    await recordSettled(runId, { type: 'tool_result', conversationId: run.conversationId, messageId: assistantMessageId, toolCallId: publicCallId, toolName: call.function.name, arguments: loggedArgs, result: telemetryResult(call.function.name, result, graphSource) });
+    if (result.part) await recordSettled(runId, { type: 'external_prompt', conversationId: run.conversationId, messageId: assistantMessageId, toolCallId: publicCallId, part: result.part });
     if (result.approval) {
       for (let rest = index + 1; rest < calls.length; rest += 1) {
         const later = calls[rest];
         if (!later) continue;
         const skipped = { success: false, code: 'NOT_EXECUTED', error: '已生成待确认方案，这一轮其余调用未执行。' };
-        const skippedContent = JSON.stringify({ toolName: later.function.name, toolCallId: later.id, assistantMessageId, ...skipped });
+        const skippedRowId = builtinToolMessageId(runId, assistantMessageId, later.id);
+        const skippedPublicCallId = isGraphScopedTool(later.function.name) ? skippedRowId : later.id;
+        const skippedContent = JSON.stringify({ toolName: later.function.name, toolCallId: later.id, ...(isGraphScopedTool(later.function.name) ? { sourceMessageId: skippedRowId } : {}), assistantMessageId, ...skipped });
         await writeToolRow(runId, run.conversationId, assistantMessageId, later.id, skippedContent);
         messages.push({ role: 'tool', tool_call_id: later.id, content: skippedContent });
-        await recordSettled(runId, { type: 'tool_result', conversationId: run.conversationId, messageId: assistantMessageId, toolCallId: later.id, toolName: later.function.name, result: skipped });
+        await recordSettled(runId, { type: 'tool_result', conversationId: run.conversationId, messageId: assistantMessageId, toolCallId: skippedPublicCallId, toolName: later.function.name, result: skipped });
       }
       await saveMessages(runId, token, messages);
       return 'waiting' as const;
@@ -1018,6 +1048,7 @@ export async function startChat(input: { conversationId?: string; message: strin
         contextJson: JSON.stringify(stored), modelMessagesJson: '[]',
         cursorJson: JSON.stringify({
           ...initialCursor(),
+          ...(identityId === 'work' && actor?.kind === 'user' ? { graphOwnerProof: true as const } : {}),
           ...(subscription ? { subscriptionTurnId: subscription.id } : {}),
           ...(requestSubscriptionProfileId !== undefined ? { requestSubscriptionProfileId } : {}),
           ...(modelPin ? { modelPin, contextWindowPin: modelPin.contextWindow } : {}),
@@ -1029,6 +1060,7 @@ export async function startChat(input: { conversationId?: string; message: strin
     });
     const { timeZoneSource, ...publicContext } = stored;
     await appendRunEvent(tx, created.id, 'user_context', { type: 'user_context', runId: created.id, conversationId, messageId: user.id, context: publicContext });
+    if (identityId === 'work') await appendRunEvent(tx, created.id, 'graph_activity', { type: 'graph_activity', runId: created.id, conversationId, graphActivity: { schemaVersion: 1, attemptId: null, automatic: 'not_used', active: 'not_called', queries: 0, results: 0, contributions: 0 } satisfies GraphActivityEvidence });
     await tx.conversation.update({ where: { id: conversationId }, data: { activeRunId: created.id, updatedAt: timestamp } });
     // 自动记忆提炼只属于工作助手；学习助手的长期记录走 learning_activity。
     if (getAssistantIdentity(identityId).autoMemory) await beginAutoMemoryTurn({ conversationId, userMessageId: user.id, topicId, createdAt: timestamp }, tx);
@@ -1051,13 +1083,20 @@ export async function startChat(input: { conversationId?: string; message: strin
 }
 
 export async function *followRun(runId: string): AsyncGenerator<ChatEvent> {
+  const initial = await prisma.agentRun.findUnique({ where: { id: runId }, select: { id: true, conversationId: true } });
+  if (!initial) throw new DomainError('NOT_FOUND', '请求不存在', 404);
+  const graphProjection = await loadGraphPublicProjection(prisma, initial.conversationId);
   let after = 0;
   for (;;) {
     const events = await prisma.agentRunEvent.findMany({ where: { runId, seq: { gt: after } }, orderBy: { seq: 'asc' } });
-    for (const event of events) {
+    const batch = events.map((event) => {
       after = event.seq;
-      const data = JSON.parse(event.dataJson) as ChatEvent;
-      yield { ...data, runId, seq: event.seq };
+      return { seq: event.seq, data: JSON.parse(event.dataJson) as ChatEvent };
+    });
+    for (const item of batch) graphProjection.addGraphEvent(item.data, runId);
+    for (const item of batch) {
+      const projected = graphProjection.projectEventData(item.data.type, item.data, runId) as ChatEvent;
+      yield { ...projected, runId, seq: item.seq };
     }
     const run = await prisma.agentRun.findUnique({ where: { id: runId } });
     if (!run) throw new DomainError('NOT_FOUND', '请求不存在', 404);
@@ -1212,8 +1251,11 @@ export async function runView(runId: string) {
 }
 
 export async function runEvents(runId: string, after: number) {
-  const run = await prisma.agentRun.findUnique({ where: { id: runId }, select: { id: true } });
+  const run = await prisma.agentRun.findUnique({ where: { id: runId }, select: { id: true, conversationId: true } });
   if (!run) throw new DomainError('NOT_FOUND', '请求不存在', 404);
   const events = await prisma.agentRunEvent.findMany({ where: { runId, seq: { gt: after } }, orderBy: { seq: 'asc' } });
-  return events.map((event) => ({ seq: event.seq, type: event.type, data: JSON.parse(event.dataJson), createdAt: event.createdAt }));
+  const parsed = events.map((event) => ({ seq: event.seq, type: event.type, data: JSON.parse(event.dataJson) as any, createdAt: event.createdAt }));
+  const graphProjection = await loadGraphPublicProjection(prisma, run.conversationId);
+  for (const event of parsed) graphProjection.addGraphEvent(event.data, runId);
+  return parsed.map((event) => ({ ...event, data: graphProjection.projectEventData(event.type, event.data, runId) }));
 }

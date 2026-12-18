@@ -99,6 +99,7 @@
     "searchWorkspace": "Search",
     "libraryRead": "Read material",
     "memoryRead": "Read memory",
+    "graphRead": "Query graph",
     "getChangeSchema": "Change notes",
     "proposeChanges": "Change proposal",
     "prepareExternalPrompt": "External prompt",

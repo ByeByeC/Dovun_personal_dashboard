@@ -300,6 +300,8 @@
     "tasksWithTitle_other": "{{count}} 条任务 · {{title}}",
     "lists_other": "{{count}} 个清单",
     "loadingTools": "按需加载能力",
+    "graphReading": "查询授权关系图",
+    "graphResults": "图谱返回 {{count}} 项",
     "readingSource": "回读对话原文",
     "searchingWeb": "正在联网搜索",
     "readingWebpage": "正在读取网页"
@@ -920,7 +922,27 @@
     "preview": "执行历史预览，失败记录仅在展开后展示",
     "order": "按发生顺序",
     "responding": "正在整理回答",
-    "queried": "已查询 {{count}} 项"
+    "queried": "已查询 {{count}} 项",
+    "graph": {
+      "title": "图谱活动",
+      "attempt": "第 {{count}} 次模型请求",
+      "evidenceHint": "系统证据只说明查询和出站内容，不代表模型采纳。",
+      "active": {
+        "prefix": "主动查询：",
+        "unrecorded": "主动查询：未记录",
+        "not_called": "主动查询：未调用",
+        "success": "有结果（{{count}} 次，{{results}} 项）",
+        "miss": "未命中（{{count}} 次）",
+        "failure": "失败（{{count}} 次）"
+      },
+      "automatic": {
+        "unrecorded": "自动召回：未记录",
+        "not_used": "自动召回：未使用图谱",
+        "checked_no_contribution": "自动召回：已检查图索引，无出站贡献",
+        "contributed": "自动召回：{{count}} 条记忆实际进入出站请求",
+        "failure": "自动召回：图谱失败，已回退无图召回"
+      }
+    }
   },
   "studyTopic": {
     "tools": "学习工具",

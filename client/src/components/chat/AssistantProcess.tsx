@@ -3,10 +3,42 @@ import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { CheckCheck, ChevronRight, CircleAlert, LoaderCircle, Wrench } from 'lucide-react';
 import type { ChatMessage, ToolActivity } from '@/chat.js';
+import { combineGraphActivities, type GraphActivity, type GraphAttemptActivity } from '../../../../server/src/domain/graph-activity.js';
 import { toolLabels } from '@/lib/api.js';
 import { Disclosure, DisclosureTrigger } from '@/components/ui/disclosure.js';
 import { ReasoningDisclosure } from './ReasoningDisclosure.js';
 import { isProcessTool, processPreview, processState } from './assistant-process.js';
+
+export function GraphActivityDetails({ activity }: { activity?: GraphActivity }) {
+  const { t } = useTranslation('chat');
+  const automatic = activity?.automatic ?? 'unrecorded';
+  const active = activity?.active ?? 'unrecorded';
+  const automaticText = (status: string, count: number) => t(`process.graph.automatic.${status}`, { count });
+  const activeText = (status: string, value?: GraphActivity | GraphAttemptActivity) => {
+    if (status === 'unrecorded' || status === 'not_called') return t(`process.graph.active.${status}`);
+    const queries = value?.queries ?? 0;
+    const successes = value?.successes ?? (status === 'success' ? queries : 0);
+    const misses = value?.misses ?? (status === 'miss' ? queries : 0);
+    const failures = value?.failures ?? (status === 'failure' ? queries : 0);
+    const parts = [
+      successes ? t('process.graph.active.success', { count: successes, results: value?.results ?? 0 }) : '',
+      misses ? t('process.graph.active.miss', { count: misses }) : '',
+      failures ? t('process.graph.active.failure', { count: failures }) : '',
+    ].filter(Boolean);
+    return parts.length ? `${t('process.graph.active.prefix')}${parts.join(' · ')}` : t(`process.graph.active.${status}`, { count: queries, results: value?.results ?? 0 });
+  };
+  return <section className="mb-2 rounded-lg border border-border/70 px-2.5 py-2 text-[11px] text-muted-foreground" data-testid="graph-activity" aria-label={t('process.graph.title')}>
+    <p className="font-medium text-foreground">{t('process.graph.title')}</p>
+    <p data-testid="graph-active-status">{activeText(active, activity)}</p>
+    <p data-testid="graph-automatic-status">{automaticText(automatic, activity?.contributions ?? 0)}</p>
+    {activity?.attempts.length ? <ol className="mt-1 space-y-0.5 border-t border-border/60 pt-1" data-testid="graph-attempts">
+      {activity.attempts.map((attempt, index) => <li key={attempt.attemptId} data-graph-attempt={index + 1}>
+        {t('process.graph.attempt', { count: index + 1 })} · {automaticText(attempt.automatic, attempt.contributions)} · {activeText(attempt.active, attempt)}
+      </li>)}
+    </ol> : null}
+    <p className="mt-1">{t('process.graph.evidenceHint')}</p>
+  </section>;
+}
 
 export function AssistantProcess({ messages, runActive = false, renderTool }: { messages: ChatMessage[]; runActive?: boolean; renderTool: (tool: ToolActivity) => ReactNode }) {
   const { t } = useTranslation('chat');
@@ -14,6 +46,8 @@ export function AssistantProcess({ messages, runActive = false, renderTool }: { 
   const peekRef = useRef<HTMLDivElement>(null);
   const hoveringRef = useRef(false);
   const state = processState(messages, runActive);
+  const workRun = messages.some(message => message.role === 'assistant' && message.identityId === 'work');
+  const graphActivity = workRun ? combineGraphActivities(messages.map(message => message.graphActivity)) : undefined;
   const preview = processPreview(messages, runActive);
   const active = state.processing;
   const warning = state.failed > 0 || state.interrupted;
@@ -29,7 +63,7 @@ export function AssistantProcess({ messages, runActive = false, renderTool }: { 
   useEffect(() => {
     if (showPeek && !hoveringRef.current) scrollToLatest();
   }, [showPeek, preview.length, latestPreviewId]);
-  if (!state.tools.length && !state.reasoning.length) return null;
+  if (!state.tools.length && !state.reasoning.length && !workRun) return null;
   const counts = [state.queries ? t('process.queries', { count: state.queries }) : '', state.reasoning.length ? t('process.thoughts', { count: state.reasoning.length }) : '', state.skills ? t('process.skills', { count: state.skills }) : ''].filter(Boolean).join(' · ');
   return <div className="assistant-process" data-state={warning ? 'interrupted' : active ? 'streaming' : 'completed'}>
     <Disclosure className="assistant-process-disclosure" open={open} onToggle={event => setOpen(event.currentTarget.open)} data-testid="assistant-process" data-state={warning ? 'interrupted' : active ? 'streaming' : 'completed'}>
@@ -42,6 +76,7 @@ export function AssistantProcess({ messages, runActive = false, renderTool }: { 
       <div className="assistant-process-body">
         <p className="assistant-process-caption">{t('process.title')}<span>{t('process.order')}</span></p>
         <p className="assistant-process-counts">{counts}</p>
+        {workRun && <GraphActivityDetails activity={graphActivity} />}
         <ol className="assistant-process-steps">
           {messages.map((message, index) => <li key={message.id ?? index}>
             {message.reasoning?.text && <ReasoningDisclosure reasoning={message.reasoning} streaming={message.status === 'streaming'} />}
