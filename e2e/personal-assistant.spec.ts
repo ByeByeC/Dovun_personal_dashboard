@@ -233,7 +233,7 @@ personalTest('选择设备后只出现一张单次审批卡，回执回到这一
   await tools.press('Escape');
   if ((page.viewportSize()?.width ?? 1200) >= 1024) await expect(panel.getByTestId('personal-tools')).toBeFocused();
 });
-personalTest('自动原生项目无需共享目录，个人读取仍需当轮批准', async ({ page, request }) => {
+personalTest('自动原生项目支持个人读取与未点名交办，均需当轮确认', async ({ page, request }) => {
   personalTest.skip(process.platform !== 'darwin', '个人助手真实读取执行器目前仅支持 macOS');
   personalTest.setTimeout(60_000);
   const folder = await mkdtemp(join(tmpdir(), 'dovun-personal-native-'));
@@ -287,12 +287,43 @@ personalTest('自动原生项目无需共享目录，个人读取仍需当轮批
     await expect(approval).toContainText('读取当前 Git 分支');
     await approval.getByRole('button', { name: '批准执行' }).click();
     await expect(panel.getByTestId('personal-read-receipt')).toHaveText('main');
+
+    const instruction = '请让 Harness 整理记录';
+    const delegated = await sendTurn(page, instruction);
+    const confirm = delegated.getByRole('button', { name: '确认交办', exact: true });
+    await expect(confirm).toBeVisible({ timeout: 15_000 });
+    await expect(delegated).toContainText('原生电脑');
+    await expect(delegated).toContainText('个人原生项目');
+    await expect(delegated).toContainText(nativePath);
+    expect(await db.workRequest.count()).toBe(0);
+    expect(await db.harnessDispatch.count()).toBe(0);
+    await confirm.dispatchEvent('click');
+    expect(await db.workRequest.count()).toBe(0);
+    await confirm.click();
+    await expect(delegated.getByTestId('assistant-delivery')).toBeVisible();
+    const work = await db.workRequest.findFirstOrThrow();
+    expect(JSON.parse(work.targetJson)).toMatchObject({
+      nodeId: node.node.id, path: nativePath, kind: 'directory', harness: 'codex',
+    });
+    await expect.poll(async () => Boolean(await db.harnessSession.findFirst({
+      where: { nodeId: node.node.id, cwd: nativePath, harness: 'codex' },
+    })), { timeout: 15_000 }).toBe(true);
   } finally {
     if (agent && agent.exitCode === null && agent.signalCode === null) {
       const exited = once(agent, 'exit');
       agent.kill('SIGTERM');
       await exited;
     }
+    await db.harnessDispatchPlan.deleteMany();
+    await db.workAttemptFinalResult.deleteMany();
+    await db.workAttemptEvidence.deleteMany();
+    await db.workActivityReview.deleteMany();
+    await db.workArtifactReference.deleteMany();
+    await db.workAttempt.updateMany({ data: { continuationOfId: null } });
+    await db.workAttempt.deleteMany();
+    await db.harnessDispatch.deleteMany();
+    await db.workRequest.updateMany({ data: { previousRequestId: null } });
+    await db.workRequest.deleteMany();
     await db.harnessSession.deleteMany({ where: { nodeId: node.node.id } });
     await db.harnessDirectory.deleteMany({ where: { nodeId: node.node.id } });
     await db.personalProjectDirectory.deleteMany({ where: { nodeId: node.node.id } });

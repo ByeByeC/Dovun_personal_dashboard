@@ -2,9 +2,9 @@ import { randomUUID } from 'node:crypto';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { prisma } from './infrastructure/prisma.js';
 import { ownerActor as owner } from './application/security.js';
-import { HARNESS_FEATURE } from './node-agent/harness-protocol.js';
+import { HARNESS_FEATURE, HARNESS_WORKSPACE_FEATURE } from './node-agent/harness-protocol.js';
 import { dropHarnessCacheForTest, leaseHarness, syncHarness } from './application/harness-sessions.js';
-import { personalDelegation } from './application/personal-delegation.js';
+import { discoverPersonalHarnessProjects, personalDelegation } from './application/personal-delegation.js';
 import { processWorkDispatch } from './application/work-dispatch.js';
 import { deliveryQuestion } from './application/delivery-question.js';
 import { deliveryInbox, readDelivery, respondToDelivery } from './application/assistant-deliveries.js';
@@ -33,6 +33,14 @@ async function prepare() {
   const offer = (await preview()).offers[0]!;
   const confirm = () => personalDelegation(owner, seq, { line, planHash: offer.planHash, issuedAt: offer.issuedAt }, true);
   return { node, location, preview, seq, addLocation, confirm, line };
+}
+
+async function nativeNode(harnessKinds = ['codex'], lastSeenAt: string | null = now()) {
+  return prisma.agentNode.create({ data: {
+    name: '原生电脑' + randomUUID(), tokenHash: randomUUID(), status: 'active', platform: 'darwin', version: 'fixture',
+    capabilitiesJson: JSON.stringify({ harnessSessions: HARNESS_FEATURE, harnessWorkspace: HARNESS_WORKSPACE_FEATURE, harnessKinds }),
+    lastSeenAt, createdAt: now(), updatedAt: now(),
+  } });
 }
 
 async function start() {
@@ -82,6 +90,60 @@ describe('owner deliveries', () => {
     expect(personalRoute('他说“请让 Codex 整理记录”')).toBe('chat');
     expect(deliveryQuestion('示例' + ask)).toBeNull();
     expect(deliveryQuestion(ask.replace('地点', '日期'))).toBeNull();
+  });
+  it('refreshes only the Harnesses reported by online native-project computers', async () => {
+    const node = await nativeNode(['codex', 'claude']);
+    await nativeNode(['kimi'], '2000-01-01T00:00:00.000Z');
+    const reads: { nodeId: string; harness: string; cursor: null }[] = [];
+    const path = '/tmp/native-' + randomUUID();
+    const partial = await discoverPersonalHarnessProjects(async raw => {
+      const read = raw as { nodeId: string; harness: string; cursor: null };
+      reads.push(read);
+      expect(read.nodeId).toBe(node.id);
+      await prisma.harnessDirectory.create({ data: { nodeId: read.nodeId, path: path + '/' + read.harness, name: '自动项目' } });
+      return { nextCursor: null };
+    });
+    expect(partial).toBe(false);
+    expect(reads.map(read => read.harness).sort()).toEqual(['claude', 'codex']);
+    expect(await prisma.harnessDirectory.count({ where: { nodeId: node.id } })).toBe(2);
+  });
+  it('marks discovery partial when a Harness fails or has another page', async () => {
+    const node = await nativeNode(['codex', 'claude']);
+    const reads: string[] = [];
+    const partial = await discoverPersonalHarnessProjects(async raw => {
+      const read = raw as { nodeId: string; harness: string };
+      expect(read.nodeId).toBe(node.id);
+      reads.push(read.harness);
+      if (read.harness === 'codex') throw new Error('index unavailable');
+      return { nextCursor: 'next-page' };
+    });
+    expect(partial).toBe(true);
+    expect(reads.sort()).toEqual(['claude', 'codex']);
+  });
+  it('offers native projects without named targets and dispatches only the selected Harness after confirmation', async () => {
+    const line = (await timelineFor(owner.id)).id;
+    const node = await nativeNode(['codex', 'claude']);
+    const directory = await prisma.harnessDirectory.create({ data: {
+      nodeId: node.id, path: '/tmp/personal-' + randomUUID(), name: '个人原生项目',
+    } });
+    const { seq } = await prisma.personalTurn.create({ data: {
+      timelineId: line, requestKey: randomUUID(), inputHash: 'test', kind: 'chat', question: '请让 Harness 整理记录',
+      status: 'completed', topic: 'delivery:v1', createdAt: now(), updatedAt: now(),
+    } });
+    let discoveries = 0;
+    const discover = async () => { discoveries += 1; return true; };
+    const preview = await personalDelegation(owner, seq, { line }, false, discover);
+    const choices = preview.offers.filter(offer => offer.path === directory.path);
+    expect(choices.map(offer => offer.harness).sort()).toEqual(['claude', 'codex']);
+    expect(preview).toMatchObject({ discoveryPartial: true });
+    expect(await prisma.workRequest.count({ where: { sourceKind: 'personal', sourceSnapshotJson: { contains: '"seq":' + seq + ',' } } })).toBe(0);
+    const offer = choices.find(choice => choice.harness === 'claude')!;
+    const confirmed = await personalDelegation(owner, seq, { line, planHash: offer.planHash, issuedAt: offer.issuedAt }, true, discover);
+    expect(discoveries).toBe(1);
+    const request = await prisma.workRequest.findUniqueOrThrow({ where: { id: confirmed.id! } });
+    expect(JSON.parse(request.targetJson)).toMatchObject({
+      nodeId: node.id, locationId: directory.id, path: directory.path, kind: 'directory', harness: 'claude',
+    });
   });
   it('creates a single inbox task even when two confirmations race and a response is lost', async () => {
     const line = (await timelineFor(owner.id)).id;

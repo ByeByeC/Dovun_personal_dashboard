@@ -17,6 +17,7 @@
     "changed": "Could not verify the action. Refresh and check that the original session is online.",
     "none": "No matching executor is online. Check the computer, project and Harness.",
     "choose": "Choose one of {{count}} locations.",
+    "discoveryPartial": "Some Harnesses or projects have not finished refreshing, so this list may be incomplete. You can retry or review the discovered candidates.",
     "only": "Start a new session with only the text below. Personal memories and history stay private.",
     "authorize": "Confirm delegation",
     "refresh": "Refresh",

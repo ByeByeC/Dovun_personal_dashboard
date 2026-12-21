@@ -22,12 +22,21 @@
 
 - [x] 4.1 个人助手授权改为核对已配对设备、已验证原生项目和单次批准，不再核对节点共享根目录；执行器以批准冻结的项目根目录完成受限读取，用个人授权契约测试覆盖旧根目录外项目、越界路径和撤销。
 - [x] 4.2 个人助手项目工具复用自动原生项目列表，去掉添加目录确认但保留读取操作批准；用 `e2e/personal-assistant.spec.ts` 验证选择原生项目、批准读取及原时间线回执。
+- [x] 4.3 个人交办预览主动刷新在线电脑报告的 Harness 原生项目，未点名时也列出匹配候选；多个电脑、Harness 或项目由本人选择并二次确认，部分发现失败可提示和重试。用服务端测试及 `e2e/personal-assistant.spec.ts` 验证自发现目录、歧义选择、确认前不派发和目标变更失效。
 
 ## 5. 手册与整体验收
 
 - [x] 5.1 更新 `server/src/agent/app-knowledge.ts` 和相关使用说明，明确直接配对、自动原生项目、工作区同步独立及 Harness 权限不变；用应用手册测试和中英文检查验证说明与界面一致。
 - [x] 5.2 运行受影响的服务端、客户端、桌面测试及标准构建，修复本次改动导致的失败并记录实际通过命令。
 - [x] 5.3 运行受影响 Playwright 场景，端到端验证未绑定同步工作区的已配对电脑可直接列出并使用旧 `roots` 外的原生 Harness 项目，且个人读取确认和 Harness 原生审批仍生效。
+
+### 验收记录
+
+- `npx tsc --noEmit -p server`、`npx tsc --noEmit -p client`、`npm run i18n:check`、`npm run controls:check` 通过。
+- 六个受影响服务端测试文件共 87 项通过；客户端 156 个文件共 980 项通过；`npm run build` 通过。
+- `e2e/personal-assistant.spec.ts` 在 `chromium`、`mobile`、`webkit-chat` 共 30 项通过，其中真实节点用例覆盖旧 `roots` 外项目、单次读取批准、未点名交办、非可信点击拒绝及确认后冻结目标。
+- `e2e/harness-sessions.spec.ts` 的原生项目跨端控制与 Kimi Code 原生工具审批两项通过。
+- 完整 `npm test` 在 300 秒执行窗口内未结束；其中 `memory-access/store.location.test.ts` 有 6 项既有存储位置失败，单独复验仍失败，与本次派发链路无关。原生产物旧共享根目录断言已修正，并在上述 87 项中通过。
 
 ## Workflow follow-up
 

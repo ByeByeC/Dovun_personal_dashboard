@@ -1,12 +1,16 @@
 import { z } from 'zod';
 import { HARNESS_TEXT_LIMIT } from '../node-agent/harness-protocol.js';
 import { DomainError } from '../domain/task.js';
+import { prisma } from '../infrastructure/prisma.js';
 import { personalRecord, personalRoute } from '../personal/assistant-routing.js';
 import { assertOwner, type Actor } from './security.js';
 import { assertLocalAuthority, assertLocalWorkspace } from './work-activity-results.js';
 import { CommandService, commandDigest, runSerializedCommand } from './commands.js';
 import { matchDispatchTargets, dispatchIntentText } from './work-dispatch.js';
 import { persistFrozenWorkRequest, resolveTarget, workDispatchText, type FrozenBrief } from './work-requests.js';
+import { isOnline } from './orchestration/nodes.js';
+import { indexNativeHarnessThreads } from './harness-sessions.js';
+import { nodeHarnesses, supportsHarnessWorkspace } from './harness-library.js';
 
 const scope = z.object({ line: z.string().min(1).max(200) }).strict();
 const confirmation = scope.extend({ planHash: z.string().regex(/^[a-f0-9]{64}$/), issuedAt: z.string().datetime() });
@@ -14,11 +18,34 @@ const expired = () => new DomainError('DELIVERY_CHANGED', '目标或确认内容
 const rule = '只处理本次交代，不得扩大权限。需要本人选择时先停止，将整条最终回复写成 JSON：{"dovun":"decision.v1","question":"问题","options":["选项一","选项二"]}。';
 const acceptance = '完成后说明结果、依据和未完成事项。';
 
-export async function personalDelegation(actor: Actor, seq: number, raw: unknown, authorize = false) {
+/** Refresh only the Harnesses actually reported by online, native-project-capable executors. */
+export async function discoverPersonalHarnessProjects(index: typeof indexNativeHarnessThreads = indexNativeHarnessThreads) {
+  const nodes = await prisma.agentNode.findMany({ where: { status: 'active', deletedAt: null } });
+  const reads = nodes.filter(node => isOnline(node) && supportsHarnessWorkspace(node)).flatMap(node =>
+    nodeHarnesses(node).map(harness => ({ nodeId: node.id, harness, cursor: null })));
+  const results = await Promise.allSettled(reads.map(read => index(read)));
+  return results.some(result => result.status === 'rejected' || Boolean(result.value.nextCursor));
+}
+
+async function shouldDiscoverPersonalTargets(actor: Actor, line: string, seq: number) {
+  const timeline = await prisma.personalTimeline.findFirst({ where: { id: line, ownerId: actor.id } });
+  if (!timeline) return false;
+  const turn = await prisma.personalTurn.findFirst({ where: { timelineId: line, seq, kind: 'chat', status: 'completed' } });
+  if (!turn || turn.topic !== 'delivery:v1' || personalRecord(turn.question) || personalRoute(turn.question) !== 'delegate') return false;
+  const operationId = 'personal-' + commandDigest([timeline.workspaceId, line, turn.requestKey]);
+  return !await prisma.workRequest.findUnique({ where: { ownerId_requestId: { ownerId: actor.id, requestId: operationId } }, select: { id: true } });
+}
+
+export async function personalDelegation(
+  actor: Actor, seq: number, raw: unknown, authorize = false,
+  discover: typeof discoverPersonalHarnessProjects = discoverPersonalHarnessProjects,
+) {
   assertOwner(actor);
   assertLocalAuthority();
   const { line } = (authorize ? confirmation : scope).parse(raw);
   const consent = authorize ? confirmation.parse(raw) : null;
+  const discoveryPartial = !consent && await shouldDiscoverPersonalTargets(actor, line, seq)
+    ? await discover() : false;
   const result = await runSerializedCommand(async tx => {
     const timeline = await tx.personalTimeline.findFirst({ where: { id: line, ownerId: actor.id } });
     if (!timeline) throw expired();
@@ -52,8 +79,8 @@ export async function personalDelegation(actor: Actor, seq: number, raw: unknown
     const brief: FrozenBrief = { version: 1, instruction: turn.question, scope: rule, acceptance, attachments: [], truncated: false, capturedAt: issuedAt };
     const sendText = workDispatchText(brief);
     if (sendText.length > HARNESS_TEXT_LIMIT) throw new DomainError('BRIEF_TOO_LONG', '交代超过 Harness 单次发送上限，请拆分后再派发', 409);
-    const { targets, namesLocation } = await matchDispatchTargets(tx, dispatchIntentText(turn.question));
-    const eligible = targets.filter(target => target.kind === 'project' || namesLocation(target));
+    const { targets } = await matchDispatchTargets(tx, dispatchIntentText(turn.question));
+    const eligible = targets;
     const offers = [];
     for (const candidate of eligible.slice(0, 24)) {
       const target = await resolveTarget(tx, candidate, issuedAt);
@@ -86,7 +113,9 @@ export async function personalDelegation(actor: Actor, seq: number, raw: unknown
     if (consent) throw expired();
     return { id: null, sendText, offers, total: eligible.length };
   });
-  if (!result.record) return result;
+  if (!result.record) {
+    return { ...result, ...(discoveryPartial ? { discoveryPartial: true } : {}) };
+  }
   const { record, operationId, workspaceId, issuedAt, planHash } = result;
   let changeId = result.changeId;
   if (consent && !changeId) {

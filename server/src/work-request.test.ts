@@ -828,4 +828,22 @@ describe('app knowledge covers the visible receipt boundary', () => {
     expect(assistant?.content).toContain('点「交给 Harness」确认派发');
     expect(assistant?.content).toContain('系统不会自动重发');
   });
+
+  it('documents paired Harness discovery and the personal confirmation boundary', () => {
+    const settings = appKnowledge.find((entry) => entry.id === 'settings');
+    const runs = appKnowledge.find((entry) => entry.id === 'runs');
+    expect(settings?.content).toContain('只需要目标工作区的服务器地址和一次性执行端令牌');
+    expect(settings?.content).toContain('本机副本同步仍独立控制');
+    expect(settings?.content).not.toContain('管理共享目录');
+    expect(runs?.content).toContain('原生项目会自动出现');
+    expect(runs?.content).toContain('不改变任何 Harness 的原生权限');
+    expect(runs?.content).not.toContain('信任并添加');
+    const personal = appKnowledge.find((entry) => entry.id === 'personal');
+    expect(personal?.content).toContain('不必预先指定电脑、Harness 或项目');
+    expect(personal?.content).toContain('唯一匹配直接显示预览');
+    expect(personal?.content).toContain('电脑、项目、Harness 和完整路径');
+    expect(personal?.content).toContain('确认前不会派发');
+    expect(personal?.content).toContain('不需要先添加共享目录或绑定同步工作区');
+    expect(personal?.content).toContain('可点「刷新」重试');
+  });
 });
