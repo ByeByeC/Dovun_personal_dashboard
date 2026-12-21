@@ -542,7 +542,6 @@ export class NodeAgent {
       let settled = false;
       const finish = () => { if (!settled) { settled = true; resolve(); } };
       const timer = setTimeout(() => { this.closeRelay(socket); finish(); }, 2_000);
-      timer.unref?.();
       socket.addEventListener('open', () => {
         clearTimeout(timer);
         if (this.relaySocket !== socket) { finish(); return; }

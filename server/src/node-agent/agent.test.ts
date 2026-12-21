@@ -9,7 +9,7 @@ import * as dsh from './harness-dsh-client.js';
 import * as opencode from './harness-opencode-client.js';
 import * as zcode from './harness-zcode-client.js';
 import * as runtimes from './harness-runtimes.js';
-import { HARNESS_DSH_FEATURE, HARNESS_FEATURE, HARNESS_LIBRARY_FEATURE, HARNESS_WORKSPACE_FEATURE } from './harness-protocol.js';
+import { HARNESS_DSH_FEATURE, HARNESS_FEATURE, HARNESS_LIBRARY_FEATURE, HARNESS_RELAY_FEATURE, HARNESS_WORKSPACE_FEATURE } from './harness-protocol.js';
 
 const TOKEN = 'node-token-VERY-SECRET';
 const SERVER = 'http://127.0.0.1:9';
@@ -80,6 +80,41 @@ describe('wwa-node revocation and heartbeat', () => {
     delete process.env.DOVUN_NODE_LOG;
     return dir;
   }
+
+  it('keeps the event loop referenced while the relay handshake is pending', async () => {
+    const dir = await temp();
+    const listeners = new Map<string, Array<(event: { data?: unknown }) => void>>();
+    let readyState = 0;
+    vi.stubGlobal('WebSocket', class {
+      get readyState() { return readyState; }
+      bufferedAmount = 0;
+      addEventListener(type: string, listener: (event: { data?: unknown }) => void) {
+        listeners.set(type, [...listeners.get(type) ?? [], listener]);
+      }
+      send() {}
+      close() {
+        readyState = 3;
+        for (const listener of listeners.get('close') ?? []) listener({});
+      }
+    });
+    const timer = vi.spyOn(globalThis, 'setTimeout');
+    const agent = new NodeAgent({ server: SERVER, token: TOKEN, roots: [dir], dataDir: dir }, async () => lease({}), { runner: runnerFake().runner });
+    const internals = agent as unknown as { serverAccepts: Set<string>; openRelay(): Promise<void> };
+    try {
+      internals.serverAccepts = new Set([HARNESS_RELAY_FEATURE]);
+      const opening = internals.openRelay();
+      expect(timer).toHaveBeenCalledTimes(1);
+      expect((timer.mock.results[0].value as NodeJS.Timeout).hasRef()).toBe(true);
+      readyState = 3;
+      for (const listener of listeners.get('close') ?? []) listener({});
+      await opening;
+    } finally {
+      timer.mockRestore();
+      vi.unstubAllGlobals();
+      await agent.shutdown('signal');
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
 
   it('retries a failed DSH probe on the same executor after the cooldown', async () => {
     const dir = await temp();
