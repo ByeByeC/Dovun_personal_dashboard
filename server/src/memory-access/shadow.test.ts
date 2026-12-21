@@ -6,6 +6,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vites
 import { useScratchDatabase } from '../../test/scratch-db.mjs';
 import type { Prisma } from '@prisma/client';
 import type { MemoryContext, MemorySelectionTrace } from '../application/memory-recall.js';
+import { setMemoryGraphEnabled } from '../application/memory-graph/flag.js';
 import type { RecallAdjustment, RecallScenario } from './adjustment.js';
 
 /**
@@ -107,6 +108,7 @@ async function seed() {
 }
 
 beforeAll(async () => {
+  setMemoryGraphEnabled(false);
   scratch = await useScratchDatabase('wwa-memory-shadow-');
   shadow = await import('./shadow.js');
   entry = await import('./entry.js');
@@ -124,6 +126,7 @@ beforeAll(async () => {
 beforeEach(seed);
 
 afterAll(async () => {
+  setMemoryGraphEnabled(null);
   flags?.setMemoryAccessFlags(null);
   await db?.$disconnect();
   await scratch?.close();

@@ -3,22 +3,21 @@ import { resetE2eDatabase } from './database.js';
 import { test, expect, type Page } from './fixtures.js';
 
 /**
- * 发布阻断回归（#133）：隔离 Chromium + 合成资料，分别以 DOVUN_MEMORY_GRAPH=0/1 运行。
+ * 发布阻断回归（#133）：隔离浏览器 + 合成资料，分别验证默认开启和 DOVUN_MEMORY_GRAPH=0。
  * 关闭态：个人助手不显示图谱入口，直接请求个人视角明确拒绝，旧工作图可用且不混入个人记忆。
  * 开启态：个人图谱入口和中英文弹层标题可见，只返回个人记忆，不混入工作记忆。
  */
 
-const enabled = process.env.DOVUN_MEMORY_GRAPH === '1';
+const enabled = !['0', 'off', 'false'].includes(process.env.DOVUN_MEMORY_GRAPH?.toLowerCase() ?? '');
 const CAPABILITIES = '/api/v1/knowledge/graph/capabilities';
 const GRAPH = '/api/v1/knowledge/graph';
 const WORK_TITLE = '合成发布阻断工作标题';
 const WORK_CONTENT = '合成发布阻断工作正文只属于工作收集箱';
 const PERSONAL_CONTENT = '合成发布阻断个人事实只属于个人时间线';
 
-async function openPersonalTools(page: Page, assistantLabel: string, toolsLabel: string) {
-  await page.goto('/#/today');
+async function openPersonalTools(page: Page, toolsLabel: string) {
   const capabilitiesPromise = page.waitForResponse((response) => new URL(response.url()).pathname === CAPABILITIES);
-  await page.getByRole('button', { name: assistantLabel, exact: true }).click();
+  await page.goto('/#/personal');
   await expect(page.getByTestId('personal-assistant')).toBeVisible();
   const capabilitiesResponse = await capabilitiesPromise;
   expect(capabilitiesResponse.status()).toBe(200);
@@ -45,7 +44,7 @@ test('统一记忆图谱关闭/开启两态的个人入口、旧工作图与中�
   const expectedPerspectives = enabled ? ['all', 'work', 'study', 'personal'] : ['all', 'work'];
 
   // 中文界面
-  const zh = await openPersonalTools(page, '个人助手', '输入工具');
+  const zh = await openPersonalTools(page, '输入工具');
   expect(zh.perspectives).toEqual(expectedPerspectives);
   if (enabled) {
     const graphButton = zh.tools.getByRole('button', { name: '图谱', exact: true });
@@ -116,7 +115,7 @@ test('统一记忆图谱关闭/开启两态的个人入口、旧工作图与中�
   await page.goto('/#/today');
   await page.evaluate(() => localStorage.setItem('dovun.language', 'en'));
   await page.reload();
-  const en = await openPersonalTools(page, 'Personal assistant', 'Input tools');
+  const en = await openPersonalTools(page, 'Input tools');
   expect(en.perspectives).toEqual(expectedPerspectives);
   if (enabled) {
     const graphButton = en.tools.getByRole('button', { name: 'Graph', exact: true });

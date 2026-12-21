@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { useScratchDatabase } from '../../test/scratch-db.mjs';
 import type { MemoryWorld } from '../../test/memory-golden.mjs';
 
@@ -14,7 +14,9 @@ let db: typeof import('../infrastructure/prisma.js')['personalStore'];
 let world: MemoryWorld;
 let graph: import('./knowledge-graph.js').KnowledgeGraph;
 let owner: typeof import('./security.js')['ownerActor'];
+let memoryGraphEnabled: typeof import('./memory-graph/flag.js')['memoryGraphEnabled'];
 let setGraph: typeof import('./memory-graph/flag.js')['setMemoryGraphEnabled'];
+const configuredGraph = process.env.DOVUN_MEMORY_GRAPH;
 const http = (world: MemoryWorld, method: string, path: string, body?: unknown) => (world as unknown as { request: (method: string, path: string, body?: unknown) => Promise<{ status: number; text: string; body: any }> }).request(method, path, body);
 
 const WORK_TITLE = '合成关闭态工作收集箱标题';
@@ -27,7 +29,9 @@ beforeAll(async () => {
   db = (await import('../infrastructure/prisma.js')).personalStore;
   graph = new (await import('./knowledge-graph.js')).KnowledgeGraph();
   owner = (await import('./security.js')).ownerActor;
-  setGraph = (await import('./memory-graph/flag.js')).setMemoryGraphEnabled;
+  const flag = await import('./memory-graph/flag.js');
+  memoryGraphEnabled = flag.memoryGraphEnabled;
+  setGraph = flag.setMemoryGraphEnabled;
   const { startMemoryWorld } = await import('../../test/memory-golden.mjs');
   const { syncLabelEntities } = await import('./knowledge.js');
   const { STAMP } = await import('../../test/memory-golden.mjs');
@@ -40,6 +44,12 @@ beforeAll(async () => {
   await world.drainPersonal();
 }, 180_000);
 
+afterEach(() => {
+  setGraph(null);
+  if (configuredGraph === undefined) delete process.env.DOVUN_MEMORY_GRAPH;
+  else process.env.DOVUN_MEMORY_GRAPH = configuredGraph;
+});
+
 afterAll(async () => {
   setGraph(null);
   await world?.close();
@@ -47,7 +57,37 @@ afterAll(async () => {
   await scratch?.close();
 });
 
-describe('统一记忆图谱关闭态能力声明', () => {
+describe('统一记忆图谱开关解析', () => {
+  it('未配置时默认开启', () => {
+    delete process.env.DOVUN_MEMORY_GRAPH;
+    setGraph(null);
+    expect(memoryGraphEnabled()).toBe(true);
+  });
+
+  it.each(['1', 'on', 'true', 'ON', 'TRUE'])('显式开启值 %s', (value) => {
+    process.env.DOVUN_MEMORY_GRAPH = value;
+    setGraph(null);
+    expect(memoryGraphEnabled()).toBe(true);
+  });
+
+  it.each(['0', 'off', 'false', 'OFF', 'FALSE'])('显式关闭值 %s', (value) => {
+    process.env.DOVUN_MEMORY_GRAPH = value;
+    setGraph(null);
+    expect(memoryGraphEnabled()).toBe(false);
+  });
+
+  it('进程级覆盖优先于环境变量，清除后恢复环境值', () => {
+    process.env.DOVUN_MEMORY_GRAPH = '0';
+    setGraph(true);
+    expect(memoryGraphEnabled()).toBe(true);
+    setGraph(false);
+    expect(memoryGraphEnabled()).toBe(false);
+    setGraph(null);
+    expect(memoryGraphEnabled()).toBe(false);
+  });
+});
+
+describe('统一记忆图谱能力声明', () => {
   it('关闭态：能力声明不含个人视角，旧工作图可用，直接请求个人/学习视角明确拒绝且不泄露工作记忆', async () => {
     setGraph(false);
     const capabilities = await http(world, 'GET', '/api/v1/knowledge/graph/capabilities');
@@ -84,8 +124,9 @@ describe('统一记忆图谱关闭态能力声明', () => {
     await expect(graph.read(connectionActor, { topicId: null, perspective: 'personal' })).rejects.toMatchObject({ code: 'GRAPH_PERSPECTIVE_UNAVAILABLE' });
   });
 
-  it('开启态：能力声明包含个人视角，个人图谱只返回个人记忆，旧调用者权限不变', async () => {
-    setGraph(true);
+  it('默认开启态：能力声明包含个人视角，个人图谱只返回个人记忆，旧调用者权限不变', async () => {
+    delete process.env.DOVUN_MEMORY_GRAPH;
+    setGraph(null);
     const capabilities = await http(world, 'GET', '/api/v1/knowledge/graph/capabilities');
     expect(capabilities.status, capabilities.text).toBe(200);
     expect(capabilities.body.data.perspectives).toEqual(['all', 'work', 'study', 'personal']);

@@ -98,7 +98,7 @@ describe('记录与读取', () => {
     flags.setMemoryAccessFlags({ diagnostics: true, traceTtlHours: 2 });
     expect(await write({ trimmed: [{ id: 'mem_b', revision: 2, reason: 'top_k' }], skipped: null, candidates: 12 })).toBe(true);
     const [row] = await trace.readMemoryTraceRows();
-    expect(row).toMatchObject({ runId: 'run_1', turnId: 'turn_1', round: 0, attemptId: 'attempt_1', stage: 'sent', identityId: 'work', policyVersion: policy.memoryPolicyVersion(), skipped: null, candidates: 12, createdAt: start.toISOString(), expiresAt: '2099-06-01T12:00:00.000Z', workspaceId: null, timelineId: null, dropped: 0 });
+    expect(row).toMatchObject({ runId: 'run_1', turnId: 'turn_1', round: 0, attemptId: 'attempt_1', stage: 'sent', identityId: 'work', policyVersion: policy.policyVersionFor('work'), skipped: null, candidates: 12, createdAt: start.toISOString(), expiresAt: '2099-06-01T12:00:00.000Z', workspaceId: null, timelineId: null, dropped: 0 });
     expect(row.items).toEqual([{ id: 'mem_a', revision: 1, source: 'work-memory', placement: 'core' }]);
     expect(row.trimmed).toEqual([{ id: 'mem_b', revision: 2, reason: 'top_k' }]);
     expect(row).toMatchObject({ verified: 0, withheld: 0 });
