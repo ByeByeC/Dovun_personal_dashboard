@@ -39,6 +39,8 @@ test('生产同面预览用同一组模式，短正文跟资料，深色光标�
 
   const editor = detail.locator('.document-live-editor .cm-content');
   await editor.click({ position: { x: 8, y: 8 } });
+  const drawnCaret = detail.locator('.document-live-editor .cm-cursor');
+  await expect(drawnCaret).toBeVisible();
   const light = await detail.evaluate((node) => {
     const content = node.querySelector<HTMLElement>('.document-live-editor .cm-content');
     const scroller = node.querySelector<HTMLElement>('.document-live-editor .cm-scroller');
@@ -67,7 +69,8 @@ test('生产同面预览用同一组模式，短正文跟资料，深色光标�
   expect(light!.lineHeight).toBe('24px');
   expect(light!.scrollerFont).toBe(light!.buttonFont);
   expect(light!.codeFont.toLowerCase()).toContain('monospace');
-  expect(light!.caret).toBe(light!.text);
+  expect(light!.caret).toBe('rgba(0, 0, 0, 0)');
+  await expect(drawnCaret).toHaveCSS('border-left-color', light!.text);
   expect(light!.outline).toBe('none');
   expect(light!.height).toBeGreaterThanOrEqual(128);
   expect(light!.height).toBeLessThan(180);
@@ -77,6 +80,7 @@ test('生产同面预览用同一组模式，短正文跟资料，深色光标�
 
   await page.evaluate(() => document.documentElement.classList.add('dark'));
   await editor.click({ position: { x: 8, y: 8 } });
+  await expect(drawnCaret).toHaveCSS('border-left-color', 'rgb(244, 241, 234)');
   const dark = await detail.evaluate((node) => {
     const content = node.querySelector<HTMLElement>('.document-live-editor .cm-content');
     const focused = node.querySelector<HTMLElement>('.cm-editor.cm-focused');
@@ -88,8 +92,8 @@ test('生产同面预览用同一组模式，短正文跟资料，深色光标�
     };
   });
   expect(dark).not.toBeNull();
-  expect(dark!.caret).toBe('rgb(244, 241, 234)');
-  expect(dark!.caret).toBe(dark!.text);
+  expect(dark!.caret).toBe('rgba(0, 0, 0, 0)');
+  expect(dark!.text).toBe('rgb(244, 241, 234)');
   expect(dark!.outline).toBe('none');
 
   await modes.getByRole('button', { name: '源码', exact: true }).click();
