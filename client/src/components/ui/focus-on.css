@@ -1,0 +1,320 @@
+.focus-on {
+  overflow: hidden;
+  border: 1px solid var(--glass-border);
+  border-radius: var(--surface-card-radius);
+}
+
+.focus-on-trigger {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  min-height: 52px;
+  padding: 8px 12px;
+  list-style: none;
+  cursor: pointer;
+}
+
+.focus-on-trigger::-webkit-details-marker {
+  display: none;
+}
+
+.focus-on-brand {
+  flex: none;
+  color: var(--muted-foreground);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 650;
+  letter-spacing: 0.08em;
+}
+
+.focus-on-active {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--foreground);
+  font-size: 15px;
+  font-weight: 550;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.focus-on-font-serif {
+  font-family: "Songti SC", "STSong", "Noto Serif CJK SC", serif;
+}
+
+.focus-on-active.focus-on-font-serif,
+.focus-on-option-text.focus-on-font-serif,
+.focus-on-edit-text.focus-on-font-serif {
+  letter-spacing: 0.025em;
+}
+
+.focus-on-expand-label {
+  margin-left: auto;
+  color: var(--muted-foreground);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.focus-on-chevron {
+  width: 14px;
+  height: 14px;
+  flex: none;
+  color: var(--muted-foreground);
+  transition: transform var(--control-duration);
+}
+
+.focus-on-chevron.expanded {
+  transform: rotate(90deg);
+}
+
+.focus-on-body {
+  padding: 4px 14px 8px;
+  border-top: 1px solid var(--glass-divider);
+}
+
+.focus-on-options {
+  display: flex;
+  flex-direction: column;
+  max-height: 336px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.focus-on-option-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 2px;
+}
+
+.focus-on-option {
+  display: flex;
+  flex: 1;
+  align-items: flex-start;
+  gap: 14px;
+  min-width: 0;
+  min-height: 44px;
+  padding: 10px 4px;
+  text-align: left;
+  white-space: normal;
+}
+
+.focus-on-index {
+  width: 18px;
+  flex: none;
+  padding-top: 2px;
+  color: var(--muted-foreground);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 400;
+  line-height: 20px;
+}
+
+.focus-on-option-copy {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.focus-on-option-text {
+  color: var(--muted-foreground);
+  font-size: 14px;
+  font-weight: 450;
+  line-height: 1.55;
+  transition: color var(--control-duration);
+}
+
+.focus-on-option:hover .focus-on-option-text,
+.focus-on-option[aria-pressed='true'] .focus-on-option-text {
+  color: var(--foreground);
+}
+
+.focus-on-option[aria-pressed='true'] .focus-on-index {
+  color: var(--foreground);
+}
+
+.focus-on-option[aria-pressed='true'] .focus-on-option-text {
+  font-weight: 580;
+}
+
+.focus-on-option-detail {
+  max-width: 580px;
+  padding: 2px 0 5px;
+  color: var(--muted-foreground);
+  font-size: 12px;
+  line-height: 1.75;
+}
+
+.focus-on-delete {
+  flex: none;
+  width: 32px;
+  min-width: 32px;
+  min-height: 32px;
+  margin-top: 6px;
+  padding: 0;
+  color: var(--muted-foreground);
+  opacity: 0.55;
+}
+
+.focus-on-delete:hover,
+.focus-on-delete:focus-visible {
+  color: var(--foreground);
+  opacity: 1;
+}
+
+.focus-on-delete svg {
+  width: 14px;
+  height: 14px;
+}
+
+.focus-on-delete-item {
+  margin: 0;
+  color: var(--foreground);
+  font-size: 14px;
+  font-weight: 550;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+
+.focus-on-load-more,
+.focus-on-empty {
+  margin: 0;
+  padding: 12px 4px 12px 32px;
+  color: var(--muted-foreground);
+  font-size: 11px;
+  line-height: 1.6;
+  text-align: center;
+}
+
+.focus-on-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 36px;
+  padding-left: 32px;
+  color: var(--muted-foreground);
+  font-size: 11px;
+}
+
+.focus-on-editor {
+  padding-top: 8px;
+}
+
+.focus-on-edit-fields {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 6px 4px 10px 32px;
+}
+
+.focus-on-edit-text {
+  min-height: 32px;
+  padding: 0;
+  font-size: 14px;
+  font-weight: 580;
+  line-height: 1.55;
+}
+
+.focus-on-edit-detail {
+  min-height: 54px;
+  padding: 0;
+  resize: none;
+  overflow: hidden;
+  color: var(--muted-foreground);
+  font-size: 13px;
+  line-height: 1.75;
+}
+
+.focus-on-edit-text:focus-visible,
+.focus-on-edit-detail:focus-visible {
+  border-radius: 0;
+  outline: none;
+  box-shadow: inset 0 -1px 0 var(--ring);
+}
+
+.focus-on-font-setting {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 36px;
+  color: var(--muted-foreground);
+  font-size: 11px;
+}
+
+.focus-on-font-options {
+  display: flex;
+  gap: 4px;
+  margin-left: auto;
+}
+
+.focus-on-font-options button[aria-pressed='true'] {
+  background: var(--glass-subtle);
+  color: var(--foreground);
+}
+
+.focus-on-edit-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.focus-on-save {
+  color: var(--foreground);
+  font-weight: 550;
+}
+
+
+@media (max-width: 480px) {
+  .focus-on-trigger {
+    gap: 8px;
+    padding-inline: 10px;
+  }
+
+  .focus-on-expand-label {
+    display: none;
+  }
+
+  .focus-on-chevron {
+    margin-left: auto;
+  }
+
+  .focus-on-body {
+    padding-inline: 10px;
+  }
+
+  .focus-on-option {
+    gap: 10px;
+  }
+
+  .focus-on-footer,
+  .focus-on-edit-fields {
+    padding-left: 28px;
+  }
+
+  .focus-on-keyboard-hint {
+    display: none;
+  }
+
+  .focus-on-editor .focus-on-footer {
+    justify-content: flex-end;
+  }
+}
+
+@media (pointer: coarse) {
+  .focus-on-delete {
+    width: 44px;
+    min-width: 44px;
+    min-height: 44px;
+    margin-top: 0;
+    opacity: 1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .focus-on-chevron,
+  .focus-on-option-text {
+    transition: none;
+  }
+}

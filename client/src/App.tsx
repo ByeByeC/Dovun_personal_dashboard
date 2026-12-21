@@ -85,6 +85,8 @@ import { LearningMapPage } from './components/learning/LearningMapPage.js';
 import { DocumentReadingPage, type ReadingBridge } from './components/reading/DocumentReadingPage.js';
 import { FocusChip } from './components/focus/FocusChip.js';
 import { FocusProvider } from './components/focus/FocusProvider.js';
+import { FocusOn } from './components/ui/focus-on.js';
+import { loadFocusOnState, saveFocusOnState } from './lib/focus-on-storage.js';
 import { Button } from './components/ui/button.js';
 import { cn } from './lib/utils.js';
 import { toast } from 'sonner';
@@ -165,6 +167,7 @@ export function App(){
 function ScopedApp({scope}:{scope:string|undefined}) {
   const [temporaryPersonalScope]=useState(()=>crypto.randomUUID());
   const [chatStorage]=useState(()=>createChatStorage(scope));
+  const [focusOnState, setFocusOnState] = useState(loadFocusOnState);
   const { t } = useTranslation('app');
   useWorkspaceEvents();
   useEffect(() => {
@@ -898,6 +901,35 @@ function ScopedApp({scope}:{scope:string|undefined}) {
   const listBoard = listBoardView && (tasksQuery.error ? <p role="alert" className="text-destructive">{tasksQuery.error.message}</p> : <ListBoard key={selectedTopicId} tasks={tasks} today={today} loading={tasksQuery.isLoading} filtered={hasFilters} statusFilter={filters.status} selectedTaskId={taskId} flashId={boardFlashId} onFlashed={clearBoardFlash} onClearFilters={() => { clearFilters(); taskMenuTrigger.current?.focus(); }} run={run} topics={topics} tags={tags} readonly={archived} busy={actions.pending} onOpen={openTask} onToggle={toggleTask} onMove={moveTask} onDelete={(item) => run(deleteTask(item))} onSave={patchTask} onCreate={createTask} />);
   const taskContent = <div className={`dovun-task-content dovun-task-page-frame mx-auto max-w-5xl p-4 pb-10 sm:p-6${page === 'today' ? ' is-today' : ''}${page === 'inbox' ? ' dovun-inbox' : ''}${mobileQuadrant ? ' is-mobile-quadrant' : ''}${listBoardView ? ' is-list-board' : ''}`}>
     <ListPageHeader page={page} title={title} archived={archived} today={today} detail={detail} briefNotes={briefNotes} filterSummary={filterSummary} onClearFilters={() => { clearFilters(); taskMenuTrigger.current?.focus(); }} onOpenKnowledge={() => navigateSafely('knowledge')} onNewTask={() => { if (page === 'today' || listBoardView) setCaptureDialogOpen(true); else captureRef.current?.focus(); }} filterBar={filterBar} inbox={inboxFocusData} />
+    {page === 'today' && <FocusOn
+      className="mb-5"
+      title={t('focusOn.title')}
+      items={focusOnState.items}
+      activeId={focusOnState.activeId}
+      onActiveChange={activeId => setFocusOnState(current => saveFocusOnState({ ...current, activeId }))}
+      onItemsChange={items => setFocusOnState(current => saveFocusOnState({ ...current, items }))}
+      labels={{
+        expand: t('focusOn.expand'),
+        collapse: t('focusOn.collapse'),
+        choose: t('focusOn.choose'),
+        add: t('focusOn.add'),
+        edit: t('focusOn.edit'),
+        delete: t('focusOn.delete'),
+        deleteTitle: t('focusOn.deleteTitle'),
+        deleteDescription: t('focusOn.deleteDescription'),
+        save: t('focusOn.save'),
+        cancel: t('focusOn.cancel'),
+        shortText: t('focusOn.shortText'),
+        detail: t('focusOn.detail'),
+        detailPlaceholder: t('focusOn.detailPlaceholder'),
+        font: t('focusOn.font'),
+        fontSans: t('focusOn.fontSans'),
+        fontSerif: t('focusOn.fontSerif'),
+        loadMore: t('focusOn.loadMore'),
+        empty: t('focusOn.empty'),
+        keyboardHint: t('focusOn.keyboardHint'),
+      }}
+    />}
     {page === 'board' && detail && <SummaryPanel detail={detail} busy={actions.pending} onConfirm={archived ? undefined : (action) => run(actions.write(`/api/topics/${detail.id}/summary/${action}`, 'POST', undefined, [detail.id], action === 'confirm' ? t('shell.summaryConfirmed') : t('shell.draftDiscarded')))} />}
     {page === 'board' && !detail ? <Button onClick={newTopic}>{t('shell.newList')}</Button> : <>
       {(!listLayout || page === 'inbox') && scoped && !archived && page !== 'board' && <QuickCapture ref={captureRef} key={`${page}.${selectedTopicId}`} draftScope={captureScope} topicId={page === 'inbox' || page === 'today' ? null : selectedTopicId} inbox={page === 'inbox'} onCreate={captureTask} />}
