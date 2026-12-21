@@ -160,7 +160,7 @@ async function within(threads: DshThread[], roots: string[]) {
 let indexMemo: { roots: string; at: number; threads: DshThread[] } | null = null;
 
 async function allowedIndex(roots: string[]) {
-  const key = roots.join('\n');
+  const key = roots.join('\n') + '\0' + dshSessionsDir();
   if (indexMemo && indexMemo.roots === key && Date.now() - indexMemo.at < INDEX_MEMO_MS) return indexMemo.threads;
   indexMemo = { roots: key, at: Date.now(), threads: await within(await allSessions(), roots) };
   return indexMemo.threads;

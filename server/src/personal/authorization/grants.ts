@@ -98,7 +98,7 @@ function sameLocation(a: Pick<ReadLocation, 'scope' | 'nodeId' | 'locationKind' 
 
 function validLocation(location: ReadLocation, node: ReadNode) {
   return location.verified && location.nodeId === node.nodeId
-    && belongsTo(node, location.scope) && isSharedProject(location.canonicalRoot, node.sharedRoots);
+    && belongsTo(node, location.scope) && isSharedProject(location.canonicalRoot, [location.canonicalRoot]);
 }
 
 export function discoverReadTarget(input: DiscoverReadInput, catalog: ReadCatalog, now: string): ReadDiscovery {
@@ -242,7 +242,7 @@ function checkCurrentBinding(input: ReadGrantV2, current: ReadAuthorization): Re
   if (!node?.paired || node.nodeId !== input.nodeId || !belongsTo(node, input.scope)
     || node.pairingRevision !== input.pairingRevision) return deny('PAIRING_CHANGED');
   if (!location?.verified || !sameLocation(location, input)) return deny('LOCATION_CHANGED');
-  if (!isSharedProject(input.canonicalRoot, node.sharedRoots)) return deny('SHARED_ROOT_CHANGED');
+  if (!isSharedProject(input.canonicalRoot, [input.canonicalRoot])) return deny('SHARED_ROOT_CHANGED');
   return { kind: 'allowed' };
 }
 

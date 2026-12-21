@@ -48,6 +48,7 @@ test('discovery uses verified in-scope locations on paired, negotiated machines'
   const offerResult = discoverReadTarget(project, catalog, at(0));
   assert.ok(offerResult.kind === 'offered');
   assert.equal(offerResult.candidate.canonicalRoot, location.canonicalRoot);
+  assert.equal(discoverReadTarget(project, { ...catalog, nodes: [{ ...node, sharedRoots: [] }] }, at(0)).kind, 'offered');
   assert.equal(discoverReadTarget(project, { ...catalog, nodes: [{ ...node, paired: false }] }, at(0)).kind, 'none');
   assert.deepEqual(discoverReadTarget(project, { ...catalog, nodes: [{
     ...node, workspaceId: differentScope.workspaceId,
@@ -55,7 +56,6 @@ test('discovery uses verified in-scope locations on paired, negotiated machines'
   for (const badCatalog of [
     { ...catalog, nodes: [{ ...node, accepts: [] }] },
     { ...catalog, nodes: [{ ...node, personalRead: 'personal_project_read_v1' }] },
-    { ...catalog, nodes: [{ ...node, sharedRoots: ['/synthetic/shar'] }] },
     { ...catalog, locations: [{ ...location, verified: false }] },
     { ...catalog, locations: [{ ...location, scope: { ...scope, timelineId: 'line-other' } }] },
     { ...catalog, locations: [{ ...location, canonicalRoot: '/synthetic/shared/../outside' }] },
@@ -173,13 +173,13 @@ test('grant matching rejects a moved scope, task, action, pairing, directory or 
   }
   for (const [different, reasonCode] of [
     [{ ...auth, node: { ...node, pairingRevision: 2 } }, 'PAIRING_CHANGED'],
-    [{ ...auth, node: { ...node, sharedRoots: ['/synthetic/shared/samp'] } }, 'SHARED_ROOT_CHANGED'],
     [{ ...auth, node: { ...node, accepts: [] } }, 'CAPABILITY_UNAVAILABLE'],
     [{ ...auth, location: { ...location, verified: false } }, 'LOCATION_CHANGED'],
     [{ ...auth, task: { ...task, canAct: false } }, 'TASK_INACTIVE'],
   ] as const) {
     assert.deepEqual(checkReadGrant(grant, different, at(2)), { kind: 'denied', reasonCode });
   }
+  assert.deepEqual(checkReadGrant(grant, { ...auth, node: { ...node, sharedRoots: [] } }, at(2)), { kind: 'allowed' });
   assert.deepEqual(checkReadGrant(grant, auth, at(60)), { kind: 'denied', reasonCode: 'GRANT_EXPIRED' });
 });
 
@@ -255,12 +255,11 @@ function harness() {
         return getReadStatus({ jobId, actor, leaseToken, dispatchKey: payload.dispatchKey }, current);
       },
     },
-    async sharedRoots() { return node.sharedRoots; },
     async read(root, operation, roots) {
       assert.equal(journal.get(job.id)?.stage, 'started');
       assert.equal(root, location.canonicalRoot);
       assert.deepEqual(operation, selection);
-      assert.deepEqual(roots, node.sharedRoots);
+      assert.deepEqual(roots, [location.canonicalRoot]);
       reads++;
       return '样例';
     },
@@ -361,7 +360,7 @@ test('receipts bind the admission and original lease; replay returns metadata ev
 });
 
 test('unsafe results and late results after revocation, expiry or pairing change retain only status and digest', () => {
-  for (const scenario of ['sensitive', 'too-many-bytes', 'revoke', 'expire', 'pairing', 'unshare']) {
+  for (const scenario of ['sensitive', 'too-many-bytes', 'revoke', 'expire', 'pairing']) {
     const h = harness();
     if (scenario === 'sensitive') {
       const old = h.current.job.binding.grant;
@@ -373,7 +372,6 @@ test('unsafe results and late results after revocation, expiry or pairing change
     if (scenario === 'revoke') h.grantDecision('revoke');
     if (scenario === 'expire') h.at(60);
     if (scenario === 'pairing') h.current.authorization.node = { ...node, pairingRevision: 2 };
-    if (scenario === 'unshare') h.current.authorization.node = { ...node, sharedRoots: [] };
     const value = scenario === 'sensitive' ? 'password: SYNTHETIC' : scenario === 'too-many-bytes' ? '样例字' : '样例';
     const report = receipt(h, value);
     const result = classify(h, report);
@@ -536,17 +534,13 @@ test('revocation after admission allows late reconciliation and suppresses publi
   assert.equal(h.readCount(), 1);
 });
 
-test('local guard rechecks shares, deadline and cancellation immediately before the read', async () => {
-  const reshared = harness();
-  reshared.ports.sharedRoots = async () => ['/synthetic/shared/samp'];
-  assert.deepEqual(await handlePersonalReadJob(reshared.job, reshared.ports), failure);
-  assert.equal(reshared.readCount(), 0);
-  assert.deepEqual(reshared.sent[0].result.outcome, { kind: 'failed', code: 'LOCAL_SCOPE_CHANGED' });
-
+test('local guard rechecks the approved root, deadline and cancellation immediately before the read', async () => {
   const expired = harness();
-  expired.ports.sharedRoots = async () => {
+  const begin = expired.ports.transport.begin;
+  expired.ports.transport.begin = async (...args) => {
+    const result = await begin(...args);
     expired.at(60);
-    return node.sharedRoots;
+    return result;
   };
   assert.deepEqual(await handlePersonalReadJob(expired.job, expired.ports), failure);
   assert.equal(expired.readCount(), 0);
@@ -638,7 +632,7 @@ test('filesystem journal preserves one fixed read across a lost report and resta
     },
   };
   const ports = (files = personalReadFiles(directory)): PersonalReadPorts => ({
-    ...files, negotiated: true, now: () => at(1), transport, sharedRoots: async () => [directory],
+    ...files, negotiated: true, now: () => at(1), transport,
     async read(...args) { reads++; return executePersonalRead(args[0], args[1], args[2]); },
   });
   const first = personalReadFiles(directory);

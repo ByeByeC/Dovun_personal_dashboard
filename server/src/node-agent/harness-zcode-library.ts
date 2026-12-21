@@ -1,3 +1,4 @@
+import { homedir } from 'node:os';
 import { stat } from 'node:fs/promises';
 import { basename, isAbsolute } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
@@ -112,7 +113,7 @@ async function readZCodeList(app: HarnessRuntime, task: Extract<HarnessReadTask,
 }
 
 export async function readZCodeLibrary(task: Extract<HarnessReadTask, { kind: 'index' | 'catalog' | 'thread' | 'history' }>, roots: string[]) {
-  const cwd = await assertAllowed(task.kind === 'index' ? roots[0] : task.cwd, roots);
+  const cwd = await assertAllowed(task.kind === 'index' ? roots[0] ?? homedir() : task.cwd, roots);
   return withZCode(cwd, async (app) => {
     if (task.kind !== 'history') {
       const index = task.organization ? openZCodeDesktopIndex() : null;

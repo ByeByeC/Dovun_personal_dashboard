@@ -813,6 +813,7 @@ test('desktop and phone open and control the same Harness session', async ({ bro
         ...harnessFixtureEnvironment(folder), DOVUN_NODE_MANAGED: 'desktop',
         DOVUN_CODEX_BIN: resolve('server/test/stub-harness-codex.mjs'),
         HARNESS_TEST_CALLS: join(folder, 'calls'), HARNESS_TEST_HISTORY: join(folder, 'history.json'),
+        HARNESS_TEST_PROJECTS: JSON.stringify([{ id: 'custom-native', name: '手机自选项目', roots: [{ path: customPath }] }]),
       },
     });
     const poll = async <T,>(check: () => Promise<T>, expected: T) => {
@@ -843,38 +844,21 @@ test('desktop and phone open and control the same Harness session', async ({ bro
     await phone.locator('.harness-list-header').getByRole('button', { name: /^更多/ }).tap();
     await phone.getByRole('menuitem', { name: '选择项目', exact: true }).tap();
     const projectPicker = phone.getByRole('dialog');
-    await projectPicker.getByRole('button', { name: '测试电脑', exact: true }).tap();
-    const pathInput = projectPicker.getByRole('textbox', { name: '电脑上的目录' });
-    await expect(projectPicker.getByRole('button', { name: /^workspace/ })).toBeVisible({ timeout: 12_000 });
-    await pathInput.fill(customPath);
-    await projectPicker.getByRole('button', { name: '前往' }).tap();
-    await expect(projectPicker.getByRole('alert')).toContainText('路径不在这台电脑允许的目录内', { timeout: 12_000 });
-    await expect(projectPicker.getByRole('button', { name: '添加此目录' })).toBeDisabled();
-    await shareFolders([root, sibling]);
-    await projectPicker.getByRole('button', { name: '选择项目' }).tap();
-    await projectPicker.getByRole('button', { name: '测试电脑', exact: true }).tap();
-    await projectPicker.getByRole('button', { name: /^另一组项目,共享目录/ }).tap({ timeout: 12_000 });
-    await projectPicker.getByRole('button', { name: '手机自选项目', exact: true }).tap();
-    await expect(pathInput).toHaveValue(customPath);
-    await phone.screenshot({ path: testInfo.outputPath('phone-folders.png'), scale: 'css', animations: 'disabled' });
-    const trust = phone.getByRole('dialog', { name: '信任并添加项目？' });
-    await projectPicker.getByRole('button', { name: '添加此目录' }).tap();
-    await expect(trust).toContainText(customPath);
-    expect(await e2eDatabase.harnessDirectory.count({ where: { nodeId, path: customPath } })).toBe(0);
-    await trust.getByRole('button', { name: '取消' }).tap();
-    await expect(trust).toBeHidden();
-    await expect(pathInput).toHaveValue(customPath);
-    await projectPicker.getByRole('button', { name: '添加此目录' }).tap();
-    await trust.getByRole('button', { name: '信任并添加', exact: true }).tap();
+    const nativeProject = projectPicker.getByRole('button', { name: /手机自选项目.*测试电脑/ });
+    await expect(nativeProject).toBeVisible({ timeout: 12_000 });
+    await expect(projectPicker.getByRole('textbox')).toHaveCount(0);
+    await expect(projectPicker.getByRole('button', { name: '添加此目录' })).toHaveCount(0);
+    await phone.screenshot({ path: testInfo.outputPath('phone-native-projects.png'), scale: 'css', animations: 'disabled' });
+    const discovered = await e2eDatabase.harnessDirectory.findFirst({ where: { nodeId, path: customPath } });
+    expect(discovered).not.toBeNull();
+    await nativeProject.tap();
     await expect(projectPicker).toBeHidden();
     await expect(phone.locator('.harness-list-header').getByRole('button', { name: /^更多/ })).toHaveAccessibleName(/手机自选项目/);
     await phone.reload();
     await expect(phone.getByText('「手机自选项目」还没有 Codex 会话。')).toBeVisible();
     const savedId = new URLSearchParams(new URL(phone.url()).hash.split('?')[1]).get('project');
-    for (const [path, expected] of [[customPath, savedId], [registeredPath, registered.location.id]]) {
-      const chosen = await data<{ id: string }>(await request.post(apiUrl + '/directories/select', { data: { nodeId, path } }));
-      expect(chosen.id).toBe(expected);
-    }
+    expect(discovered!.id).toBe(savedId);
+    expect(registered.location.id).not.toBe(savedId);
 
     await page.goto(listUrl);
     const harness = page.getByRole('combobox', { name: 'Harness', exact: true });
@@ -1075,9 +1059,11 @@ test('desktop and phone open and control the same Harness session', async ({ bro
     const restricted = await request.post(apiUrl + '/directories/browse', { data: { nodeId, path: customPath } });
     expect(restricted.status()).toBe(409);
     expect((await restricted.json()).error).toContain('路径不在这台电脑允许的目录内');
-    await input.fill('停止共享后的新消息');
+    await input.fill('旧根目录变更后的新消息');
     await phoneChat.getByRole('button', { name: '发送', exact: true }).tap();
-    await expect(phoneChat.getByText(/操作已拒绝.*路径不在这台电脑允许的目录内/)).toBeVisible({ timeout: 12_000 });
+    const continued = phoneChat.locator('[data-harness-turn]').filter({ hasText: '旧根目录变更后的新消息' });
+    await expect(continued.getByText('streamed')).toBeVisible({ timeout: 12_000 });
+    await expect(phoneChat.getByText(/操作已拒绝.*路径不在这台电脑允许的目录内/)).toHaveCount(0);
   } finally {
     if (agent && agent.exitCode === null && agent.signalCode === null) {
       const exited = once(agent, 'exit');

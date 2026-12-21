@@ -47,9 +47,7 @@
     }
   },
   "personal": {
-    "addProjectTitle": "将这个目录加入个人助手？",
-    "addProjectHint": "添加后可在个人助手中选择该项目。每次读取时再确认操作和范围。",
-    "addProject": "添加项目",
+    "projectDiscoveryFailed": "部分 Harness 项目暂时无法发现，可重试；已发现的项目仍可使用。",
     "olderVersions": "查看较早版本",
     "queued": "等待确认发送",
     "latest": "回到最新",

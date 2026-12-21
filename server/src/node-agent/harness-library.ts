@@ -1,10 +1,11 @@
+import { homedir } from 'node:os';
 import { execFile } from 'node:child_process';
 import { stat } from 'node:fs/promises';
 import { basename, isAbsolute } from 'node:path';
 import { promisify } from 'node:util';
 import { assertAllowed } from './git.js';
 import { asObject, CodexAppServer, CodexRejected, type HarnessRuntime } from './harness-codex.js';
-import { codexOrganization, readCodexPins, readCodexProjectPins } from './harness-codex-organization.js';
+import { codexOrganization, listCodexProjects, readCodexPins, readCodexProjectPins } from './harness-codex-organization.js';
 import { listClaudeThreads, readClaudeThread, readClaudeTurns } from './harness-claude-library.js';
 import { readDshLibrary } from './harness-dsh-library.js';
 import { listGrokThreads, readGrokThread, readGrokTurns } from './harness-grok-library.js';
@@ -51,7 +52,7 @@ function summary(thread: Record<string, unknown>): HarnessCatalogThread {
     .replace(/\s+/g, ' ').slice(0, 160), updatedAt: new Date(seconds * 1000).toISOString() };
 }
 
-export async function readHarnessLibrary(task: HarnessReadTask, roots: string[], dataDir?: string) {
+async function readHarnessLibraryPage(task: HarnessReadTask, roots: string[], dataDir?: string) {
   if ('harness' in task && task.harness === 'zcode') return readZCodeLibrary(task, roots);
   if ('harness' in task && task.harness === 'opencode') return readOpenCodeLibrary(task, roots);
   if ('harness' in task && task.harness === 'dsh') return readDshLibrary(task, roots, dataDir);
@@ -107,7 +108,8 @@ export async function readHarnessLibrary(task: HarnessReadTask, roots: string[],
     return { view: (await projectCodexHistory(page.data, cwd, roots, false)).view, nextCursor: page.nextCursor };
   }
   if (task.kind === 'index') {
-    const app = await CodexAppServer.open(roots[0], () => undefined, () => undefined, { experimental: task.organization });
+    const app = await CodexAppServer.open(roots[0] ?? homedir(), () => undefined, () => undefined, { experimental: task.organization });
+    const nativeProjects = listCodexProjects(app, roots);
     try {
       const pins = task.organization ? await readCodexPins() : {};
       const archived = task.archived === true;
@@ -125,7 +127,7 @@ export async function readHarnessLibrary(task: HarnessReadTask, roots: string[],
         return threads;
       };
       const threads = await project(data, archived);
-      if (task.cursor || !task.organization) return { threads, nextCursor: codexText(nextCursor) || null };
+      if (task.cursor || !task.organization) return { threads, nextCursor: codexText(nextCursor) || null, projects: await nativeProjects };
       const recheck = task.recheckThreadIds ?? [];
       const pinned = archived ? [] : pins.threads?.slice(0, 30) ?? [];
       const known = new Set(threads.map((thread) => thread.threadId));
@@ -143,7 +145,7 @@ export async function readHarnessLibrary(task: HarnessReadTask, roots: string[],
       ]);
       for (const thread of priority) known.add(thread.threadId);
       const moved = await loadPriority(recheck.filter((id) => !known.has(id)), !archived);
-      return { threads, nextCursor: codexText(nextCursor) || null, priorityThreads: [...priority, ...moved], projectPins };
+      return { threads, nextCursor: codexText(nextCursor) || null, priorityThreads: [...priority, ...moved], projectPins, projects: await nativeProjects };
     } finally {
       await app.close();
     }
@@ -184,4 +186,27 @@ export async function readHarnessLibrary(task: HarnessReadTask, roots: string[],
   } finally {
     await app.close();
   }
+}
+
+export async function readHarnessLibrary(task: HarnessReadTask, roots: string[], dataDir?: string) {
+  const page = await readHarnessLibraryPage(task, roots, dataDir);
+  if (task.kind !== 'index' || !('threads' in page)) return page;
+  const indexed = page as typeof page & {
+    threads: Array<{ cwd: string; name: string }>;
+    priorityThreads?: Array<{ cwd: string; name: string }>;
+    projectPins?: Array<{ cwd: string }>;
+    projects?: Array<{ cwd: string; name: string }>;
+  };
+  const candidates = [...indexed.threads, ...(indexed.priorityThreads ?? []), ...(indexed.projects ?? []),
+    ...(indexed.projectPins ?? []).map((pin) => ({ ...pin, name: basename(pin.cwd) || pin.cwd }))];
+  const projects: Array<{ cwd: string; name: string }> = [];
+  const seen = new Set<string>();
+  for (const candidate of candidates) {
+    const cwd = await assertAllowed(candidate.cwd, roots).catch(() => null);
+    if (!cwd || seen.has(cwd) || !(await stat(cwd).catch(() => null))?.isDirectory()) continue;
+    seen.add(cwd);
+    projects.push({ cwd, name: (candidate.name || basename(cwd) || cwd).slice(0, 255) });
+    if (projects.length === 500) break;
+  }
+  return { ...page, projects };
 }

@@ -22,7 +22,7 @@ resumePersonalRead(jobId: string, ports: PersonalReadPorts): Promise<PersonalRea
 
 - `journal.load` 区分缺失与损坏，损坏时抛错。`journal.compareAndSet` 按 jobId 和修订号跨进程原子提交，保留 dispatchKey 绑定。活动记录需保留至结算。待报正文仅存在本地受保护的任务状态中，确认后由状态记录替代。租约凭据通过 `leaseTokens` 持久化，日志只存引用。
 - `transport.begin/status/report` 分别接 begin、status 和 result 路由，解包业务响应。报告返回固定状态及 jobId。连接异常或同键异内容可以抛错，节点随后从对账入口恢复。
-- `sharedRoots` 取 Mac 当前 canonical 共享根。`read(root, selection, sharedRoots, signal?)` 接现有 `executePersonalRead` 的定型读操作，保留它的真实路径、文件类型、软硬链接和大小检查。本路夹具给该端口传假读操作。取消信号支持尽力停止和拦截正文，已发生的读取通过回执对账。
+- 服务端批准卡冻结并返回本次 `canonicalRoot`，执行器以它作为唯一读取根；`read(root, selection, [root], signal?)` 接现有 `executePersonalRead` 的定型读操作，保留真实路径、文件类型、软硬链接和大小检查。本路夹具给该端口传假读操作。取消信号支持尽力停止和拦截正文，已发生的读取通过回执对账。
 
 ## 独立验证
 

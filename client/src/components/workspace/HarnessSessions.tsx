@@ -36,7 +36,6 @@ import { HarnessStatusPill, type HarnessStatusTone } from './HarnessThreadChrome
 import { rememberHarnessSession } from '@/lib/harness-navigation.js';
 import { useHashRoute } from '@/hooks/useHashRoute.js';
 import { HarnessProjectPicker, type HarnessProject, type ProjectComputer } from './HarnessProjectPicker.js';
-import type { DirectoryPage } from '../../../../server/src/node-agent/directory-protocol.js';
 import { applyHarnessEvent, HARNESS_ATTACHMENT_LIMIT, HARNESS_LEGACY_IMAGE_LIMIT, HARNESS_TEXT_LIMIT, imageAttachmentBytes, harnessKind, harnessNames, type HarnessKind, type HarnessCatalogPage, type HarnessHistoryPage, type HarnessOrganization,
   type HarnessCommand, type HarnessEvent, type HarnessInputAttachment, type HarnessSnapshot, type HarnessView } from '../../../../server/src/node-agent/harness-protocol.js';
 import '@/components/chat/conversation.css';
@@ -523,6 +522,10 @@ export function HarnessSessions({ id, harness, project: routeProject, navigation
     staleTime: 30_000, retry: false, queryFn: ({ signal }) => discoverPage(null, signal),
     refetchInterval: organizationAvailable ? 30_000 : false,
   });
+  const projectPickerOpen = listProjectPanel.open || picker !== null;
+  useEffect(() => {
+    if (projectPickerOpen) void discoveryHead.refetch();
+  }, [projectPickerOpen, discoveryHead.refetch]);
   const discovery = useInfiniteQuery({
     queryKey: [...discoveryKey, 'more'], enabled: false, retry: false,
     initialPageParam: discoveryHead.data?.next ?? null,
@@ -778,19 +781,12 @@ export function HarnessSessions({ id, harness, project: routeProject, navigation
               if (picker === 'new') setCreateOpen(true);
               listProjectPanel.setOpen(false);
               setPicker(null);
-            }} projects={catalog} computers={listData?.nodes ?? []} value={picker === 'chat' ? current?.locationId : selectedProject?.id}
-              loading={projects.isLoading || list.isLoading} error={projects.error?.message}
-              browse={(nodeId, path) => api<DirectoryPage>(base + '/directories/browse', { method: 'POST', body: json({ nodeId, path }) })}
-              selectDirectory={async (nodeId, path) => {
-                const added = await api<HarnessProject>(base + '/directories/select', { method: 'POST', body: json({ nodeId, path }) });
-                void queryClient.invalidateQueries({ queryKey: ['harness-index', selected.id] });
-                return added;
-              }}
+            }} projects={catalog} value={picker === 'chat' ? current?.locationId : selectedProject?.id}
+              loading={projects.isLoading || list.isLoading || discoveryHead.isFetching || discovery.isFetching}
+              error={projects.error?.message ?? (discoveryError ? t('harness.indexError') : undefined)}
+              hasMore={moreDiscovery} onLoadMore={() => { void discovery.fetchNextPage(); }}
+              onRetry={() => { void discoveryHead.refetch(); }}
               onChange={(item) => {
-                if (item && !catalog.some((p) => p.id === item.id)) {
-                  void list.refetch();
-                  void projects.refetch();
-                }
                 if (picker !== 'chat' || !item || item.id !== current?.locationId) selectProject(item?.id ?? null);
                 setLocationId(item?.id ?? '');
               }} />

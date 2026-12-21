@@ -9,7 +9,7 @@ import * as dsh from './harness-dsh-client.js';
 import * as opencode from './harness-opencode-client.js';
 import * as zcode from './harness-zcode-client.js';
 import * as runtimes from './harness-runtimes.js';
-import { HARNESS_DSH_FEATURE, HARNESS_FEATURE, HARNESS_LIBRARY_FEATURE, HARNESS_RELAY_FEATURE, HARNESS_WORKSPACE_FEATURE } from './harness-protocol.js';
+import { HARNESS_DSH_FEATURE, HARNESS_FEATURE, HARNESS_LIBRARY_FEATURE, HARNESS_RELAY_FEATURE, HARNESS_WORKSPACE_FEATURE, harnessReadResultSchemas, withoutHarnessNativeProjects } from './harness-protocol.js';
 
 const TOKEN = 'node-token-VERY-SECRET';
 const SERVER = 'http://127.0.0.1:9';
@@ -80,6 +80,23 @@ describe('wwa-node revocation and heartbeat', () => {
     delete process.env.DOVUN_NODE_LOG;
     return dir;
   }
+
+  it('starts a paired executor without legacy roots', async () => {
+    const dir = await temp();
+    const agent = new NodeAgent({ server: SERVER, token: TOKEN, roots: [], dataDir: dir }, async () => lease({}), { runner: runnerFake().runner });
+    try {
+      expect((agent as unknown as { config: { roots: string[] } }).config.roots).toEqual([]);
+    } finally {
+      await agent.shutdown('signal');
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('keeps native project fields away from peers that did not negotiate them', () => {
+    const page = { threads: [], nextCursor: null, projects: [{ cwd: '/native/project', name: 'project' }] };
+    expect(harnessReadResultSchemas.index.parse(page)).toEqual(page);
+    expect(withoutHarnessNativeProjects(page)).toEqual({ threads: [], nextCursor: null });
+  });
 
   it('keeps the event loop referenced while the relay handshake is pending', async () => {
     const dir = await temp();

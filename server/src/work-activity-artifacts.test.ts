@@ -81,7 +81,8 @@ async function fixture(targetKind: 'project' | 'directory' = 'project') {
   const readEvidence = vi.fn(async (): Promise<WorkActivityArtifactEvidence | null> => evidence);
   let roots = [cwd];
   const currentFile = async () => {
-    const file = await readHarnessActivitySvg(message, native, cwd, roots);
+    const allowedRoots = targetKind === 'project' ? [cwd] : roots;
+    const file = await readHarnessActivitySvg(message, native, cwd, allowedRoots);
     if (file.status === 'unavailable') return file;
     return { ...file, binding: {
       execution, target: { nodeId: node.id, locationId: location.id, pairingRevision: node.pairingRevision },
@@ -206,11 +207,13 @@ describe('work activity SVG references', () => {
     expect(await f.references()).toMatchObject([{ contentHash: hash(svg) }]);
   });
 
-  it('rechecks current shared roots and paired project state when reopening a reference', async () => {
+  it('keeps native project reads independent of shared roots and rechecks project state', async () => {
     const f = await fixture();
     const { artifact } = await capture(f);
+    f.readSvg.mockClear();
     f.revokeRoots();
-    expect(await f.read(artifact.id)).toEqual({ status: 'unavailable', reason: 'permission_revoked' });
+    expect(await f.read(artifact.id)).toMatchObject({ status: 'available' });
+    expect(f.readSvg).toHaveBeenCalledTimes(1);
     f.readSvg.mockClear();
     await prisma.project.update({ where: { id: f.project.id }, data: { archivedAt: now() } });
     expect(await f.read(artifact.id)).toEqual({ status: 'unavailable', reason: 'permission_revoked' });

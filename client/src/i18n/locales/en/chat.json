@@ -47,9 +47,7 @@
     }
   },
   "personal": {
-    "addProjectTitle": "Add this folder to the personal assistant?",
-    "addProjectHint": "You can select this project in the personal assistant. Confirm the operation and scope each time you read from it.",
-    "addProject": "Add project",
+    "projectDiscoveryFailed": "Some Harness projects could not be discovered. Retry or use the projects already found.",
     "olderVersions": "Earlier versions",
     "queued": "Waiting for delivery",
     "latest": "Back to latest",

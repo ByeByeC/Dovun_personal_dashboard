@@ -18,11 +18,12 @@ export async function git(cwd: string, args: string[], options: { timeoutMs?: nu
 async function gitOk(cwd: string, args: string[]) { try { await git(cwd, args); return true; } catch { return false; } }
 export function inside(root: string, path: string) { const rel = relative(resolve(root), resolve(path)); return rel === '' || (!rel.startsWith(`..${sep}`) && rel !== '..' && !isAbsolute(rel)); }
 
-/** The path must resolve inside one of the roots configured on THIS machine; the server cannot widen them. */
+/** Empty roots mean a paired device; non-empty roots constrain access to those canonical trees. */
 export async function assertAllowed(path: string, roots: string[]) {
   if (!isAbsolute(path)) throw new NodeError('PATH_NOT_ABSOLUTE', `路径必须是绝对路径：${path}`);
   let actual: string;
   try { actual = await realpath(path); } catch { throw new NodeError('PATH_NOT_FOUND', `路径不存在：${path}`); }
+  if (!roots.length) return actual;
   for (const root of roots) {
     const canonical = await realpath(root).catch(() => null);
     if (canonical && inside(canonical, actual)) return actual;

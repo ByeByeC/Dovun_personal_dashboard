@@ -58,7 +58,7 @@ afterAll(async () => {
     await prisma.project.delete({ where: { id: projectId } });
   }
   await prisma.agentNode.deleteMany({ where: { id: { in: nodeIds } } });
-  for (const key of ['CODEX_HOME', 'DOVUN_CODEX_BIN', 'DOVUN_RUNNER_DIR', 'HARNESS_TEST_CALLS', 'HARNESS_TEST_HISTORY', 'HARNESS_TEST_LIBRARY', 'HARNESS_TEST_TURNS']) {
+  for (const key of ['CODEX_HOME', 'DOVUN_CODEX_BIN', 'DOVUN_RUNNER_DIR', 'HARNESS_TEST_CALLS', 'HARNESS_TEST_HISTORY', 'HARNESS_TEST_LIBRARY', 'HARNESS_TEST_TURNS', 'HARNESS_TEST_PROJECTS']) {
     if (savedEnv[key] === undefined) delete process.env[key]; else process.env[key] = savedEnv[key];
   }
   if (folder) await rm(folder, { recursive: true, force: true, maxRetries: 3 });
@@ -321,14 +321,15 @@ it('accepts a directory listing only from the paired computer handling the reque
   expect((await lease(target.token)).directoryRequests).toBeUndefined();
 });
 
-it('indexes approved projects and promotes a frozen queue exactly once before branching the original session', async () => {
+it('indexes paired native projects and promotes a frozen queue exactly once before branching the original session', async () => {
   const owner = ownerRequest(app);
   const { node, token } = data(await owner.post('/api/nodes').send({ name: 'Workspace computer' }));
   nodeIds.push(node.id);
   const project = join(folder, 'indexed');
   const outside = join(folder, 'outside');
+  const empty = join(folder, 'empty-native-project');
   const library = join(folder, 'codex-library');
-  await Promise.all([mkdir(project), mkdir(outside), mkdir(library)]);
+  await Promise.all([mkdir(project), mkdir(outside), mkdir(empty), mkdir(library)]);
   const cwd = await realpath(project);
   const turns = join(folder, 'workspace-turns');
   process.env.HARNESS_TEST_LIBRARY = library;
@@ -341,6 +342,7 @@ it('indexes approved projects and promotes a frozen queue exactly once before br
     writeFile(join(library, id + '.json'), JSON.stringify({
       thread: { id, cwd: location, name: id, updatedAt: Math.floor(date.getTime() / 1000) }, turns: [],
     }))));
+  process.env.HARNESS_TEST_PROJECTS = JSON.stringify([{ id: 'empty-native', name: 'Empty native project', roots: [{ path: empty }] }]);
   let loseReceipt = true;
   const http: typeof fetch = async (url, init) => {
     const payload = typeof init?.body === 'string' ? JSON.parse(init.body) : null;
@@ -367,14 +369,21 @@ it('indexes approved projects and promotes a frozen queue exactly once before br
     return result;
   }
   data(await fetchWhilePolling(owner.post(base + '/native/index').send({ nodeId: node.id })));
-  const indexed = data(await owner.get(base)).sessions.filter((row: { nodeId: string }) => row.nodeId === node.id);
-  expect(indexed).toHaveLength(1);
-  expect(indexed[0]).toMatchObject({ projectName: 'indexed', threadId: 'allowed-thread', title: 'allowed-thread' });
-  const { locationId } = indexed[0];
-  await prisma.harnessSession.update({ where: { id: indexed[0].id }, data: { cwd: outside } });
+  delete process.env.HARNESS_TEST_PROJECTS;
+  data(await fetchWhilePolling(owner.post(base + '/native/index').send({ nodeId: node.id })));
+  const listed = data(await owner.get(base));
+  expect(listed.directories).toContainEqual(expect.objectContaining({ nodeId: node.id, path: await realpath(empty), projectName: 'Empty native project' }));
+  expect(await prisma.harnessDirectory.count({ where: { nodeId: node.id } })).toBe(3);
+  const indexed = listed.sessions.filter((row: { nodeId: string }) => row.nodeId === node.id);
+  expect(indexed).toHaveLength(2);
+  const allowed = indexed.find((row: { threadId: string }) => row.threadId === 'allowed-thread');
+  expect(allowed).toMatchObject({ projectName: 'indexed', threadId: 'allowed-thread', title: 'allowed-thread' });
+  expect(indexed).toContainEqual(expect.objectContaining({ threadId: 'outside-thread', projectName: 'outside' }));
+  const { locationId } = allowed;
+  await prisma.harnessSession.update({ where: { id: allowed.id }, data: { cwd: outside } });
   const collision = await fetchWhilePolling(owner.post(base + '/native/open').send({ nodeId: node.id, locationId, threadId: 'allowed-thread' }));
   expect(collision.status).toBe(409);
-  await prisma.harnessSession.update({ where: { id: indexed[0].id }, data: { cwd } });
+  await prisma.harnessSession.update({ where: { id: allowed.id }, data: { cwd } });
   const created = data(await owner.post(base).send({ nodeId: node.id, locationId, commandId: 'workspace-start' }));
   const url = base + '/' + created.sessionId;
   const detail = async (permissions = true) => data<{ snapshot: HarnessSnapshot }>(await owner.get(url + '?timeline=1&settings=1&workspace=1' + (permissions ? '&permissions=1' : '')));
@@ -449,6 +458,12 @@ it('indexes approved projects and promotes a frozen queue exactly once before br
   expect(firstPage.sessions).toHaveLength(100);
   expect(secondPage.nextCursor).toBeNull();
   expect(new Set([...firstPage.sessions, ...secondPage.sessions].map((row) => row.id)).size).toBe(107);
+
+  const outsideProject = indexed.find((row: { threadId: string }) => row.threadId === 'outside-thread');
+  const outsideCreated = data(await owner.post(base).send({ nodeId: node.id, locationId: outsideProject.locationId, commandId: 'workspace-outside-start' }));
+  const outsideUrl = base + '/' + outsideCreated.sessionId;
+  await until(agent, async () => data(await owner.get(outsideUrl + '/commands/workspace-outside-start')).status === 'accepted');
+  expect(data(await owner.get(outsideUrl))).toMatchObject({ projectName: 'outside', status: 'ready' });
 }, 25_000);
 
 it('imports old native pins, group changes and archive moves without changing the Dovun session ID', async () => {
@@ -492,9 +507,12 @@ it('imports old native pins, group changes and archive moves without changing th
     await index();
     const initial = await list();
     expect(initial.projectPins).toContainEqual({ nodeId: node.id, cwd, order: 0 });
-    expect(initial.projectPins.some((pin: { cwd: string }) => pin.cwd === outside)).toBe(false);
-    expect(rows(initial).map((row) => row.threadId)).toEqual([first, second]);
-    const [oldFirst, oldSecond] = rows(initial);
+    expect(initial.projectPins.some((pin: { cwd: string }) => pin.cwd === outside)).toBe(true);
+    const prioritized = rows(initial).filter((row) => row.threadId === first || row.threadId === second);
+    expect(prioritized.map((row) => row.threadId)).toEqual([first, second]);
+    expect(rows(initial).some((row) => row.threadId === 'hidden-0')).toBe(true);
+    const oldFirst = rows(initial).find((row) => row.threadId === first);
+    const oldSecond = rows(initial).find((row) => row.threadId === second);
     locationId = oldFirst.locationId;
     expect(oldFirst).toMatchObject({ pinned: true, pinOrder: 0, organization: { group } });
     const secondUrl = base + '/' + oldSecond.id;
@@ -577,8 +595,10 @@ it('indexes ZCode by project and resumes the native session without sending a du
     await whilePolling(owner.post(base + '/native/index').send({ nodeId: node.id, harness: 'zcode' }));
     const listed = data(await owner.get(base + '?harness=zcode'));
     const indexed = listed.sessions.filter(({ nodeId }: { nodeId: string }) => nodeId === node.id);
-    expect(indexed).toMatchObject([{ harness: 'zcode', threadId: oldId, projectName: 'zcode-project' }]);
-    const id = indexed[0].id;
+    expect(indexed).toContainEqual(expect.objectContaining({ threadId: 'sess_outside_zcode' }));
+    const original = indexed.find((row: { threadId: string }) => row.threadId === oldId);
+    expect(original).toMatchObject({ harness: 'zcode', threadId: oldId, projectName: 'zcode-project' });
+    const id = original.id;
     const url = base + '/' + id;
     const latest = await whilePolling(owner.post(url + '/history').send({}));
     expect(latest.view.messages.at(-1).text).toBe('Old ZCode message 44');
@@ -586,7 +606,7 @@ it('indexes ZCode by project and resumes the native session without sending a du
     expect(earlier.view.messages[0].text).toBe('Old ZCode message 0');
     const detail = async () => data(await owner.get(url + '?timeline=1&settings=1&workspace=1'));
     // Opening the same native thread through the project catalog keeps the original Dovun conversation.
-    expect(await whilePolling(owner.post(base + '/native/open').send({ nodeId: node.id, locationId: indexed[0].locationId, threadId: oldId, harness: 'zcode' })))
+    expect(await whilePolling(owner.post(base + '/native/open').send({ nodeId: node.id, locationId: original.locationId, threadId: oldId, harness: 'zcode' })))
       .toMatchObject({ sessionId: id });
     const auth = await ownerSession(app);
     const stream = await fetch(origin + url + '/events?timeline=1', {
@@ -715,13 +735,15 @@ it('indexes OpenCode by project and resumes the native session without sending a
     await whilePolling(owner.post(base + '/native/index').send({ nodeId: node.id, harness: 'opencode' }));
     const listed = data(await owner.get(base + '?harness=opencode'));
     const indexed = listed.sessions.filter(({ nodeId }: { nodeId: string }) => nodeId === node.id);
-    expect(indexed).toMatchObject([{ harness: 'opencode', threadId: oldId, title: 'Existing OpenCode conversation', projectName: 'opencode-project' }]);
-    const id = indexed[0].id;
+    expect(indexed).toContainEqual(expect.objectContaining({ threadId: 'ses_test_outside' }));
+    const original = indexed.find((row: { threadId: string }) => row.threadId === oldId);
+    expect(original).toMatchObject({ harness: 'opencode', threadId: oldId, title: 'Existing OpenCode conversation', projectName: 'opencode-project' });
+    const id = original.id;
     const url = base + '/' + id;
     const latest = await whilePolling(owner.post(url + '/history').send({}));
     expect(latest.view.messages.map((row: { text: string }) => row.text)).toEqual(['Old OpenCode message', 'Old OpenCode answer']);
     // Opening the same native thread through the project catalog keeps the original Dovun conversation.
-    expect(await whilePolling(owner.post(base + '/native/open').send({ nodeId: node.id, locationId: indexed[0].locationId, threadId: oldId, harness: 'opencode' })))
+    expect(await whilePolling(owner.post(base + '/native/open').send({ nodeId: node.id, locationId: original.locationId, threadId: oldId, harness: 'opencode' })))
       .toMatchObject({ sessionId: id });
     const detail = async () => data(await owner.get(url + '?timeline=1&settings=1&workspace=1'));
     const auth = await ownerSession(app);
@@ -932,7 +954,7 @@ it('reports a failed restore of a stored DSH conversation and retries it from th
     await until(agent, async () => data(await owner.get(base)).nodes.find((item: { id: string }) => item.id === node.id)?.harnesses.includes('dsh'));
     await polling(owner.post(base + '/native/index').send({ nodeId: node.id, harness: 'dsh' }));
     const indexed = data(await owner.get(base + '?harness=dsh')).sessions
-      .find((item: { nodeId: string }) => item.nodeId === node.id);
+      .find((item: { nodeId: string; threadId: string }) => item.nodeId === node.id && item.threadId === oldId);
     sessionId = indexed.id;
     const url = base + '/' + sessionId;
     expect(await row()).toMatchObject({ threadId: oldId, status: 'stored', epoch: 0, error: null });

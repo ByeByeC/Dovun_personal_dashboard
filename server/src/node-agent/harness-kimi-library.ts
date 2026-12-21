@@ -1,3 +1,4 @@
+import { homedir } from 'node:os';
 import { CodexRejected } from './harness-codex.js';
 import { AcpError, type AcpConnection } from './harness-acp.js';
 import { assertAllowed } from './git.js';
@@ -63,7 +64,7 @@ async function listNative(roots: string[], cwd?: string) {
   const requested = cwd ? await assertAllowed(cwd, roots).catch(() => null) : null;
   if (cwd && !requested) return [];
   const updates: Frame[] = [];
-  const rows = await withKimi(requested ?? roots[0], updates, (acp) => summaries(acp, cwd));
+  const rows = await withKimi(requested ?? roots[0] ?? homedir(), updates, (acp) => summaries(acp, cwd));
   const found: Array<{ summary: Summary; thread: ReturnType<typeof thread> }> = [];
   for (const summary of rows) {
     const verified = await assertAllowed(summary.cwd, roots).catch(() => null);

@@ -88,14 +88,14 @@ describe('orchestration through a local executor', () => {
     git(repo, 'init', '-b', 'main'); await writeFile(join(repo, 'README.md'), '# demo\n'); git(repo, 'add', '-A'); git(repo, 'commit', '-m', 'init'); git(repo, 'remote', 'add', 'origin', remote);
     const node = await makeNode('laptop', [code]);
 
-    // Binding: the node verifies a path; a path outside its roots is refused locally.
+    // Pairing trusts the computer; project verification canonicalizes any native repository path.
     const project = data(await owner().post('/api/projects').send({ name: 'demo', defaultBranch: 'main', defaultProvider: 'codex' }));
     created.projects.push(project.id);
     const outside = await mkdtemp(join(tmpdir(), 'wwa-outside-')); git(outside, 'init', '-b', 'main');
     data(await owner().post(`/api/projects/${project.id}/locations`).send({ nodeId: node.id, path: outside }));
-    await drive(node.agent, async () => (await prisma.projectLocation.findFirst({ where: { projectId: project.id } }))?.status !== 'pending', 15_000);
+    await drive(node.agent, async () => (await prisma.projectLocation.findFirst({ where: { projectId: project.id } }))?.status === 'verified', 15_000);
     await node.agent.idle(); await node.agent.pollOnce();
-    expect((await prisma.projectLocation.findFirstOrThrow({ where: { projectId: project.id } })).error).toContain('PATH_NOT_ALLOWED');
+    expect((await prisma.projectLocation.findFirstOrThrow({ where: { projectId: project.id } })).error).toBeNull();
     await rm(outside, { recursive: true, force: true });
     data(await owner().post(`/api/projects/${project.id}/locations`).send({ nodeId: node.id, path: repo, replace: true }));
     await drive(node.agent, async () => (await prisma.projectLocation.findFirst({ where: { projectId: project.id } }))?.status === 'verified', 15_000);

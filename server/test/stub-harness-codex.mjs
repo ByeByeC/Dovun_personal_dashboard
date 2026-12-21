@@ -155,6 +155,9 @@ for await (const line of createInterface({ input: process.stdin })) {
         const { thread } = read(join(library, name));
         if (thread.projectId) projects.set(thread.projectId, { id: thread.projectId, roots: [{ path: thread.cwd }] });
       }
+      for (const project of process.env.HARNESS_TEST_PROJECTS ? JSON.parse(process.env.HARNESS_TEST_PROJECTS) : []) {
+        projects.set(project.id, project);
+      }
       reply(id, { data: [...projects.values()], nextCursor: null });
       break;
     }

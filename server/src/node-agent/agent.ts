@@ -22,10 +22,10 @@ import { zcodeAvailable } from './harness-zcode-client.js';
 import { grokHarnessAvailable } from './harness-runtimes.js';
 import { kimiAvailable } from './harness-kimi-client.js';
 import {
-  HARNESS_ADAPTERS_FEATURE, HARNESS_ADVANCED_PERMISSIONS_FEATURE, HARNESS_DSH_FEATURE, HARNESS_DSH_SETTINGS_FEATURE, HARNESS_FEATURE, HARNESS_KIMI_FEATURE, HARNESS_LARGE_IMAGES_FEATURE, HARNESS_LIBRARY_FEATURE, HARNESS_LIBRARY_LEASES, HARNESS_LIBRARY_READS, HARNESS_ORGANIZATION_FEATURE, HARNESS_PERMISSIONS_FEATURE, HARNESS_RELAY_FEATURE, HARNESS_SETTINGS_FEATURE, HARNESS_OPENCODE_SETTINGS_FEATURE, HARNESS_MODEL_SELECTION_FEATURE, HARNESS_TIMELINE_FEATURE, HARNESS_WORKSPACE_FEATURE, HARNESS_ZCODE_LIVE_FEATURE,
+  HARNESS_ADAPTERS_FEATURE, HARNESS_ADVANCED_PERMISSIONS_FEATURE, HARNESS_DSH_FEATURE, HARNESS_DSH_SETTINGS_FEATURE, HARNESS_FEATURE, HARNESS_KIMI_FEATURE, HARNESS_LARGE_IMAGES_FEATURE, HARNESS_LIBRARY_FEATURE, HARNESS_LIBRARY_LEASES, HARNESS_LIBRARY_READS, HARNESS_NATIVE_PROJECTS_FEATURE, HARNESS_ORGANIZATION_FEATURE, HARNESS_PERMISSIONS_FEATURE, HARNESS_RELAY_FEATURE, HARNESS_SETTINGS_FEATURE, HARNESS_OPENCODE_SETTINGS_FEATURE, HARNESS_MODEL_SELECTION_FEATURE, HARNESS_TIMELINE_FEATURE, HARNESS_WORKSPACE_FEATURE, HARNESS_ZCODE_LIVE_FEATURE,
   harnessLeaseSchema, harnessLibraryLeaseSchema, harnessReadTaskSchema, type HarnessKind, type HarnessLease, type HarnessReadTask, type HarnessSync,
   HARNESS_MESSAGE_ORIGIN_FEATURE, HARNESS_ZCODE_CREATE_FEATURE, HARNESS_ZCODE_SESSION_MODEL_FEATURE,
-  withoutHarnessMessageOrigins, withoutHarnessSyncMessageOrigins, withoutHarnessZCodeSessionModel, withoutHarnessSyncZCodeSessionModel,
+  withoutHarnessMessageOrigins, withoutHarnessSyncMessageOrigins, withoutHarnessZCodeSessionModel, withoutHarnessSyncZCodeSessionModel, withoutHarnessNativeProjects,
 } from './harness-protocol.js';
 import { DIRECTORY_FEATURE, directoryTaskSchema, type DirectoryTask } from './directory-protocol.js';
 import { readDirectory } from './directories.js';
@@ -152,7 +152,6 @@ export class NodeAgent {
   private readonly relayWaiters = new Map<string, RelayWaiter[]>();
   constructor(private readonly config: NodeConfig, private readonly http: typeof fetch = fetch, private readonly hooks: NodeAgentHooks = {}) {
     this.readFiles = personalReadFiles(config.dataDir);
-    if (!config.roots.length) throw new Error('至少需要一个允许的目录（--roots）');
     // The runner supervisor keeps its control files under DOVUN_RUNNER_DIR; give it this node's own data directory.
      process.env.DOVUN_RUNNER_DIR = resolve(config.dataDir, 'runner');
   }
@@ -199,6 +198,7 @@ export class NodeAgent {
             'X-Dovun-Harness-Permissions': HARNESS_PERMISSIONS_FEATURE,
             'X-Dovun-Harness-Advanced-Permissions': HARNESS_ADVANCED_PERMISSIONS_FEATURE,
             'X-Dovun-Harness-Organization': HARNESS_ORGANIZATION_FEATURE,
+            'X-Dovun-Harness-Native-Projects': HARNESS_NATIVE_PROJECTS_FEATURE,
             'X-Dovun-Harness-Message-Origin': HARNESS_MESSAGE_ORIGIN_FEATURE,
             'X-Dovun-Harness-ZCode-Live': HARNESS_ZCODE_LIVE_FEATURE,
             'X-Dovun-Harness-ZCode-Session-Model': HARNESS_ZCODE_SESSION_MODEL_FEATURE,
@@ -231,6 +231,7 @@ export class NodeAgent {
         this.serverAccepts.delete(DIRECTORY_FEATURE);
         this.serverAccepts.delete(HARNESS_LIBRARY_FEATURE);
         this.serverAccepts.delete(HARNESS_ORGANIZATION_FEATURE);
+        this.serverAccepts.delete(HARNESS_NATIVE_PROJECTS_FEATURE);
         this.serverAccepts.delete(HARNESS_MESSAGE_ORIGIN_FEATURE);
         this.serverAccepts.delete(HARNESS_SETTINGS_FEATURE);
         this.serverAccepts.delete(HARNESS_OPENCODE_SETTINGS_FEATURE);
@@ -347,11 +348,6 @@ export class NodeAgent {
         begin: (_id, input) => this.api(path + '/personal-read/begin', input),
         status: (_id, input) => this.api(path + '/personal-read/status', input),
         report: (_id, input) => this.api(path + '/result', input, 0, true),
-      },
-      sharedRoots: async () => {
-        await this.refreshSharedRoots();
-        return (await Promise.all(this.config.roots.map(root => realpath(root).catch(() => null))))
-          .filter((root): root is string => root !== null);
       },
       read: executePersonalRead,
     };
@@ -661,7 +657,7 @@ export class NodeAgent {
     if (!controller) {
       // Keep the original storage key for the pre-upgrade conversation and its command receipts.
       const binding = `${this.config.server}/${nodeId}${library ? `/${lease.sessionId}` : ''}`;
-      controller = new HarnessController(this.config.dataDir, binding, this.config.roots,
+      controller = new HarnessController(this.config.dataDir, binding, [],
         (id, payload) => {
           return this.deliverSync(id, payload);
         }, library, lease.harness, this.serverAccepts.has(HARNESS_ZCODE_SESSION_MODEL_FEATURE));
@@ -686,16 +682,16 @@ export class NodeAgent {
       const active = task.kind === 'history' && task.harness === 'kimi'
         ? await this.activeKimiHistory(task).catch((error) => ({ error: this.summary(error) || '无法读取 Kimi 对话' }))
         : null;
-      const reply = active ?? (this.config.roots.length
-        ? await readHarnessLibrary(task, this.config.roots, this.config.dataDir).catch((error) => ({ error: this.summary(error) || '无法读取 Codex 对话' }))
-        : { error: '这台电脑当前没有共享目录' });
+      const reply = active ?? await readHarnessLibrary(task, [], this.config.dataDir)
+        .catch((error) => ({ error: this.summary(error) || '无法读取 Codex 对话' }));
       if (this.stopped) return;
       if ('view' in reply) {
         let view = reply.view;
         if (!this.serverAccepts.has(HARNESS_ZCODE_SESSION_MODEL_FEATURE)) view = withoutHarnessZCodeSessionModel(view);
         if (!this.serverAccepts.has(HARNESS_MESSAGE_ORIGIN_FEATURE)) view = withoutHarnessMessageOrigins(view);
         await this.api('/harness-library/' + task.id, { ...reply, view });
-      } else await this.api('/harness-library/' + task.id, reply);
+      } else await this.api('/harness-library/' + task.id,
+        this.serverAccepts.has(HARNESS_NATIVE_PROJECTS_FEATURE) ? reply : withoutHarnessNativeProjects(reply));
     } catch (error) { this.rememberError(error); }
     finally { this.readingHarnesses.delete(task.id); }
   }
@@ -815,10 +811,10 @@ export class NodeAgent {
 
   private async perform(entry: Journal): Promise<unknown> {
     const { job } = entry;
-    if (job.kind === 'probe') return probe(probePayloadSchema.parse(job.payload).path, this.config.roots);
+    if (job.kind === 'probe') return probe(probePayloadSchema.parse(job.payload).path, []);
     if (job.kind === 'prepare') {
       const payload = preparePayloadSchema.parse(job.payload);
-      const repo = await assertAllowed(payload.repoPath, this.config.roots);
+      const repo = await assertAllowed(payload.repoPath, []);
       return prepareWorktree(repo, this.config.dataDir, payload);
     }
     if (job.kind === 'push') {
@@ -841,7 +837,7 @@ export class NodeAgent {
 
   private async performRun(entry: Journal) {
     const payload = runPayloadSchema.parse(entry.job.payload);
-    const repo = await assertAllowed(payload.repoPath, this.config.roots);
+    const repo = await assertAllowed(payload.repoPath, []);
     if (!entry.pre) {
       const worktree = 'existing' in payload.worktree
         ? await assertManagedWorktree(this.config.dataDir, payload.worktree.existing)

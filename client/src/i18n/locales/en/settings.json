@@ -574,19 +574,8 @@
   },
   "computers": {
     "aria": "Controller and computers settings",
-    "lead": "The controller assigns work, reads reports, and accepts results. Computers run Codex / Claude locally. The server never sees your files.",
+    "lead": "Pair a computer once to use its native Harness projects. Harness sandbox and approval settings stay independent.",
     "loadFailed": "Could not load computers",
-    "directories": {
-      "localExecutor": "Local executor",
-      "manage": "Manage shared folders",
-      "hint": "Browse these folders and their subfolders on your phone to add projects. Changes take effect within a few seconds.",
-      "add": "Add shared folders",
-      "remove": "Remove",
-      "removePath": "Remove shared folder {{path}}",
-      "keepOne": "Keep at least one shared folder.",
-      "waiting": "Continue in the desktop dialog.",
-      "timeout": "The desktop app did not respond. Try again."
-    },
     "list": {
       "add": "Add computer",
       "empty": "No computers yet. Add one and it will connect here to pick up work.",
@@ -624,9 +613,6 @@
       "providers": "AI commands",
       "reported": "Reported by this computer",
       "noProvider": "No engine available",
-      "roots": "Allowed directories",
-      "noRoots": "No allowed directories",
-      "rootSep": ", ",
       "concurrency": "Concurrency",
       "concurrencyHint": "Up to {{max}} at once. A round can use fewer.",
       "concurrencyUnknown": "Concurrency has not been reported",
@@ -653,7 +639,7 @@
       "disconnect": "Disconnect this computer",
       "modify": "Change on this computer…",
       "revoke": "Revoke",
-      "remoteNote": "Allowed directories and concurrency are changed in that computer's config.json or command-line arguments.",
+      "remoteNote": "Concurrency is changed in that computer's config.json or command-line arguments.",
       "oldVersion": "This computer did not report a version. After you disconnect it, stop the process on that computer yourself.",
       "jobs_one": "{{count}} task running",
       "jobs_other": "{{count}} tasks running"
@@ -671,7 +657,7 @@
       "namePlaceholder": "For example: My laptop",
       "create": "Create connection command",
       "once": "The token is shown only once. After you close this, you can regenerate the command.",
-      "commandHint": "Run the command below on that computer. Allowed directories can be changed only there.",
+      "commandHint": "Run the command below on that computer. Pairing does not require a workspace sync or folder selection.",
       "copy": "Copy command",
       "copied": "Copied",
       "start": "Start on this computer",
@@ -682,7 +668,7 @@
     "reissue": {
       "title": "Issue a new token",
       "regenerate": "The old token stops working immediately, the running process exits, and in-progress tasks are cancelled. The new command is shown only once.",
-      "modify": "A new token will be issued. The old token stops working immediately, in-progress tasks are cancelled, and the old process exits. Concurrency stays at 2. This computer then asks for allowed directories and starts again.",
+      "modify": "A new token will be issued. The old token stops working immediately, in-progress tasks are cancelled, and the old process exits. Concurrency stays at 2. This computer then starts again with the new pairing.",
       "confirm": "Issue new token"
     },
     "disconnect": {
@@ -690,7 +676,7 @@
       "titleRemote": "Revoke this computer",
       "confirmLocal": "Disconnect this computer",
       "confirmRemote": "Revoke",
-      "localIntro": "This stops the process on this computer, deletes the local configuration (server, token, and allowed directories), and revokes the token.",
+      "localIntro": "This stops the process on this computer, deletes the local pairing configuration, and revokes the token.",
       "remoteIntro": "A remote computer cannot be stopped from here. After you revoke it, the next time it connects it is told to exit. An old version has to be stopped on that computer.",
       "pauseNote": "Running orchestrations that use this computer pause. To continue, dispatch again and choose another computer.",
       "worktrees": "Worktrees are not cleaned up here.",

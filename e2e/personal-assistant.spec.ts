@@ -1,4 +1,9 @@
 import { randomUUID } from 'node:crypto';
+import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
+import { once } from 'node:events';
+import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
 import { expect, test, type APIRequestContext, type Page } from './fixtures.js';
 import { e2eDatabase as db, resetE2eDatabase } from './database.js';
 import { PERSONAL_READ_V2 } from '../server/src/personal/authorization/rules.js';
@@ -227,6 +232,73 @@ personalTest('选择设备后只出现一张单次审批卡，回执回到这一
   await expect(tools.getByRole('button', { name: '长期记忆' })).toBeVisible();
   await tools.press('Escape');
   if ((page.viewportSize()?.width ?? 1200) >= 1024) await expect(panel.getByTestId('personal-tools')).toBeFocused();
+});
+personalTest('自动原生项目无需共享目录，个人读取仍需当轮批准', async ({ page, request }) => {
+  personalTest.skip(process.platform !== 'darwin', '个人助手真实读取执行器目前仅支持 macOS');
+  personalTest.setTimeout(60_000);
+  const folder = await mkdtemp(join(tmpdir(), 'dovun-personal-native-'));
+  const legacy = join(folder, 'legacy');
+  const native = join(folder, 'native-project');
+  await Promise.all([mkdir(legacy), mkdir(native)]);
+  execFileSync('git', ['init', '--quiet', '-b', 'main', native]);
+  const nativePath = await realpath(native);
+  const { data: node } = await (await request.post(api + '/api/nodes', { data: { name: '原生电脑' } })).json();
+  const nodeDir = join(folder, 'node');
+  await mkdir(nodeDir, { recursive: true });
+  await writeFile(join(nodeDir, 'config.json'), JSON.stringify({ server: api, token: node.token, roots: [await realpath(legacy)], maxConcurrent: 1 }), { mode: 0o600 });
+  const missing = join(folder, 'missing-harness');
+  let agent: ChildProcess | undefined = spawn(process.execPath, ['--import', 'tsx', resolve('server/src/node-agent/index.ts'), '--data', nodeDir], {
+    stdio: 'inherit',
+    env: {
+      ...process.env, DOVUN_NODE_MANAGED: 'desktop', DOVUN_CODEX_BIN: resolve('server/test/stub-harness-codex.mjs'),
+      DOVUN_CLAUDE_BIN: missing, DOVUN_ZCODE_BIN: missing, OPENCODE_BIN: missing, DOVUN_GROK_BIN: missing,
+      DOVUN_DSH_BIN: missing, DOVUN_KIMI_BIN: missing,
+      HARNESS_TEST_PROJECTS: JSON.stringify([{ id: 'personal-native', name: '个人原生项目', roots: [{ path: nativePath }] }]),
+    },
+  });
+  try {
+    await expect.poll(async () => {
+      const { data: nodes } = await (await request.get(api + '/api/nodes')).json();
+      const current = nodes.find((item: { id: string }) => item.id === node.node.id);
+      return {
+        online: Boolean(current?.online),
+        harnessWorkspace: Boolean(current?.capabilities?.harnessWorkspace),
+        personalRead: Boolean(current?.capabilities?.personalRead),
+        platform: current?.platform,
+      };
+    }, { timeout: 15_000 }).toEqual({ online: true, harnessWorkspace: true, personalRead: true, platform: `${process.platform}-${process.arch}` });
+    await enter(page);
+    const panel = page.getByTestId('personal-assistant');
+    await panel.getByTestId('personal-tools').click();
+    const tools = page.getByRole('dialog', { name: '输入工具' });
+    await tools.getByRole('button', { name: '引用电脑项目' }).click();
+    await page.getByRole('button', { name: '选择电脑和项目' }).click();
+    const picker = page.getByRole('dialog', { name: '选择项目' });
+    const discovered = picker.getByRole('button', { name: /个人原生项目.*原生电脑/ });
+    await expect(discovered).toBeVisible({ timeout: 15_000 });
+    await expect(picker.getByRole('textbox')).toHaveCount(0);
+    await discovered.click();
+    await page.getByRole('button', { name: '申请这一次读取' }).click();
+    const read = panel.locator('.assistant-turn').filter({ has: page.getByRole('region', { name: '需要你决定' }) });
+    await expect(read).toContainText(nativePath);
+    await expect(read).toContainText('原生电脑');
+    await expect(read).toContainText('个人原生项目');
+    const approval = read.getByRole('region', { name: '需要你决定' });
+    await expect(approval).toContainText('读取当前 Git 分支');
+    await approval.getByRole('button', { name: '批准执行' }).click();
+    await expect(panel.getByTestId('personal-read-receipt')).toHaveText('main');
+  } finally {
+    if (agent && agent.exitCode === null && agent.signalCode === null) {
+      const exited = once(agent, 'exit');
+      agent.kill('SIGTERM');
+      await exited;
+    }
+    await db.harnessSession.deleteMany({ where: { nodeId: node.node.id } });
+    await db.harnessDirectory.deleteMany({ where: { nodeId: node.node.id } });
+    await db.personalProjectDirectory.deleteMany({ where: { nodeId: node.node.id } });
+    await db.agentNode.delete({ where: { id: node.node.id } }).catch(() => undefined);
+    await rm(folder, { recursive: true, force: true });
+  }
 });
 personalTest.afterAll(() => db.$disconnect());
 

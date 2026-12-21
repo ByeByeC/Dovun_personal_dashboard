@@ -14,7 +14,7 @@ import { isServerMode, publicWorkspaceUrl } from '../application/desktop-paths.j
 import { leaseHarness, leaseHarnessLibrary, markHarnessResume, syncHarness } from '../application/harness-sessions.js';
 import { harnessRelayOpen, noteHarnessLease, rememberHarnessRelay } from '../application/harness-relay.js';
 import { pendingHarnessReads, reportHarnessRead } from '../application/harness-library.js';
-import { HARNESS_ADAPTERS_FEATURE, HARNESS_ADVANCED_PERMISSIONS_FEATURE, HARNESS_DSH_FEATURE, HARNESS_DSH_SETTINGS_FEATURE, HARNESS_FEATURE, HARNESS_KIMI_FEATURE, HARNESS_LIBRARY_FEATURE, HARNESS_MESSAGE_ORIGIN_FEATURE, HARNESS_ORGANIZATION_FEATURE, HARNESS_PERMISSIONS_FEATURE, HARNESS_RELAY_FEATURE, HARNESS_SETTINGS_FEATURE, HARNESS_OPENCODE_SETTINGS_FEATURE, HARNESS_MODEL_SELECTION_FEATURE, HARNESS_TIMELINE_FEATURE, HARNESS_LARGE_IMAGES_FEATURE, HARNESS_WORKSPACE_FEATURE, HARNESS_ZCODE_CREATE_FEATURE, HARNESS_ZCODE_LIVE_FEATURE, HARNESS_ZCODE_SESSION_MODEL_FEATURE } from '../node-agent/harness-protocol.js';
+import { HARNESS_ADAPTERS_FEATURE, HARNESS_ADVANCED_PERMISSIONS_FEATURE, HARNESS_DSH_FEATURE, HARNESS_DSH_SETTINGS_FEATURE, HARNESS_FEATURE, HARNESS_KIMI_FEATURE, HARNESS_LIBRARY_FEATURE, HARNESS_MESSAGE_ORIGIN_FEATURE, HARNESS_NATIVE_PROJECTS_FEATURE, HARNESS_ORGANIZATION_FEATURE, HARNESS_PERMISSIONS_FEATURE, HARNESS_RELAY_FEATURE, HARNESS_SETTINGS_FEATURE, HARNESS_OPENCODE_SETTINGS_FEATURE, HARNESS_MODEL_SELECTION_FEATURE, HARNESS_TIMELINE_FEATURE, HARNESS_LARGE_IMAGES_FEATURE, HARNESS_WORKSPACE_FEATURE, HARNESS_ZCODE_CREATE_FEATURE, HARNESS_ZCODE_LIVE_FEATURE, HARNESS_ZCODE_SESSION_MODEL_FEATURE } from '../node-agent/harness-protocol.js';
 import { DIRECTORY_FEATURE } from '../node-agent/directory-protocol.js';
 import { pendingDirectories, reportDirectory } from '../application/harness-directories.js';
 import { harnessWakeCursor, waitForHarnessWork } from '../application/harness-wake.js';
@@ -131,6 +131,7 @@ export function createNodeRouter(personal?: ReturnType<typeof createReadNodeAdap
     const accepts = [...response.accepts, HARNESS_FEATURE];
     if (req.get('X-Dovun-Harness-Library') === HARNESS_LIBRARY_FEATURE) accepts.push(HARNESS_LIBRARY_FEATURE);
     if (req.get('X-Dovun-Harness-Organization') === HARNESS_ORGANIZATION_FEATURE) accepts.push(HARNESS_ORGANIZATION_FEATURE);
+    if (req.get('X-Dovun-Harness-Native-Projects') === HARNESS_NATIVE_PROJECTS_FEATURE) accepts.push(HARNESS_NATIVE_PROJECTS_FEATURE);
     if (req.get('X-Dovun-Harness-Message-Origin') === HARNESS_MESSAGE_ORIGIN_FEATURE) accepts.push(HARNESS_MESSAGE_ORIGIN_FEATURE);
     if (req.get('X-Dovun-Harness-OpenCode-Settings') === HARNESS_OPENCODE_SETTINGS_FEATURE) accepts.push(HARNESS_OPENCODE_SETTINGS_FEATURE);
     if (req.get('X-Dovun-Harness-Settings') === HARNESS_SETTINGS_FEATURE) accepts.push(HARNESS_SETTINGS_FEATURE);

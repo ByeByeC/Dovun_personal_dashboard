@@ -17,7 +17,7 @@ use std::os::windows::process::CommandExt;
 
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, LogicalSize, Manager, RunEvent, Url, WindowEvent};
-use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
+use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_notification::NotificationExt;
 use tauri_plugin_window_state::StateFlags;
 
@@ -226,14 +226,9 @@ pub fn run() {
                         notify(webview.app_handle(), &title, &body);
                         return false;
                     }
-                    if matches!(path, "/dovun-node-status" | "/dovun-node-roots") {
-                        let source = webview.url().ok().filter(|current| webview.label() == "main" && current.origin() == url.origin());
-                        if path == "/dovun-node-status" {
-                            let script = desktop_event_script(&node_status_detail(webview.app_handle(), source.as_ref()));
-                            let _ = webview.eval(script);
-                        } else if let Some(source) = source {
-                            edit_node_roots(webview.app_handle(), source, url);
-                        }
+                    if path == "/dovun-node-status" {
+                        let script = desktop_event_script(&node_status_detail(webview.app_handle()));
+                        let _ = webview.eval(script);
                         return false;
                     }
                     if path == "/dovun-node-pair" {
@@ -826,6 +821,7 @@ fn notify(app: &AppHandle, title: &str, body: &str) {
 struct NodeAgentConfig {
     server: String,
     token: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     roots: Vec<String>,
     max_concurrent: u8,
 }
@@ -847,6 +843,7 @@ fn state_path(data: &Path) -> PathBuf {
     node_dir(data).join("state.json")
 }
 
+#[cfg(test)]
 fn read_node_config(data: &Path) -> Result<NodeAgentConfig, String> {
     let text = fs::read_to_string(node_dir(data).join("config.json")).map_err(|error| error.to_string())?;
     serde_json::from_str(&text).map_err(|error| error.to_string())
@@ -930,21 +927,10 @@ fn node_process_running(app: &AppHandle) -> bool {
     }
 }
 
-fn can_access_shared_roots(server: &str, source: &Url) -> bool {
-    let local_workspace = source.scheme() == "http" && source.host_str() == Some("127.0.0.1")
-        && source.port() == Some(DESKTOP_PORT);
-    local_workspace || server.parse::<Url>().is_ok_and(|server| server.origin() == source.origin())
-}
-
-fn node_status_detail(app: &AppHandle, source: Option<&Url>) -> serde_json::Value {
+fn node_status_detail(app: &AppHandle) -> serde_json::Value {
     let data = data_dir().ok();
     let configured = data.as_ref().is_some_and(|dir| node_dir(dir).join("config.json").exists());
     let state = data.as_ref().and_then(|dir| read_node_state(dir));
-    let shared_roots = source.and_then(|url| {
-        let state = state.as_ref().filter(|state| can_access_shared_roots(&state.server, url))?;
-        let config = read_node_config(data.as_ref()?).ok()?;
-        (config.server.trim_end_matches('/') == state.server).then_some(config.roots)
-    });
     let log_path = data.as_ref().map(|dir| dir.join("logs/node.log").display().to_string());
     serde_json::json!({
         "type": "node-status",
@@ -953,7 +939,6 @@ fn node_status_detail(app: &AppHandle, source: Option<&Url>) -> serde_json::Valu
         "running": node_process_running(app),
         "configured": configured,
         "logPath": log_path,
-        "sharedRoots": shared_roots,
     })
 }
 
@@ -1040,7 +1025,7 @@ fn stop_child_for_unpair(mut child: Child) -> bool {
     }
 }
 
-/// Only http(s) servers and base64url tokens; the folder picker is the user's confirmation of what the executor may touch.
+/// Only http(s) servers and base64url tokens; pairing itself is the device trust decision.
 fn validate_pairing(server: &str, token: &str) -> Result<String, String> {
     let server = server.trim().trim_end_matches('/').to_string();
     let parsed = server.parse::<Url>().map_err(|_| "服务器地址无效".to_string())?;
@@ -1074,95 +1059,6 @@ fn write_node_config(data: &Path, config: &impl Serialize) -> Result<(), String>
     result.map_err(|error| format!("无法保存执行端配置：{error}"))
 }
 
-enum SharedRootsEdit {
-    Add(Vec<PathBuf>),
-    Remove(String),
-}
-
-fn next_shared_roots(mut roots: Vec<String>, edit: SharedRootsEdit) -> Result<Vec<String>, String> {
-    match edit {
-        SharedRootsEdit::Add(folders) => {
-            for folder in folders {
-                let actual = fs::canonicalize(&folder).map_err(|_| tr!("无法打开所选目录", "Could not open the selected folder"))?;
-                let path = if cfg!(windows) { &folder } else { &actual };
-                let path = path.to_str().filter(|path| path.len() <= 4096 && actual.is_dir())
-                    .ok_or_else(|| tr!("所选目录无效", "The selected folder is invalid"))?;
-                if !roots.iter().any(|root| root == path || fs::canonicalize(root).ok().as_ref() == Some(&actual)) {
-                    roots.push(path.to_string());
-                }
-            }
-            if roots.len() > 50 { return Err(tr!("最多可以共享 50 个目录", "You can share up to 50 folders")); }
-        }
-        SharedRootsEdit::Remove(path) => {
-            roots.retain(|root| root != &path);
-            if roots.is_empty() { return Err(tr!("请至少保留一个共享目录", "Keep at least one shared folder")); }
-        }
-    }
-    Ok(roots)
-}
-
-fn check_shared_roots_pairing(data: &Path, node: &str, source: &Url) -> Result<NodeState, String> {
-    read_node_state(data).filter(|state| state.node_id == node && can_access_shared_roots(&state.server, source))
-        .ok_or_else(|| tr!("这台电脑的配对已变化，请刷新设置", "This computer's pairing changed. Refresh settings."))
-}
-
-fn save_shared_roots(data: &Path, node: &str, source: &Url, token: &str, edit: SharedRootsEdit) -> Result<Vec<String>, String> {
-    let _lock = NODE_CONFIG_LOCK.lock().expect("node config lock");
-    let state = check_shared_roots_pairing(data, node, source)?;
-    let text = fs::read_to_string(node_dir(data).join("config.json")).map_err(|error| error.to_string())?;
-    let mut document = serde_json::from_str::<serde_json::Value>(&text).map_err(|error| error.to_string())?;
-    let current = serde_json::from_value::<NodeAgentConfig>(document.clone()).map_err(|error| error.to_string())?;
-    if current.token != token || current.server.trim_end_matches('/') != state.server
-        || document.get("revokedAt").and_then(|value| value.as_str()).is_some_and(|value| !value.is_empty()) {
-        return Err(tr!("这台电脑的配对已变化，请刷新设置", "This computer's pairing changed. Refresh settings."));
-    }
-    let roots = next_shared_roots(current.roots, edit)?;
-    if document["roots"] != serde_json::json!(roots) {
-        document["roots"] = serde_json::json!(roots);
-        write_node_config(data, &document)?;
-    }
-    Ok(roots)
-}
-
-fn edit_node_roots(app: &AppHandle, source: Url, url: &Url) {
-    let Some(request_id) = query_value(url, "request").filter(|id| !id.is_empty() && id.len() <= 100) else { return };
-    let node = query_value(url, "node").unwrap_or_default();
-    let pairing = data_dir().and_then(|data| {
-        let _lock = NODE_CONFIG_LOCK.lock().expect("node config lock");
-        let state = check_shared_roots_pairing(&data, &node, &source)?;
-        let original = read_node_config(&data)?;
-        if original.server.trim_end_matches('/') != state.server {
-            return Err(tr!("这台电脑的配对已变化，请刷新设置", "This computer's pairing changed. Refresh settings."));
-        }
-        Ok((data, original.token))
-    });
-    let invalid_pairing = pairing.is_err();
-    let handle = app.clone();
-    let complete = move |edit: Option<SharedRootsEdit>| {
-        let result = pairing.and_then(|(data, token)| {
-            edit.map(|edit| save_shared_roots(&data, &node, &source, &token, edit)).transpose()
-        });
-        let detail = match result {
-            Ok(Some(roots)) => serde_json::json!({ "status": "saved", "roots": roots }),
-            Ok(None) => serde_json::json!({ "status": "cancelled" }),
-            Err(message) => serde_json::json!({ "status": "error", "message": message }),
-        };
-        emit_desktop_for(&handle, &serde_json::json!({ "type": "node-roots", "requestId": request_id, "result": detail }), Some(source));
-    };
-    if invalid_pairing { complete(None); return; }
-    match query_value(url, "action").as_deref() {
-        Some("add") => app.dialog().file().set_title(tr!("添加共享目录", "Add shared folders"))
-            .pick_folders(move |folders| complete(folders.map(|folders| SharedRootsEdit::Add(folders.into_iter().filter_map(|folder| folder.into_path().ok()).collect())))),
-        Some("remove") => {
-            let Some(path) = query_value(url, "path").filter(|path| !path.is_empty() && path.len() <= 4096) else { complete(None); return };
-            let message = tr!("停止共享这个目录？\n{path}", "Stop sharing this folder?\n{path}");
-            app.dialog().message(message).buttons(MessageDialogButtons::OkCancel)
-                .show(move |confirmed| complete(confirmed.then_some(SharedRootsEdit::Remove(path))));
-        }
-        _ => complete(None),
-    }
-}
-
 fn pair_node(app: &AppHandle, server: String, token: String, node: String) {
     let server = match validate_pairing(&server, &token) {
         Ok(server) => server,
@@ -1174,23 +1070,18 @@ fn pair_node(app: &AppHandle, server: String, token: String, node: String) {
         }
     };
     let handle = app.clone();
-    app.dialog().file().set_title("选择允许本机执行端访问的代码目录").pick_folder(move |folder| {
-        let Some(folder) = folder.and_then(|item| item.into_path().ok()) else {
-            emit_desktop(&handle, &pair_detail(false, &tr!("未选择允许目录", "No allowed folder was selected")));
-            return;
-        };
+    thread::spawn(move || {
         // state.json is written before the process starts, so the page can recognize this computer before the first heartbeat.
         let result = data_dir().and_then(|data| {
             let _lock = NODE_CONFIG_LOCK.lock().expect("node config lock");
             if !node.is_empty() { write_node_state(&data, &node, &server)?; }
-            write_node_config(&data, &NodeAgentConfig { server: server.clone(), token: token.clone(), roots: vec![folder.display().to_string()], max_concurrent: 2 })?;
-            Ok(())
+            write_node_config(&data, &NodeAgentConfig { server: server.clone(), token: token.clone(), roots: vec![], max_concurrent: 2 })
         });
         match result {
             Ok(()) => {
                 stop_node_agent(&handle);
                 start_node_agent(&handle);
-                notify(&handle, "本机执行端已启动", &format!("允许目录：{}", folder.display()));
+                notify(&handle, "本机执行端已启动", "电脑已配对");
                 emit_desktop(&handle, &pair_detail(true, &tr!("本机执行端已启动", "The local executor has started")));
             }
             Err(message) => {
@@ -1434,42 +1325,13 @@ mod tests {
     #[test]
     fn node_config_is_written_for_the_bundled_executor() {
         let directory = std::env::temp_dir().join(format!("wwa-node-config-{}", std::process::id()));
-        write_node_config(&directory, &NodeAgentConfig { server: "https://wwa.example.com".to_string(), token: "t".repeat(32), roots: vec!["/code".to_string()], max_concurrent: 2 }).expect("write");
+        write_node_config(&directory, &NodeAgentConfig { server: "https://wwa.example.com".to_string(), token: "t".repeat(32), roots: vec![], max_concurrent: 2 }).expect("write");
         let text = fs::read_to_string(node_dir(&directory).join("config.json")).expect("read");
         let value: serde_json::Value = serde_json::from_str(&text).expect("json");
-        assert_eq!(value["roots"][0], "/code");
+        assert!(value.get("roots").is_none());
+        assert_eq!(value["server"], "https://wwa.example.com");
         assert_eq!(value["maxConcurrent"], 2);
         let _ = fs::remove_dir_all(&directory);
-    }
-
-    #[test]
-    fn shared_folders_keep_the_pairing_and_require_the_same_node_origin_and_token() {
-        let data = std::env::temp_dir().join(format!("dovun-shared-roots-{}", std::process::id()));
-        let first = data.join("first");
-        let second = data.join("next,project");
-        fs::create_dir_all(&first).unwrap();
-        fs::create_dir_all(&second).unwrap();
-        let server = "https://workspace.example";
-        let source = format!("{server}/#/settings").parse::<Url>().unwrap();
-        let first = first.to_str().unwrap().to_string();
-        let config = serde_json::json!({"server": server, "token": "current", "roots": [first], "maxConcurrent": 3, "futureField": true});
-        write_node_state(&data, "mac-1", server).unwrap();
-        write_node_config(&data, &config).unwrap();
-
-        let add = || SharedRootsEdit::Add(vec![second.clone(), second.clone()]);
-        assert!(save_shared_roots(&data, "mac-2", &source, "current", add()).is_err());
-        assert!(save_shared_roots(&data, "mac-1", &"https://other.example".parse().unwrap(), "current", add()).is_err());
-        assert!(save_shared_roots(&data, "mac-1", &source, "stale", add()).is_err());
-        let local_workspace = format!("http://127.0.0.1:{DESKTOP_PORT}/#/settings").parse().unwrap();
-        let roots = save_shared_roots(&data, "mac-1", &local_workspace, "current", add()).unwrap();
-        assert_eq!(roots.len(), 2);
-        assert_eq!(roots[0], first);
-        assert_eq!(save_shared_roots(&data, "mac-1", &source, "current", add()).unwrap(), roots);
-        assert_eq!(save_shared_roots(&data, "mac-1", &source, "current", SharedRootsEdit::Remove(roots[1].clone())).unwrap(), vec![first.clone()]);
-        assert!(save_shared_roots(&data, "mac-1", &source, "current", SharedRootsEdit::Remove(first)).is_err());
-        let saved: serde_json::Value = serde_json::from_slice(&fs::read(node_dir(&data).join("config.json")).unwrap()).unwrap();
-        assert_eq!(saved, config);
-        fs::remove_dir_all(data).unwrap();
     }
 
     #[test]

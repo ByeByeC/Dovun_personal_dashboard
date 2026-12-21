@@ -18,7 +18,7 @@ export function deviceNode(scope: Scope, node: AgentNode): ReadNode {
   const caps = json(node.capabilitiesJson);
   return {
     ...scope, nodeId: node.id, pairingRevision: node.pairingRevision, name: node.name,
-    paired: node.status === 'active' && !node.deletedAt && node.platform === 'darwin',
+    paired: node.status === 'active' && !node.deletedAt && node.platform.startsWith('darwin'),
     personalRead: caps?.personalRead, accepts: caps?.personalRead === PERSONAL_READ_V2 ? [PERSONAL_READ_V2] : [],
     sharedRoots: Array.isArray(caps?.allowedRoots) ? caps.allowedRoots : [],
     onlineUntil: node.lastSeenAt ? new Date(Date.parse(node.lastSeenAt) + NODE_ONLINE_MS).toISOString() : null,

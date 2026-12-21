@@ -13,6 +13,7 @@ import { prisma, personalStore as db } from '../infrastructure/prisma.js';
 import { searchWorkspace } from '../agent/workspace-search.js';
 import { pendingDirectories } from '../application/harness-directories.js';
 import { executePersonalRead, LEGACY_PERSONAL_READ } from '../node-agent/personal-read.js';
+import { PERSONAL_READ_V2 } from './authorization/rules.js';
 import { DIRECTORY_FEATURE } from '../node-agent/directory-protocol.js';
 import { readFacts, sharedPrompt } from './facts.js';
 import { now, timelineFor } from './store.js';
@@ -501,6 +502,28 @@ it('keeps V2 personal jobs out of the legacy node lease and report paths', async
   } finally {
     await db.nodeJob.deleteMany({ where: { nodeId: node.id } });
     await db.agentNode.delete({ where: { id: node.id } });
+  }
+});
+
+it('negotiates personal reads with an architecture-suffixed macOS platform', async () => {
+  const paired = await http('/api/nodes', { name: 'Synthetic Apple Silicon Mac' });
+  expect(paired.status).toBe(200);
+  const nodeId = paired.data.node.id;
+  const auth = { authorization: 'Node ' + paired.data.token, 'x-dovun-personal-read': PERSONAL_READ_V2 };
+  const lease = () => http('/api/v1/node/lease', {
+    max: 0,
+    capabilities: { protocol: 2, platform: 'darwin-arm64', personalRead: PERSONAL_READ_V2, providers: [], maxConcurrent: 1 },
+  }, auth);
+  try {
+    const first = await lease();
+    expect(first.status).toBe(200);
+    expect(first.data.accepts).toContain(PERSONAL_READ_V2);
+    expect((await lease()).data.accepts).toContain(PERSONAL_READ_V2);
+    expect(await db.agentNode.findUniqueOrThrow({ where: { id: nodeId } })).toMatchObject({
+      platform: 'darwin-arm64', capabilitiesJson: expect.stringContaining(PERSONAL_READ_V2),
+    });
+  } finally {
+    await db.agentNode.delete({ where: { id: nodeId } });
   }
 });
 

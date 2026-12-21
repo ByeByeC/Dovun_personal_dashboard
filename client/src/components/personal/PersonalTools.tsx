@@ -10,7 +10,6 @@ import { ConversationSheet } from '@/components/chat/ConversationParts.js';
 import {
   HarnessProjectPicker,
   type HarnessProject,
-  type ProjectComputer,
 } from '@/components/workspace/HarnessProjectPicker.js';
 import { contractPost, personalPath, type Turn } from './personal-contract.js';
 
@@ -33,6 +32,16 @@ type Project = {
   online: boolean;
   supported: boolean;
 };
+type NativeProjectResult = { items: Project[]; discoveryFailed: boolean };
+async function readNativeProjects(line: string): Promise<NativeProjectResult> {
+  const list = await api<{ nodes: Array<{ id: string; online: boolean; harnessWorkspace?: boolean; harnesses?: string[]; supportsHarness?: boolean }> }>('/api/v1/harness-sessions');
+  const reads = list.nodes.filter((node) => node.online && node.harnessWorkspace).flatMap((node) =>
+    (node.harnesses ?? (node.supportsHarness ? ['codex'] : [])).map((harness) =>
+      api('/api/v1/harness-sessions/native/index', { method: 'POST', body: JSON.stringify({ nodeId: node.id, cursor: null, harness }) })));
+  const settled = await Promise.allSettled(reads);
+  const result = await api<{ items: Project[] }>('/api/personal/projects?line=' + line);
+  return { ...result, discoveryFailed: settled.some((result) => result.status === 'rejected') };
+}
 export function PersonalTools({
   tool,
   line,
@@ -97,8 +106,7 @@ export function PersonalTools({
   });
   const projects = useQuery({
     queryKey: ['personal', line, 'projects'],
-    queryFn: () =>
-      api<{ items: Project[]; computers: ProjectComputer[] }>('/api/personal/projects?line=' + line),
+    queryFn: () => readNativeProjects(line),
     enabled: tool === 'device',
   });
   async function perform(action: () => Promise<void>) {
@@ -301,11 +309,9 @@ export function PersonalTools({
               onChange={setProject}
               value={project?.id}
               allowAll={false}
-              folderConfirmation={{
-                title: p('addProjectTitle'),
-                description: p('addProjectHint'),
-                confirm: p('addProject'),
-              }}
+              loading={projects.isLoading || projects.isFetching}
+              error={projects.error?.message ?? (projects.data?.discoveryFailed ? p('projectDiscoveryFailed') : undefined)}
+              onRetry={() => { void projects.refetch(); }}
               projects={(projects.data?.items ?? []).map((v) => ({
                 id: v.id,
                 nodeId: v.nodeId,
@@ -318,13 +324,6 @@ export function PersonalTools({
                     ? t('workspace:harness.updateComputer')
                     : undefined,
               }))}
-              computers={projects.data?.computers ?? []}
-              browse={(nodeId, path) =>
-                api(personalPath('/directories/browse', line), contractPost({ nodeId, path }))
-              }
-              selectDirectory={(nodeId, path) =>
-                api(personalPath('/directories/select', line), contractPost({ nodeId, path }))
-              }
             />
             {project && <p className="break-all text-xs text-muted-foreground">{project.path}</p>}
             <NativeSelect aria-label={p('capability')} value={kind} onChange={(e) => setKind(e.target.value)}>

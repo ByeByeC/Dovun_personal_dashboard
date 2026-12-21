@@ -7,6 +7,7 @@ import { setOrchestratorModel, type OrchestratorModel } from './application/orch
 import { tickAllOrchestrations } from './application/orchestration/service.js';
 import { classifyFailure } from './application/orchestration/checks.js';
 import { capabilitiesSchema, NODE_PROTOCOL_VERSION } from './node-agent/protocol.js';
+import { HARNESS_FEATURE, HARNESS_NATIVE_PROJECTS_FEATURE } from './node-agent/harness-protocol.js';
 import { orchestrationFeed } from './application/orchestration/history.js';
 import { readOrchestration } from './agent/orchestration-tools.js';
 
@@ -94,6 +95,16 @@ afterAll(async () => {
 });
 
 describe('runner settings', () => {
+  it('negotiates native project indexes without changing legacy leases', async () => {
+    const node = await createNode('原生项目协商');
+    const body = { capabilities: caps({ harnessSessions: HARNESS_FEATURE }), activeJobIds: [], max: 0 };
+    const legacy = await lease(node.token, body);
+    expect(legacy.body.data.accepts).not.toContain(HARNESS_NATIVE_PROJECTS_FEATURE);
+    const current = await supertest(app).post('/api/v1/node/lease').set('Authorization', `Node ${node.token}`)
+      .set('X-Dovun-Node-Features', HARNESS_FEATURE).set('X-Dovun-Harness-Native-Projects', HARNESS_NATIVE_PROJECTS_FEATURE).send(body);
+    expect(current.body.data.accepts).toContain(HARNESS_NATIVE_PROJECTS_FEATURE);
+  });
+
   it('revoke cancels in-flight work, pauses running rounds as computer_offline, and does not auto-resume', async () => {
     const node = await createNode('断开的电脑');
     const other = await createNode('另一台电脑');
@@ -206,6 +217,7 @@ describe('runner settings', () => {
     expect(next.node.status).toBe('active');
     expect(next.serverUrl).toBeTruthy();
     expect(next.command).toContain(next.token);
+    expect(next.command).not.toContain('--roots');
     expect(next.cancelledJobIds).toBeUndefined();
     const oldLease = await lease(created.token);
     expect(oldLease.status).toBe(401);

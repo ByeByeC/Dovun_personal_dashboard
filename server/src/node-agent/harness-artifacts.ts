@@ -52,12 +52,13 @@ export function nativeArtifactId(messageId: string, href: string, source: string
   return createHash('sha256').update(JSON.stringify([messageId, href, source])).digest('hex');
 }
 
-/** Only files explicitly linked in a reply and inside this computer's paired roots are published. */
+/** Only files explicitly linked in a reply and inside the current project are published. */
 export async function readHarnessArtifacts(message: HarnessMessage, cwd: string, roots: string[]): Promise<HarnessArtifact[]> {
   const artifacts: HarnessArtifact[] = [];
+  const projectRoots = roots.length ? roots : [cwd];
   for (const href of linkedSvgHrefs(message, cwd)) {
     const path = svgPath(href, cwd)!;
-    const file = await readSvg(path, roots).catch(() => null);
+    const file = await readSvg(path, projectRoots).catch(() => null);
     if (!file) continue;
     const { source } = file;
     const id = nativeArtifactId(message.id, href, source);
@@ -87,7 +88,6 @@ export async function readHarnessActivitySvg(
     if (!path || isAbsolute(path) || /[:\\?\x00-\x1f]/.test(path) || path.split('/').includes('..')) {
       return { status: 'unavailable', reason: 'permission_revoked' };
     }
-    if (!roots.length) return { status: 'unavailable', reason: 'permission_revoked' };
     const folder = await assertAllowed(cwd, roots);
     const file = await readSvg(resolve(folder, path), [folder], true);
     if (!file) return { status: 'unavailable', reason: 'unsupported' };

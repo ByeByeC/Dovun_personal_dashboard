@@ -39,7 +39,6 @@ export type PersonalReadPorts = {
     /** Return {state, receiptId} only for accepted, replayed or withheld reports. */
     report(jobId: string, input: ReadResultReport & { leaseToken: string }): Promise<unknown>;
   };
-  sharedRoots(): Promise<readonly string[]>;
   /** Bottom layer supplies the existing fixed reader with its filesystem revalidation. */
   read(root: string, selection: Selection, sharedRoots: string[], signal?: AbortSignal): Promise<string>;
   signal?: AbortSignal;
@@ -112,7 +111,7 @@ async function readOnce(
   try {
     if (ports.signal?.aborted) return { kind: 'failed', code: 'CANCELLED' };
     if (!beforeDeadline(ports.now(), expiresAt)) return { kind: 'failed', code: 'GRANT_EXPIRED' };
-    const roots = [...await ports.sharedRoots()];
+    const roots = [root];
     if (!isSharedProject(root, roots)) return { kind: 'failed', code: 'LOCAL_SCOPE_CHANGED' };
     if (ports.signal?.aborted) return { kind: 'failed', code: 'CANCELLED' };
     if (!beforeDeadline(ports.now(), expiresAt)) return { kind: 'failed', code: 'GRANT_EXPIRED' };

@@ -75,6 +75,21 @@ describe('global assistant context', () => {
     const result = await execute('read_page_state', { apiKey: true });
     expect(result.success).toBe(false);
   });
+  it('documents device-paired native projects without weakening read or Harness approvals', () => {
+    const settings = appKnowledge.find((row) => row.id === 'settings');
+    const runs = appKnowledge.find((row) => row.id === 'runs');
+    const personal = appKnowledge.find((row) => row.id === 'personal');
+    expect(settings?.identities).toEqual(['work', 'study']);
+    expect(settings?.content).toContain('只需要目标工作区的服务器地址和一次性执行端令牌');
+    expect(settings?.content).toContain('本机副本同步仍独立控制');
+    expect(settings?.content).not.toContain('管理共享目录');
+    expect(runs?.content).toContain('原生项目会自动出现');
+    expect(runs?.content).toContain('不改变任何 Harness 的原生权限');
+    expect(runs?.content).not.toContain('信任并添加');
+    expect(personal?.identities).toEqual(['personal']);
+    expect(personal?.content).toContain('自动发现的 Harness 原生项目');
+    expect(personal?.content).toContain('每次读取都在该轮确认具体设备、项目、操作和范围');
+  });
   it('documents the five work-context layers and their injection boundaries', () => {
     const help = appKnowledge.find((row) => row.id === 'knowledge')?.content ?? '';
     expect(help).toContain('| 层级 | 来源 | 用途边界 | 是否自动注入本次请求 | 是否可写 | 额度与截断 |');

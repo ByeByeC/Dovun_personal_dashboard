@@ -15,6 +15,7 @@ export const HARNESS_OPENCODE_SETTINGS_FEATURE = 'harness_opencode_settings_v1';
 export const HARNESS_PERMISSIONS_FEATURE = 'harness_permissions_v1';
 export const HARNESS_ADVANCED_PERMISSIONS_FEATURE = 'harness_advanced_permissions_v1';
 export const HARNESS_WORKSPACE_FEATURE = 'harness_workspace_v1';
+export const HARNESS_NATIVE_PROJECTS_FEATURE = 'harness_native_projects_v1';
 export const HARNESS_LARGE_IMAGES_FEATURE = 'harness_large_images_v1';
 export const HARNESS_ZCODE_LIVE_FEATURE = 'harness_zcode_live_v1';
 /** Strict older relays understand live ZCode settings but cannot parse this metadata. */
@@ -245,11 +246,14 @@ export const harnessCatalogThreadSchema = z.object({
   threadId: id, title: z.string().max(160), updatedAt: z.string().datetime(), organization: harnessOrganizationSchema.optional(),
 }).strict();
 const harnessIndexThreadSchema = harnessCatalogThreadSchema.extend({ cwd, name: z.string().min(1).max(255) });
+export const harnessNativeProjectSchema = z.object({ cwd, name: z.string().min(1).max(255) }).strict();
+export type HarnessNativeProject = z.infer<typeof harnessNativeProjectSchema>;
 export const harnessCatalogPageSchema = z.object({ threads: z.array(harnessCatalogThreadSchema).max(30), nextCursor: cursor }).strict();
 export const harnessIndexPageSchema = harnessCatalogPageSchema.extend({
   threads: z.array(harnessIndexThreadSchema).max(30),
   priorityThreads: z.array(harnessIndexThreadSchema).max(60).optional(),
   projectPins: harnessProjectPinsSchema.optional(),
+  projects: z.array(harnessNativeProjectSchema).max(500).optional(),
 });
 export const harnessFilesPageSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('directory'), path: z.string().max(4096),
@@ -324,6 +328,13 @@ export type HarnessQueueItem = z.infer<typeof queueItem>;
 export type HarnessReceipt = Extract<HarnessSync, { type: 'receipt' }>;
 
 function withoutMessageOrigin({ clientCommandId: _origin, ...message }: HarnessMessage) { return message; }
+
+export function withoutHarnessNativeProjects<T>(result: T): T {
+  if (!result || typeof result !== 'object' || !('projects' in result)) return result;
+  const projected = { ...result };
+  delete projected.projects;
+  return projected;
+}
 
 export function withoutHarnessMessageOrigins(view: HarnessView): HarnessView {
   return { ...view, messages: view.messages.map(withoutMessageOrigin) };

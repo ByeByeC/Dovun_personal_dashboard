@@ -66,7 +66,7 @@ async function present(row: AgentNode) {
 }
 
 function nodeCommand(serverUrl: string, token: string) {
-  return `node server/dist/node-agent/index.js --server ${serverUrl} --token ${token} --roots <${localize('你的代码目录')}>`;
+  return `node server/dist/node-agent/index.js --server ${serverUrl} --token ${token}`;
 }
 
 function orchestrationUsesNode(row: { nodeId: string | null; extraLocationsJson: string; steps: Array<{ nodeId: string | null }> }, nodeId: string) {
@@ -255,7 +255,7 @@ export class NodeService {
     const input = leaseRequestSchema.parse(raw);
     const at = v2?.adapter.clock() ?? now();
     const expires = new Date(Date.parse(at) + JOB_LEASE_MS).toISOString();
-    const capable = !!v2?.requested && input.capabilities.platform === 'darwin' && input.capabilities.personalRead === PERSONAL_READ_V2;
+    const capable = !!v2?.requested && input.capabilities.platform.startsWith('darwin') && input.capabilities.personalRead === PERSONAL_READ_V2;
     const capabilities = { ...input.capabilities };
     if (capabilities.personalRead === PERSONAL_READ_V2 && !capable) delete capabilities.personalRead;
     return prisma.$transaction(async (tx) => {

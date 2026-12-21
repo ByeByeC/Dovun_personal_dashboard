@@ -313,6 +313,16 @@ export async function indexNativeHarnessThreads(raw: unknown) {
       if (pins !== available.harnessProjectPinsJson) await tx.agentNode.update({ where: { id: nodeId }, data: { harnessProjectPinsJson: pins } });
     }
     const locations = new Map<string, { id: string; name: string }>();
+    for (const project of page.projects ?? []) {
+      const registered = await tx.projectLocation.findFirst({
+        where: { nodeId, path: project.cwd, status: 'verified', project: { archivedAt: null } }, include: { project: true }, orderBy: { id: 'asc' },
+      });
+      const location = registered ? { id: registered.id, name: registered.project.name } : await tx.harnessDirectory.upsert({
+        where: { nodeId_path: { nodeId, path: project.cwd } }, update: { name: project.name },
+        create: { nodeId, path: project.cwd, name: project.name },
+      });
+      locations.set(project.cwd, location);
+    }
     const threads = new Map([...(page.priorityThreads ?? []), ...page.threads].map((thread) => [thread.threadId, thread]));
     for (const thread of threads.values()) {
       const existing = await tx.harnessSession.findUnique({

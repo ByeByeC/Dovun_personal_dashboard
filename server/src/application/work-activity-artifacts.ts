@@ -53,7 +53,7 @@ type ArtifactPorts = {
   // Select the exact entry of the immutable result manifest, not a session snapshot.
   readEvidence(tx: Prisma.TransactionClient, scope: Parameters<ReadResultEvidence>[1], nativeId: string): Promise<WorkActivityArtifactEvidence | null>;
   // The adapter authenticates the responding paired node and its binding. That
-  // node resolves the opaque ID in its manifest and checks its current roots.
+  // node resolves the opaque ID in its manifest and checks the native project root.
   readSvg(binding: ArtifactReadBinding): Promise<ArtifactRead>;
 };
 type Reason = Extract<HarnessActivitySvgRead, { status: 'unavailable' }>['reason'] | 'not_found' | 'superseded';

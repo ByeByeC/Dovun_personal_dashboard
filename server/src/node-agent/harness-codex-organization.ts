@@ -39,6 +39,27 @@ export function codexOrganization(thread: Record<string, unknown>, pins?: string
   return Object.keys(organization).length ? organization : undefined;
 }
 
+export async function listCodexProjects(app: HarnessRuntime, roots: string[]) {
+  const projects = new Map<string, { cwd: string; name: string }>();
+  let cursor: string | null = null;
+  try {
+    for (let page = 0; page < 5; page++) {
+      const result = await app.request('project/list', { limit: 100, cursor });
+      for (const project of items(result.data)) {
+        for (const root of items(project.roots)) {
+          const cwd = await assertAllowed(text(root.path), roots).catch(() => null);
+          if (!cwd || !(await stat(cwd).catch(() => null))?.isDirectory()) continue;
+          const name = text(project.name).trim().slice(0, 255) || cwd.split('/').pop() || cwd;
+          projects.set(cwd, { cwd, name });
+        }
+      }
+      cursor = text(result.nextCursor) || null;
+      if (!cursor) break;
+    }
+    return [...projects.values()].slice(0, 500);
+  } catch { return []; }
+}
+
 export async function readCodexProjectPins(app: HarnessRuntime, projectIds: string[] | undefined, roots: string[]): Promise<HarnessProjectPins | undefined> {
   if (!projectIds) return;
   if (!projectIds.length) return [];

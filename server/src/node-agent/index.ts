@@ -2,7 +2,7 @@
 import { registerDataWriter } from '../shared/data-guard.js';
 import { dirname } from 'node:path';
 import { runtimeEnv, assertCurrentEnvironment } from '../shared/runtime-env.js';
-/** dovun-node entry: `node dist/node-agent/index.js --server URL --token TOKEN --roots DIR[,DIR] [--data DIR] [--max N]`; with only `--data DIR` it runs from the saved config (desktop auto-start). */
+/** dovun-node entry: `node dist/node-agent/index.js --server URL --token TOKEN [--data DIR] [--max N]`; with only `--data DIR` it runs from the saved config (desktop auto-start). */
 import { existsSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { homedir } from 'node:os';
@@ -97,28 +97,26 @@ async function main() {
     console.error(`[wwa-node] ${REVOKED_HINT}`);
     process.exit(3);
   }
-  const rootsArg = desktop ? undefined : arg('roots') ?? runtimeEnv('NODE_ROOTS');
   const config = {
     server: arg('server') ?? runtimeEnv('NODE_SERVER') ?? String(saved.server ?? ''),
     token,
-    // Allowed roots live only in this machine's config; the server can never widen them.
-    roots: rootsFromConfig(rootsArg?.split(',').map((item) => item.trim()) ?? saved.roots),
+    roots: rootsFromConfig(saved.roots),
     maxConcurrent: Math.min(4, Math.max(1, Number(arg('max') ?? saved.maxConcurrent ?? 2))),
     dataDir,
     version: await readPackageVersion(),
   };
-  if (!config.server || !config.token || !config.roots.length) {
-    console.error('用法：wwa-node --server <WWA 地址> --token <执行端令牌> --roots <允许的代码目录，逗号分隔> [--data <数据目录>] [--max <并发 1-4>]');
+  if (!config.server || !config.token) {
+    console.error('用法：wwa-node --server <WWA 地址> --token <执行端令牌> [--data <数据目录>] [--max <并发 1-4>]');
     process.exit(2);
   }
   if (runtimeEnv('NODE_LOGIN_PATH') === '1') await adoptLoginShellPath();
-  // The desktop shell owns config.json. The executor marks a revoked credential separately so it cannot overwrite a local roots edit.
-  if (!desktop) await writeFile(configPath, JSON.stringify({ server: config.server, token: config.token, roots: config.roots, maxConcurrent: config.maxConcurrent }, null, 2), { mode: 0o600 });
+  // The desktop shell owns config.json. The executor records revocation separately.
+  if (!desktop) await writeFile(configPath, JSON.stringify({ server: config.server, token: config.token, maxConcurrent: config.maxConcurrent }, null, 2), { mode: 0o600 });
   const agent = new NodeAgent(config, fetch, desktop ? {
     readRoots: () => readDesktopRoots(configPath, config.token, config.server),
     onRevoked: () => writeFile(revokedTokenPath, tokenDigest, { mode: 0o600 }),
   } : { onRevoked: () => markConfigRevoked(configPath) });
-  console.log(`[wwa-node] 已连接 ${config.server}，允许目录：${config.roots.join(', ')}，并发 ${config.maxConcurrent}`);
+  console.log(`[wwa-node] 已连接 ${config.server}，并发 ${config.maxConcurrent}`);
   let stopping = false;
   const onSignal = () => {
     if (stopping) return;

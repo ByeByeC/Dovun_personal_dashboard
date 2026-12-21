@@ -321,7 +321,7 @@ export function createReadNodeAdapter(runtime: PersonalRuntime, role: RuntimePor
     clock,
     async lease(tx: Tx, node: AgentNode, input: { advertised: boolean; capable: boolean; slots: number; activeJobIds: string[] }, now: string) {
       const line = await currentOwnerTimeline(tx);
-      if (!input.advertised || node.platform !== 'darwin' || role() !== 'coordinator') return;
+      if (!input.advertised || !node.platform.startsWith('darwin') || role() !== 'coordinator') return;
       const jobs: LeasedJob[] = [];
       const cancel: string[] = [];
       if (!line || !input.capable) return { jobs, cancel };
@@ -409,14 +409,14 @@ export function createReadNodeAdapter(runtime: PersonalRuntime, role: RuntimePor
 export async function projectsV2(scope: Scope, now: string) {
   return db.$transaction(async tx => {
     const catalog = await readCatalog(tx, scope);
-    const nodes = await tx.agentNode.findMany({ where: { status: 'active', deletedAt: null, platform: 'darwin' } });
+    const nodes = await tx.agentNode.findMany({ where: { status: 'active', deletedAt: null, platform: { startsWith: 'darwin' } } });
     const eligible = catalog.nodes.filter(node => node.paired && node.personalRead === PERSONAL_READ_V2);
     return {
       items: catalog.locations.flatMap(location => {
         const node = eligible.find(item => item.nodeId === location.nodeId);
         if (!node) return [];
         return [{ id: location.locationId, name: location.name, path: location.canonicalRoot, nodeId: node.nodeId,
-          computer: node.name, online: readNodeOnline(node, now), supported: isSharedProject(location.canonicalRoot, node.sharedRoots) }];
+          computer: node.name, online: readNodeOnline(node, now), supported: isSharedProject(location.canonicalRoot, [location.canonicalRoot]) }];
       }),
       computers: eligible.map(node => ({ id: node.nodeId, name: node.name, online: readNodeOnline(node, now),
         canBrowse: nodes.some(row => row.id === node.nodeId && canBrowse(row)) })),
