@@ -14,7 +14,7 @@ import { appendRecords, projection, readRecords, sessionDirectory, writeSession 
 //   HARNESS_TEST_DSH_HOLD        keep an approved turn running until it is cancelled or the gate file appears
 //   HARNESS_TEST_DSH_NO_BRIDGE   never connect to the bridge socket
 if (process.argv.includes('--version')) {
-  console.log('0.2.2-rc.5');
+  console.log(process.env.HARNESS_TEST_DSH_VERSION || '0.2.2-rc.5');
   process.exit(0);
 }
 

@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
-import { access, chmod, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { access, chmod, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer, type Server, type Socket } from 'node:net';
 import { homedir, tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -21,6 +21,14 @@ export function dshSessionsDir() { return resolve(DSH_HOME(), 'sessions'); }
 // The ACP profile keeps per-session titles and timestamps here as plain JSON.
 export function dshProjectionDir() { return resolve(DSH_HOME(), 'storages/session_projcache/sessions'); }
 
+async function desktopProviderOverlay() {
+  const text = await readFile(resolve(DSH_HOME(), 'profiles', 'desktop', 'cordis.patch.yml'), 'utf8').catch(() => '');
+  const start = text.search(/^- id: llm-pi-ai\s*$/m);
+  if (start < 0) return '';
+  const next = text.slice(start + 1).search(/^- id: \S/m);
+  return text.slice(start, next < 0 ? undefined : start + 1 + next).trimEnd();
+}
+
 /** The ACP profile and the services the bridge calls were verified on 0.2.2-rc.5 and are gated to that line. */
 function supportedVersion(stdout: string) {
   const version = /^(\d+)\.(\d+)\.(\d+)(?:-rc\.(\d+))?/.exec(stdout.trim());
@@ -34,6 +42,15 @@ function dshEnvironment() {
   delete env.DOVUN_NODE_TOKEN;
   // New sessions start in the middle preset; a resumed session keeps the preset it records.
   return { ...env, DSH_PERMISSION_MODE: 'workspace-write' };
+}
+
+async function autoReviewAvailable() {
+  try {
+    const cli = await resolveDshCli();
+    const { stdout } = await exec(cli.command, [...cli.prefix, '--version'], { env: dshEnvironment(), timeout: 5_000, windowsHide: true });
+    const version = /^(\d+)\.(\d+)\./.exec(stdout.trim());
+    return !!version && (Number(version[1]) > 0 || Number(version[2]) >= 3);
+  } catch { return false; }
 }
 
 /** The standalone launcher is preferred; machines with dsh only on PATH still work through the profile name. */
@@ -187,9 +204,13 @@ export class DshBridge {
     });
     await chmod(path, 0o600);
     await writeFile(join(bridge.directory, 'dovun-dsh-bridge.mjs'), BRIDGE_PLUGIN, { mode: 0o600 });
+    const provider = await desktopProviderOverlay();
+    const autoReview = await autoReviewAvailable();
     await writeFile(join(bridge.directory, 'bridge.patch.yml'), [
       '# Written by the Dovun executor for one dsh launch; the profile itself is left unchanged.',
+      ...(provider ? [provider] : []),
       '- insert:',
+      ...(autoReview ? ['    - id: auto-review', "      name: '@deepseek-ai/dsh-experimental-auto-review'"] : []),
       '    - id: dovun-bridge',
       "      name: './dovun-dsh-bridge.mjs'",
       '      config:',

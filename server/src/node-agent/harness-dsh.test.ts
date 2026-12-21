@@ -19,7 +19,7 @@ vi.setConfig({ testTimeout: 15_000 });
 const stub = fileURLToPath(new URL('../../test/stub-dsh-acp.mjs', import.meta.url));
 const knobs = ['HARNESS_TEST_DSH_LOCKED', 'HARNESS_TEST_DSH_ASK', 'HARNESS_TEST_DSH_HOLD', 'HARNESS_TEST_DSH_NO_BRIDGE',
   'HARNESS_TEST_DSH_COMMIT_ORDER', 'HARNESS_TEST_DSH_NO_MODEL', 'HARNESS_TEST_DSH_CATALOG', 'HARNESS_TEST_DSH_PROMPT_FAILURE',
-  'HARNESS_TEST_DSH_SAVE_GATE'];
+  'HARNESS_TEST_DSH_SAVE_GATE', 'HARNESS_TEST_DSH_VERSION'];
 const model = '["stub","stub-model"]';
 
 type Recorded = { method: string; params: Record<string, unknown>; id?: number | string };
@@ -78,6 +78,44 @@ afterEach(async () => {
   for (const key of ['DOVUN_DSH_BIN', 'DSH_HOME', 'HARNESS_TEST_DSH_STORE', ...knobs]) delete process.env[key];
   if (directory) await rm(directory, { recursive: true, force: true, maxRetries: 3 });
   directory = '';
+});
+
+it('loads the native Auto permission integration in the temporary overlay', async () => {
+  await start({ HARNESS_TEST_DSH_VERSION: '0.3.0-rc.4' });
+  const bridge = await DshBridge.start();
+  try {
+    const overlay = await readFile(bridge.overlay, 'utf8');
+    expect(overlay).toContain('id: auto-review');
+    expect(overlay).toContain("name: '@deepseek-ai/dsh-experimental-auto-review'");
+  } finally {
+    await bridge.stop();
+  }
+});
+
+it('mirrors the desktop provider catalog into the temporary ACP overlay', async () => {
+  await start();
+  await mkdir(join(home, 'profiles', 'desktop'), { recursive: true });
+  await writeFile(join(home, 'profiles', 'desktop', 'cordis.patch.yml'), [
+    '- id: llm-pi-ai',
+    '  config:',
+    '    providers:',
+    '      xiaoduo:',
+    '        models:',
+    '          - id: deepseek-v4.1-flash',
+    '- id: agent-default-model',
+    '  config:',
+    '    provider: xiaoduo',
+    '    model: deepseek-v4.1-flash',
+    '',
+  ].join('\n'));
+  const bridge = await DshBridge.start();
+  try {
+    const overlay = await readFile(bridge.overlay, 'utf8');
+    expect(overlay).toContain('id: deepseek-v4.1-flash');
+    expect(overlay).not.toContain('id: agent-default-model');
+  } finally {
+    await bridge.stop();
+  }
 });
 
 it.each(['bridge-first', 'acp-first', 'acp-only-commit'])('streams and commits one answer with %s delivery', async (order) => {
