@@ -1,6 +1,6 @@
 import { createCanvas } from '@napi-rs/canvas';
 import sharp from 'sharp';
-import { test, expect, devices, type APIResponse, type Page } from '@playwright/test';
+import { test, expect, devices, type APIRequestContext, type APIResponse, type Page } from '@playwright/test';
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { once } from 'node:events';
 import { mkdir, mkdtemp, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises';
@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import type { HarnessHistoryPage, HarnessSnapshot } from '../server/src/node-agent/harness-protocol.js';
 import { readRecords, writeSession } from '../server/test/dsh-fixtures.mjs';
+import { requireProbeVolumeCapacity, withProbeDiagnostics, type LocationProbe } from '../server/src/orchestration-location.test-helper.js';
 import { e2eDatabase, resetE2eDatabase } from './database.js';
 
 // node:sqlite 只能带 node: 前缀加载，静态 import 会让 Playwright 的 load hook 在加载 spec 时报错；改为运行时从内置模块取。
@@ -32,6 +33,57 @@ function harnessFixtureEnvironment(root: string) {
 async function data<T>(response: APIResponse): Promise<T> {
   expect(response.ok(), await response.text()).toBe(true);
   return (await response.json()).data as T;
+}
+
+function watchLocationProbeAgent(agent: ChildProcess) {
+  let spawnError: string | null = null;
+  let stderrBytes = 0;
+  agent.on('error', (error: NodeJS.ErrnoException) => {
+    const code = error.code ?? '';
+    spawnError = ['ENOENT', 'EACCES', 'EPERM', 'EAGAIN', 'EMFILE', 'ENFILE'].includes(code) ? code : 'other process error';
+  });
+  // Drain stderr without retaining raw output, which can include paths or credentials.
+  agent.stderr?.on('data', (chunk: Buffer) => { stderrBytes += chunk.length; });
+  const running = () => agent.pid !== undefined && agent.exitCode === null && agent.signalCode === null;
+  return {
+    running,
+    snapshot: () => ({ exitCode: agent.exitCode, signal: agent.signalCode, spawnError, stderrBytes }),
+    async stop() {
+      if (!running()) return;
+      const exited = once(agent, 'exit');
+      agent.kill('SIGTERM');
+      await exited;
+    },
+  };
+}
+
+async function waitForVerifiedLocation(
+  request: APIRequestContext,
+  projectId: string,
+  probe: LocationProbe,
+  agent: ReturnType<typeof watchLocationProbeAgent>,
+  timeout: number,
+) {
+  let lastProjectRead = 'unavailable';
+  const deadline = Date.now() + timeout;
+  await withProbeDiagnostics(e2eDatabase, [probe], async () => {
+    await expect.poll(async () => {
+      if (!agent.running()) throw new Error('Fixture node exited before location verification');
+      try {
+        const response = await request.get('/api/projects/' + projectId, { timeout: Math.max(1, deadline - Date.now()) });
+        if (!response.ok()) {
+          lastProjectRead = `HTTP ${response.status()}`;
+        } else {
+          const saved = (await response.json()).data as { locations: Array<{ id: string; status: string }> };
+          const status = saved.locations.find(({ id }) => id === probe.location.id)?.status;
+          lastProjectRead = status === 'verified' || status === 'pending' || status === 'failed' ? status : 'location absent or unknown';
+        }
+      } catch {
+        lastProjectRead = 'project read failed';
+      }
+      return lastProjectRead;
+    }, { timeout }).toBe('verified');
+  }, () => ({ expected: 'verified', process: agent.snapshot(), lastProjectRead }));
 }
 
 test('opens a project ZCode history on a phone and continues its original session', async ({ browser, page, request, baseURL, extraHTTPHeaders }, testInfo) => {
@@ -777,13 +829,14 @@ test('opens Kimi Code history, approves a native tool, and continues on a phone'
 test('desktop and phone open and control the same Harness session', async ({ browser, page, request, baseURL, extraHTTPHeaders }, testInfo) => {
   test.skip(testInfo.project.name === 'mobile', 'The test opens desktop and mobile viewports in the same browser project.');
   test.setTimeout(120_000);
+  await requireProbeVolumeCapacity(tmpdir());
   await resetE2eDatabase();
   const folder = await mkdtemp(join(tmpdir(), 'dovun-harness-browser-'));
   const phoneContext = await browser.newContext({
     ...devices['iPhone 13'], baseURL, extraHTTPHeaders, locale: 'zh-CN',
     storageState: await page.context().storageState(),
   });
-  let agent: ChildProcess | undefined;
+  let agent: ReturnType<typeof watchLocationProbeAgent> | undefined;
   let nodeId: string | undefined;
   try {
     const workspace = join(folder, 'workspace');
@@ -798,7 +851,7 @@ test('desktop and phone open and control the same Harness session', async ({ bro
     nodeId = node.node.id;
     const project = await data<{ id: string }>(await request.post('/api/projects', { data: { name: '会话测试项目', defaultParallel: 1 } }));
     const registeredPath = await realpath(repo);
-    const registered = await data<{ location: { id: string } }>(await request.post('/api/projects/' + project.id + '/locations', { data: { nodeId: node.node.id, path: registeredPath } }));
+    const registered = await data<LocationProbe>(await request.post('/api/projects/' + project.id + '/locations', { data: { nodeId: node.node.id, path: registeredPath } }));
     const nodeDir = join(folder, 'desktop', 'node');
     await mkdir(nodeDir, { recursive: true });
     const configFile = join(nodeDir, 'config.json');
@@ -807,22 +860,19 @@ test('desktop and phone open and control the same Harness session', async ({ bro
       await rename(configFile + '.tmp', configFile);
     }
     await shareFolders([root]);
-    agent = spawn(process.execPath, ['--import', 'tsx', resolve('server/src/node-agent/index.ts'), '--data', nodeDir], {
-      stdio: 'ignore',
+    agent = watchLocationProbeAgent(spawn(process.execPath, ['--import', 'tsx', resolve('server/src/node-agent/index.ts'), '--data', nodeDir], {
+      stdio: ['ignore', 'ignore', 'pipe'],
       env: {
         ...harnessFixtureEnvironment(folder), DOVUN_NODE_MANAGED: 'desktop',
         DOVUN_CODEX_BIN: resolve('server/test/stub-harness-codex.mjs'),
         HARNESS_TEST_CALLS: join(folder, 'calls'), HARNESS_TEST_HISTORY: join(folder, 'history.json'),
         HARNESS_TEST_PROJECTS: JSON.stringify([{ id: 'custom-native', name: '手机自选项目', roots: [{ path: customPath }] }]),
       },
-    });
+    }));
     const poll = async <T,>(check: () => Promise<T>, expected: T) => {
       await expect.poll(check, { timeout: 15_000 }).toEqual(expected);
     };
-    await poll(async () => {
-      const saved = await data<{ locations: Array<{ status: string }> }>(await request.get('/api/projects/' + project.id));
-      return saved.locations[0].status;
-    }, 'verified');
+    await waitForVerifiedLocation(request, project.id, registered, agent, 15_000);
 
     const phone = await phoneContext.newPage();
     await phone.goto(listUrl);
@@ -1065,11 +1115,7 @@ test('desktop and phone open and control the same Harness session', async ({ bro
     await expect(continued.getByText('streamed')).toBeVisible({ timeout: 12_000 });
     await expect(phoneChat.getByText(/操作已拒绝.*路径不在这台电脑允许的目录内/)).toHaveCount(0);
   } finally {
-    if (agent && agent.exitCode === null && agent.signalCode === null) {
-      const exited = once(agent, 'exit');
-      agent.kill('SIGTERM');
-      await exited;
-    }
+    await agent?.stop();
     if (nodeId) {
       await e2eDatabase.harnessSession.deleteMany({ where: { nodeId } });
       await e2eDatabase.harnessDirectory.deleteMany({ where: { nodeId } });
@@ -1361,31 +1407,29 @@ test('opens saved Codex history and keeps multiple chats in the same project ind
 test('compresses a long phone screenshot with readable text and restores image drafts', async ({ browser, page, request, baseURL, extraHTTPHeaders }, testInfo) => {
   test.skip(testInfo.project.name === 'mobile', 'The test opens a phone viewport itself.');
   test.setTimeout(95_000);
+  await requireProbeVolumeCapacity(tmpdir());
   await resetE2eDatabase();
   const folder = await realpath(await mkdtemp(join(tmpdir(), 'dovun-harness-images-')));
   execFileSync('git', ['init', '--quiet', folder]);
   const phoneContext = await browser.newContext({ ...devices['iPhone 13'], baseURL, extraHTTPHeaders, locale: 'zh-CN',
     storageState: await page.context().storageState() });
-  let agent: ChildProcess | undefined;
+  let agent: ReturnType<typeof watchLocationProbeAgent> | undefined;
   let nodeId: string | undefined;
   try {
     const node = await data<{ node: { id: string }; token: string }>(await request.post('/api/nodes', { data: { name: '图片测试电脑' } }));
     nodeId = node.node.id;
     const project = await data<{ id: string }>(await request.post('/api/projects', { data: { name: '手机图片会话' } }));
-    const { location } = await data<{ location: { id: string } }>(await request.post('/api/projects/' + project.id + '/locations',
+    const registered = await data<LocationProbe>(await request.post('/api/projects/' + project.id + '/locations',
       { data: { nodeId, path: folder } }));
-    agent = spawn(process.execPath, ['--import', 'tsx', resolve('server/src/node-agent/index.ts'), '--server', process.env.E2E_API_URL!,
-      '--roots', folder, '--data', join(folder, 'node')], { stdio: 'ignore', env: {
+    agent = watchLocationProbeAgent(spawn(process.execPath, ['--import', 'tsx', resolve('server/src/node-agent/index.ts'), '--server', process.env.E2E_API_URL!,
+      '--roots', folder, '--data', join(folder, 'node')], { stdio: ['ignore', 'ignore', 'pipe'], env: {
       ...harnessFixtureEnvironment(folder), DOVUN_NODE_TOKEN: node.token, DOVUN_CODEX_BIN: resolve('server/test/stub-harness-codex.mjs'),
       DOVUN_CLAUDE_BIN: resolve('server/test/stub-harness-claude.mjs'),
       CLAUDE_CONFIG_DIR: join(folder, 'claude'),
-    } });
-    await expect.poll(async () => {
-      const saved = await data<{ locations: Array<{ status: string }> }>(await request.get('/api/projects/' + project.id));
-      return saved.locations[0].status;
-    }, { timeout: 20_000 }).toBe('verified');
+    } }));
+    await waitForVerifiedLocation(request, project.id, registered, agent, 20_000);
     const { sessionId } = await data<{ sessionId: string }>(await request.post(apiUrl, {
-      data: { nodeId, locationId: location.id, commandId: 'mobile-image-session', harness: 'claude' },
+      data: { nodeId, locationId: registered.location.id, commandId: 'mobile-image-session', harness: 'claude' },
     }));
     const phone = await phoneContext.newPage();
     await phone.goto(listUrl + '&sessionId=' + encodeURIComponent(sessionId));
@@ -1470,11 +1514,7 @@ test('compresses a long phone screenshot with readable text and restores image d
       { mime: 'image/png', bytes: nearLimit.length },
     ]);
   } finally {
-    if (agent && agent.exitCode === null && agent.signalCode === null) {
-      const exited = once(agent, 'exit');
-      agent.kill('SIGTERM');
-      await exited;
-    }
+    await agent?.stop();
     if (nodeId) await e2eDatabase.harnessSession.deleteMany({ where: { nodeId } });
     await phoneContext.close();
     await rm(folder, { recursive: true, force: true });

@@ -3,6 +3,7 @@ import { createRequire } from 'node:module';
 import { existsSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { registeredTestServers } from '../src/test-loopback-registry.js';
 
 // supertest opens and closes a port for every request. On macOS that race can
 // answer a later request with an empty body. Keep one unref'd server per app.
@@ -19,8 +20,11 @@ const bound = new WeakMap<Function, http.Server>();
 const listening = new Set<http.Server>();
 
 function shared(app: Function) {
+  const registered = registeredTestServers.get(app);
+  if (registered?.listening) return registered;
   let server = bound.get(app);
   if (!server?.listening) {
+    if (process.env.DOVUN_ORCH_FIXTURE_ROOT) throw new Error('Isolated suite requires its owned loopback listener');
     server = http.createServer(app as http.RequestListener);
     server.listen(0);
     const address = server.address();

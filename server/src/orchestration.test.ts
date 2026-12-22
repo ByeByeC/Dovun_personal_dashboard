@@ -2,20 +2,19 @@ import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { execFileSync } from 'node:child_process';
-import type { AddressInfo } from 'node:net';
-import type { Server } from 'node:http';
 import { fileURLToPath } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { app } from './app.js';
 import { prisma } from './infrastructure/prisma.js';
 import ownerRequest from './test-auth.js';
-import { NodeAgent } from './node-agent/agent.js';
+import { openOrchestrationTestFixture, type TestAgent } from './orchestration-test-fixture.js';
 import { setOrchestratorModel, type OrchestratorModel } from './application/orchestration/planner.js';
 import { tickAllOrchestrations, tickOrchestration } from './application/orchestration/service.js';
+import { driveLocationProbes, requireProbeVolumeCapacity, type LocationProbe } from './orchestration-location.test-helper.js';
 
 const stub = fileURLToPath(new URL('../test/stub-orchestration-cli.mjs', import.meta.url));
 const previous = { runner: process.env.DOVUN_RUNNER_DIR, codex: process.env.DOVUN_CODEX_BIN, log: process.env.STUB_LOG };
-let root = ''; let server: Server; let base = ''; let restoreModel: OrchestratorModel;
+let root = ''; let fixture: Awaited<ReturnType<typeof openOrchestrationTestFixture>>; let base = ''; let restoreModel: OrchestratorModel;
 const created: { tasks: string[]; orchestrations: string[]; projects: string[]; nodes: string[] } = { tasks: [], orchestrations: [], projects: [], nodes: [] };
 const git = (cwd: string, ...args: string[]) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args], { cwd, encoding: 'utf8' }).trim();
 const owner = () => ownerRequest(app);
@@ -39,10 +38,10 @@ const model: OrchestratorModel = {
 async function makeNode(name: string, roots: string[]) {
   const response = data(await owner().post('/api/nodes').send({ name }));
   created.nodes.push(response.node.id);
-  const agent = new NodeAgent({ server: base, token: response.token, roots, dataDir: join(root, `node-${name}`), maxConcurrent: 3, pollMs: 50 });
+  const agent = await fixture.makeAgent({ server: base, token: response.token, roots, dataDir: join(root, `node-${name}`), maxConcurrent: 3, pollMs: 50 }, response.node.id);
   return { id: response.node.id as string, token: response.token as string, agent };
 }
-async function drive(agent: NodeAgent, until: () => Promise<boolean>, timeoutMs = 90_000) {
+async function drive(agent: TestAgent, until: () => Promise<boolean>, timeoutMs = 90_000) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     await agent.pollOnce();
@@ -58,13 +57,12 @@ beforeAll(async () => {
   process.env.DOVUN_CODEX_BIN = stub;
   process.env.STUB_LOG = join(root, 'stub.log');
   restoreModel = setOrchestratorModel(model);
-  server = app.listen(0, '127.0.0.1');
-  await new Promise((done) => server.once('listening', done));
-  base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  fixture = await openOrchestrationTestFixture(app, prisma);
+  base = fixture.origin;
 });
 afterAll(async () => {
   setOrchestratorModel(restoreModel);
-  await new Promise((done) => server.close(done));
+  await fixture?.close();
   await prisma.orchestrationEvent.deleteMany({ where: { orchestrationId: { in: created.orchestrations } } });
   await prisma.nodeJob.deleteMany({ where: { nodeId: { in: created.nodes } } });
   await prisma.orchestrationStep.deleteMany({ where: { orchestrationId: { in: created.orchestrations } } });
@@ -82,6 +80,7 @@ afterAll(async () => {
 
 describe('orchestration through a local executor', () => {
   it('runs two parallel subtasks and one dependent subtask, merges serially, verifies independently and waits for acceptance', async () => {
+    await requireProbeVolumeCapacity(root);
     const code = join(root, 'code'); const repo = join(code, 'repo'); const remote = join(root, 'remote.git');
     await mkdir(repo, { recursive: true });
     git(root, 'init', '--bare', '-b', 'main', remote);
@@ -92,14 +91,14 @@ describe('orchestration through a local executor', () => {
     const project = data(await owner().post('/api/projects').send({ name: 'demo', defaultBranch: 'main', defaultProvider: 'codex' }));
     created.projects.push(project.id);
     const outside = await mkdtemp(join(tmpdir(), 'wwa-outside-')); git(outside, 'init', '-b', 'main');
-    data(await owner().post(`/api/projects/${project.id}/locations`).send({ nodeId: node.id, path: outside }));
-    await drive(node.agent, async () => (await prisma.projectLocation.findFirst({ where: { projectId: project.id } }))?.status === 'verified', 15_000);
+    const outsideProbe: LocationProbe = data(await owner().post(`/api/projects/${project.id}/locations`).send({ nodeId: node.id, path: outside }));
+    await driveLocationProbes(prisma, [outsideProbe], (until) => drive(node.agent, until, 15_000), 'settled');
     await node.agent.idle(); await node.agent.pollOnce();
-    expect((await prisma.projectLocation.findFirstOrThrow({ where: { projectId: project.id } })).error).toBeNull();
+    expect((await prisma.projectLocation.findUniqueOrThrow({ where: { id: outsideProbe.location.id } })).error).toBeNull();
     await rm(outside, { recursive: true, force: true });
-    data(await owner().post(`/api/projects/${project.id}/locations`).send({ nodeId: node.id, path: repo, replace: true }));
-    await drive(node.agent, async () => (await prisma.projectLocation.findFirst({ where: { projectId: project.id } }))?.status === 'verified', 15_000);
-    const location = await prisma.projectLocation.findFirstOrThrow({ where: { projectId: project.id } });
+    const repoProbe: LocationProbe = data(await owner().post(`/api/projects/${project.id}/locations`).send({ nodeId: node.id, path: repo, replace: true }));
+    await driveLocationProbes(prisma, [repoProbe], (until) => drive(node.agent, until, 15_000));
+    const location = await prisma.projectLocation.findUniqueOrThrow({ where: { id: repoProbe.location.id } });
     expect(JSON.parse(location.fingerprintJson).branches).toContain('main');
 
     const topic = await prisma.topic.create({ data: { name: 'orch topic', createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() } });
@@ -167,14 +166,15 @@ describe('orchestration through a local executor', () => {
   }, 180_000);
 
   it('pauses when the independent verify run disagrees, and a re-verify compares HEAD instead of trusting the AI', async () => {
+    await requireProbeVolumeCapacity(root);
     const code = join(root, 'code2'); const repo = join(code, 'repo');
     await mkdir(repo, { recursive: true });
     git(repo, 'init', '-b', 'main'); await writeFile(join(repo, 'README.md'), '# two\n'); git(repo, 'add', '-A'); git(repo, 'commit', '-m', 'init');
     const node = await makeNode('desk', [code]);
     const project = data(await owner().post('/api/projects').send({ name: 'two' })); created.projects.push(project.id);
-    data(await owner().post(`/api/projects/${project.id}/locations`).send({ nodeId: node.id, path: repo }));
-    await drive(node.agent, async () => (await prisma.projectLocation.findFirst({ where: { projectId: project.id } }))?.status === 'verified', 15_000);
-    const location = await prisma.projectLocation.findFirstOrThrow({ where: { projectId: project.id } });
+    const repoProbe: LocationProbe = data(await owner().post(`/api/projects/${project.id}/locations`).send({ nodeId: node.id, path: repo }));
+    await driveLocationProbes(prisma, [repoProbe], (until) => drive(node.agent, until, 15_000));
+    const location = await prisma.projectLocation.findUniqueOrThrow({ where: { id: repoProbe.location.id } });
     const main = await prisma.task.create({ data: { title: '验证失败', createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() } }); created.tasks.push(main.id);
     await prisma.task.create({ data: { title: 'Task A', description: 'write A', parentId: main.id, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() } });
     data(await owner().put(`/api/project-bindings/task/${main.id}`).send({ projectId: project.id }));
@@ -345,15 +345,16 @@ describe('node protocol', () => {
   });
 
   it('rejects a round, keeps the task open, and feeds the reason into the next two rounds only', async () => {
+    await requireProbeVolumeCapacity(root);
     const reason = '范围不符合验收标准';
     const code = join(root, 'code-reject'); const repo = join(code, 'repo');
     await mkdir(repo, { recursive: true });
     git(repo, 'init', '-b', 'main'); await writeFile(join(repo, 'README.md'), '# reject\n'); git(repo, 'add', '-A'); git(repo, 'commit', '-m', 'init');
     const node = await makeNode('reject', [code]);
     const project = data(await owner().post('/api/projects').send({ name: 'reject' })); created.projects.push(project.id);
-    data(await owner().post(`/api/projects/${project.id}/locations`).send({ nodeId: node.id, path: repo }));
-    await drive(node.agent, async () => (await prisma.projectLocation.findFirst({ where: { projectId: project.id } }))?.status === 'verified', 15_000);
-    const location = await prisma.projectLocation.findFirstOrThrow({ where: { projectId: project.id } });
+    const repoProbe: LocationProbe = data(await owner().post(`/api/projects/${project.id}/locations`).send({ nodeId: node.id, path: repo }));
+    await driveLocationProbes(prisma, [repoProbe], (until) => drive(node.agent, until, 15_000));
+    const location = await prisma.projectLocation.findUniqueOrThrow({ where: { id: repoProbe.location.id } });
     const main = await prisma.task.create({ data: { title: '打回再派', createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() } });
     created.tasks.push(main.id);
     await prisma.task.create({ data: { title: 'Task A', description: 'write A', parentId: main.id, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() } });
