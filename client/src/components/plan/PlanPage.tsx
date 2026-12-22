@@ -22,7 +22,7 @@ import { ScheduleFields, scheduleError, type ScheduleValue } from '@/components/
 import { keepSchedulePickerOpen } from '@/components/tasks/SchedulePickers.js';
 import { isCompositionKey, localDate } from '@/lib/todo.js';
 import type { PlanTimeBand } from '@/lib/api.js';
-import { planTimeline, planTimelineMinWidth, PLAN_HOUR_HEIGHT } from '@/lib/plan-time-bands.js';
+import { planTimeline, planTimelineMinWidth, planMinutePx, PLAN_HOUR_HEIGHT } from '@/lib/plan-time-bands.js';
 import { TimeBandLayer } from './TimeBandLayer.js';
 import { TimeBandDialog, TimeBandLoadError } from './TimeBandDialog.js';
 import { usePlanTimeBands } from './usePlanTimeBands.js';
@@ -30,7 +30,7 @@ import { CalendarRange, ChevronDown, ChevronLeft, ChevronRight, Clock3, Inbox, P
 import { Badge } from '@/components/ui/badge.js';
 import { oldestOverdue, planAgenda, planFocus } from '@/lib/plan-focus.js';
 import './plan-hierarchy.css';
-import { laneCap, layoutLanes, type LaneMore } from '@/lib/plan-layout.js';
+import { laneCap, laneGroupSpans, laneMoreHeight, layoutLanes, planCardHeight, planCardInterval, planCardTier, type LaneMore } from '@/lib/plan-layout.js';
 import { clampPlanDragOverlay, createPlanCollisionDetection, createPlanDragSession, formatPlanDay, planActivatorPoint, planAutoScroll, planDropCandidate, planDropCandidateKey, planFinalDropCandidate, planLaneSource, startPlanDragSession, trackPlanDragIntent, weekdayIdOf, type PlanDropCandidate, type PlanLaneDrop, type PlanLaneSource } from '@/lib/plan-drag.js';
 import { loadPlanLaneOrders, movePlanLaneOrder, planLaneOrderLimit, savePlanLaneOrder, type PlanLaneOrders } from '@/lib/plan-lane-order.js';
 import { PanelHeader, PanelNav } from '@/components/ui/panel-header.js';
@@ -94,7 +94,7 @@ type Props = {
 };
 const hourHeight = PLAN_HOUR_HEIGHT;
 const dayMinutes = 24 * 60;
-const pixels = (minutes: number) => minutes / 60 * hourHeight;
+const pixels = (minutes: number) => minutes * planMinutePx;
 const weekdayIds = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'] as const;
 function dateLabel(value: string, options: Intl.DateTimeFormatOptions) {
   const [year, month, day] = value.split('-').map(Number);
@@ -151,10 +151,10 @@ function TimedTask({ block, dateKey, startMinute, endMinute, busy, left, width, 
   const mark = focus?.currentId === task.id ? 'current' : focus?.nextId === task.id ? 'next' : undefined;
   const flag = mark === 'current' ? t('plan.inProgress') : mark === 'next' ? t('plan.agendaNext') : '';
   const { setNodeRef: setDropRef } = useDroppable({ id: `lane:${dateKey}:${task.id}`, disabled: busy, data: { laneDrop: { groupKey, dateKey, taskId: task.id, groupTaskIds } } });
-  const minutes = block.endMin - block.startMin;
-  const tier = block.point ? 'point' : minutes <= 18 ? 'micro' : minutes <= 35 ? 'compact' : 'normal';
-  const height = block.point ? 28 : Math.max(20, pixels(minutes));
-  const top = Math.min(pixels(block.startMin - startMinute), pixels(endMinute - startMinute) - height);
+  const tier = planCardTier(block);
+  const height = planCardHeight(block);
+  const interval = planCardInterval(block, endMinute);
+  const top = pixels(interval.startMin - startMinute);
   const offset = minutesBetween(task.scheduledStart!, addMinutes(`${dateKey}T00:00`, block.startMin));
   const range = timedRange(block);
   const title = <>{block.point && <span>● {formatTime(task.scheduledStart!)} </span>}{!block.startsHere && '↳ '}{task.title}</>;
@@ -181,10 +181,10 @@ function TimedTask({ block, dateKey, startMinute, endMinute, busy, left, width, 
     </article>
   </DragTask>;
 }
-function LaneMoreButton({ more, startMinute, endMinute, onOpen }: { more: LaneMore; startMinute: number; endMinute: number; onOpen: (button: HTMLButtonElement, taskIds: string[]) => void }) {
+function LaneMoreButton({ more, startMinute, onOpen }: { more: LaneMore; startMinute: number; onOpen: (button: HTMLButtonElement, taskIds: string[]) => void }) {
   const { t } = useTranslation('plan');
-  const height = Math.max(24, pixels(more.endMin - more.startMin));
-  const top = Math.min(pixels(more.startMin - startMinute), pixels(endMinute - startMinute) - height);
+  const height = laneMoreHeight(more.endMin - more.startMin);
+  const top = pixels(more.startMin - startMinute);
   const count = more.blocks.length;
   return <Button variant="plain" size="bare" type="button" data-testid="plan-lane-more" aria-haspopup="dialog" className="plan-lane-more pointer-events-auto absolute z-[3]" style={{ top, height, left: `calc(${more.left * 100}% + 2px)`, width: `calc(${more.width * 100}% - 4px)` }} aria-label={t('plan.laneMoreLabel', { count, start: clock(more.startMin), end: clock(more.endMin) })} title={more.blocks.map((block) => `${clock(block.startMin)}—${clock(block.endMin)} ${block.task.title}`).join('\n')} onPointerDown={(event) => event.stopPropagation()} onClick={(event) => onOpen(event.currentTarget, more.blocks.map((block) => block.task.id))}>{t('plan.laneMore', { count })}</Button>;
 }
@@ -205,7 +205,7 @@ function dayWindow(blocks: readonly TimedBlock[], currentMinute: number | null) 
   const start = currentMinute === null ? 8 * 60 : Math.max(0, Math.floor((currentMinute - 120) / 30) * 30);
   return {
     start: Math.floor(Math.min(start, ...blocks.map(block => block.startMin)) / 30) * 30,
-    end: Math.min(dayMinutes, Math.ceil(Math.max(currentMinute === null ? 18 * 60 : start + 390, ...blocks.map(block => Math.max(block.endMin, block.startMin + 30))) / 30) * 30),
+    end: Math.min(dayMinutes, Math.ceil(Math.max(currentMinute === null ? 18 * 60 : start + 390, ...blocks.map(block => planCardInterval(block).endMin)) / 30) * 30),
   };
 }
 const allDayPreviewLimit = 2;
@@ -296,15 +296,10 @@ function Timeline({ days, tasks, baseTasks, today, now, anchor, busy, bands, onE
         </div>
         {days.map((day) => {
           const blocks = layoutTimed(tasks, day);
-          const occupied = blocks.map(block => ({ start: block.startMin, end: block.point ? block.startMin + 24 : block.endMin }));
-          const { placed, mores } = layoutLanes(blocks, laneCaps[day] ?? laneCap(0), { pinnedTaskId: activeTaskId ?? undefined, manualOrders });
-          // Minutes each lane group covers on this day; a horizontal drag inside them only reorders.
-          const groupSpans = new Map<string, { startMin: number; endMin: number }>();
-          for (const item of placed) {
-            const end = item.block.point ? item.block.startMin + 28 / hourHeight * 60 : item.block.endMin;
-            const span = groupSpans.get(item.groupKey);
-            groupSpans.set(item.groupKey, span ? { startMin: Math.min(span.startMin, item.block.startMin), endMin: Math.max(span.endMin, end) } : { startMin: item.block.startMin, endMin: end });
-          }
+          const occupied = blocks.map(block => { const interval = planCardInterval(block, endMinute); return { start: interval.startMin, end: interval.endMin }; });
+          const { placed, mores } = layoutLanes(blocks, laneCaps[day] ?? laneCap(0), { pinnedTaskId: activeTaskId ?? undefined, manualOrders, dayEndMin: endMinute });
+          // Visual minutes each lane group covers on this day; a horizontal drag inside them only reorders.
+          const groupSpans = laneGroupSpans(placed, endMinute);
           return <div key={day} data-testid="time-band-day" data-date={day} data-today={day === today || undefined} className="relative isolate border-[var(--glass-divider)]">
             <TimeBandLayer bands={bands} dateKey={day} occupied={occupied} startMinute={startMinute} endMinute={endMinute} />
             {Array.from({ length: (endMinute - startMinute) / 30 }, (_, index) => {
@@ -315,7 +310,7 @@ function Timeline({ days, tasks, baseTasks, today, now, anchor, busy, bands, onE
             {ticks.map(minute => <div key={minute} className="plan-hour-rule" style={{ top: pixels(minute-startMinute) }} />)}
             <div data-testid="plan-task-lane" className="plan-lanes pointer-events-none absolute inset-y-0 z-[2]">
               {placed.map((item) => <TimedTask key={item.block.id} block={item.block} startMinute={startMinute} endMinute={endMinute} dateKey={day} left={item.left} width={item.width} lane={item.lane} laneCount={item.laneCount} groupKey={item.groupKey} groupSpan={groupSpans.get(item.groupKey)!} groupTaskIds={item.groupTaskIds} laneDrop={laneDrop} detailOpen={detailOpen} focus={day === today ? focus : null} busy={busy} onOpen={onOpen} onToggle={onToggle} skipClick={skipClick} />)}
-              {mores.map((more) => <LaneMoreButton key={more.id} more={more} startMinute={startMinute} endMinute={endMinute} onOpen={(button, taskIds) => { overlapOpener.current = button; openingTask.current = false; setOverlap({ day, taskIds }); }} />)}
+              {mores.map((more) => <LaneMoreButton key={more.id} more={more} startMinute={startMinute} onOpen={(button, taskIds) => { overlapOpener.current = button; openingTask.current = false; setOverlap({ day, taskIds }); }} />)}
             </div>
             {day === today && nowMinute >= startMinute && nowMinute <= endMinute && <NowLine minute={nowMinute} offset={startMinute} />}
           </div>;

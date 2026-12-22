@@ -1,7 +1,11 @@
 import type { TimedBlock } from './schedule.js';
+import { planMinutePx } from './plan-time-bands.js';
 
 export const laneMinPx = 56;
-const footprintMinutes = 30;
+export const planCardMinHeight = 20;
+export const planPointCardHeight = 28;
+export const laneMoreMinHeight = 24;
+export const planDayMinutes = 24 * 60;
 
 /** How many lanes fit in `widthPx`, including the "+N" lane. Never below `floor`. */
 export function laneCap(widthPx: number, minPx = laneMinPx, floor = 2) {
@@ -11,16 +15,68 @@ export function laneCap(widthPx: number, minPx = laneMinPx, floor = 2) {
 }
 
 export type LanePlacement = { block: TimedBlock; lane: number; laneCount: number; left: number; width: number; groupKey: string; groupTaskIds: string[] };
-/** One "+N" chip. `endMin` is the footprint-union end (at least 30 minutes), covering the space the hidden tasks occupy. */
+/** One "+N" chip. `startMin`/`endMin` are its actual visual minutes inside the day, including minimum height and upward fitting. */
 export type LaneMore = { id: string; startMin: number; endMin: number; left: number; width: number; blocks: TimedBlock[] };
 
 type Slot = { block: TimedBlock; lane: number };
+type CardGeometry = Pick<TimedBlock, 'startMin' | 'endMin' | 'point'>;
+export type PlanVisualInterval = { startMin: number; endMin: number };
 
-function footprintEnd(block: TimedBlock) {
-  return Math.max(block.endMin, block.startMin + footprintMinutes);
+/** Density tier shared by rendering and layout so both read the same duration boundaries. */
+export function planCardTier(block: CardGeometry) {
+  const minutes = block.endMin - block.startMin;
+  return block.point ? 'point' : minutes <= 18 ? 'micro' : minutes <= 35 ? 'compact' : 'normal';
 }
-function overlaps(a: TimedBlock, b: TimedBlock) {
-  return a.startMin < footprintEnd(b) && b.startMin < footprintEnd(a);
+/** Actual card height in pixels: normal tasks follow duration; ultra-short and start-only tasks keep their minimum heights. */
+export function planCardHeight(block: CardGeometry) {
+  return block.point ? planPointCardHeight : Math.max(planCardMinHeight, (block.endMin - block.startMin) * planMinutePx);
+}
+/** Fit an element's height inside the day by moving it upward at the bottom edge, matching the drawn `top` clamp. */
+function clampVisualInterval(startMin: number, heightPx: number, dayEndMin: number): PlanVisualInterval {
+  const heightMinutes = heightPx / planMinutePx;
+  const endMin = Math.min(startMin + heightMinutes, dayEndMin);
+  return { startMin: endMin - heightMinutes, endMin };
+}
+/** Shared visual interval of a card: minimum height plus upward containment at the day's bottom edge, exact for touching ordinary tasks. */
+export function planCardInterval(block: CardGeometry, dayEndMin = planDayMinutes): PlanVisualInterval {
+  if (!block.point) {
+    const durationHeight = (block.endMin - block.startMin) * planMinutePx;
+    if (durationHeight >= planCardMinHeight && block.endMin <= dayEndMin) {
+      return { startMin: block.startMin, endMin: block.endMin };
+    }
+  }
+  return clampVisualInterval(block.startMin, planCardHeight(block), dayEndMin);
+}
+/** "+N" chip height in pixels; its visual span already includes this minimum. */
+export function laneMoreHeight(spanMinutes: number) {
+  return Math.max(laneMoreMinHeight, spanMinutes * planMinutePx);
+}
+function laneMoreInterval(blocks: readonly CardGeometry[], dayEndMin = planDayMinutes): PlanVisualInterval {
+  let startMin = Number.POSITIVE_INFINITY;
+  let endMin = Number.NEGATIVE_INFINITY;
+  for (const block of blocks) {
+    const interval = planCardInterval(block, dayEndMin);
+    startMin = Math.min(startMin, interval.startMin);
+    endMin = Math.max(endMin, interval.endMin);
+  }
+  return clampVisualInterval(startMin, laneMoreHeight(endMin - startMin), dayEndMin);
+}
+function overlaps(a: TimedBlock, b: TimedBlock, dayEndMin: number) {
+  const aInterval = planCardInterval(a, dayEndMin);
+  const bInterval = planCardInterval(b, dayEndMin);
+  return aInterval.startMin < bInterval.endMin && bInterval.startMin < aInterval.endMin;
+}
+/** Visible minutes each lane group covers, including minimum height and upward fitting, for horizontal drag grouping. */
+export function laneGroupSpans(placed: readonly Pick<LanePlacement, 'block' | 'groupKey'>[], dayEndMin = planDayMinutes) {
+  const spans = new Map<string, { startMin: number; endMin: number }>();
+  for (const item of placed) {
+    const interval = planCardInterval(item.block, dayEndMin);
+    const span = spans.get(item.groupKey);
+    spans.set(item.groupKey, span
+      ? { startMin: Math.min(span.startMin, interval.startMin), endMin: Math.max(span.endMin, interval.endMin) }
+      : interval);
+  }
+  return spans;
 }
 /** layoutTimed ids look like `${taskId}:${yyyy-mm-dd}`. More ids drop that day suffix. */
 function dayAgnosticBlockId(block: TimedBlock) {
@@ -28,6 +84,14 @@ function dayAgnosticBlockId(block: TimedBlock) {
 }
 function byStart(a: TimedBlock, b: TimedBlock) {
   return a.startMin - b.startMin || (b.endMin - b.startMin) - (a.endMin - a.startMin) || a.id.localeCompare(b.id);
+}
+/** Overlap grouping and lane allocation follow the same visual starts that are drawn. */
+function byVisualStart(dayEndMin: number) {
+  return (a: TimedBlock, b: TimedBlock) => {
+    const aStart = planCardInterval(a, dayEndMin).startMin;
+    const bStart = planCardInterval(b, dayEndMin).startMin;
+    return aStart - bStart || byStart(a, b);
+  };
 }
 function bySibling(a: TimedBlock, b: TimedBlock) {
   const aOrder = a.task.sortOrder ?? Number.POSITIVE_INFINITY;
@@ -98,9 +162,12 @@ function applyManualOrder(group: TimedBlock[], order: readonly string[] | undefi
   if (new Set(order).size !== order.length || order.some((id) => !visible.has(id))) return fallback;
   return order.map((id) => visible.get(id)!);
 }
-function maxConcurrency(group: TimedBlock[]) {
+function maxConcurrency(group: TimedBlock[], dayEndMin: number) {
   const events: { t: number; d: number }[] = [];
-  for (const block of group) events.push({ t: block.startMin, d: 1 }, { t: footprintEnd(block), d: -1 });
+  for (const block of group) {
+    const interval = planCardInterval(block, dayEndMin);
+    events.push({ t: interval.startMin, d: 1 }, { t: interval.endMin, d: -1 });
+  }
   events.sort((a, b) => a.t - b.t || a.d - b.d);
   let current = 0;
   let max = 0;
@@ -111,14 +178,19 @@ function maxConcurrency(group: TimedBlock[]) {
   return max;
 }
 /** Allocate chronologically to preserve max concurrency, then order whole lanes by display preference. */
-function assignLanes(group: TimedBlock[]): Slot[] {
+function assignLanes(group: TimedBlock[], dayEndMin: number): Slot[] {
   const preference = new Map(group.map((block, index) => [block.task.id, index]));
-  const chronological = [...group].sort((a, b) => a.startMin - b.startMin || preference.get(a.task.id)! - preference.get(b.task.id)!);
-  const laneEnds = Array.from({ length: maxConcurrency(group) }, () => -1);
+  const chronological = [...group].sort((a, b) => {
+    const aStart = planCardInterval(a, dayEndMin).startMin;
+    const bStart = planCardInterval(b, dayEndMin).startMin;
+    return aStart - bStart || a.startMin - b.startMin || preference.get(a.task.id)! - preference.get(b.task.id)!;
+  });
+  const laneEnds = Array.from({ length: maxConcurrency(group, dayEndMin) }, () => -1);
   const slots: Slot[] = [];
   for (const block of chronological) {
-    const lane = laneEnds.findIndex((end) => end <= block.startMin);
-    laneEnds[lane] = footprintEnd(block);
+    const interval = planCardInterval(block, dayEndMin);
+    const lane = laneEnds.findIndex((end) => end <= interval.startMin);
+    laneEnds[lane] = interval.endMin;
     slots.push({ block, lane });
   }
   // A later task may rank first after a horizontal move. Move its entire lane
@@ -130,7 +202,7 @@ function assignLanes(group: TimedBlock[]): Slot[] {
   return slots.map((slot) => ({ ...slot, lane: laneIndex.get(slot.lane)! })).sort((a, b) => preference.get(a.block.task.id)! - preference.get(b.block.task.id)!);
 }
 /** Keep the dragged block mounted: if it would fall into "+N", swap it with the overlapping block on the last visible lane. */
-function keepPinnedVisible(slots: Slot[], maxLanes: number, pinnedTaskId: string | undefined) {
+function keepPinnedVisible(slots: Slot[], maxLanes: number, pinnedTaskId: string | undefined, dayEndMin: number) {
   if (!pinnedTaskId || maxLanes < 2) return;
   const laneCount = slots.reduce((max, slot) => Math.max(max, slot.lane + 1), 0);
   if (laneCount <= maxLanes) return;
@@ -138,12 +210,12 @@ function keepPinnedVisible(slots: Slot[], maxLanes: number, pinnedTaskId: string
   if (!pinned || pinned.lane < maxLanes - 1) return;
   const visibleLane = maxLanes - 2;
   const from = pinned.lane;
-  const displaced = slots.filter((slot) => slot.lane === visibleLane && overlaps(slot.block, pinned.block));
+  const displaced = slots.filter((slot) => slot.lane === visibleLane && overlaps(slot.block, pinned.block, dayEndMin));
   pinned.lane = visibleLane;
   for (const slot of displaced) slot.lane = from;
 }
-/** Hidden tasks on the last lane and beyond become "+N" chips, split where their footprints leave a gap. */
-function collapse(slots: Slot[], maxLanes: number, groupKey: string): { placed: LanePlacement[]; mores: LaneMore[] } {
+/** Hidden tasks on the last lane and beyond become "+N" chips, split where their visual intervals leave a gap. */
+function collapse(slots: Slot[], maxLanes: number, groupKey: string, dayEndMin: number): { placed: LanePlacement[]; mores: LaneMore[] } {
   const laneCount = slots.reduce((max, slot) => Math.max(max, slot.lane + 1), 0);
   const overflow = laneCount > maxLanes;
   const denom = overflow ? maxLanes : laneCount;
@@ -155,37 +227,47 @@ function collapse(slots: Slot[], maxLanes: number, groupKey: string): { placed: 
     else hidden.push(slot.block);
   }
   const mores: LaneMore[] = [];
-  hidden.sort((a, b) => a.startMin - b.startMin || a.id.localeCompare(b.id));
+  hidden.sort(byVisualStart(dayEndMin));
   for (const block of hidden) {
-    const end = footprintEnd(block);
+    const blockChip = laneMoreInterval([block], dayEndMin);
     const current = mores[mores.length - 1];
-    if (!current || block.startMin >= current.endMin) {
-      mores.push({ id: `${dayAgnosticBlockId(block)}:more:${block.startMin}`, startMin: block.startMin, endMin: end, left: (maxLanes - 1) / denom, width: 1 / denom, blocks: [block] });
+    if (!current || blockChip.startMin >= current.endMin) {
+      mores.push({ id: `${dayAgnosticBlockId(block)}:more:${block.startMin}`, startMin: blockChip.startMin, endMin: blockChip.endMin, left: (maxLanes - 1) / denom, width: 1 / denom, blocks: [block] });
       continue;
     }
-    current.endMin = Math.max(current.endMin, end);
     current.blocks.push(block);
+    const merged = laneMoreInterval(current.blocks, dayEndMin);
+    current.startMin = merged.startMin;
+    current.endMin = merged.endMin;
+  }
+  for (const more of mores) {
+    more.blocks.sort((a, b) => a.startMin - b.startMin || a.id.localeCompare(b.id));
+    const first = more.blocks[0];
+    more.id = `${dayAgnosticBlockId(first)}:more:${first.startMin}`;
   }
   return { placed, mores };
 }
-export function layoutLanes(blocks: TimedBlock[], maxLanes: number, opts?: { pinnedTaskId?: string; manualOrders?: Readonly<Record<string, readonly string[]>> }): { placed: LanePlacement[]; mores: LaneMore[] } {
+export function layoutLanes(blocks: TimedBlock[], maxLanes: number, opts?: { pinnedTaskId?: string; manualOrders?: Readonly<Record<string, readonly string[]>>; dayEndMin?: number }): { placed: LanePlacement[]; mores: LaneMore[] } {
   const cap = Number.isFinite(maxLanes) ? Math.max(1, Math.floor(maxLanes)) : Number.POSITIVE_INFINITY;
-  const sorted = [...blocks].sort(byStart);
+  const dayEndMin = opts?.dayEndMin ?? planDayMinutes;
+  const sorted = [...blocks].sort(byVisualStart(dayEndMin));
   const groups: TimedBlock[][] = [];
   let groupEnd = -1;
   for (const block of sorted) {
-    if (block.startMin >= groupEnd) { groups.push([]); groupEnd = -1; }
+    const interval = planCardInterval(block, dayEndMin);
+    if (!groups.length || interval.startMin >= groupEnd) { groups.push([]); groupEnd = -1; }
     groups[groups.length - 1].push(block);
-    groupEnd = Math.max(groupEnd, footprintEnd(block));
+    groupEnd = Math.max(groupEnd, interval.endMin);
   }
+  for (const group of groups) group.sort(byStart);
   const placed: LanePlacement[] = [];
   const mores: LaneMore[] = [];
   for (const group of groups) {
     const groupKey = laneGroupKey(group);
     const ordered = applyManualOrder(group, opts?.manualOrders?.[groupKey]);
-    const slots = assignLanes(ordered);
-    keepPinnedVisible(slots, cap, opts?.pinnedTaskId);
-    const part = collapse(slots, cap, groupKey);
+    const slots = assignLanes(ordered, dayEndMin);
+    keepPinnedVisible(slots, cap, opts?.pinnedTaskId, dayEndMin);
+    const part = collapse(slots, cap, groupKey, dayEndMin);
     placed.push(...part.placed);
     mores.push(...part.mores);
   }

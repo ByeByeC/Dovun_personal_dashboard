@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Task } from './api.js';
-import { laneCap, laneGroupKey, layoutLanes, type LaneMore, type LanePlacement } from './plan-layout.js';
+import { laneCap, laneGroupKey, laneGroupSpans, layoutLanes, planCardInterval, type LaneMore, type LanePlacement } from './plan-layout.js';
 import { layoutTimed, type TimedBlock } from './schedule.js';
 
 const minutes = (hour: number, minute = 0) => hour * 60 + minute;
@@ -63,16 +63,91 @@ describe('layout lanes', () => {
     expect(laneOf(placed, 'a').lane).toBe(1);
   });
 
-  it('overlaps short tasks by footprint and lets a task starting at the footprint end share a lane', () => {
-    const { placed } = layoutLanes([
+  it('uses drawn minimum height for ultra-short tasks and does not split cards separated visually', () => {
+    const { placed, mores } = layoutLanes([
       timed('early', minutes(10), minutes(10, 10)),
       timed('mid', minutes(10, 20), minutes(10, 40)),
       timed('late', minutes(10, 30), minutes(11)),
     ], 8);
-    expect(laneOf(placed, 'early').lane).not.toBe(laneOf(placed, 'mid').lane);
-    expect(laneOf(placed, 'early').lane).toBe(laneOf(placed, 'late').lane);
-    expect(laneOf(placed, 'mid').lane).not.toBe(laneOf(placed, 'late').lane);
-    expect(laneOf(placed, 'early').laneCount).toBe(2);
+    expect(mores).toEqual([]);
+    expect(laneOf(placed, 'early')).toMatchObject({ lane: 0, laneCount: 1, left: 0, width: 1 });
+    expect(laneOf(placed, 'mid').lane).toBe(0);
+    expect(laneOf(placed, 'late').lane).toBe(1);
+    expect(laneOf(placed, 'mid').laneCount).toBe(2);
+    expect(laneOf(placed, 'late').laneCount).toBe(2);
+  });
+
+  it('keeps a shorter card lane-split when its drawn minimum height really overlaps the next task', () => {
+    const { placed } = layoutLanes([
+      timed('short', minutes(10), minutes(10, 11)),
+      timed('next', minutes(10, 16), minutes(10, 30)),
+    ], 8);
+    // 11 minutes draw as 20px (~16.7 minutes), reaching past the 10:16 start of the next card.
+    expect(laneOf(placed, 'short')).toMatchObject({ lane: 0, laneCount: 2, left: 0, width: 1 / 2 });
+    expect(laneOf(placed, 'next')).toMatchObject({ lane: 1, laneCount: 2, left: 1 / 2, width: 1 / 2 });
+  });
+
+  it('keeps the screenshot time pair stacked and full-width instead of splitting lanes', () => {
+    const rows = [
+      task('bath', '2026-10-16T22:32', '2026-10-16T22:52'),
+      task('review', '2026-10-16T23:00', '2026-10-17T00:00'),
+    ];
+    const { placed, mores } = layoutLanes(layoutTimed(rows, '2026-10-16'), 8);
+    expect(mores).toEqual([]);
+    expect(laneOf(placed, 'bath')).toMatchObject({ lane: 0, laneCount: 1, left: 0, width: 1 });
+    expect(laneOf(placed, 'review')).toMatchObject({ lane: 0, laneCount: 1, left: 0, width: 1 });
+  });
+
+  it('splits a 23:59 point from a 23:32–23:50 card because upward fitting makes their visual intervals overlap', () => {
+    const rows = [
+      task('range', '2026-10-16T23:32', '2026-10-16T23:50'),
+      task('point', '2026-10-16T23:59', null),
+    ];
+    const blocks = layoutTimed(rows, '2026-10-16');
+    const point = blocks.find((block) => block.task.id === 'point')!;
+    expect(planCardInterval(point)).toEqual({ startMin: 1440 - 28 / 1.2, endMin: 1440 });
+    const { placed, mores } = layoutLanes(blocks, 8);
+    expect(mores).toEqual([]);
+    expect(laneOf(placed, 'range')).toMatchObject({ lane: 0, laneCount: 2, left: 0, width: 1 / 2 });
+    expect(laneOf(placed, 'point')).toMatchObject({ lane: 1, laneCount: 2, left: 1 / 2, width: 1 / 2 });
+  });
+
+  it('splits a truly ultra-short task ending at midnight from the preceding visual overlap', () => {
+    const rows = [
+      task('range', '2026-10-16T23:32', '2026-10-16T23:50'),
+      task('short', '2026-10-16T23:59', '2026-10-17T00:00'),
+    ];
+    const blocks = layoutTimed(rows, '2026-10-16');
+    const short = blocks.find((block) => block.task.id === 'short')!;
+    // One minute still draws 20px (~16.7 minutes), shifted up to end exactly at 24:00.
+    expect(planCardInterval(short)).toEqual({ startMin: 1440 - 20 / 1.2, endMin: 1440 });
+    const { placed } = layoutLanes(blocks, 8);
+    expect(laneOf(placed, 'range')).toMatchObject({ lane: 0, laneCount: 2 });
+    expect(laneOf(placed, 'short')).toMatchObject({ lane: 1, laneCount: 2 });
+  });
+
+  it('merges midnight +N chips whose upward-fitted minimum height overlaps the previous chip', () => {
+    const result = layoutLanes([
+      timed('anchor', minutes(22, 20), minutes(24)),
+      timed('early-a', minutes(22, 30), minutes(22, 35)),
+      timed('early-b', minutes(22, 30), minutes(22, 35)),
+      timed('hidden-a', minutes(23, 21), minutes(23, 25)),
+      timed('hidden-b', minutes(23, 59), minutes(24)),
+    ], 2);
+    expect(result.mores.map((more) => ({ id: more.id, startMin: more.startMin, endMin: more.endMin, blocks: ids(more.blocks) }))).toEqual([
+      { id: 'early-a:more:1350', startMin: 1350, endMin: 1370, blocks: ['early-a', 'early-b'] },
+      { id: 'hidden-a:more:1401', startMin: 1401, endMin: 1440, blocks: ['hidden-a', 'hidden-b'] },
+    ]);
+  });
+
+  it('does not split cards that visually touch at the same minute', () => {
+    const { placed } = layoutLanes([
+      timed('first', minutes(10), minutes(10, 20)),
+      timed('second', minutes(10, 20), minutes(10, 40)),
+    ], 8);
+    expect(laneOf(placed, 'first')).toMatchObject({ lane: 0, laneCount: 1, left: 0, width: 1 });
+    expect(laneOf(placed, 'second')).toMatchObject({ lane: 0, laneCount: 1, left: 0, width: 1 });
+    expect(laneOf(placed, 'first').groupKey).not.toBe(laneOf(placed, 'second').groupKey);
   });
 
   it('keeps lanes stable when completion status changes', () => {
@@ -176,7 +251,7 @@ describe('layout lanes', () => {
     expect(laneOf(placed, 'b')).toMatchObject({ lane: 1, laneCount: 2, left: 1 / 2, width: 1 / 2 });
   });
 
-  it('folds lanes past the cap into a +N chip and splits that chip across footprint gaps', () => {
+  it('folds lanes past the cap into a +N chip and splits that chip across visual footprint gaps', () => {
     const packed = layoutLanes([
       timed('a', minutes(10), minutes(11)),
       timed('b', minutes(10), minutes(11)),
@@ -205,9 +280,24 @@ describe('layout lanes', () => {
       timed('s1', minutes(10), minutes(10, 10)),
       timed('s2', minutes(10, 20), minutes(10, 40)),
     ], 2);
-    expect(shorts.mores).toHaveLength(1);
-    expect(shorts.mores[0]).toMatchObject({ id: 's1:more:600', startMin: 600, endMin: 650 });
-    expect(ids(shorts.mores[0].blocks)).toEqual(['s1', 's2']);
+    expect(shorts.mores).toEqual([]);
+    expect(laneOf(shorts.placed, 'anchor')).toMatchObject({ lane: 0, laneCount: 2 });
+    expect(laneOf(shorts.placed, 's1').lane).toBe(1);
+    expect(laneOf(shorts.placed, 's2').lane).toBe(1);
+  });
+
+  it('expands +N chip footprints to their minimum height so adjacent chips never overlap visually', () => {
+    const result = layoutLanes([
+      timed('anchor', minutes(10), minutes(13)),
+      timed('m1', minutes(10), minutes(10, 5)),
+      timed('m2', minutes(10), minutes(10, 5)),
+      timed('m3', minutes(12), minutes(12, 5)),
+    ], 2);
+    expect(ids(result.placed.map((item) => item.block))).toEqual(['anchor']);
+    expect(result.mores.map((more) => ({ id: more.id, startMin: more.startMin, endMin: more.endMin, blocks: ids(more.blocks) }))).toEqual([
+      { id: 'm1:more:600', startMin: 600, endMin: 620, blocks: ['m1', 'm2'] },
+      { id: 'm3:more:720', startMin: 720, endMin: 740, blocks: ['m3'] },
+    ]);
   });
 
   it('swaps a pinned task out of +N and changes the +N count', () => {
@@ -241,6 +331,31 @@ describe('layout lanes', () => {
     ], 2, { pinnedTaskId: 'b' });
     expect(laneOf(visible.placed, 'b').lane).toBe(0);
     expect(visible.mores).toEqual([]);
+  });
+
+  it('ignores a saved manual order once visual footprints split its old group', () => {
+    const rows = [
+      timed('bath', minutes(22, 32), minutes(22, 52)),
+      timed('review', minutes(23), minutes(24)),
+    ];
+    const legacyKey = '2026-10-17:1352:bath,review';
+    const { placed } = layoutLanes(rows, 8, { manualOrders: { [legacyKey]: ['review', 'bath'] } });
+    expect(ids(placed.map((item) => item.block))).toEqual(['bath', 'review']);
+    expect(laneOf(placed, 'bath')).toMatchObject({ lane: 0, laneCount: 1, width: 1 });
+    expect(laneOf(placed, 'review')).toMatchObject({ lane: 0, laneCount: 1, width: 1 });
+  });
+
+  it('computes lane group drag spans from the same visual footprint including minimum heights and midnight upward fitting', () => {
+    const rows = [
+      timed('point', minutes(10), minutes(10)),
+      timed('short', minutes(10, 24), minutes(10, 25)),
+      timed('midnight', minutes(23, 59), minutes(24)),
+    ];
+    const placed = layoutLanes(rows, 8).placed;
+    const spans = laneGroupSpans(placed);
+    expect(spans.get(laneOf(placed, 'midnight').groupKey)).toEqual({ startMin: 1440 - 20 / 1.2, endMin: 1440 });
+    expect(spans.get(laneOf(placed, 'point').groupKey)).toEqual({ startMin: 600, endMin: 600 + 28 / 1.2 });
+    expect(spans.get(laneOf(placed, 'short').groupKey)).toEqual({ startMin: 624, endMin: 624 + 20 / 1.2 });
   });
 
   it('gives an overlapping point its own lane', () => {
@@ -317,23 +432,26 @@ function sortedPlaced(placed: LanePlacement[]) {
   }
   return true;
 }
+function visualInterval(block: TimedBlock) {
+  const heightMinutes = block.point ? 28 / 1.2 : Math.max(20 / 1.2, block.endMin - block.startMin);
+  const endMin = Math.min(block.startMin + heightMinutes, 1440);
+  return { startMin: endMin - heightMinutes, endMin };
+}
 function sameLaneOverlap(placed: LanePlacement[]) {
   for (let i = 0; i < placed.length; i += 1) {
     for (let j = i + 1; j < placed.length; j += 1) {
       if (placed[i].lane !== placed[j].lane) continue;
-      const a = placed[i].block;
-      const b = placed[j].block;
-      const aEnd = Math.max(a.endMin, a.startMin + 30);
-      const bEnd = Math.max(b.endMin, b.startMin + 30);
-      if (a.startMin < bEnd && b.startMin < aEnd) return true;
+      const a = visualInterval(placed[i].block);
+      const b = visualInterval(placed[j].block);
+      if (a.startMin < b.endMin && b.startMin < a.endMin) return true;
     }
   }
   return false;
 }
 function maxConcurrent(blocks: TimedBlock[]) {
   const events = blocks.flatMap((block) => {
-    const end = Math.max(block.endMin, block.startMin + 30);
-    return [{ t: block.startMin, d: 1 }, { t: end, d: -1 }];
+    const interval = visualInterval(block);
+    return [{ t: interval.startMin, d: 1 }, { t: interval.endMin, d: -1 }];
   });
   events.sort((a, b) => a.t - b.t || a.d - b.d);
   let current = 0;
