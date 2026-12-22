@@ -12,6 +12,8 @@ import { TaskReadingTable } from './TaskReadingTable.js';
 import { ImageZoomDialog } from './ImageZoomDialog.js';
 import { Button } from '@/components/ui/button.js';
 import { enqueueTaskUpload, markUpload, runTaskUpload } from '@/lib/task-editor-runtime.js';
+import { imageEmbedProps } from '@/lib/image-embed.js';
+import { ImageEmbed } from '@/components/shared/ImageEmbed.js';
 import { isTaskImageSrc } from '@/lib/task-description.js';
 import { isRasterImage } from '@/lib/task-image.js';
 import { cn } from '@/lib/utils.js';
@@ -184,10 +186,10 @@ export function TaskDescription({ taskId, value, readonly, fill, openDescription
         const id = materialIdFromHref(href ?? '');
         return id ? <MaterialReference materialId={id} fallback={String(children)} /> : <a href={href} target="_blank" rel="noreferrer">{children}</a>;
       },
-      img: ({ src, alt }) => {
-        if (!isTaskImageSrc(taskId, src ?? '')) return <img src={src} alt={alt} />;
-        const zoom = () => setZoomed(src ?? null);
-        return <span className="task-image" onContextMenu={(event) => { event.preventDefault(); zoom(); }}><Button variant="ghost" onClick={zoom}><img src={src} alt={alt} /></Button></span>;
+      img: ({ src, alt, node }) => {
+        const embed = imageEmbedProps(node?.properties as Record<string, unknown> | undefined);
+        const allowed = isTaskImageSrc(taskId, src ?? '');
+        return <ImageEmbed src={src ?? ''} alt={alt} width={embed.width} block={embed.block} onZoom={allowed && src ? () => setZoomed(src) : undefined} />;
       },
       table: ({ children }) => <TaskReadingTable>{children}</TaskReadingTable>,
     }} />}

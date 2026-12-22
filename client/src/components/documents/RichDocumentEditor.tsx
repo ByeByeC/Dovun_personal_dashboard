@@ -17,6 +17,7 @@ import { useTouchInput } from '@/hooks/useTouchInput.js';
 import { cn } from '@/lib/utils.js';
 import { authHeaders } from '@/lib/api.js';
 import { t as translate } from '../../i18n/index.js';
+import { clampImageWidth } from '@/lib/image-embed.js';
 import { safeDocumentLink } from '../../../../server/src/domain/document-content.js';
 import { richDocumentToEditor, type LocalRichDocument } from './richdoc-codec.js';
 import { richDocumentFromEditorDoc, richDocumentSupported, sameDocument } from '@/lib/documents/content-cache.js';
@@ -82,11 +83,53 @@ function resourceNode(kind: 'image' | 'file' | 'upload') {
     } }]; },
     renderHTML({ node, HTMLAttributes }) { return ['div', mergeAttributes(HTMLAttributes, { 'data-document-resource': kind, 'data-resource-id': node.attrs.resourceId, 'data-revision': node.attrs.revision, 'data-alt': node.attrs.alt, 'data-caption': node.attrs.caption, ...(node.attrs.width ? { 'data-width': node.attrs.width } : {}) }), String(node.attrs.label || node.attrs.caption || '')]; },
     addNodeView() {
-      return ({ node }) => {
+      return ({ node, editor, getPos }) => {
         const host = document.createElement(kind === 'image' ? 'figure' : 'div');
         host.className = `document-resource document-resource-${kind}`;
         let current = node; let controller: AbortController | null = null; let objectUrl: string | null = null; let observer: IntersectionObserver | null = null;
         let image: HTMLImageElement | null = null; let caption: HTMLElement | null = null; let link: HTMLAnchorElement | null = null;
+        const handle = kind === 'image' ? document.createElement('button') : null;
+        if (handle) {
+          handle.type = 'button';
+          handle.className = 'document-image-resize';
+          handle.setAttribute('aria-label', translate('tasks:imageZoom.resize'));
+          handle.addEventListener('mousedown', (event) => { event.preventDefault(); event.stopPropagation(); });
+          handle.addEventListener('pointerdown', (event) => {
+            if (event.button !== 0 || !editor.isEditable || !image) return;
+            event.preventDefault();
+            event.stopPropagation();
+            const column = (host.closest('.ProseMirror') as HTMLElement | null)?.clientWidth ?? host.parentElement?.clientWidth ?? 0;
+            const start = Number(current.attrs.width) || image.getBoundingClientRect().width;
+            const origin = event.clientX;
+            let moved = false;
+            let latest = start;
+            const stop = () => {
+              handle.removeEventListener('pointermove', move);
+              handle.removeEventListener('pointerup', finish);
+              handle.removeEventListener('pointercancel', abort);
+            };
+            const move = (pointer: PointerEvent) => {
+              moved = true;
+              const next = clampImageWidth(start + pointer.clientX - origin, column);
+              latest = next ?? Math.max(1, Math.min(column, start + pointer.clientX - origin));
+              image!.style.width = `${latest}px`;
+            };
+            const abort = () => { stop(); decorate(); };
+            const finish = () => {
+              stop();
+              const stored = clampImageWidth(latest, column);
+              const pos = getPos();
+              if (!moved || stored == null || !editor.isEditable || editor.isDestroyed || typeof pos !== 'number') { decorate(); return; }
+              const live = editor.state.doc.nodeAt(pos);
+              if (!live || live.type.name !== 'image' || Number(live.attrs.width) === stored) { decorate(); return; }
+              editor.view.dispatch(editor.state.tr.setNodeMarkup(pos, undefined, { ...live.attrs, width: stored }));
+            };
+            handle.addEventListener('pointermove', move);
+            handle.addEventListener('pointerup', finish);
+            handle.addEventListener('pointercancel', abort);
+          });
+        }
+        const placeHandle = () => { if (handle && image && handle.parentElement !== host) host.append(handle); if (handle) handle.hidden = !editor.isEditable; };
         const target = (value: PMNode) => kind === 'upload' ? String(value.attrs.uploadId ?? '') : `${String(value.attrs.resourceId ?? '')}@${Number(value.attrs.revision)}`;
         // Display attributes update the already authorized elements in place; only a new target re-reads bytes.
         const decorate = () => {
@@ -95,6 +138,7 @@ function resourceNode(kind: 'image' | 'file' | 'upload') {
           if (image) { image.alt = String(current.attrs.alt ?? ''); image.style.width = current.attrs.width ? `${Math.min(1600, Math.max(64, Number(current.attrs.width)))}px` : 'auto'; }
           if (caption) caption.textContent = String(current.attrs.caption ?? '');
           if (link) { link.download = String(current.attrs.label || 'attachment'); link.textContent = String(current.attrs.label || translate('library:docsEditor.file')); }
+          placeHandle();
         };
         const paint = () => {
           observer?.disconnect(); observer = null; controller?.abort(); if (objectUrl) URL.revokeObjectURL(objectUrl); objectUrl = null;

@@ -15,6 +15,7 @@ import { MermaidBlock } from './MermaidBlock.js';
 import { isSvgFence } from '@/lib/svg-fence.js';
 import { SvgBlock } from './SvgBlock.js';
 import { HighlightedCode } from './HighlightedCode.js';
+import { imageEmbedWidths } from '@/lib/image-embed.js';
 import { editorReadingBreaks } from '@/lib/markdown-source.js';
 import { ResponsiveMarkdownTable } from './ResponsiveMarkdownTable.js';
 
@@ -162,7 +163,7 @@ export function MarkdownView({ content, components, allowMaterialLinks = false, 
   const rendered = useMemo(() => markdownComponents(diagrams, responsiveTables, chatSvg), [diagrams, responsiveTables, chatSvg]);
   return (
     <div className={cn('markdown-body min-w-0 max-w-full break-words', className ?? 'text-[13.5px] leading-relaxed')}>
-      <ReactMarkdown remarkPlugins={streaming ? [remarkGfm, remarkCjkFriendly, holdIncompleteFences] : [remarkGfm, remarkCjkFriendly, ...(editorReading ? [editorReadingBreaks] : [])]} rehypePlugins={arrivals} components={{ ...rendered, ...(animate ? { span: arrivalSpan } : {}), ...components, ...citationComponents }} urlTransform={urlTransform}>
+      <ReactMarkdown remarkPlugins={streaming ? [remarkGfm, remarkCjkFriendly, holdIncompleteFences] : [remarkGfm, remarkCjkFriendly, ...(editorReading ? [editorReadingBreaks, imageEmbedWidths] : [])]} rehypePlugins={arrivals} components={{ ...rendered, ...(animate ? { span: arrivalSpan } : {}), ...components, ...citationComponents }} urlTransform={urlTransform}>
         {content}
       </ReactMarkdown>
     </div>

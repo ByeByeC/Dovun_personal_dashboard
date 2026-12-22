@@ -33,10 +33,10 @@ describe('save as document conversion', () => {
     ] });
     const before = JSON.stringify(rich);
     const markdown = await convertDocumentCopy(rich, 'markdown');
-    expect(markdown.content).toContain('# 方案'); expect(markdown.content).toContain('![封面](assets/resource-1)'); expect(markdown.content).toContain('```\n原表文字\n```');
+    expect(markdown.content).toContain('# 方案'); expect(markdown.content).toContain('![封面](assets/resource-1)<!-- dovun:image-width=320 -->'); expect(markdown.content).toContain('```\n原表文字\n```');
     expect(markdown.relativeReferences).toEqual([{ path: 'assets/resource-1', resourceId: 'image', revision: 3 }, { path: 'assets/resource-2', resourceId: 'file', revision: 4 }]);
     const plain = await convertDocumentCopy(rich, 'text');
-    expect(plain.content).toContain('封面 (wwa-material:image · v3)'); expect(plain.content).toContain('链接 (https://example.com/evidence)'); expect(plain.content).toContain('原表文字'); expect(plain.relativeReferences).toEqual([]);
+    expect(plain.content).toContain('封面 (wwa-material:image · v3)'); expect(plain.content).not.toContain('dovun:image-width'); expect(plain.content).toContain('链接 (https://example.com/evidence)'); expect(plain.content).toContain('原表文字'); expect(plain.relativeReferences).toEqual([]);
     expect(JSON.stringify(rich)).toBe(before);
   });
 

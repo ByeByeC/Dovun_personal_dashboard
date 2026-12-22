@@ -1175,6 +1175,25 @@
   margin: 4px 0;
 }
 
+.image-embed {
+  display: block;
+  width: fit-content;
+  max-width: 100%;
+  margin: 4px 0;
+}
+
+.image-embed-inline {
+  display: inline-block;
+  max-width: 100%;
+  vertical-align: baseline;
+}
+
+.markdown-body img[data-image-embed="block"] {
+  display: block;
+  max-width: 100%;
+  height: auto;
+}
+
 .task-image-blocked img {
   display: inline-block;
   width: 16px;

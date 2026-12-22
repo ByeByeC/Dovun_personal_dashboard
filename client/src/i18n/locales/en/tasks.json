@@ -36,6 +36,8 @@
     "imageFallback": "Image"
   },
   "imageZoom": {
+    "open": "Enlarge image",
+    "resize": "Resize embedded image",
     "zoomOut": "Zoom out",
     "zoomIn": "Zoom in",
     "fit": "Fit window",

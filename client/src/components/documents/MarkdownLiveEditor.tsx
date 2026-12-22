@@ -1,4 +1,4 @@
-import { useImperativeHandle, useLayoutEffect, useRef, useState, type Ref } from 'react';
+import { useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type Ref } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Compartment, EditorState, Prec, Transaction } from '@codemirror/state';
 import type { Text } from '@codemirror/state';
@@ -19,6 +19,7 @@ import { codeLanguages, fenceLanguages, normalizeCodeLanguage } from './markdown
 import {
   fenceFor,
   freezePreview,
+  imageZoomEvent,
   previewExtensions,
   previewLimit,
   resolveMarkdownImage,
@@ -28,6 +29,7 @@ import {
   switchLanguage,
 } from './markdown-live-decorations.js';
 import { readResourceBytes } from './readers/bytes.js';
+import { ImageZoomDialog } from '../tasks/ImageZoomDialog.js';
 import './markdown-live.css';
 
 const highlight = HighlightStyle.define([
@@ -94,6 +96,7 @@ export default function MarkdownLiveEditor({
   const readOnlyRef = useRef(readOnly);
   readOnlyRef.current = readOnly;
   const applyReadOnly = useRef<((value: boolean) => void) | null>(null);
+  const [zoom, setZoom] = useState<string | null>(null);
   const [language, setLanguage] = useState('');
   const [syntaxVisible, setSyntaxVisible] = useState(false);
   const [large, setLarge] = useState(false);
@@ -438,6 +441,17 @@ export default function MarkdownLiveEditor({
     };
   }, [session, viewKey, label, initialParseLimit]);
 
+  useEffect(() => {
+    const node = host.current;
+    if (!node) return;
+    const onZoom = (event: Event) => {
+      const src = (event as CustomEvent<string>).detail;
+      if (typeof src === 'string' && src) setZoom(src);
+    };
+    node.addEventListener(imageZoomEvent, onZoom);
+    return () => node.removeEventListener(imageZoomEvent, onZoom);
+  }, []);
+
   // Reading hides the same editor. A read-only change must not rebuild it,
   // or the source mode chosen while it was hidden is cleared and focus is lost.
   useLayoutEffect(() => {
@@ -493,6 +507,7 @@ export default function MarkdownLiveEditor({
       )}
       {mixed && <p role="status">{t('editor:mixedLineEndings')}</p>}
       <div ref={host} />
+      <ImageZoomDialog src={zoom} onClose={() => setZoom(null)} />
     </div>
   );
 }

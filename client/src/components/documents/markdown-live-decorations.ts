@@ -5,8 +5,12 @@ import { syntaxTree } from '@codemirror/language';
 import { Decoration, EditorView, WidgetType } from '@codemirror/view';
 import type { DecorationSet } from '@codemirror/view';
 import type { SyntaxNode } from '@lezer/common';
+import { t } from '../../i18n/index.js';
+import { clampImageWidth, imageWidthComment, imageWidthMax, imageWidthMin, readImageWidthComment } from '@/lib/image-embed.js';
 import { relativeAssetPath as safeRelativePath } from '@/lib/documents/markdown-assets';
 import { normalizeCodeLanguage, codeLanguages } from './markdown-live-languages.js';
+
+export const imageZoomEvent = 'dovun-markdown-image-zoom';
 
 export const previewLimit = 150_000;
 export const setSourceMode = StateEffect.define<boolean>();
@@ -85,32 +89,93 @@ class Media extends WidgetType {
     readonly alt: string,
     readonly path: string,
     readonly at: number,
+    readonly width: number | null,
     readonly src?: string,
   ) {
     super();
   }
   eq(o: Media) {
-    return this.alt === o.alt && this.path === o.path && this.at === o.at && this.src === o.src;
+    return this.alt === o.alt && this.path === o.path && this.at === o.at && this.width === o.width && this.src === o.src;
   }
   toDOM(view: EditorView) {
     const el = document.createElement('span');
     el.className = 'lp-media';
     el.tabIndex = 0;
+    const paintWidth = (px: number | null) => {
+      const img = el.querySelector('img');
+      if (img instanceof HTMLImageElement) img.style.width = px ? `${px}px` : '';
+    };
     if (this.src) {
       const img = document.createElement('img');
       img.src = this.src;
       img.alt = this.alt;
+      img.draggable = false;
+      paintWidth(this.width);
       el.append(img);
+      const zoom = document.createElement('button');
+      zoom.type = 'button';
+      zoom.className = 'lp-media-zoom';
+      zoom.setAttribute('aria-label', t('tasks:imageZoom.open'));
+      const openZoom = (event: Event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        el.dispatchEvent(new CustomEvent(imageZoomEvent, { bubbles: true, detail: this.src }));
+      };
+      zoom.addEventListener('mousedown', openZoom);
+      zoom.addEventListener('pointerup', (event) => { if (event.button === 0) openZoom(event); });
+      zoom.addEventListener('keydown', (event) => { if (event.key === 'Enter' || event.key === ' ') openZoom(event); });
+      const handle = document.createElement('button');
+      handle.type = 'button';
+      handle.className = 'lp-media-resize';
+      handle.setAttribute('aria-label', t('tasks:imageZoom.resize'));
+      handle.addEventListener('mousedown', (event) => { event.preventDefault(); event.stopPropagation(); });
+      handle.addEventListener('pointerdown', (event) => {
+        if (event.button !== 0 || view.state.readOnly || view.composing || view.state.field(frozen)) return;
+        event.preventDefault();
+        event.stopPropagation();
+        const column = el.parentElement?.clientWidth ?? view.contentDOM.clientWidth;
+        const start = this.width ?? img.getBoundingClientRect().width;
+        const origin = event.clientX;
+        let moved = false;
+        let latest = start;
+        const stop = () => {
+          handle.removeEventListener('pointermove', move);
+          handle.removeEventListener('pointerup', finish);
+          handle.removeEventListener('pointercancel', abort);
+        };
+        const move = (pointer: PointerEvent) => {
+          if (!el.isConnected) { stop(); return; }
+          moved = true;
+          const next = clampImageWidth(start + pointer.clientX - origin, column);
+          latest = next ?? Math.max(1, Math.min(column, start + pointer.clientX - origin));
+          paintWidth(latest);
+        };
+        const abort = () => { stop(); if (el.isConnected) paintWidth(this.width); };
+        const finish = () => {
+          stop();
+          if (!el.isConnected || !moved) { paintWidth(this.width); return; }
+          const stored = clampImageWidth(latest, column);
+          if (stored == null || stored === this.width) { paintWidth(this.width); return; }
+          const change = imageWidthChange(view.state, view.posAtDOM(el), stored);
+          if (!change) { paintWidth(this.width); return; }
+          view.dispatch({ changes: change, annotations: isolateHistory.of('full'), userEvent: 'input.resize' });
+        };
+        handle.addEventListener('pointermove', move);
+        handle.addEventListener('pointerup', finish);
+        handle.addEventListener('pointercancel', abort);
+      });
+      handle.addEventListener('keydown', (event) => { if (event.key === 'Enter' || event.key === ' ') event.stopPropagation(); });
+      el.append(zoom, handle);
     } else el.textContent = '' + this.path;
-    el.addEventListener('mousedown', (e) => {
-      e.preventDefault();
+    el.addEventListener('mousedown', (event) => {
+      if (event.target !== el && event.target !== el.querySelector('img')) return;
+      event.preventDefault();
       jump(view, view.posAtDOM(el) + this.at);
     });
-    el.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter') {
-        e.preventDefault();
-        jump(view, view.posAtDOM(el) + this.at);
-      }
+    el.addEventListener('keydown', (event) => {
+      if (event.target !== el || event.key !== 'Enter') return;
+      event.preventDefault();
+      jump(view, view.posAtDOM(el) + this.at);
     });
     return el;
   }
@@ -171,6 +236,63 @@ export function switchLanguage(view: EditorView, lang: string) {
   });
   return true;
 }
+const widthSuffix = /^(\s*)(<!--\s*dovun:image-width=\d+\s*-->)?\s*$/;
+
+/** A preview replaces an image only when that image is the whole line, plus its width comment. */
+export function imagePreview(state: EditorState, pos: number) {
+  const line = state.doc.lineAt(Math.max(0, Math.min(pos, state.doc.length)));
+  let image: SyntaxNode | null = null;
+  syntaxTree(state).iterate({
+    from: line.from,
+    to: line.to,
+    enter(node) {
+      if (node.name === 'Image' && node.from === line.from) {
+        image = node.node;
+        return false;
+      }
+    },
+  });
+  if (!image) return null;
+  const found = image as SyntaxNode;
+  const rest = state.doc.sliceString(found.to, line.to);
+  const suffix = widthSuffix.exec(rest);
+  if (!suffix) return null;
+  const width = suffix[2] ? readImageWidthComment(suffix[2]) : null;
+  if (suffix[2] && width == null) return null;
+  const url = found.getChild('URL');
+  const raw = state.doc.sliceString(found.from, found.to);
+  return {
+    from: found.from,
+    to: line.to,
+    width,
+    alt: raw.slice(2).split(']')[0] ?? '',
+    path: url ? state.doc.sliceString(url.from, url.to) : '',
+  };
+}
+
+/** One transaction replaces the image line with the same image plus a width comment. */
+export function imageWidthChange(state: EditorState, pos: number, width: number) {
+  if (!Number.isInteger(width) || width < imageWidthMin || width > imageWidthMax) return null;
+  const preview = imagePreview(state, pos);
+  if (!preview || preview.width === width) return null;
+  return { from: preview.from, to: preview.to, insert: `${state.doc.sliceString(preview.from, syntaxEnd(state, preview.from))}${imageWidthComment(width)}` };
+}
+
+function syntaxEnd(state: EditorState, from: number) {
+  let end = from;
+  syntaxTree(state).iterate({
+    from,
+    to: state.doc.lineAt(from).to,
+    enter(node) {
+      if (node.name === 'Image' && node.from === from) {
+        end = node.to;
+        return false;
+      }
+    },
+  });
+  return end;
+}
+
 function ranges(state: EditorState, blocks: readonly SyntaxNode[]): Range<Decoration>[] {
   const out: Range<Decoration>[] = [];
   const hide = (from: number, to: number) => {
@@ -206,20 +328,18 @@ function ranges(state: EditorState, blocks: readonly SyntaxNode[]): Range<Decora
         );
       }
     } else if (name === 'Image') {
-      const url = n.getChild('URL');
-      const line = state.doc.lineAt(n.from);
-      if (!active && url && line.from === n.from && line.to === n.to) {
-        const path = text(url),
-          key = safeRelativePath(path);
-        const alt = text(n).slice(2).split(']')[0];
+      const preview = imagePreview(state, n.from);
+      const selected = preview ? state.selection.ranges.some((sel) => sel.from <= preview.to && sel.to >= preview.from) : active;
+      if (!selected && preview && preview.from === n.from) {
+        const key = safeRelativePath(preview.path);
         out.push(
           Decoration.replace({
             widget: new Media(
-              alt, path, 2,
-              (key ? bindingFor(state, key) : undefined) || state.facet(resolveMarkdownImage)[0]?.(path),
+              preview.alt, preview.path, 2, preview.width,
+              (key ? bindingFor(state, key) : undefined) || state.facet(resolveMarkdownImage)[0]?.(preview.path),
             ),
             block: true,
-          }).range(n.from, n.to),
+          }).range(preview.from, preview.to),
         );
       }
       return false;

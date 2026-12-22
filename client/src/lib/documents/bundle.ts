@@ -87,7 +87,7 @@ export function readableCopies(document: RichDocument, pathFor: (id: string, rev
   const markdown = (block: RichBlock): string => {
     const text = inline(block, false), children = (block.children ?? []).map(markdown);
     if (block.kind === 'heading') return `${'#'.repeat(block.level ?? 1)} ${text}`;
-    if (block.kind === 'image') return `![${markdownText(block.alt ?? '')}](${pathFor(block.target!.resourceId, block.target!.revision)})${block.caption ? `\n\n${markdownText(block.caption)}` : ''}`;
+    if (block.kind === 'image') return `![${markdownText(block.alt ?? '')}](${pathFor(block.target!.resourceId, block.target!.revision)})${block.width ? `<!-- dovun:image-width=${block.width} -->` : ''}${block.caption ? `\n\n${markdownText(block.caption)}` : ''}`;
     if (block.kind === 'file') return `[${markdownText(block.label ?? 'File')}](${pathFor(block.target!.resourceId, block.target!.revision)})`;
     if (block.kind === 'codeBlock') {
       const code = (block.text ?? []).map((run) => run.text).join('');

@@ -53,14 +53,59 @@
   font-family: ui-monospace, monospace;
 }
 .document-live-editor .lp-media {
+  position: relative;
   display: block;
+  width: fit-content;
+  max-width: 100%;
   color: var(--muted-foreground);
   cursor: text;
 }
 .document-live-editor .lp-media img {
   display: block;
-  max-width: min(100%, 48rem);
+  max-width: 100%;
+  height: auto;
 }
+.document-live-editor .lp-media-zoom,
+.document-live-editor .lp-media-resize {
+  position: absolute;
+  border: 0;
+  background: transparent;
+  color: var(--foreground);
+}
+.document-live-editor .lp-media-zoom {
+  top: 4px;
+  left: 4px;
+  width: 44px;
+  height: 44px;
+  border-radius: 8px;
+  background: var(--muted);
+}
+.document-live-editor .lp-media-zoom::before {
+  content: "+";
+  font-size: 20px;
+  line-height: 44px;
+}
+.document-live-editor .lp-media-resize {
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: 44px;
+  transform: translateX(50%);
+  cursor: ew-resize;
+  touch-action: none;
+}
+.document-live-editor .lp-media-resize::after {
+  content: "";
+  position: absolute;
+  top: 8px;
+  bottom: 8px;
+  left: 50%;
+  width: 4px;
+  transform: translateX(-50%);
+  border-radius: 999px;
+  background: var(--border);
+}
+.cm-content[contenteditable="false"] .lp-media-resize { display: none; }
 .document-live-editor .lp-table {
   overflow: auto;
 }
