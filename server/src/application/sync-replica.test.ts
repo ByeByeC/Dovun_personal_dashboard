@@ -272,9 +272,11 @@ describe('replica alignment', () => {
     // A pending op persisted before a column-adding migration: its rows lack goalDueDate.
     const legacyTopic = { ...filled('topic', { name: '迁移前清单' }) } as SyncRow;
     delete (legacyTopic as Record<string, unknown>).goalDueDate;
+    // Isolate legacy-outbox completion from earlier cases' shared hub history.
+    const hubTip = (await prisma.syncOp.aggregate({ _max: { seq: true } }))._max.seq ?? 0;
     await replica.$transaction(async (tx) => {
       await writeLive(tx, 'topic', ids.replicaTopic, { ...legacyTopic, goalDueDate: '2026-12-31' });
-      await tx.syncState.upsert({ where: { id: 'local' }, create: { id: 'local', baselineReady: true, appliedHubSeq: 0, updatedAt: new Date().toISOString() }, update: { baselineReady: true } });
+      await tx.syncState.upsert({ where: { id: 'local' }, create: { id: 'local', baselineReady: true, appliedHubSeq: hubTip, updatedAt: new Date().toISOString() }, update: { baselineReady: true, appliedHubSeq: hubTip } });
       await tx.syncOutbox.create({ data: { opId: 'legacy-outbox-01', entityType: 'topic', entityId: ids.replicaTopic, beforeJson: null, afterJson: JSON.stringify(legacyTopic), state: 'pending', createdAt: new Date().toISOString() } });
     });
     const pushed: unknown[] = [];
