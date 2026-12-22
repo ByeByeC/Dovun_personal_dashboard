@@ -410,6 +410,43 @@ describe('layout lanes', () => {
     expect(ids(reordered.mores[0].blocks)).toEqual(['tiny-a', 'tiny-b']);
   });
 
+  it('keeps a saved subgroup order when narrowing merges that group under a neighboring card', () => {
+    const blocks = [
+      timed('previous', minutes(23, 24), minutes(23, 41)),
+      timed('a', minutes(23, 44), minutes(23, 45)),
+      timed('b', minutes(23, 44), minutes(23, 45)),
+      timed('c', minutes(23, 44), minutes(23, 45)),
+    ];
+    const wide = layoutLanes(blocks, 3);
+    const subgroupKey = laneOf(wide.placed, 'a').groupKey;
+    expect(subgroupKey).toBe(laneOf(wide.placed, 'c').groupKey);
+    expect(laneOf(wide.placed, 'previous').groupKey).not.toBe(subgroupKey);
+    const manualOrders = { [subgroupKey]: ['c', 'b', 'a'] };
+    const wideOrdered = layoutLanes(blocks, 3, { manualOrders });
+    expect(ids(wideOrdered.placed.filter((item) => item.block.task.id !== 'previous').map((item) => item.block))).toEqual(['c', 'b', 'a']);
+    const narrow = layoutLanes(blocks, 2, { manualOrders });
+    expect(renderedCollisions(narrow)).toEqual([]);
+    expect(ids(narrow.placed.filter((item) => item.block.task.id !== 'previous').map((item) => item.block))).toEqual(['c']);
+    const wideAgain = layoutLanes(blocks, 3, { manualOrders });
+    expect(ids(wideAgain.placed.filter((item) => item.block.task.id !== 'previous').map((item) => item.block))).toEqual(['c', 'b', 'a']);
+    const mergedKey = laneGroupKey([...blocks].sort((a, b) => a.startMin - b.startMin || a.id.localeCompare(b.id)));
+    const mergedWins = layoutLanes(blocks, 2, { manualOrders: { ...manualOrders, [mergedKey]: ['previous', 'a', 'b', 'c'] } });
+    expect(ids(mergedWins.placed.filter((item) => item.block.task.id !== 'previous').map((item) => item.block))).toEqual(['a']);
+  });
+
+  it('does not reuse a stored subgroup order when a new task joins the overlap group without a +N merge', () => {
+    const previous = [
+      timed('a', minutes(10), minutes(11)),
+      timed('b', minutes(10), minutes(11)),
+    ];
+    const storedKey = laneGroupKey([...previous].sort((a, b) => a.startMin - b.startMin || a.id.localeCompare(b.id)));
+    const rows = [...previous, timed('c', minutes(10), minutes(11))];
+    const wide = layoutLanes(rows, 8, { manualOrders: { [storedKey]: ['b', 'a'] } });
+    expect(wide.mores).toEqual([]);
+    expect(new Set(wide.placed.map((item) => item.groupKey)).size).toBe(1);
+    expect(ids(wide.placed.map((item) => item.block))).toEqual(['a', 'b', 'c']);
+  });
+
   it('swaps a pinned task out of +N and changes the +N count', () => {
     const rows = [
       timed('a', minutes(10), minutes(11)),

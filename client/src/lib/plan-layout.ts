@@ -155,12 +155,40 @@ export function laneGroupKey(group: TimedBlock[]) {
   const ids = group.map((block) => block.task.id).sort();
   return `${day}:${group[0].startMin}:${ids.join(',')}`;
 }
-function applyManualOrder(group: TimedBlock[], order: readonly string[] | undefined) {
-  const fallback = byFamily(group);
-  if (!order || order.length !== group.length) return fallback;
-  const visible = new Map(fallback.map((block) => [block.task.id, block]));
-  if (new Set(order).size !== order.length || order.some((id) => !visible.has(id))) return fallback;
+function permutation(blocks: TimedBlock[], order: readonly string[] | undefined) {
+  if (!order || order.length !== blocks.length) return null;
+  const visible = new Map(blocks.map((block) => [block.task.id, block]));
+  if (new Set(order).size !== order.length || order.some((id) => !visible.has(id))) return null;
   return order.map((id) => visible.get(id)!);
+}
+/**
+ * Exact saved order for this overlap group wins.
+ * Orders passed in are only the explicit orders of groups that this +N collision merge
+ * actually folded in, including groups from earlier merge steps. They are written back
+ * into the family-order slots. Callers that are not merging pass none, so a new member
+ * invalidates a stored subset instead of scanning historical keys.
+ */
+function applyManualOrder(group: TimedBlock[], order: readonly string[] | undefined, inheritedOrders: readonly (readonly string[])[] = []) {
+  const fallback = byFamily(group);
+  const exact = permutation(fallback, order);
+  if (exact) return exact;
+  if (!inheritedOrders.length) return fallback;
+  const byId = new Map(fallback.map((block) => [block.task.id, block]));
+  const subsets = inheritedOrders
+    .filter((ids) => permutation(ids.map((id) => byId.get(id)!).filter(Boolean), ids))
+    .sort((a, b) => b.length - a.length || a[0].localeCompare(b[0]));
+  const result = [...fallback];
+  const used = new Set<string>();
+  for (const ids of subsets) {
+    if (ids.some((id) => used.has(id) || !byId.has(id))) continue;
+    const positions: number[] = [];
+    result.forEach((block, index) => { if (ids.includes(block.task.id)) positions.push(index); });
+    ids.forEach((id, index) => {
+      result[positions[index]] = byId.get(id)!;
+      used.add(id);
+    });
+  }
+  return result;
 }
 function maxConcurrency(group: TimedBlock[], dayEndMin: number) {
   const events: { t: number; d: number }[] = [];
@@ -248,14 +276,16 @@ function collapse(slots: Slot[], maxLanes: number, groupKey: string, dayEndMin: 
   return { placed, mores };
 }
 type GroupLayout = { placed: LanePlacement[]; mores: LaneMore[] };
-type GroupState = GroupLayout & { blocks: TimedBlock[] };
-/** Layout one overlap group, keeping the existing manual-order, pinned-task and collapse semantics. */
-function layoutGroup(blocks: TimedBlock[], cap: number, opts: { pinnedTaskId?: string; manualOrders?: Readonly<Record<string, readonly string[]>> } | undefined, dayEndMin: number): GroupLayout {
+type GroupState = GroupLayout & { blocks: TimedBlock[]; carriedOrders: readonly (readonly string[])[] };
+/** Layout one overlap group. `inheritedOrders` is empty unless this call is a +N collision merge. */
+function layoutGroup(blocks: TimedBlock[], cap: number, opts: { pinnedTaskId?: string; manualOrders?: Readonly<Record<string, readonly string[]>> } | undefined, dayEndMin: number, inheritedOrders: readonly (readonly string[])[] = []): GroupState {
   const groupKey = laneGroupKey(blocks);
-  const ordered = applyManualOrder(blocks, opts?.manualOrders?.[groupKey]);
+  const exact = opts?.manualOrders?.[groupKey];
+  const ordered = applyManualOrder(blocks, exact, inheritedOrders);
   const slots = assignLanes(ordered, dayEndMin);
   keepPinnedVisible(slots, cap, opts?.pinnedTaskId, dayEndMin);
-  return collapse(slots, cap, groupKey, dayEndMin);
+  const own = permutation(blocks, exact)?.map((block) => block.task.id);
+  return { blocks, carriedOrders: own ? [own, ...inheritedOrders] : [...inheritedOrders], ...collapse(slots, cap, groupKey, dayEndMin) };
 }
 /** First pair of different groups whose visible cards or +N chips actually intersect on both axes. */
 function collidingGroups(states: readonly GroupState[], dayEndMin: number): readonly [number, number] | null {
@@ -289,7 +319,7 @@ export function layoutLanes(blocks: TimedBlock[], maxLanes: number, opts?: { pin
     groupEnd = Math.max(groupEnd, interval.endMin);
   }
   for (const group of groups) group.sort(byStart);
-  const states: GroupState[] = groups.map((group) => ({ blocks: group, ...layoutGroup(group, cap, opts, dayEndMin) }));
+  const states: GroupState[] = groups.map((group) => layoutGroup(group, cap, opts, dayEndMin));
   // A +N chip can expand beyond its group's card footprint (minimum height and midnight
   // upward fitting). Only when that real chip intersects another group's visible card or
   // chip do we widen the shared group so lane allocation keeps both reachable and apart.
@@ -297,7 +327,8 @@ export function layoutLanes(blocks: TimedBlock[], maxLanes: number, opts?: { pin
     const first = Math.min(...collision);
     const second = Math.max(...collision);
     const merged = [...states[first].blocks, ...states[second].blocks].sort(byStart);
-    const next: GroupState = { blocks: merged, ...layoutGroup(merged, cap, opts, dayEndMin) };
+    const inherited = [...states[first].carriedOrders, ...states[second].carriedOrders];
+    const next = layoutGroup(merged, cap, opts, dayEndMin, inherited);
     states.splice(second, 1);
     states.splice(first, 1, next);
   }
