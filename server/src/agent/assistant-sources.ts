@@ -7,7 +7,7 @@ import { appKnowledge, applicationVersion } from './app-knowledge.js';
 import { readPracticeItem } from '../application/learning-practice/read.js';
 import { readableMaterial } from '../application/library/access.js';
 import { versionFormat, versionProjection } from '../application/resources/version.js';
-export const sourceReadTools = new Set(['read_app_knowledge', 'query_tasks', 'get_task_activity', 'search_workspace', 'library_read', 'memory_read', 'conversation_search', 'learning_read']);
+export const sourceReadTools = new Set(['read_app_knowledge', 'query_tasks', 'get_task_activity', 'search_workspace', 'library_read', 'memory_read', 'graph_read', 'conversation_search', 'learning_read']);
 export type { AssistantSource } from '../domain/assistant-source.js';
 import type { AssistantSource } from '../domain/assistant-source.js';
 export async function resolveAssistantSource(kind: string, id: string, revision?: number) {
@@ -87,6 +87,7 @@ export async function sourcesFromTool(name: string, args: Record<string, unknown
     if (args.action === 'read') add('memory', data.id, data.revision);
     for (const row of data.matches ?? data.memories ?? data.items ?? []) add('memory', row.id, row.revision);
   }
+  if (name === 'graph_read') for (const row of data.items ?? []) if (row.type === 'memory') add('memory', row.id, row.revision);
   if (name === 'learning_read') {
     if (args.action === 'practice_item') add('learning_item', args.itemId);
     if (args.action === 'practice_session') for (const item of data.items ?? []) add('learning_item', item.id);

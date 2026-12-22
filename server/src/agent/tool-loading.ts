@@ -13,7 +13,7 @@ export type ToolGroup = z.infer<typeof toolGroupSchema>;
 const groups: Record<ToolGroup, { description: string; tools: string[] }> = {
   tasks: { description: '任务、清单、标签、动态和规划时间段查询', tools: ['query_tasks', 'query_topics', 'get_task_activity', 'list_plan_time_bands'] },
   library: { description: '资料原文、历史版本、关联任务、文件夹和标签查询', tools: ['library_read'] },
-  memory: { description: '已确认记忆和当前工作简报查询', tools: ['memory_read', 'get_work_context'] },
+  memory: { description: '已确认记忆、授权关系图和当前工作简报查询', tools: ['memory_read', 'graph_read', 'get_work_context'] },
   learning: { description: '学习地图、知识笔记、练习记录、复习队列和学习动态查询', tools: ['learning_read', 'show_learning_card'] },
   orchestration: { description: '编排、执行端、worktree、用量统计及删除确认卡片', tools: ['orchestration_read', 'orchestration_stats', 'propose_worktree_cleanup'] },
   dispatch: { description: '为当前用户的明确交代准备待确认的 Harness 派发方案', tools: ['dispatch_harness'] },
@@ -64,7 +64,7 @@ export function initialToolGroups(text: string, page: string, identityId: Assist
   }
   const selected = new Set<ToolGroup>(['tasks']);
   if (/library|material|资料|材料|文档|附件/i.test(`${page} ${text}`)) selected.add('library');
-  if (/memory|knowledge|记忆|上下文|简报/i.test(`${page} ${text}`)) selected.add('memory');
+  if (/memory|knowledge|graph|记忆|上下文|简报|图谱|关系图|实体/i.test(`${page} ${text}`)) selected.add('memory');
   if (/orchestrat|worktree|编排|执行端|派发/i.test(`${page} ${text}`)) selected.add('orchestration');
   if (identityId === 'work' && hasExplicitDispatchIntent(text)) selected.add('dispatch');
   if (/外部|联网|网页搜索|external/i.test(text)) selected.add('external');

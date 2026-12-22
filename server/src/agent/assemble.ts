@@ -19,6 +19,7 @@ import { readEnvelope } from './decision.js';
 import type { StoredChatContext } from './chat-context.js';
 import { codePoints } from './text.js';
 import { planTimeBandPrompt, readPlanTimeBands } from '../application/plan-time-bands.js';
+import type { GraphAutomaticStatus } from '../domain/graph-activity.js';
 import { getCurrentTime } from './time.js';
 import { replyStylePrompt, replyStyleSettings } from '../application/reply-style-settings.js';
 
@@ -105,6 +106,7 @@ export async function assembleRunMessages(input: {
   onSummary?: import('../application/conversation.js').OnSummary;
   /** Diagnostics only: receives what the memory recall selected. Never changes the request. */
   onMemorySelection?: (trace: MemorySelectionTrace) => void;
+  onGraphAutomatic?: (evidence: { status: GraphAutomaticStatus; contributions: number }) => void;
   shadow?: ShadowComparison;
   signal?: AbortSignal;
 }): Promise<ModelMessage[]> {
@@ -126,7 +128,7 @@ export async function assembleRunMessages(input: {
   }
   // 身份以会话归属为准：新请求显式携带，历史运行回读冻结上下文。
   const identityId = input.identityId ?? (conversation as { identityId?: string | null }).identityId ?? input.context.identityId ?? 'work';
-  const system = await buildSystemPrompt({ conversationId: input.conversationId, context: input.context, identityId, userText: input.userText, skills: input.skills ?? [], onMemorySelection: input.onMemorySelection, shadow: input.shadow });
+  const system = await buildSystemPrompt({ conversationId: input.conversationId, context: input.context, identityId, userText: input.userText, skills: input.skills ?? [], onMemorySelection: input.onMemorySelection, onGraphAutomatic: input.onGraphAutomatic, shadow: input.shadow });
   return [{ role: 'system', content: system }, ...replay];
 }
 
@@ -168,6 +170,7 @@ type ShadowComparison = { runId: string; attemptId: string; scenario: RecallScen
 type SystemPromptInput = {
   conversationId: string | null; learningMapId?: string | null; context: StoredChatContext; identityId: string; userText: string;
   skills: Array<{ name: string; description: string }>; onMemorySelection?: (trace: MemorySelectionTrace) => void;
+  onGraphAutomatic?: (evidence: { status: GraphAutomaticStatus; contributions: number }) => void;
   shadow?: ShadowComparison;
 };
 async function buildSystemPrompt(input: SystemPromptInput): Promise<string> {
@@ -214,6 +217,7 @@ async function buildSystemPrompt(input: SystemPromptInput): Promise<string> {
       return memory;
     }),
   ]);
+  input.onGraphAutomatic?.(memory.stats.graph?.activity ?? { status: 'not_used', contributions: 0 });
   const nearbyWhere = input.context.scope.kind === 'all' ? { deletedAt: null } : { deletedAt: null, topicId };
   const nearby = contextCleared ? [] : await prisma.task.findMany({
     where: nearbyWhere,

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { presentChatMessages, applyApprovalEvent, reviewStatusCopy, applyMessageEvent, approvalsOnMessage, groupToolActivities, isReadOnlyTool, pairToolMessages, parseSseFrame, toolPreview, unplacedApprovals, type ToolActivity } from './chat.js';
+import { presentChatMessages, applyApprovalEvent, reviewStatusCopy, applyMessageEvent, approvalsOnMessage, groupToolActivities, isReadOnlyTool, pairToolMessages, parseSseFrame, toolPreview, unplacedApprovals, type ChatMessage, type ToolActivity } from './chat.js';
 
 describe('chat SSE state', () => {
   it('parses a framed SSE delta and incrementally completes an assistant message', () => {
@@ -174,4 +174,82 @@ it('keeps a resumed request citation mapping separate from a later user request'
   ]);
   expect(shown[3].sources).toEqual([b]);
   expect(shown[4].sources).toEqual([a]); expect(shown[4].citationSources).toEqual([a]);
+});
+
+describe('graph activity live events', () => {
+  it('associates attempts with their own run and survives active result updates', () => {
+    let messages = applyMessageEvent([], { type: 'message_start', messageId: 'a1', runId: 'r1' });
+    messages = applyMessageEvent(messages, { type: 'graph_activity', messageId: 'a1', runId: 'r1', graphActivity: { schemaVersion: 1, attemptId: 'attempt-1', automatic: 'contributed', contributions: 1 } });
+    messages = applyMessageEvent(messages, { type: 'graph_activity', messageId: 'a1', runId: 'r1', graphActivity: { schemaVersion: 1, attemptId: 'attempt-1', active: 'success', queries: 1, results: 2 } });
+    messages = applyMessageEvent(messages, { type: 'message_start', messageId: 'a2', runId: 'r1' });
+    messages = applyMessageEvent(messages, { type: 'graph_activity', messageId: 'a2', runId: 'r1', graphActivity: { schemaVersion: 1, attemptId: 'attempt-2', automatic: 'not_used', active: 'not_called' } });
+    const first = messages.find(message => message.id === 'a1')?.graphActivity;
+    expect(first?.attempts).toHaveLength(1);
+    expect(first).toMatchObject({ automatic: 'contributed', active: 'success', queries: 1, results: 2 });
+    expect(messages.find(message => message.id === 'a2')?.graphActivity?.attempts[0]?.attemptId).toBe('attempt-2');
+    expect(messages[0]?.runId).toBe('r1');
+  });
+
+  it('does not put a late run event on another run assistant message', () => {
+    const messages = applyMessageEvent([{ id: 'other', role: 'assistant', runId: 'r2', content: '', status: 'completed' }], { type: 'graph_activity', messageId: 'missing', runId: 'r1', graphActivity: { schemaVersion: 1, attemptId: 'a1', automatic: 'not_used' } });
+    expect(messages[0]?.graphActivity).toBeUndefined();
+  });
+
+  it('pairs projected graph and context-source rows with live events using the same safe ID and shows failures', () => {
+    const assistantId = 'assistant-graph';
+    const graphId = `tool_${'a'.repeat(24)}`;
+    const readId = `tool_${'b'.repeat(24)}`;
+    const graphBody = { toolName: 'graph_read', toolCallId: graphId, sourceMessageId: graphId, assistantMessageId: assistantId, success: true, data: { matched: 2, truncated: false } };
+    const readBody = { toolName: 'read_context_source', toolCallId: readId, sourceMessageId: readId, assistantMessageId: assistantId, success: true, data: { messageId: graphId, role: 'tool', offset: 0, totalCharacters: 10, nextOffset: null, redacted: true } };
+    const snapshotRows: ChatMessage[] = [
+      { id: 'user-1', role: 'user', content: '查询图谱' },
+      { id: assistantId, role: 'assistant', content: '', status: 'completed', toolCalls: JSON.stringify([
+        { id: graphId, type: 'function', function: { name: 'graph_read', arguments: '{}' } },
+        { id: readId, type: 'function', function: { name: 'read_context_source', arguments: JSON.stringify({ messageId: graphId, offset: 0, limit: 2000 }) } },
+      ]) },
+      { id: graphId, role: 'tool', toolCallId: graphId, status: 'completed', content: JSON.stringify(graphBody) },
+      { id: readId, role: 'tool', toolCallId: readId, status: 'completed', content: JSON.stringify(readBody) },
+    ];
+    const replayed = pairToolMessages(snapshotRows);
+    expect(pairToolMessages(snapshotRows)).toEqual(replayed);
+    expect(replayed.some(message => message.role === 'tool')).toBe(false);
+    expect(replayed[1].tools).toHaveLength(2);
+    expect(replayed[1].tools?.[0]).toMatchObject({ toolCallId: graphId, name: 'graph_read', status: 'done', preview: '图谱返回 2 项', result: { matched: 2, truncated: false } });
+    expect(replayed[1].tools?.[1]).toMatchObject({ toolCallId: readId, name: 'read_context_source', status: 'done', preview: '回读对话原文' });
+
+    let live = applyMessageEvent([], { type: 'message_start', messageId: assistantId, runId: 'run-1' });
+    live = applyMessageEvent(live, { type: 'tool_call', messageId: assistantId, toolCallId: graphId, toolName: 'graph_read', arguments: {} });
+    live = applyMessageEvent(live, { type: 'tool_result', messageId: assistantId, toolCallId: graphId, toolName: 'graph_read', arguments: {}, result: { success: true, data: { matched: 2, truncated: false } } });
+    live = applyMessageEvent(live, { type: 'tool_call', messageId: assistantId, toolCallId: readId, toolName: 'read_context_source', arguments: { messageId: graphId, offset: 0, limit: 2000 } });
+    live = applyMessageEvent(live, { type: 'tool_result', messageId: assistantId, toolCallId: readId, toolName: 'read_context_source', arguments: { messageId: graphId, offset: 0, limit: 2000 }, result: { success: true, data: { messageId: graphId, role: 'tool', offset: 0, totalCharacters: 10, nextOffset: null, redacted: true } } });
+    expect(live[0]?.tools).toHaveLength(2);
+    expect(live[0]?.tools?.map(tool => [tool.toolCallId, tool.status, tool.preview])).toEqual(replayed[1].tools?.map(tool => [tool.toolCallId, tool.status, tool.preview]));
+
+    const failed = pairToolMessages([
+      { id: assistantId, role: 'assistant', content: '', status: 'completed', toolCalls: JSON.stringify([{ id: graphId, type: 'function', function: { name: 'graph_read', arguments: '{}' } }]) },
+      { id: graphId, role: 'tool', toolCallId: graphId, status: 'completed', content: JSON.stringify({ toolName: 'graph_read', toolCallId: graphId, assistantMessageId: assistantId, success: false, code: 'GRAPH_UNAVAILABLE', error: '统一图谱未开启' }) },
+    ]);
+    expect(failed[0].tools?.[0]).toMatchObject({ status: 'error', error: '统一图谱未开启', preview: '统一图谱未开启' });
+    expect(toolPreview('graph_read', {}, { success: false, code: 'GRAPH_UNAVAILABLE', error: '统一图谱未开启' }, 'error')).toBe('统一图谱未开启');
+  });
+
+  it('pairs a legacy approval-skipped read_context_source row once without duplicating the activity', () => {
+    const assistantId = 'assistant-legacy';
+    const publicId = `tool_${'c'.repeat(24)}`;
+    const skipped = { toolName: 'read_context_source', toolCallId: publicId, sourceMessageId: publicId, assistantMessageId: assistantId, success: false, code: 'NOT_EXECUTED', error: '已生成待确认方案，这一轮其余调用未执行。' };
+    const rows: ChatMessage[] = [
+      { id: 'user-legacy', role: 'user', content: '旧审批跳过请求' },
+      { id: assistantId, role: 'assistant', content: '', status: 'completed', toolCalls: JSON.stringify([{ id: publicId, type: 'function', function: { name: 'read_context_source', arguments: JSON.stringify({ messageId: 'tool_other', offset: 0, limit: 2000 }) } }]) },
+      { id: publicId, role: 'tool', toolCallId: publicId, status: 'completed', content: JSON.stringify(skipped) },
+    ];
+    const replayed = pairToolMessages(rows);
+    expect(replayed.some(message => message.role === 'tool')).toBe(false);
+    expect(replayed[1].tools).toHaveLength(1);
+    expect(replayed[1].tools?.[0]).toMatchObject({ toolCallId: publicId, name: 'read_context_source', status: 'error', error: '已生成待确认方案，这一轮其余调用未执行。', preview: '已生成待确认方案，这一轮其余调用未执行。' });
+    let live = applyMessageEvent([], { type: 'message_start', messageId: assistantId, runId: 'legacy-run' });
+    live = applyMessageEvent(live, { type: 'tool_call', messageId: assistantId, toolCallId: publicId, toolName: 'read_context_source', arguments: { messageId: 'tool_other', offset: 0, limit: 2000 } });
+    live = applyMessageEvent(live, { type: 'tool_result', messageId: assistantId, toolCallId: publicId, toolName: 'read_context_source', arguments: { messageId: 'tool_other', offset: 0, limit: 2000 }, result: { success: false, code: 'NOT_EXECUTED', error: '已生成待确认方案，这一轮其余调用未执行。' } });
+    expect(live[0]?.tools).toHaveLength(1);
+    expect(live[0]?.tools?.[0]).toMatchObject({ toolCallId: publicId, status: 'error', preview: '已生成待确认方案，这一轮其余调用未执行。' });
+  });
 });

@@ -125,6 +125,7 @@
     "searchWorkspace": "搜索",
     "libraryRead": "读取资料",
     "memoryRead": "读取记忆",
+    "graphRead": "查询关系图",
     "getChangeSchema": "修改说明",
     "proposeChanges": "修改方案",
     "prepareExternalPrompt": "外部提示词",

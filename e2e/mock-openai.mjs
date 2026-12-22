@@ -17,6 +17,8 @@ function recordPersonalPayload(body, raw) {
 }
 // Requests that an interactive html block must never be able to make; the html e2e asserts this stays 0.
 let htmlLeaks = 0;
+let graph137FailureRemaining = 1;
+let graph137Release = null;
 const json = (res, status, body) => { res.writeHead(status, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(body)); };
 const stream = (res, chunks) => {
   // Deterministic model fixture learns the same lazy-loading protocol as a real
@@ -29,7 +31,7 @@ const stream = (res, chunks) => {
       calls.set(part.index, { name: part.function?.name || old.name, arguments: old.arguments + (part.function?.arguments ?? '') });
     }
     const required = new Set();
-    const groupFor = { dispatch_harness: 'dispatch', present_reply: 'media', image_search: 'media', web_search: 'web', read_webpage: 'web', library_read: 'library', memory_read: 'memory', get_work_context: 'memory', orchestration_read: 'orchestration', orchestration_stats: 'orchestration', propose_worktree_cleanup: 'orchestration', prepare_external_prompt: 'external', query_tasks: 'tasks', query_topics: 'tasks', get_task_activity: 'tasks', list_plan_time_bands: 'tasks' };
+    const groupFor = { graph_read: 'memory', dispatch_harness: 'dispatch', present_reply: 'media', image_search: 'media', web_search: 'web', read_webpage: 'web', library_read: 'library', memory_read: 'memory', get_work_context: 'memory', orchestration_read: 'orchestration', orchestration_stats: 'orchestration', propose_worktree_cleanup: 'orchestration', prepare_external_prompt: 'external', query_tasks: 'tasks', query_topics: 'tasks', get_task_activity: 'tasks', list_plan_time_bands: 'tasks' };
     for (const call of calls.values()) {
       if (call.name === 'propose_changes') {
         let args = {}; try { args = JSON.parse(call.arguments); } catch {}
@@ -69,6 +71,7 @@ export const mockOpenAIHandler = async (req, res) => {
     }
     return json(res, 404, { error: 'capture unavailable' });
   }
+  if (req.url === '/g137/release') { graph137Release?.(); graph137Release = null; return json(res, 200, { ok: true }); }
   if (req.url === '/health') return json(res, 200, { ok: true });
   if (req.url === '/html-leaks') return json(res, 200, { count: htmlLeaks });
   if (req.url === '/cdn/probe@1.0.0/ok.js') { res.writeHead(200, { 'Content-Type': 'text/javascript' }); return res.end("document.getElementById('cdn-ok').textContent = 'loaded';"); }
@@ -88,6 +91,43 @@ export const mockOpenAIHandler = async (req, res) => {
     return calls.length ? [{ ...m, tool_calls: calls }] : m.content ? [{ ...m, tool_calls: undefined }] : [];
   });
   const latestUser = String([...messages].reverse().find((item) => item.role === 'user')?.content ?? '');
+  if (latestUser.includes('[g137-graph')) {
+    const miss = latestUser.includes(':miss]');
+    const fail = latestUser.includes(':retry]');
+    const readback = latestUser.includes(':context]');
+    const graphCallId = 'g137-graph-call-小王';
+    const readCallId = 'g137-read-call-小王';
+    const lastUser = messages.findLastIndex(item => item.role === 'user');
+    const afterUser = messages.slice(lastUser + 1);
+    const graphTools = afterUser.filter(message => message.role === 'tool' && message.tool_call_id === graphCallId);
+    if (!graphTools.length) return stream(res, [{ choices: [{ delta: { tool_calls: [{ index: 0, id: graphCallId, function: { name: 'graph_read', arguments: JSON.stringify({ q: miss ? '完全不存在的合成节点' : '小王', range: 2, limit: 8 }) } }] }, finish_reason: 'tool_calls' }] }]);
+    if (readback && !afterUser.some(message => message.role === 'tool' && message.tool_call_id === readCallId)) {
+      let messageId = '';
+      try { messageId = JSON.parse(String(graphTools[0].content)).sourceMessageId; } catch { /* fixture only */ }
+      return stream(res, [{ choices: [{ delta: { tool_calls: [{ index: 0, id: readCallId, function: { name: 'read_context_source', arguments: JSON.stringify({ messageId, offset: 0, limit: 2000 }) } }] }, finish_reason: 'tool_calls' }] }]);
+    }
+    if (fail && graph137FailureRemaining > 0) {
+      graph137FailureRemaining -= 1;
+      return json(res, 502, { error: { message: 'synthetic graph follow-up failure' } });
+    }
+    if (latestUser.includes(':block]')) await new Promise(resolve => { graph137Release = resolve; });
+    const answer = miss ? '图谱没有找到这一项。' : readback ? '图谱回读回答 [1](#source-1)' : '图谱验收回答 [1](#source-1)';
+    return stream(res, [{ choices: [{ delta: { content: answer }, finish_reason: 'stop' }] }]);
+  }
+  if (latestUser.includes('[g137-plain]')) {
+    const timeCallId = 'g137-plain-time';
+    const readCallId = 'g137-plain-read';
+    const lastUser = messages.findLastIndex(item => item.role === 'user');
+    const afterUser = messages.slice(lastUser + 1);
+    const timeTools = afterUser.filter(message => message.role === 'tool' && message.tool_call_id === timeCallId);
+    if (!timeTools.length) return stream(res, [{ choices: [{ delta: { tool_calls: [{ index: 0, id: timeCallId, function: { name: 'get_time', arguments: '{}' } }] }, finish_reason: 'tool_calls' }] }]);
+    if (!afterUser.some(message => message.role === 'tool' && message.tool_call_id === readCallId)) {
+      let messageId = '';
+      try { messageId = JSON.parse(String(timeTools[0].content)).sourceMessageId; } catch { /* fixture only */ }
+      return stream(res, [{ choices: [{ delta: { tool_calls: [{ index: 0, id: readCallId, function: { name: 'read_context_source', arguments: JSON.stringify({ messageId, offset: 0, limit: 2000 }) } }] }, finish_reason: 'tool_calls' }] }]);
+    }
+    return stream(res, [{ choices: [{ delta: { content: '普通来源已回读。' }, finish_reason: 'stop' }] }]);
+  }
   if (latestUser.includes('[item23-dispatch]')) {
     if (messages.some(message => message.tool_call_id === 'item23-plan')) {
       return stream(res, [{ choices: [{ delta: { content: '已提出待确认的方案。' }, finish_reason: 'stop' }] }]);
