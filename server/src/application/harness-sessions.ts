@@ -17,7 +17,7 @@ import {
   harnessEventForClient, harnessSnapshotForClient, HARNESS_WORKSPACE_OPERATIONS, requiresAdvancedPermissions, requiresHarnessWorkspace, requiresNativePermissionSettings,
   type HarnessCommand, type HarnessDelivery, type HarnessEvent, type HarnessKind, type HarnessLease, type HarnessLibraryLease, type HarnessOrganization, type HarnessReceipt, type HarnessSnapshot, type HarnessView,
 } from '../node-agent/harness-protocol.js';
-import { adoptLiveTurnIdentities } from '../node-agent/harness-history.js';
+import { adoptLiveTurnIdentities, adoptsLiveTurnIdentities } from '../node-agent/harness-history.js';
 import { recordWorkAttemptEvidence, type AttemptEvidenceFact } from './work-attempt-evidence.js';
 import { recordWorkAttemptFinalResults } from './work-final-results.js';
 import { markHarnessReportIncomplete, replaceHarnessPathReports } from './harness-path-reports.js';
@@ -407,7 +407,7 @@ export async function readHarnessHistory(id: string, raw: unknown) {
   // Only the newest page can end with the turns this runtime sent; an older page must never adopt live ids.
   const state = cache.get(id);
   const live = !cursor && state && !state.stale && state.snapshot.epoch === row.epoch ? state.snapshot.view : null;
-  return live && row.harness === 'kimi' ? { ...page, view: adoptLiveTurnIdentities(page.view, live) } : page;
+  return live && adoptsLiveTurnIdentities(row.harness) ? { ...page, view: adoptLiveTurnIdentities(page.view, live) } : page;
 }
 export async function readHarnessWorkspaceFiles(id: string, raw: unknown) {
   const query = harnessFilesQuerySchema.parse(raw);

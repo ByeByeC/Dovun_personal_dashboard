@@ -44,13 +44,18 @@ function turnMessages(view: HarnessView, turnId: string) {
 /**
  * Adopt the live turn id for the newest native history turns that the live snapshot already rendered.
  *
- * Some adapters (Kimi Code) replay native history under synthetic ids, while the same turn sent by Dovun
+ * Kimi Code and Grok replay native history under synthetic ids, while the same turn sent by Dovun
  * keeps the command id in the live snapshot. Within one runtime the prompts are serialized and the native
  * store appends exactly one turn per prompt, so the tail of the native page corresponds one-to-one to the
  * tail of the live turns that carry a client command id. The pairing is only accepted when both turns
  * settled with the same status and every message keeps its role and user text; identical text in different
  * turns therefore stays two turns, and a native turn written elsewhere is left alone.
  */
+/** History pages for these harnesses use synthetic turn ids and omit the command id the live snapshot has. */
+export function adoptsLiveTurnIdentities(harness: string) {
+  return harness === 'kimi' || harness === 'grok';
+}
+
 export function adoptLiveTurnIdentities(history: HarnessView, live: HarnessView): HarnessView {
   const liveTurns = new Map((live.turns ?? []).map((turn) => [turn.id, turn]));
   const liveIds = [...liveTurns.values()].flatMap((turn) =>

@@ -1,11 +1,20 @@
 import { expect, it } from 'vitest';
-import { changedFiles, filterReview, quoteEvidence, reviewTurn } from './harness-review.js';
+import { changedFiles, filterReview, quoteEvidence, reviewTurn, watchedTurn } from './harness-review.js';
 import { groupTurns, mergeTurns, type Turn } from './HarnessTimeline.js';
 import type { HarnessTool } from '../../../../server/src/node-agent/harness-protocol.js';
 
 const path = 'orders/empty.tsx';
 const edit: HarnessTool = { id: 'edit', turnId: 'one', kind: 'fileChange', title: '', status: 'completed',
   files: [path], diffs: [{ path, added: 1, removed: 1, patch: '-hidden\n+visible', truncated: true }] };
+
+it('describes the newest settled turn when the live pointer is still on an older one', () => {
+  const older = { id: 'turn-1' };
+  const newer = { id: 'turn-2' };
+  expect(watchedTurn([older, newer], 'turn-1', false)).toBe(newer);
+  expect(watchedTurn([older, newer], 'turn-2', true)).toBe(newer);
+  expect(watchedTurn([older, newer], 'turn-1', true)).toBe(older);
+  expect(watchedTurn([], 'turn-1', false)).toBeUndefined();
+});
 
 it('counts only completed edits and carries truncation across multiple operations', () => {
   expect(changedFiles([edit, { ...edit, id: 'again' }, { ...edit, status: 'failed' }, { ...edit, status: 'running' }]))

@@ -28,6 +28,7 @@ import { needsOpenCodeRefresh } from './openCodeSettingsState.js';
 import { OpenCodeSessionSettings } from './OpenCodeSessionSettings.js';
 import { HarnessApprovalRequest, HarnessContextDetails, HarnessPlan, HarnessQueueControls, HarnessTurnControls, type HarnessAction } from './HarnessRunControls.js';
 import { HarnessWorkspaceTools, type HarnessAttachmentNotice, type HarnessWorkspaceToolsHandle } from './HarnessWorkspaceTools.js';
+import { showCommandReceipt } from './harness-receipt.js';
 import { HarnessReview, type ReviewTarget } from './HarnessReview.js';
 import { HarnessTurnList, HarnessUserMessage, useHarnessTurns } from './HarnessTimeline.js';
 import { HarnessSessionMenu, harnessSessionStatus, useRecentHarnessSessions } from './HarnessSessionMenu.js';
@@ -1222,8 +1223,8 @@ function HarnessDetail({ id, summary, harness, detail, phone, contextPanel, back
   const recovering = Boolean(stream.unavailable) || (session?.status === 'ready' && !enabled && !pending && !sending);
   const approvalControls = view?.approvals.map((request) => <HarnessApprovalRequest key={request.id} request={request}
     harnessName={name} provider={provider} disabled={actionsDisabled} act={act} />);
-  const visibleReceipt = receipt && (waitingForStart || receipt.commandId !== startCommandId)
-    && !visibleOutgoing.some(({ command }) => command.commandId === receipt.commandId) ? receipt : null;
+  const visibleReceipt = showCommandReceipt(receipt, confirmedCommands, visibleOutgoing.map(({ command }) => command.commandId),
+    { waitingForStart, startCommandId }) ? receipt : null;
   const workspace = session?.workspaceAvailable === true;
   const imageLimit = session?.attachmentImageLimit ?? HARNESS_LEGACY_IMAGE_LIMIT;
   const codexControls = workspace && name === harnessNames.codex;

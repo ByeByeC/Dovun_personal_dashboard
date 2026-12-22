@@ -9,7 +9,7 @@ import { Surface } from '@/components/ui/surface.js';
 import { HARNESS_TEXT_LIMIT, type HarnessView } from '../../../../server/src/node-agent/harness-protocol.js';
 import { harnessSessionStatus, type RecentHarnessMenuSession } from './HarnessSessionMenu.js';
 import { harnessReplyText, type Turn } from './HarnessTimeline.js';
-import { filterReview, quoteEvidence, reviewTurn, type ReviewTab } from './harness-review.js';
+import { filterReview, quoteEvidence, reviewTurn, watchedTurn, type ReviewTab } from './harness-review.js';
 import './harness-review.css';
 
 export type ReviewTarget = { tab: ReviewTab; turnId?: string };
@@ -26,7 +26,7 @@ const priority = (s: RecentHarnessMenuSession) => !s.online ? 4 : s.activity ===
 export function HarnessReview(props: Props) {
   const { t } = useTranslation('workspace');
   const { id, view, turns, sessions, offline, selection, select, steer } = props;
-  const current = turns.find(turn => turn.id === view.turn?.id) ?? turns.slice(-1)[0];
+  const current = watchedTurn(turns, view.turn?.id, view.turn?.status === 'inProgress');
   const review = useMemo(() => current && reviewTurn(current), [current]);
   const active = view.turn?.status === 'inProgress';
   const command = review?.tools.filter(tool => tool.status === 'running').slice(-1)[0];

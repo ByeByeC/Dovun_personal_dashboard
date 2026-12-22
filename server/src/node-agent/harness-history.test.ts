@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 import type { HarnessMessage, HarnessTurn, HarnessView } from './harness-protocol.js';
-import { adoptLiveTurnIdentities } from './harness-history.js';
+import { adoptLiveTurnIdentities, adoptsLiveTurnIdentities } from './harness-history.js';
 
 const user = (id: string, turnId: string, text: string, command?: string): HarnessMessage =>
   ({ id, turnId, role: 'user', text, ...(command ? { clientCommandId: command } : {}) });
@@ -9,6 +9,12 @@ const answer = (id: string, turnId: string, text: string): HarnessMessage =>
 const turn = (id: string, status: HarnessTurn['status'] = 'completed'): HarnessTurn => ({ id, status });
 const view = (messages: HarnessMessage[], turns: HarnessTurn[], tools: HarnessView['tools'] = undefined): HarnessView =>
   ({ messages, turns, ...(tools ? { tools } : {}), turn: null, approvals: [], error: null });
+
+it('adopts live command ids for Grok history as well as Kimi', () => {
+  expect(adoptsLiveTurnIdentities('grok')).toBe(true);
+  expect(adoptsLiveTurnIdentities('kimi')).toBe(true);
+  expect(adoptsLiveTurnIdentities('dsh')).toBe(false);
+});
 
 it('adopts the live command id for the native turn it already rendered', () => {
   const live = view([
