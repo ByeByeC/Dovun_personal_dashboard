@@ -53,6 +53,14 @@ description: Dovun 前端设计规范：设计或实现页面、面板、弹窗�
 
 规则的可视化对照在 `client/close-back-demo.html`（`client/src/dev/close-back-demo.tsx`）。改规则时同步改这个 Demo 和本节。
 
+### 手机端全局手势
+
+- 从左往右滑（右滑）：打开左侧的全局导航，用来切换应用页面。
+- 从右往左滑（左滑）：打开右侧的当前页功能栏。页面没有专属功能栏时不响应这条手势，不回退为全局导航。
+- Harness 对话的右侧功能栏只列出当前 Harness 的会话。点另一条直接切换；从会话列表返回上一层，才选择其他 Harness。
+- 为功能栏保留明确的可点击入口，不把手势当作唯一入口。优先保留纵向滚动、已有横向交互、文本选择及系统手势，不叠开左右抽屉。
+- 这是设计与验收约定，不表示尚未实现的左滑功能已经上线。
+
 ## 3. 其他通用约定
 
 - 文案全部走 i18n：`client/src/i18n/locales/zh-CN` 与 `en` 同时加。按钮只有图标时必须带 `aria-label`（`NavIconButton`/`CloseIconButton` 的 `label` 会同时作为提示）。跑 `npm run i18n:check`。
