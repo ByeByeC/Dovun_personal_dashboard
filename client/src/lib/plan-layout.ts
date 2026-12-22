@@ -247,6 +247,35 @@ function collapse(slots: Slot[], maxLanes: number, groupKey: string, dayEndMin: 
   }
   return { placed, mores };
 }
+type GroupLayout = { placed: LanePlacement[]; mores: LaneMore[] };
+type GroupState = GroupLayout & { blocks: TimedBlock[] };
+/** Layout one overlap group, keeping the existing manual-order, pinned-task and collapse semantics. */
+function layoutGroup(blocks: TimedBlock[], cap: number, opts: { pinnedTaskId?: string; manualOrders?: Readonly<Record<string, readonly string[]>> } | undefined, dayEndMin: number): GroupLayout {
+  const groupKey = laneGroupKey(blocks);
+  const ordered = applyManualOrder(blocks, opts?.manualOrders?.[groupKey]);
+  const slots = assignLanes(ordered, dayEndMin);
+  keepPinnedVisible(slots, cap, opts?.pinnedTaskId, dayEndMin);
+  return collapse(slots, cap, groupKey, dayEndMin);
+}
+/** First pair of different groups whose visible cards or +N chips actually intersect on both axes. */
+function collidingGroups(states: readonly GroupState[], dayEndMin: number): readonly [number, number] | null {
+  const spans = states.flatMap((state, group) => [
+    ...state.placed.map((item) => {
+      const interval = planCardInterval(item.block, dayEndMin);
+      return { group, startMin: interval.startMin, endMin: interval.endMin, left: item.left, right: item.left + item.width };
+    }),
+    ...state.mores.map((more) => ({ group, startMin: more.startMin, endMin: more.endMin, left: more.left, right: more.left + more.width })),
+  ]).sort((a, b) => a.startMin - b.startMin || a.endMin - b.endMin);
+  for (let i = 0; i < spans.length; i += 1) {
+    const a = spans[i];
+    for (let j = i + 1; j < spans.length && spans[j].startMin < a.endMin; j += 1) {
+      const b = spans[j];
+      if (a.group === b.group) continue;
+      if (a.startMin < b.endMin && b.startMin < a.endMin && a.left < b.right - 1e-9 && b.left < a.right - 1e-9) return [a.group, b.group];
+    }
+  }
+  return null;
+}
 export function layoutLanes(blocks: TimedBlock[], maxLanes: number, opts?: { pinnedTaskId?: string; manualOrders?: Readonly<Record<string, readonly string[]>>; dayEndMin?: number }): { placed: LanePlacement[]; mores: LaneMore[] } {
   const cap = Number.isFinite(maxLanes) ? Math.max(1, Math.floor(maxLanes)) : Number.POSITIVE_INFINITY;
   const dayEndMin = opts?.dayEndMin ?? planDayMinutes;
@@ -260,17 +289,20 @@ export function layoutLanes(blocks: TimedBlock[], maxLanes: number, opts?: { pin
     groupEnd = Math.max(groupEnd, interval.endMin);
   }
   for (const group of groups) group.sort(byStart);
-  const placed: LanePlacement[] = [];
-  const mores: LaneMore[] = [];
-  for (const group of groups) {
-    const groupKey = laneGroupKey(group);
-    const ordered = applyManualOrder(group, opts?.manualOrders?.[groupKey]);
-    const slots = assignLanes(ordered, dayEndMin);
-    keepPinnedVisible(slots, cap, opts?.pinnedTaskId, dayEndMin);
-    const part = collapse(slots, cap, groupKey, dayEndMin);
-    placed.push(...part.placed);
-    mores.push(...part.mores);
+  const states: GroupState[] = groups.map((group) => ({ blocks: group, ...layoutGroup(group, cap, opts, dayEndMin) }));
+  // A +N chip can expand beyond its group's card footprint (minimum height and midnight
+  // upward fitting). Only when that real chip intersects another group's visible card or
+  // chip do we widen the shared group so lane allocation keeps both reachable and apart.
+  for (let collision = collidingGroups(states, dayEndMin); collision; collision = collidingGroups(states, dayEndMin)) {
+    const first = Math.min(...collision);
+    const second = Math.max(...collision);
+    const merged = [...states[first].blocks, ...states[second].blocks].sort(byStart);
+    const next: GroupState = { blocks: merged, ...layoutGroup(merged, cap, opts, dayEndMin) };
+    states.splice(second, 1);
+    states.splice(first, 1, next);
   }
+  const placed = states.flatMap((state) => state.placed);
+  const mores = states.flatMap((state) => state.mores);
   placed.sort((a, b) => a.block.startMin - b.block.startMin || a.lane - b.lane || a.block.id.localeCompare(b.block.id));
   return { placed, mores };
 }

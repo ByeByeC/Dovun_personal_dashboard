@@ -284,6 +284,135 @@ test('午夜 +N 按视觉区间合并相邻隐藏组并留在时间格内，可�
   expect(hiddenB).toMatchObject({ scheduledStart: at('23:59'), scheduledEnd: at('00:00', '2026-10-17'), dueDate: day });
 });
 
+test('午夜跨组 +N 不遮挡前一条任务，窄屏保持 24px 入口并可打开隐藏任务', async ({ page }) => {
+  await e2eDatabase.task.createMany({ data: [
+    { id: 'night-before', title: '夜间文档', scheduledStart: at('23:24'), scheduledEnd: at('23:41'), dueDate: day },
+    ...['甲', '乙', '丙'].map((name, index) => ({ id: `night-tiny-${index}`, title: `超短${name}`, scheduledStart: at('23:44'), scheduledEnd: at('23:45'), dueDate: day })),
+  ] });
+  const titles: Record<string, string> = { 'night-tiny-0': '超短甲', 'night-tiny-1': '超短乙', 'night-tiny-2': '超短丙' };
+  const check = async (narrow: boolean, openMore: boolean) => {
+    await page.setViewportSize(narrow ? { width: 390, height: 844 } : { width: 1280, height: 900 });
+    await openCalendar(page, 'week');
+    const col = column(page);
+    await revealCards(page, col, ['night-before'], 23);
+    const before = card(col, 'night-before');
+    await expect(before).toBeVisible();
+    expect(await lanes(col, 'night-before')).toEqual({ lane: 0, count: 2 });
+    const tinyCards = col.locator('[data-testid="task-block"][data-task-id^="night-tiny-"]');
+    await expect(tinyCards).toHaveCount(1);
+    const visibleTinyId = (await tinyCards.getAttribute('data-task-id'))!;
+    expect(await lanes(col, visibleTinyId)).toEqual({ lane: 0, count: 2 });
+    const tinyBox = (await card(col, visibleTinyId).boundingBox())!;
+    expect(Math.abs(tinyBox.height - 20)).toBeLessThanOrEqual(1);
+    const more = col.getByTestId('plan-lane-more');
+    await expect(more).toHaveCount(1);
+    await expect(more).toHaveText('+2');
+    await expect(more).toHaveAttribute('aria-label', /^还有 2 个重叠任务，23:40–24:00/);
+    const chip = (await more.boundingBox())!;
+    expect(Math.abs(chip.height - 24)).toBeLessThanOrEqual(1);
+    const colBox = (await col.boundingBox())!;
+    expect(Math.abs(chip.y + chip.height - (colBox.y + colBox.height))).toBeLessThanOrEqual(1);
+    await expectNoCollisions(col);
+    await expect(before.getByRole('button', { name: '打开任务：夜间文档', exact: true })).toBeVisible();
+    if (openMore) {
+      await more.scrollIntoViewIfNeeded();
+      await more.click();
+      const dialog = page.getByRole('dialog', { name: '重叠任务' });
+      await expect(dialog).toBeVisible();
+      for (const id of ['night-tiny-0', 'night-tiny-1', 'night-tiny-2'].filter((id) => id !== visibleTinyId)) await expect(dialog).toContainText(titles[id]);
+      await expect(dialog).not.toContainText(titles[visibleTinyId]);
+      await page.keyboard.press('Escape');
+      await expect(dialog).toBeHidden();
+    }
+  };
+  await check(false, false);
+  await check(true, true);
+  const beforeTask = (await (await page.request.get(`${apiUrl}/api/tasks/night-before`)).json()).data;
+  expect(beforeTask).toMatchObject({ scheduledStart: at('23:24'), scheduledEnd: at('23:41'), dueDate: day });
+  for (const index of [0, 1, 2]) {
+    const tinyTask = (await (await page.request.get(`${apiUrl}/api/tasks/night-tiny-${index}`)).json()).data;
+    expect(tinyTask).toMatchObject({ scheduledStart: at('23:44'), scheduledEnd: at('23:45'), dueDate: day });
+  }
+});
+
+test('日间跨组 +N 不遮挡下一个任务，保持短卡 20px 且可打开隐藏任务', async ({ page }) => {
+  await e2eDatabase.task.createMany({ data: [
+    ...['甲', '乙', '丙'].map((name, index) => ({ id: `day-tiny-${index}`, title: `日间短${name}`, scheduledStart: at('10:00'), scheduledEnd: at('10:01'), dueDate: day })),
+    { id: 'day-next', title: '下一任务', scheduledStart: at('10:18'), scheduledEnd: at('10:40'), dueDate: day },
+  ] });
+  const titles: Record<string, string> = { 'day-tiny-0': '日间短甲', 'day-tiny-1': '日间短乙', 'day-tiny-2': '日间短丙' };
+  const check = async (narrow: boolean, openMore: boolean) => {
+    await page.setViewportSize(narrow ? { width: 390, height: 844 } : { width: 1280, height: 900 });
+    await openCalendar(page, 'week');
+    const col = column(page);
+    await revealCards(page, col, ['day-next'], 9.5);
+    const next = card(col, 'day-next');
+    await expect(next).toBeVisible();
+    expect(await lanes(col, 'day-next')).toEqual({ lane: 0, count: 2 });
+    const tinyCards = col.locator('[data-testid="task-block"][data-task-id^="day-tiny-"]');
+    await expect(tinyCards).toHaveCount(1);
+    const visibleTinyId = (await tinyCards.getAttribute('data-task-id'))!;
+    expect(await lanes(col, visibleTinyId)).toEqual({ lane: 0, count: 2 });
+    const tinyBox = (await card(col, visibleTinyId).boundingBox())!;
+    expect(Math.abs(tinyBox.height - 20)).toBeLessThanOrEqual(1);
+    const more = col.getByTestId('plan-lane-more');
+    await expect(more).toHaveCount(1);
+    await expect(more).toHaveText('+2');
+    await expect(more).toHaveAttribute('aria-label', /^还有 2 个重叠任务，10:00–10:20/);
+    const chip = (await more.boundingBox())!;
+    expect(Math.abs(chip.height - 24)).toBeLessThanOrEqual(1);
+    await expectNoCollisions(col);
+    await expect(next.getByRole('button', { name: '打开任务：下一任务', exact: true })).toBeVisible();
+    if (openMore) {
+      await more.scrollIntoViewIfNeeded();
+      await more.click();
+      const dialog = page.getByRole('dialog', { name: '重叠任务' });
+      await expect(dialog).toBeVisible();
+      for (const id of ['day-tiny-0', 'day-tiny-1', 'day-tiny-2'].filter((id) => id !== visibleTinyId)) await expect(dialog).toContainText(titles[id]);
+      await expect(dialog).not.toContainText(titles[visibleTinyId]);
+      await page.keyboard.press('Escape');
+      await expect(dialog).toBeHidden();
+    }
+  };
+  await check(false, false);
+  await check(true, true);
+  const nextTask = (await (await page.request.get(`${apiUrl}/api/tasks/day-next`)).json()).data;
+  expect(nextTask).toMatchObject({ scheduledStart: at('10:18'), scheduledEnd: at('10:40'), dueDate: day });
+  for (const index of [0, 1, 2]) {
+    const tinyTask = (await (await page.request.get(`${apiUrl}/api/tasks/day-tiny-${index}`)).json()).data;
+    expect(tinyTask).toMatchObject({ scheduledStart: at('10:00'), scheduledEnd: at('10:01'), dueDate: day });
+  }
+});
+
+test('跨组 +N 恰好接边时保持整宽，不合并占位', async ({ page }) => {
+  await e2eDatabase.task.createMany({ data: [
+    ...['甲', '乙', '丙'].map((name, index) => ({ id: `edge-day-${index}`, title: `晨间短${name}`, scheduledStart: at('10:00'), scheduledEnd: at('10:01'), dueDate: day })),
+    { id: 'edge-day-next', title: '接边任务', scheduledStart: at('10:20'), scheduledEnd: at('10:40'), dueDate: day },
+    { id: 'edge-night-before', title: '接边前项', scheduledStart: at('23:20'), scheduledEnd: at('23:40'), dueDate: day },
+    ...['甲', '乙', '丙'].map((name, index) => ({ id: `edge-night-${index}`, title: `夜间短${name}`, scheduledStart: at('23:44'), scheduledEnd: at('23:45'), dueDate: day })),
+  ] });
+  const check = async (narrow: boolean) => {
+    await page.setViewportSize(narrow ? { width: 390, height: 844 } : { width: 1280, height: 900 });
+    await openCalendar(page, 'week');
+    const col = column(page);
+    await revealCards(page, col, ['edge-day-next'], 9.5);
+    expect(await lanes(col, 'edge-day-next')).toEqual({ lane: 0, count: 1 });
+    await expectFullWidthLeft(col, 'edge-day-next');
+    expect(await lanes(col, 'edge-night-before')).toEqual({ lane: 0, count: 1 });
+    await expectFullWidthLeft(col, 'edge-night-before');
+    const mores = col.getByTestId('plan-lane-more');
+    await expect(mores).toHaveCount(2);
+    await expect(mores.nth(0)).toHaveText('+2');
+    await expect(mores.nth(0)).toHaveAttribute('aria-label', /^还有 2 个重叠任务，10:00–10:20/);
+    await expect(mores.nth(1)).toHaveText('+2');
+    await expect(mores.nth(1)).toHaveAttribute('aria-label', /^还有 2 个重叠任务，23:40–24:00/);
+    for (const box of await mores.evaluateAll((nodes) => nodes.map((node) => node.getBoundingClientRect().height))) expect(Math.abs(box - 24)).toBeLessThanOrEqual(1);
+    await expectNoCollisions(col);
+  };
+  await check(false);
+  await check(true);
+});
+
 test('链式重叠复用泳道，五条以上并排，窄列出现 +N 并能用键盘打开操作', async ({ page }, testInfo) => {
   await e2eDatabase.task.createMany({ data: [
     { id: 'chain-a', title: 'A 梳理需求', scheduledStart: at('09:00'), scheduledEnd: at('10:00'), dueDate: day },

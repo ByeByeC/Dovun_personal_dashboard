@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Task } from './api.js';
-import { laneCap, laneGroupKey, laneGroupSpans, layoutLanes, planCardInterval, type LaneMore, type LanePlacement } from './plan-layout.js';
+import { laneCap, laneGroupKey, laneGroupSpans, laneMoreHeight, layoutLanes, planCardHeight, planCardInterval, type LaneMore, type LanePlacement } from './plan-layout.js';
 import { layoutTimed, type TimedBlock } from './schedule.js';
 
 const minutes = (hour: number, minute = 0) => hour * 60 + minute;
@@ -300,6 +300,116 @@ describe('layout lanes', () => {
     ]);
   });
 
+  it('keeps a cross-group midnight +N off the previous full-width card without inflating short cards', () => {
+    const blocks = [
+      timed('previous', minutes(23, 24), minutes(23, 41)),
+      timed('tiny-a', minutes(23, 44), minutes(23, 45)),
+      timed('tiny-b', minutes(23, 44), minutes(23, 45)),
+      timed('tiny-c', minutes(23, 44), minutes(23, 45)),
+    ];
+    expect(blocks.slice(1).map(planCardHeight)).toEqual([20, 20, 20]);
+    const result = layoutLanes(blocks, 2);
+    expect(renderedCollisions(result)).toEqual([]);
+    expect(laneOf(result.placed, 'previous')).toMatchObject({ lane: 0, laneCount: 2, left: 0, width: 1 / 2 });
+    const visibleTiny = result.placed.filter((item) => item.block.task.id.startsWith('tiny-'));
+    expect(ids(visibleTiny.map((item) => item.block))).toEqual(['tiny-a']);
+    expect(visibleTiny[0]).toMatchObject({ lane: 0, laneCount: 2, left: 0, width: 1 / 2 });
+    expect(result.mores).toHaveLength(1);
+    expect(result.mores[0]).toMatchObject({ startMin: 1420, endMin: 1440, left: 1 / 2, width: 1 / 2 });
+    expect(ids(result.mores[0].blocks)).toEqual(['tiny-b', 'tiny-c']);
+    expect(laneMoreHeight(result.mores[0].endMin - result.mores[0].startMin)).toBe(24);
+  });
+
+  it('keeps a daytime +N off the next full-width task without inflating short cards', () => {
+    const blocks = [
+      timed('tiny-a', minutes(10), minutes(10, 1)),
+      timed('tiny-b', minutes(10), minutes(10, 1)),
+      timed('tiny-c', minutes(10), minutes(10, 1)),
+      timed('next', minutes(10, 18), minutes(10, 40)),
+    ];
+    expect(blocks.slice(0, 3).map(planCardHeight)).toEqual([20, 20, 20]);
+    const result = layoutLanes(blocks, 2);
+    expect(renderedCollisions(result)).toEqual([]);
+    expect(laneOf(result.placed, 'next')).toMatchObject({ lane: 0, laneCount: 2, left: 0, width: 1 / 2 });
+    expect(ids(result.placed.filter((item) => item.block.task.id.startsWith('tiny-')).map((item) => item.block))).toEqual(['tiny-a']);
+    expect(result.mores).toHaveLength(1);
+    expect(result.mores[0]).toMatchObject({ startMin: 600, endMin: 620, left: 1 / 2, width: 1 / 2 });
+    expect(ids(result.mores[0].blocks)).toEqual(['tiny-b', 'tiny-c']);
+  });
+
+  it('merges colliding daytime and midnight +N footprints from neighboring groups', () => {
+    const daytime = layoutLanes([
+      timed('a1', minutes(10), minutes(10, 1)),
+      timed('a2', minutes(10), minutes(10, 1)),
+      timed('a3', minutes(10), minutes(10, 1)),
+      timed('b1', minutes(10, 18), minutes(10, 19)),
+      timed('b2', minutes(10, 18), minutes(10, 19)),
+      timed('b3', minutes(10, 18), minutes(10, 19)),
+    ], 2);
+    expect(renderedCollisions(daytime)).toEqual([]);
+    expect(daytime.mores).toHaveLength(1);
+    expect(ids(daytime.mores[0].blocks)).toEqual(['a2', 'a3', 'b2', 'b3']);
+    expect(daytime.mores[0]).toMatchObject({ startMin: 600, left: 1 / 2, width: 1 / 2 });
+
+    const midnight = layoutLanes([
+      timed('a1', minutes(23, 21), minutes(23, 22)),
+      timed('a2', minutes(23, 21), minutes(23, 22)),
+      timed('a3', minutes(23, 21), minutes(23, 22)),
+      timed('b1', minutes(23, 59), minutes(24)),
+      timed('b2', minutes(23, 59), minutes(24)),
+      timed('b3', minutes(23, 59), minutes(24)),
+    ], 2);
+    expect(renderedCollisions(midnight)).toEqual([]);
+    expect(midnight.mores).toHaveLength(1);
+    expect(ids(midnight.mores[0].blocks)).toEqual(['a2', 'a3', 'b2', 'b3']);
+    expect(midnight.mores[0]).toMatchObject({ startMin: 1401, endMin: 1440, left: 1 / 2, width: 1 / 2 });
+    expect(ids(midnight.placed.map((item) => item.block))).toEqual(['a1', 'b1']);
+  });
+
+  it('keeps full-width cards when a +N footprint only touches the neighbor at the boundary', () => {
+    const midnight = layoutLanes([
+      timed('previous', minutes(23, 20), minutes(23, 40)),
+      timed('tiny-a', minutes(23, 44), minutes(23, 45)),
+      timed('tiny-b', minutes(23, 44), minutes(23, 45)),
+      timed('tiny-c', minutes(23, 44), minutes(23, 45)),
+    ], 2);
+    expect(renderedCollisions(midnight)).toEqual([]);
+    expect(laneOf(midnight.placed, 'previous')).toMatchObject({ lane: 0, laneCount: 1, left: 0, width: 1 });
+    expect(midnight.mores).toHaveLength(1);
+    expect(midnight.mores[0].startMin).toBe(1420);
+
+    const daytime = layoutLanes([
+      timed('tiny-a', minutes(10), minutes(10, 1)),
+      timed('tiny-b', minutes(10), minutes(10, 1)),
+      timed('tiny-c', minutes(10), minutes(10, 1)),
+      timed('next', minutes(10, 20), minutes(10, 40)),
+    ], 2);
+    expect(renderedCollisions(daytime)).toEqual([]);
+    expect(laneOf(daytime.placed, 'next')).toMatchObject({ lane: 0, laneCount: 1, left: 0, width: 1 });
+    expect(daytime.mores).toHaveLength(1);
+    expect(daytime.mores[0].endMin).toBe(620);
+  });
+
+  it('keeps a pinned task visible and applies manual lane order when a cross-group +N expands the group', () => {
+    const blocks = [
+      timed('previous', minutes(23, 24), minutes(23, 41)),
+      timed('tiny-a', minutes(23, 44), minutes(23, 45)),
+      timed('tiny-b', minutes(23, 44), minutes(23, 45)),
+      timed('tiny-c', minutes(23, 44), minutes(23, 45)),
+    ];
+    const pinned = layoutLanes(blocks, 2, { pinnedTaskId: 'tiny-c' });
+    expect(renderedCollisions(pinned)).toEqual([]);
+    expect(laneOf(pinned.placed, 'previous')).toMatchObject({ lane: 0, laneCount: 2 });
+    expect(laneOf(pinned.placed, 'tiny-c')).toMatchObject({ lane: 0, laneCount: 2 });
+    expect(ids(pinned.mores[0].blocks)).toEqual(['tiny-a', 'tiny-b']);
+
+    const key = laneGroupKey([...blocks].sort((a, b) => a.startMin - b.startMin || a.task.id.localeCompare(b.task.id)));
+    const reordered = layoutLanes(blocks, 2, { manualOrders: { [key]: ['previous', 'tiny-c', 'tiny-b', 'tiny-a'] } });
+    expect(renderedCollisions(reordered)).toEqual([]);
+    expect(ids(reordered.placed.filter((item) => item.block.task.id.startsWith('tiny-')).map((item) => item.block))).toEqual(['tiny-c']);
+    expect(ids(reordered.mores[0].blocks)).toEqual(['tiny-a', 'tiny-b']);
+  });
+
   it('swaps a pinned task out of +N and changes the +N count', () => {
     const rows = [
       timed('a', minutes(10), minutes(11)),
@@ -412,6 +522,7 @@ describe('layout lanes', () => {
           }
           if (result.mores.length === 0 && blocks.length > 0) expect(Math.max(...result.placed.map((item) => item.laneCount))).toBe(concurrent);
           expect(sameLaneOverlap(result.placed)).toBe(false);
+          expect(renderedCollisions(result)).toEqual([]);
           if (opts && 'pinnedTaskId' in opts) expect(result.placed.some((item) => item.block.task.id === pinnedTaskId)).toBe(true);
         }
       }
@@ -420,6 +531,24 @@ describe('layout lanes', () => {
   });
 });
 
+function renderedCollisions(result: { placed: LanePlacement[]; mores: LaneMore[] }, dayEndMin = 1440) {
+  const items = [
+    ...result.placed.map((item) => {
+      const interval = planCardInterval(item.block, dayEndMin);
+      return { name: `card:${item.block.task.id}`, startMin: interval.startMin, endMin: interval.endMin, left: item.left, right: item.left + item.width };
+    }),
+    ...result.mores.map((more) => ({ name: `more:${more.id}`, startMin: more.startMin, endMin: more.endMin, left: more.left, right: more.left + more.width })),
+  ];
+  const hits: string[] = [];
+  for (let i = 0; i < items.length; i += 1) {
+    for (let j = i + 1; j < items.length; j += 1) {
+      const a = items[i];
+      const b = items[j];
+      if (a.startMin < b.endMin && b.startMin < a.endMin && a.left < b.right - 1e-9 && b.left < a.right - 1e-9) hits.push(`${a.name}×${b.name}`);
+    }
+  }
+  return hits;
+}
 function coveredIds(result: { placed: LanePlacement[]; mores: LaneMore[] }) {
   return [...result.placed.map((item) => item.block.id), ...result.mores.flatMap((more) => more.blocks.map((block) => block.id))].sort();
 }
