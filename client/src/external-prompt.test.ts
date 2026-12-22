@@ -27,6 +27,21 @@ describe('external prompt card data', () => {
   });
 });
 
+describe('harness dispatch receipt card data', () => {
+  const dispatch = {
+    schemaVersion: 1 as const, type: 'harness_dispatch' as const, id: 'dispatch-card-1',
+    workRequestId: 'wr-1', requestId: 'dispatch-1', targetLabel: '我的电脑 · 项目', instruction: '请把这件事交给 Harness 执行', status: 'waiting_device',
+  };
+
+  it('attaches the receipt to the original assistant message and restores it without a resend action', () => {
+    const messages = applyMessageEvent([{ id: 'm1', role: 'assistant', content: '', status: 'streaming' }], { type: 'external_prompt', messageId: 'm1', part: dispatch });
+    expect(messages[0]?.parts).toEqual([dispatch]);
+    expect(parseExternalParts(JSON.stringify([dispatch, { type: 'harness_dispatch', id: 'x' }]))).toEqual([dispatch]);
+    expect(parseExternalParts(JSON.stringify([{ schemaVersion: 1, type: 'harness_dispatch', id: 'plan-card', planId: 'plan-1', requestId: 'op', targetLabel: 't', instruction: 'i', status: 'pending_authorization' }]))).toHaveLength(1);
+    expect(JSON.stringify(dispatch)).not.toContain('resend');
+  });
+});
+
 describe('worktree cleanup card data', () => {
   const cleanup = { schemaVersion: 1 as const, type: 'worktree_cleanup' as const, id: 'card-1', cleanupId: 'wc1', nodeName: '我的电脑', removableCount: 2, blockedCount: 1, reason: '已验收的轮次' };
 

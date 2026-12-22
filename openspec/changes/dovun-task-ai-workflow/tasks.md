@@ -18,13 +18,18 @@
 
 ## 3. Bot 直接派发与 Harness 接口
 
-- [ ] 3.1 实现 Bot 明确意图和目标解析，优先级为用户选择、来源项目绑定、唯一授权目标；单测覆盖只读讨论不派、多目标澄清、离线／未验证／不支持目标停止，结束状态是无猜测派发，运行 `npm test`。
+- [x] 3.1 实现 Bot 明确意图和目标解析，优先级为用户选择、来源项目绑定、唯一授权目标；单测覆盖只读讨论不派、多目标澄清、离线／未验证／不支持目标停止，结束状态是无猜测派发，运行 `npm test`。
+  - 证据：`server/src/work-dispatch.test.ts` 覆盖讨论问句拒绝、引用文本不构成意图、多目标返回候选、显式目标需在用户文本中点名、离线／未验证目标不建会话不发命令、来源任务／清单项目绑定优先、并发重复只落一条。清单/资料范围仍由现有 `createWorkRequest` 校验。
 - [ ] 3.2 实现从聊天经现有 HarnessSession／Command 创建或恢复原会话并发送冻结 brief，禁止另一条子进程通道；集成测试覆盖新建、续接、设置 revision、目标路径越界、命令过期和同 commandId 重放，运行 `npm test`。
+  - C 检查点：已实现新建会话、显式复用已就绪会话（会话标识必须由用户消息点名）、稳定 start/send commandId、同内容重放、crash 后秒级恢复、发送前 owner／配对／目录／附件／24,000 字符复验，以及路径变更时失败不发命令；随后补了 reserve attempt 再 queue、lease fencing、显式会话退役不替代、冻结附件进入发送正文和失败回执，并将 WorkRequest 与 durable HarnessDispatch 放进同一事务（旧无 outbox 请求保持未核实、不自动重发）。命令过期、设置 revision 的完整矩阵和真正的跨进程重启仍未补齐。
 - [ ] 3.3 实现原聊直接结果卡和服务端助手派发工具，直接路径不创建 Task 或可见 Activity；Playwright 覆盖一句话派发、聊清后派发、离开返回、打开原 Harness 详情及 Task／活动数量不变，运行 `npx playwright test e2e/global-assistant.spec.ts e2e/harness-sessions.spec.ts --project=chromium`。
+  - C 检查点：`dispatch_harness` 只在工作助手所有者入口注册，先只生成持久方案和原聊 `harness_dispatch` 卡；用户在原聊卡上明确确认后，服务端才原子创建冻结 WorkRequest／HarnessDispatch 并读取回执。服务测试证明确认前不建请求／会话／命令，确认后不写 Task／活动。Playwright 与浏览器验收未运行，不能勾选。
 - [ ] 3.4 打通流式进度、原生审批、取消、断线恢复、重复／晚到和 unknown 核实；故障集成测试证明 Bot 不代批、不扩权、不自动重发，结束状态是原卡与同次 Harness 历史一致，运行 `npm test` 和 Harness 核心 E2E。
   - C 检查点：unknown 结果按原 commandId 只读核对、不自动重发；终端证据重启后仍可读；直接 `wd-*` 命令在 lease 前复核已用 plan 哈希/工作区、来源用户轮、配对和目标路径，NodeAgent 在非 interrupt 原生动作前复核 realpath 与授权根。同一稳定 command 的完成轮已能持久化不可变最终助手内容（streaming/commentary/user-only/terminal-only 不算），以 resultId、contentHash、原生引用和可用性暴露给阶段 4，不写人工验收或 Task。真实 NodeAgent 子进程已用合成原生协议跑通 Codex／Claude／Kimi／ZCode／Grok／DSH／OpenCode 七家 finalResult 与真实回执路由；Claude 的稳定 clientId 归属是实际修复。原生审批、取消和供应商真实账号矩阵未运行。
 - [ ] 3.5 为 `AcpConnection` 及 Codex／Claude 内部异常补独立合约测试，覆盖坏帧、错误响应、spawn 失败、超时、断线和 close 幂等，并明确不支持的操作；运行 `npm test`，Mock 通过只记为桩合约完成。
+  - C 检查点：新增 `server/src/node-agent/harness-acp.test.ts` 覆盖坏帧、错误响应、超时、断线、close 幂等；spawn 失败和 Codex／Claude 内部异常仍未覆盖。
 - [ ] 3.6 更新应用内手册和直接派发任务流 E2E，手册说明实际目标选择、权限、unknown 和不支持项；运行 `npm test`、`npm run build` 及受影响助手／Harness E2E。
+  - C 检查点：`appKnowledge` 已补充明确意图、唯一目标、直接记录不等于验收、unknown 不自动重发；任务流 E2E 和构建未运行。
 
 ## 4. 活动、来源、产物与人工验收
 
