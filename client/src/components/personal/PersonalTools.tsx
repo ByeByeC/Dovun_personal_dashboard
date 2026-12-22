@@ -5,12 +5,14 @@ import { api, ApiError } from '@/lib/api.js';
 import { Button } from '@/components/ui/button.js';
 import { Checkbox } from '@/components/ui/checkbox.js';
 import { Input } from '@/components/ui/input.js';
-import { NativeSelect } from '@/components/ui/native-select.js';
+import { ApprovalCard } from '@/components/chat/ApprovalCard.js';
+import { DecisionLayoutProvider } from '@/components/chat/decision-layout.js';
 import { ConversationSheet } from '@/components/chat/ConversationParts.js';
 import {
   HarnessProjectPicker,
   type HarnessProject,
 } from '@/components/workspace/HarnessProjectPicker.js';
+import { harnessNames } from '../../../../server/src/node-agent/harness-protocol.js';
 import { contractPost, personalPath, type Turn } from './personal-contract.js';
 
 export type Tool = 'originals' | 'facts' | 'device';
@@ -23,24 +25,27 @@ type Fact = {
   study: boolean;
 };
 type PendingTool = { route: string; body: Record<string, unknown>; requestKey: string };
-type Project = {
+type WorkspaceItem = {
   id: string;
   nodeId: string;
-  computer: string;
-  name: string;
+  nodeName: string;
+  nodeVersion: string;
   path: string;
-  online: boolean;
-  supported: boolean;
+  projectName: string;
+  harnesses: string[];
 };
-type NativeProjectResult = { items: Project[]; discoveryFailed: boolean };
-async function readNativeProjects(line: string): Promise<NativeProjectResult> {
+type WorkspaceGrant = { id: string; nodeName: string; projectName: string; path: string };
+type WorkspaceList = { items: WorkspaceItem[]; discoveryPartial: boolean; grant: WorkspaceGrant | null };
+function harnessLabel(kind: string) {
+  return kind in harnessNames ? harnessNames[kind as keyof typeof harnessNames] : kind;
+}
+async function readWorkspaceProjects(line: string): Promise<WorkspaceList> {
   const list = await api<{ nodes: Array<{ id: string; online: boolean; harnessWorkspace?: boolean; harnesses?: string[]; supportsHarness?: boolean }> }>('/api/v1/harness-sessions');
   const reads = list.nodes.filter((node) => node.online && node.harnessWorkspace).flatMap((node) =>
     (node.harnesses ?? (node.supportsHarness ? ['codex'] : [])).map((harness) =>
       api('/api/v1/harness-sessions/native/index', { method: 'POST', body: JSON.stringify({ nodeId: node.id, cursor: null, harness }) })));
-  const settled = await Promise.allSettled(reads);
-  const result = await api<{ items: Project[] }>('/api/personal/projects?line=' + line);
-  return { ...result, discoveryFailed: settled.some((result) => result.status === 'rejected') };
+  await Promise.allSettled(reads);
+  return api<WorkspaceList>('/api/personal/workspace-projects?line=' + line);
 }
 export function PersonalTools({
   tool,
@@ -74,10 +79,7 @@ export function PersonalTools({
     [study, setStudy] = useState(false);
   const [picker, setPicker] = useState(false);
   const [project, setProject] = useState<HarnessProject | null>(null);
-  const [kind, setKind] = useState('branch'),
-    [path, setPath] = useState('');
-  const [offset, setOffset] = useState(0),
-    [length, setLength] = useState(512);
+  const [deciding, setDeciding] = useState(false);
   const [busy, setBusy] = useState(false),
     [error, setError] = useState('');
   const inFlight = useRef(false);
@@ -106,9 +108,10 @@ export function PersonalTools({
   });
   const projects = useQuery({
     queryKey: ['personal', line, 'projects'],
-    queryFn: () => readNativeProjects(line),
+    queryFn: () => readWorkspaceProjects(line),
     enabled: tool === 'device',
   });
+  const selected = projects.data?.items.find((item) => item.id === project?.id);
   async function perform(action: () => Promise<void>) {
     if (inFlight.current) return;
     inFlight.current = true;
@@ -300,88 +303,85 @@ export function PersonalTools({
         )}
         {tool === 'device' && !pending && (
           <>
-            <Button variant="outline" onClick={() => setPicker(true)}>
+            {projects.data?.discoveryPartial && <p role="status">{p('discoveryIncomplete')}</p>}
+            {projects.data && !projects.data.discoveryPartial && !projects.data.items.length && <p>{p('noReportedProject')}</p>}
+            {projects.data?.grant && (
+              <div className="grid gap-1">
+                <p className="break-all text-xs text-muted-foreground">{projects.data.grant.nodeName} · {projects.data.grant.projectName}</p>
+                <p className="break-all text-xs text-muted-foreground">{projects.data.grant.path}</p>
+                <Button variant="outline" disabled={busy} onClick={() => perform(async () => {
+                  await api(personalPath('/workspace-grants/revoke', line), contractPost({}));
+                  setDeciding(false);
+                  await projects.refetch();
+                })}>{p('revokeGrant')}</Button>
+              </div>
+            )}
+            <Button variant="outline" disabled={projects.data?.discoveryPartial} onClick={() => setPicker(true)}>
               {project ? project.computerName + ' · ' + project.projectName : p('chooseProject')}
             </Button>
             <HarnessProjectPicker
               open={picker}
               onOpenChange={setPicker}
-              onChange={setProject}
+              onChange={(next) => { setProject(next); setDeciding(false); }}
               value={project?.id}
               allowAll={false}
               loading={projects.isLoading || projects.isFetching}
-              error={projects.error?.message ?? (projects.data?.discoveryFailed ? p('projectDiscoveryFailed') : undefined)}
+              error={projects.error?.message ?? (projects.data?.discoveryPartial ? p('discoveryIncomplete') : undefined)}
               onRetry={() => { void projects.refetch(); }}
-              projects={(projects.data?.items ?? []).map((v) => ({
-                id: v.id,
-                nodeId: v.nodeId,
-                path: v.path,
-                projectName: v.name,
-                computerName: v.computer,
-                unavailableLabel: !v.online
-                  ? t('workspace:harness.status.offline')
-                  : !v.supported
-                    ? t('workspace:harness.updateComputer')
-                    : undefined,
+              projects={(projects.data?.discoveryPartial ? [] : projects.data?.items ?? []).map((item) => ({
+                id: item.id,
+                nodeId: item.nodeId,
+                path: item.path,
+                projectName: item.projectName,
+                computerName: item.nodeName,
               }))}
             />
             {project && <p className="break-all text-xs text-muted-foreground">{project.path}</p>}
-            <NativeSelect aria-label={p('capability')} value={kind} onChange={(e) => setKind(e.target.value)}>
-              <option value="branch">{p('branch')}</option>
-              <option value="text">{p('text')}</option>
-            </NativeSelect>
-            {kind === 'text' && (
-              <>
-                <Input
-                  value={path}
-                  placeholder={p('path')}
-                  aria-label={p('path')}
-                  onChange={(e) => setPath(e.target.value)}
-                />
-                <label>
-                  {p('offset')}
-                  <Input
-                    type="number"
-                    min={0}
-                    max={262144}
-                    value={offset}
-                    onChange={(e) => setOffset(Number(e.target.value))}
-                  />
-                </label>
-                <label>
-                  {p('length')}
-                  <Input
-                    type="number"
-                    min={1}
-                    max={4096}
-                    value={length}
-                    onChange={(e) => setLength(Number(e.target.value))}
-                  />
-                </label>
-                <p>{p('nonPrivate')}</p>
-              </>
+            {selected && !deciding && (
+              <Button disabled={busy || projects.data?.discoveryPartial} onClick={() => setDeciding(true)}>
+                {p('authorizeWorkspace')}
+              </Button>
             )}
-            <Button
-              disabled={busy || !project || (kind === 'text' && !path.trim())}
-              onClick={() =>
-                project &&
-                perform(() =>
-                  submit('reads', {
-                    nodeId: project.nodeId,
-                    locationId: project.id,
-                    projectPath: project.path,
-                    question:
-                      draft.trim() ||
-                      [p(kind), project.computerName, project.projectName, kind === 'text' ? path : '']
-                        .filter(Boolean)
-                        .join(' · '),
-                    selection: kind === 'branch' ? { kind } : { kind, path, offset, length },
-                  }),
-                )
-              }
-            >
-              {p('requestRead')}
-            </Button>
+            {selected && deciding && (
+              <DecisionLayoutProvider value>
+                <ApprovalCard
+                  title={p('authorizeWorkspace')}
+                  summary={(
+                    <dl className="mt-2 flex flex-col gap-1">
+                      {([
+                        [p('deviceLabel'), selected.nodeName],
+                        [p('projectLabel'), selected.projectName],
+                        [p('pathLabel'), selected.path],
+                        [p('harnessLabel'), selected.harnesses.map(harnessLabel).join('、')],
+                        [p('executorVersion'), selected.nodeVersion || '—'],
+                      ] as const).map(([label, value]) => (
+                        <div key={label} className="flex items-baseline gap-2 text-[11px]">
+                          <dt className="shrink-0 text-muted-foreground">{label}</dt>
+                          <dd className="min-w-0 break-all">{value}</dd>
+                        </div>
+                      ))}
+                    </dl>
+                  )}
+                  approval={{
+                    approvalId: selected.id,
+                    status: 'pending',
+                    toolName: 'execute_workspace_grant',
+                    arguments: {
+                      [p('deviceLabel')]: selected.nodeName,
+                      [p('projectLabel')]: selected.projectName,
+                      [p('pathLabel')]: selected.path,
+                      [p('harnessLabel')]: selected.harnesses.map(harnessLabel).join('、'),
+                      [p('executorVersion')]: selected.nodeVersion || '—',
+                    },
+                  }}
+                  pending={busy}
+                  onApprove={() => perform(() => submit('workspace-grants', {
+                    nodeId: selected.nodeId, path: selected.path, harnesses: selected.harnesses,
+                  }))}
+                  onReject={() => setDeciding(false)}
+                />
+              </DecisionLayoutProvider>
+            )}
           </>
         )}
         {(error || facts.error || projects.error || versions.error) && (

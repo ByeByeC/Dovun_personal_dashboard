@@ -17,7 +17,13 @@
     "changed": "Could not verify the action. Refresh and check that the original session is online.",
     "none": "No matching executor is online. Check the computer, project and Harness.",
     "choose": "Choose one of {{count}} locations.",
-    "discoveryPartial": "Some Harnesses or projects have not finished refreshing, so this list may be incomplete. You can retry or review the discovered candidates.",
+    "discoveryPartial": "This refresh is incomplete, so nothing can be delegated. Refresh to try again.",
+    "blocked": {
+      "needs_grant": "Approve a workspace in “Use a project on my computer” before delegating.",
+      "discovery": "This refresh is incomplete, so nothing can be delegated. Refresh to try again.",
+      "outside": "This request names a computer, project, path, or Harness outside the authorized workspace, so it stopped.",
+      "pairing": "The computer pairing changed, or delegation is not available right now."
+    },
     "only": "Start a new session with only the text below. Personal memories and history stay private.",
     "authorize": "Confirm delegation",
     "refresh": "Refresh",
@@ -48,7 +54,15 @@
     }
   },
   "personal": {
-    "projectDiscoveryFailed": "Some Harness projects could not be discovered. Retry or use the projects already found.",
+    "projectDiscoveryFailed": "This refresh is incomplete, so this workspace cannot be authorized.",
+    "discoveryIncomplete": "This refresh is incomplete, so this workspace cannot be authorized.",
+    "noReportedProject": "This refresh has no project that can be authorized.",
+    "authorizeWorkspace": "Authorize this workspace",
+    "revokeGrant": "Revoke authorization",
+    "pathLabel": "Path",
+    "harnessLabel": "Harness",
+    "executorVersion": "Executor version",
+    "readsRetired": "The personal assistant no longer reads branches or files",
     "olderVersions": "Earlier versions",
     "queued": "Waiting for delivery",
     "latest": "Back to latest",

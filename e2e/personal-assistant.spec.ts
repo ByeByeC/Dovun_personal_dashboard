@@ -143,89 +143,19 @@ async function pair(request: APIRequestContext, computer: string, path: string, 
   return { headers, pulse, location };
 }
 
-personalTest('选择设备后只出现一张单次审批卡，回执回到这一轮', async ({ page, request }) => {
+personalTest('询问 Git 分支时只当普通聊天，不出现选择或审批', async ({ page, request }) => {
   const { data: { timelineId } } = await (await request.get(api + '/api/personal')).json();
   const desk = await pair(request, '合成工作机', '/fixture/desk', timelineId);
   const laptop = await pair(request, '合成笔记本', '/fixture/laptop', timelineId);
   await enter(page);
   const panel = page.getByTestId('personal-assistant');
-  const branch = '查 Fixture 当前分支';
-  const cancelled = await sendTurn(page, branch);
-  const chooser = page.getByRole('dialog', { name: '选择查询设备' });
-  const approval = panel.getByRole('region', { name: '需要你决定' });
-  const openChooser = (turn: ReturnType<Page['locator']>) => turn.getByRole('button', { name: '选择查询设备', exact: true }).click();
-  await openChooser(cancelled);
-  await expect(chooser).toBeVisible();
-  await expect(approval).toHaveCount(0);
-  await expect(chooser.getByRole('button', { name: '继续', exact: true })).toBeDisabled();
-  expect(await laptop.pulse()).toBeUndefined();
-  await chooser.getByRole('button', { name: '取消', exact: true }).click();
-  await expect(chooser).toHaveCount(0);
-  await expect(cancelled).toContainText('已取消这次选择');
-
-  const read = await sendTurn(page, branch);
-  await openChooser(read);
-  const option = chooser.getByRole('radio', { name: /合成笔记本/ });
-  await option.focus();
-  await option.press('Space');
-  await expect(option).toBeChecked();
-  await chooser.getByRole('button', { name: '继续', exact: true }).press('Enter');
-  await expect(chooser).toHaveCount(0);
-  await expect(approval).toHaveCount(1);
-  await expect(read).toContainText('/fixture/laptop');
-  const readApproval = read.getByRole('region', { name: '需要你决定' });
-  const approvalId = await readApproval.getAttribute('data-approval-id');
-  expect(approvalId).toBeTruthy();
+  const turn = await sendTurn(page, '查 Fixture 当前分支');
+  await expect(turn.getByText('Mock 模型回复。')).toBeVisible();
+  await expect(page.getByRole('dialog', { name: '选择查询设备' })).toHaveCount(0);
+  await expect(panel.getByRole('region', { name: '需要你决定' })).toHaveCount(0);
   expect(await desk.pulse()).toBeUndefined();
   expect(await laptop.pulse()).toBeUndefined();
-  const approve = readApproval.getByRole('button', { name: '批准执行' });
-  await expect(approve).toBeEnabled();
-  await approve.press('Enter');
-  await expect(approval).toHaveCount(0);
-  const chatting = await sendTurn(page, '等待期间继续聊点别的');
-  await expect(chatting.getByText('Mock 模型回复。')).toBeVisible();
-  expect(await desk.pulse()).toBeUndefined();
-  let job: Awaited<ReturnType<typeof laptop.pulse>>;
-  await expect.poll(async () => {
-    job = await laptop.pulse();
-    return job?.payload.approvalId;
-  }).toBe(approvalId);
-  const url = api + '/api/v1/node/jobs/' + job.id;
-  const ref = { leaseToken: job.leaseToken, dispatchKey: job.payload.dispatchKey, grantRevision: job.payload.grantRevision };
-  const begin = await request.post(url + '/personal-read/begin', { headers: laptop.headers, data: ref });
-  expect(begin.ok()).toBe(true);
-  const { data: admitted } = await begin.json();
-  expect(admitted).toMatchObject({ root: laptop.location.path, selection: { kind: 'branch' } });
-  const reported = await request.post(url + '/result', { headers: laptop.headers, data: {
-    leaseToken: job.leaseToken, ok: true, result: {
-      version: 2, dispatchKey: ref.dispatchKey, grantRevision: ref.grantRevision, admissionId: admitted.admissionId,
-      outcome: { kind: 'ok', value: 'fixture-branch' },
-    },
-  } });
-  expect(reported.ok()).toBe(true);
-  await expect(read.getByTestId('personal-read-receipt')).toHaveText('fixture-branch');
-  await expect(panel.getByTestId('personal-read-receipt')).toHaveCount(1);
-  const disclosure = read.getByTestId('assistant-sources').locator('summary');
-  await expect(disclosure).toHaveText('1 个参考来源');
-  await disclosure.click();
-  await read.getByRole('button', { name: /电脑读取回执/ }).click();
-  const preview = page.getByRole('dialog', { name: '参考来源' });
-  await expect(preview).toContainText('fixture-branch');
-  await preview.getByRole('button', { name: '关闭来源' }).click();
-
-  await db.agentNode.update({ where: { id: desk.location.nodeId }, data: { lastSeenAt: '2000-01-01' } });
-  const rejected = await sendTurn(page, branch);
-  await expect(approval).toHaveCount(1);
-  await expect(chooser).toHaveCount(0);
-  await rejected.getByRole('button', { name: '拒绝', exact: true }).click();
-  await expect(rejected).toContainText('已拒绝本次读取');
-  expect(await laptop.pulse()).toBeUndefined();
-
-  await db.personalProjectDirectory.delete({ where: { id: desk.location.id } });
-  await db.agentNode.update({ where: { id: laptop.location.nodeId }, data: { lastSeenAt: '2000-01-01' } });
-  await expect(await sendTurn(page, branch)).toContainText('等待电脑重新上线');
-  await expect(approval).toHaveCount(0);
-  await expect(chooser).toHaveCount(0);
+  expect(await db.nodeJob.count({ where: { kind: 'personal_read' } })).toBe(0);
 
   await panel.getByTestId('personal-tools').press('Enter');
   const tools = page.getByRole('dialog', { name: '输入工具' });
@@ -233,7 +163,7 @@ personalTest('选择设备后只出现一张单次审批卡，回执回到这一
   await tools.press('Escape');
   if ((page.viewportSize()?.width ?? 1200) >= 1024) await expect(panel.getByTestId('personal-tools')).toBeFocused();
 });
-personalTest('自动原生项目支持个人读取与未点名交办，均需当轮确认', async ({ page, request }) => {
+personalTest('自动原生项目批准工作区后，未点名交办仍需当轮确认', async ({ page, request }) => {
   personalTest.skip(process.platform !== 'darwin', '个人助手真实读取执行器目前仅支持 macOS');
   personalTest.setTimeout(60_000);
   const folder = await mkdtemp(join(tmpdir(), 'dovun-personal-native-'));
@@ -278,15 +208,21 @@ personalTest('自动原生项目支持个人读取与未点名交办，均需当
     await expect(discovered).toBeVisible({ timeout: 15_000 });
     await expect(picker.getByRole('textbox')).toHaveCount(0);
     await discovered.click();
-    await page.getByRole('button', { name: '申请这一次读取' }).click();
-    const read = panel.locator('.assistant-turn').filter({ has: page.getByRole('region', { name: '需要你决定' }) });
-    await expect(read).toContainText(nativePath);
-    await expect(read).toContainText('原生电脑');
-    await expect(read).toContainText('个人原生项目');
-    const approval = read.getByRole('region', { name: '需要你决定' });
-    await expect(approval).toContainText('读取当前 Git 分支');
+    await page.getByRole('button', { name: '授权这个工作区' }).click();
+    const approval = page.getByRole('region', { name: '需要你决定' });
+    await expect(approval).toContainText(nativePath);
+    await expect(approval).toContainText('原生电脑');
+    await expect(approval).toContainText('个人原生项目');
+    await expect(approval).toContainText('Codex');
+    await expect(approval).toContainText('执行器版本');
+    await expect(approval).not.toContainText('读取当前 Git 分支');
     await approval.getByRole('button', { name: '批准执行' }).click();
-    await expect(panel.getByTestId('personal-read-receipt')).toHaveText('main');
+    await expect(page.getByRole('dialog', { name: '引用电脑项目' })).toHaveCount(0);
+    const granted = panel.locator('.assistant-turn').filter({ hasText: '授权工作区' });
+    await expect(granted).toContainText('原生电脑');
+    await expect(granted).toContainText('个人原生项目');
+    await expect(granted).toContainText(nativePath);
+    await expect(panel.getByTestId('personal-read-receipt')).toHaveCount(0);
 
     const instruction = '请让 Harness 整理记录';
     const delegated = await sendTurn(page, instruction);
@@ -324,6 +260,9 @@ personalTest('自动原生项目支持个人读取与未点名交办，均需当
     await db.harnessDispatch.deleteMany();
     await db.workRequest.updateMany({ data: { previousRequestId: null } });
     await db.workRequest.deleteMany();
+    await db.personalWorkspaceGrant.deleteMany({ where: { nodeId: node.node.id } });
+    await db.harnessPathReport.deleteMany({ where: { nodeId: node.node.id } });
+    await db.harnessReportRefresh.deleteMany({ where: { nodeId: node.node.id } });
     await db.harnessSession.deleteMany({ where: { nodeId: node.node.id } });
     await db.harnessDirectory.deleteMany({ where: { nodeId: node.node.id } });
     await db.personalProjectDirectory.deleteMany({ where: { nodeId: node.node.id } });
@@ -715,7 +654,7 @@ test.describe('Always-on DTO', () => {
 });
 
 
-personalTest('V2 正式入口保留跨话题原话并把 Mac 回执送回原消息', async ({ page, request }, testInfo) => {
+personalTest('V2 正式入口保留跨话题原话，询问分支不再发起读取', async ({ page, request }, testInfo) => {
   const timeline = (await (await request.get(api + '/api/personal')).json()).data;
   const line = await db.personalTimeline.findUniqueOrThrow({ where: { id: timeline.timelineId } });
   expect(timeline.contractVersion).toBe(2);
@@ -748,13 +687,7 @@ personalTest('V2 正式入口保留跨话题原话并把 Mac 回执送回原消�
     }
     const calls = await callsFor(current);
     await testInfo.attach('个人助手判断与回答请求', { contentType: 'application/json', body: JSON.stringify(calls, null, 2) });
-    expect(calls.map(call => call.stream)).toEqual([false, true]);
-    const decision = calls.find(call => call.stream === false)!;
-    expect(decision.tools).toEqual([]);
-    expect(decision.messages.map(message => message.role)).toEqual(['system', 'user', 'user']);
-    expect(JSON.parse(decision.messages[1].content)).toEqual({ recent: [alpha, beta] });
-    expect(decision.messages.at(-1)).toEqual({ role: 'user', content: current });
-    expect(JSON.stringify(decision.messages)).not.toContain(memory);
+    expect(calls.map(call => call.stream)).toEqual([true]);
     const final = calls.find(call => call.stream === true)!;
     expect(final.tools).toEqual([]);
     expect(final.messages.at(-1)).toEqual({ role: 'user', content: current });
@@ -784,10 +717,8 @@ personalTest('V2 正式入口保留跨话题原话并把 Mac 回执送回原消�
     expect(await pulse()).toEqual([]);
     const consult = '你能查合成 Mac 上 Fixture 的当前 Git 分支吗？我先了解下。';
     const info = await sendTurn(page, consult);
-    const answer = info.locator('[data-role="assistant"]');
-    await expect(answer).toContainText('共享项目的当前 Git 分支');
-    await expect(answer).toContainText('批准后');
-    expect((await callsFor(consult)).map(call => call.stream)).toEqual([false, true]);
+    await expect(info.getByText('Mock 模型回复。', { exact: true })).toBeVisible();
+    expect((await callsFor(consult)).map(call => call.stream)).toEqual([true]);
     await expect(info.getByRole('button', { name: '选择查询设备', exact: true })).toHaveCount(0);
     await expect(page.getByRole('region', { name: '需要你决定' })).toHaveCount(0);
     expect(await db.personalDeviceRead.count({ where: { timelineId: line.id } })).toBe(0);
@@ -796,38 +727,12 @@ personalTest('V2 正式入口保留跨话题原话并把 Mac 回执送回原消�
 
     const polite = '你能帮我查一下合成 Mac 上 Fixture 的当前 Git 分支吗？';
     const read = await sendTurn(page, polite);
-    await expect(read.getByText('合成 Mac', { exact: false }).first()).toBeVisible();
-    const approve = read.getByRole('button', { name: /批准|允许/ });
-    await expect(approve).toBeEnabled();
-    const approvalId = await read.getByRole('region', { name: '需要你决定' }).getAttribute('data-approval-id');
-    expect(approvalId).toBeTruthy();
-    expect((await callsFor(polite)).map(call => call.stream)).toEqual([false]);
+    await expect(read.getByText('Mock 模型回复。', { exact: true })).toBeVisible();
+    await expect(read.getByRole('region', { name: '需要你决定' })).toHaveCount(0);
+    expect((await callsFor(polite)).map(call => call.stream)).toEqual([true]);
+    expect(await db.personalDeviceRead.count({ where: { timelineId: line.id } })).toBe(0);
+    expect(await db.nodeJob.count({ where: { nodeId: node.node.id, kind: 'personal_read' } })).toBe(0);
     expect(await pulse()).toEqual([]);
-    await approve.press('Enter');
-    let leased: Awaited<ReturnType<typeof pulse>> = [];
-    await expect.poll(async () => { leased = await pulse(); return leased.length; }).toBe(1);
-    const job = leased[0];
-    expect(job.payload.approvalId).toBe(approvalId);
-    const other = await sendTurn(page, '另一个合成话题');
-    await expect(other.getByText('Mock 模型回复。', { exact: true })).toBeVisible();
-    const path = api + '/api/v1/node/jobs/' + job.id;
-    const begin = await request.post(path + '/personal-read/begin', { headers, data: {
-      leaseToken: job.leaseToken, dispatchKey: job.payload.dispatchKey, grantRevision: job.payload.grantRevision,
-    } });
-    expect(begin.ok()).toBe(true);
-    const { data: grant } = await begin.json();
-    expect(grant).toMatchObject({ root, selection: { kind: 'branch' } });
-    const receipt = await request.post(path + '/result', { headers, data: {
-      leaseToken: job.leaseToken, ok: true, result: { version: 2, dispatchKey: job.payload.dispatchKey, grantRevision: job.payload.grantRevision, admissionId: grant.admissionId,
-        outcome: { kind: 'ok', value: 'fixture/mobile' } },
-    } });
-    expect(receipt.ok()).toBe(true);
-    await expect(read.getByTestId('personal-read-receipt')).toHaveText('fixture/mobile');
-    await expect(other.getByTestId('personal-read-receipt')).toHaveCount(0);
-    await page.reload();
-    await expect(read.getByTestId('personal-read-receipt')).toHaveText('fixture/mobile');
-    await read.getByRole('button', { name: '撤销读取授权', exact: true }).click();
-    await expect(read.getByTestId('personal-read-receipt')).toHaveCount(0);
   } finally {
     await request.delete(capture);
   }

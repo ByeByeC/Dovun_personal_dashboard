@@ -17,7 +17,13 @@
     "changed": "未能核对操作结果，请刷新并确认原会话在线。",
     "none": "没有符合条件的在线执行者，请核对电脑、项目和 Harness。",
     "choose": "找到 {{count}} 个可用位置，请选择一个。",
-    "discoveryPartial": "部分 Harness 或项目暂未刷新完成，结果可能不完整。可刷新重试，已发现的候选仍可核对。",
+    "discoveryPartial": "这次刷新不完整，不能交办。可点「刷新」重试。",
+    "blocked": {
+      "needs_grant": "先在「引用电脑项目」里批准一个工作区，才能交办。",
+      "discovery": "这次刷新不完整，不能交办。可点「刷新」重试。",
+      "outside": "这句话点到了当前授权以外的电脑、项目、路径或 Harness，已停住。",
+      "pairing": "电脑配对已变化或当前不能交办。"
+    },
     "only": "新建执行会话。只发送下方内容，不附带个人记忆和历史消息。",
     "authorize": "确认交办",
     "refresh": "刷新核对",
@@ -48,7 +54,15 @@
     }
   },
   "personal": {
-    "projectDiscoveryFailed": "部分 Harness 项目暂时无法发现，可重试；已发现的项目仍可使用。",
+    "projectDiscoveryFailed": "这次刷新不完整，不能授权。",
+    "discoveryIncomplete": "这次刷新不完整，不能授权。",
+    "noReportedProject": "这次刷新没有可授权的项目。",
+    "authorizeWorkspace": "授权这个工作区",
+    "revokeGrant": "撤销授权",
+    "pathLabel": "路径",
+    "harnessLabel": "Harness",
+    "executorVersion": "执行器版本",
+    "readsRetired": "个人助手不再读取分支或文件",
     "olderVersions": "查看较早版本",
     "queued": "等待确认发送",
     "latest": "回到最新",

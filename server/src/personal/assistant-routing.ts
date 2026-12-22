@@ -2,7 +2,7 @@ import { dispatchIntentText, hasExplicitDispatchIntent } from '../application/di
 
 // These are durable Dovun identities. A Harness is an executor, never a memory audience.
 export const specialists = [
-  { id: 'personal', capabilities: ['conversation', 'facts', 'schedule', 'authorized_read'], description: '我可以记住个人偏好、安排提醒、按授权读取资料。' },
+  { id: 'personal', capabilities: ['conversation', 'facts', 'schedule', 'authorized_read'], description: '我可以记住个人偏好、安排提醒，并在已授权的工作区里交办。' },
   { id: 'work', capabilities: ['task', 'material', 'delegate'], description: '工作助手管理清单和资料，可以说「添加任务：归还图书」或「保存资料：读书会纪要」，也能把工作交给执行者。' },
   { id: 'study', capabilities: ['study'], description: '学习助手负责学习主题。' },
 ] as const;

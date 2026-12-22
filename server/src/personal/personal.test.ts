@@ -8,7 +8,7 @@ import { execFileSync } from 'node:child_process';
 import { beforeAll, expect, it, vi } from 'vitest';
 import { SettingsService } from '../application/settings.js';
 import { app } from '../app.js';
-import { AgentService, ModelAdapter, type ModelMessage } from '../agent.js';
+import { AgentService, ModelAdapter } from '../agent.js';
 import { prisma, personalStore as db } from '../infrastructure/prisma.js';
 import { searchWorkspace } from '../agent/workspace-search.js';
 import { pendingDirectories } from '../application/harness-directories.js';
@@ -334,12 +334,9 @@ it('retries a truncated model stream on the same turn and publishes only the com
   const frame = (text: string, finish?: string) =>
     'data: ' + JSON.stringify({ choices: [{ delta: { content: text }, finish_reason: finish }] }) + '\n\n';
   const fetch = vi.spyOn(globalThis, 'fetch')
-    .mockImplementationOnce(async (_url, init) => {
-      expect(JSON.parse(String(init?.body)).stream).toBe(false);
-      return Response.json({ choices: [{ finish_reason: 'stop', message: { role: 'assistant', content: '{"kind":"chat"}' } }] });
-    })
     .mockImplementationOnce(async (url, init) => {
       expect(String(url)).toBe('http://synthetic.invalid/v1/chat/completions');
+      expect(JSON.parse(String(init?.body)).stream).toBe(true);
       expect(JSON.parse(String(init?.body)).tools).toBeUndefined();
       return new Response(frame('半条合成回复'));
     })
@@ -350,10 +347,10 @@ it('retries a truncated model stream on the same turn and publishes only the com
     expect(await workPersonal()).toBe(true);
     expect((await turnAt(data.seq)).data.answer).toBe('');
     expect((await http('/api/personal/send', request)).data.seq).toBe(data.seq);
-    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(fetch).toHaveBeenCalledTimes(1);
     await vi.waitFor(async () => expect(await workPersonal()).toBe(true));
     expect((await turnAt(data.seq)).data).toMatchObject({ status: 'completed', answer: '完整合成回复' });
-    expect(fetch).toHaveBeenCalledTimes(3);
+    expect(fetch).toHaveBeenCalledTimes(2);
     const attempts = await db.personalRuntimeRun.findMany({ where: { taskId: data.taskId }, orderBy: { attempt: 'asc' } });
     expect(attempts.map(row => row.status)).toEqual(['retryable', 'committed']);
   } finally {
@@ -565,8 +562,9 @@ it('describes supported personal capabilities without offering an unavailable to
   const context = await preview('你都能帮我做什么？');
   const instructions = String(context.messages[0].content);
   expect(instructions).toMatch(/记忆/);
-  expect(instructions).toMatch(/Git 分支/);
-  expect(instructions).toMatch(/批准|授权/);
+  expect(instructions).toMatch(/工作区|授权/);
+  expect(instructions).toMatch(/不读取 Git 分支|没有读取这些内容/);
+  expect(instructions).not.toMatch(/读取文本片段|申请这一次读取|查共享项目的当前 Git 分支/);
   expect(instructions).not.toMatch(/read_app_knowledge|search_workspace/);
 });
 
@@ -624,31 +622,20 @@ it('automatically cites the current scoped revision beyond the recent chat windo
   } finally { filler.mockRestore(); }
 });
 
-it('rechecks scoped memory before sending the actual reply after interpretation', async () => {
-  const content = '合成云图样本在北面';
-  const { id } = await timelineFor('local-owner');
-  await fact({ requestKey: randomUUID(), action: 'remember', content });
-  const [memory] = await readFacts(id, 'personal', content);
-  const stream = vi.fn(async function* (messages: ModelMessage[]) {
-    expect(JSON.stringify(messages)).not.toContain(content);
-    yield { text: '没有可用记录' };
-  });
+it('answers a personal chat without a branch classifier or a device read', async () => {
+  const stream = vi.fn(async function* () { yield { text: '没有可用记录' }; });
+  const decide = vi.fn(async () => ({ kind: 'read_branch', project: '甲', device: null }));
   const choose = vi.spyOn(ModelAdapter.prototype, 'personalTurn').mockResolvedValue({
-    contextWindow: null, stream, decide: async messages => {
-      expect(JSON.stringify(messages)).not.toContain(content);
-      await db.memory.update({ where: { id: memory.id }, data: { status: 'retired', revision: { increment: 1 } } });
-      return { kind: 'chat' };
-    },
+    contextWindow: null, stream, decide,
   });
   try {
     const { data } = await http('/api/personal/send', { requestKey: randomUUID(), question: '合成云图样本在哪？' });
     expect(await workPersonal()).toBe(true);
-    expect(stream).not.toHaveBeenCalled();
-    expect((await turnAt(data.seq)).data.answer).toBe('');
-    // Finish the original retry with its updated source set.
-    await vi.waitFor(async () => expect(await workPersonal()).toBe(true), { timeout: 2_000 });
+    expect(decide).not.toHaveBeenCalled();
     expect(stream).toHaveBeenCalledTimes(1);
     expect((await turnAt(data.seq)).data.answer).toBe('没有可用记录');
+    expect(await db.personalDeviceRead.count({ where: { seq: data.seq } })).toBe(0);
+    expect(await db.nodeJob.count({ where: { kind: 'personal_read' } })).toBe(0);
   } finally { choose.mockRestore(); }
 });
 

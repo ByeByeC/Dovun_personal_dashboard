@@ -369,8 +369,16 @@ it('indexes paired native projects and promotes a frozen queue exactly once befo
     return result;
   }
   data(await fetchWhilePolling(owner.post(base + '/native/index').send({ nodeId: node.id })));
+  const emptyPath = await realpath(empty);
+  const firstReports = await prisma.harnessPathReport.findMany({ where: { nodeId: node.id, harness: 'codex' } });
+  expect(firstReports.map(row => row.path)).toEqual(expect.arrayContaining([cwd, emptyPath]));
+  expect(await prisma.harnessReportRefresh.findUnique({ where: { nodeId_harness: { nodeId: node.id, harness: 'codex' } } })).toMatchObject({ complete: true });
   delete process.env.HARNESS_TEST_PROJECTS;
   data(await fetchWhilePolling(owner.post(base + '/native/index').send({ nodeId: node.id })));
+  const secondReports = await prisma.harnessPathReport.findMany({ where: { nodeId: node.id, harness: 'codex' } });
+  expect(secondReports.map(row => row.path)).not.toContain(emptyPath);
+  expect(secondReports.map(row => row.path)).toContain(cwd);
+  expect(await prisma.harnessReportRefresh.findUnique({ where: { nodeId_harness: { nodeId: node.id, harness: 'codex' } } })).toMatchObject({ complete: true });
   const listed = data(await owner.get(base));
   expect(listed.directories).toContainEqual(expect.objectContaining({ nodeId: node.id, path: await realpath(empty), projectName: 'Empty native project' }));
   expect(await prisma.harnessDirectory.count({ where: { nodeId: node.id } })).toBe(3);

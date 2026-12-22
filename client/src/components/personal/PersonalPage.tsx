@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Activity, BookOpen, CalendarClock, Laptop, Network, PanelLeft, Search } from 'lucide-react';
 import { api, ApiError } from '@/lib/api.js';
@@ -23,6 +23,7 @@ import {
   type ReadAction, type TimelinePage, type Turn,
 } from './personal-contract.js';
 import { usePersonalTimeline } from './usePersonalTimeline.js';
+import { workspaceReadBoundary } from '@/lib/workspace-read-boundary.js';
 
 type Pending = { line?: string; question: string; requestKey: string; quote?: number };
 type PersonalPageProps = { scope: string; mobile: boolean; openNavigation: () => void };
@@ -34,6 +35,8 @@ export function PersonalPage(props: PersonalPageProps) {
 function PersonalTimeline({ scope, mobile, openNavigation }: PersonalPageProps) {
   const { t } = useTranslation('chat');
   const p = (key: string) => t('personal.' + key);
+  const boundary = useSyncExternalStore(workspaceReadBoundary.subscribe, workspaceReadBoundary.get);
+  const canAuthorizeWorkspace = boundary.binding?.mode === 'local' && !boundary.binding.bound && !boundary.denial;
   const prefix = 'dovun.personal:' + scope;
   const [draft, setDraft] = useState(() => localStorage.getItem(prefix + ':draft') ?? '');
   const [pending, setPending] = useState<Pending | null>(() => {
@@ -308,9 +311,9 @@ function PersonalTimeline({ scope, mobile, openNavigation }: PersonalPageProps) 
                 <Button type="button" variant="row" size="bare" className="workspace-row flex min-h-11 items-center gap-3 px-2 py-2 text-left" disabled={!line || !v2} onClick={() => choose('facts')}>
                   <BookOpen size={17} aria-hidden="true" />{p('facts')}
                 </Button>
-                <Button type="button" variant="row" size="bare" className="workspace-row flex min-h-11 items-center gap-3 px-2 py-2 text-left" disabled={!line || !v2} onClick={() => choose('device')}>
+                {canAuthorizeWorkspace && <Button type="button" variant="row" size="bare" className="workspace-row flex min-h-11 items-center gap-3 px-2 py-2 text-left" disabled={!line || !v2} onClick={() => choose('device')}>
                   <Laptop size={17} aria-hidden="true" />{p('device')}
-                </Button>
+                </Button>}
                 {v2 && <Button type="button" variant="row" size="bare" className="workspace-row flex min-h-11 items-center gap-3 px-2 py-2 text-left" onClick={() => choose('schedules')}>
                   <CalendarClock size={17} aria-hidden="true" />{t('personal.schedule.title')}
                 </Button>}
@@ -320,7 +323,7 @@ function PersonalTimeline({ scope, mobile, openNavigation }: PersonalPageProps) 
               </Surface>
             </ConversationSheet>
           )}
-          {line && tool && (tool === 'originals' || v2 && (tool === 'device' || tool === 'facts')) && (
+          {line && tool && (tool === 'originals' || v2 && (tool === 'facts' || (tool === 'device' && canAuthorizeWorkspace))) && (
             <PersonalTools key={line + ':' + tool} line={line} tool={tool} draft={factSource?.question ?? draft}
               sourceSeq={factSource?.seq} close={() => setTool(undefined)} refresh={refetch}
               returnFocus={tool === 'originals' ? historyTrigger : toolsTrigger} quote={(row) => void openOriginal(row.seq)}

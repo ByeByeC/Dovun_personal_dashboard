@@ -20,6 +20,7 @@ import {
 import { adoptLiveTurnIdentities } from '../node-agent/harness-history.js';
 import { recordWorkAttemptEvidence, type AttemptEvidenceFact } from './work-attempt-evidence.js';
 import { recordWorkAttemptFinalResults } from './work-final-results.js';
+import { markHarnessReportIncomplete, replaceHarnessPathReports } from './harness-path-reports.js';
 
 type Frame = { seq: number; event: HarnessEvent };
 type Cache = { snapshot: HarnessSnapshot; frames: Frame[]; stale: boolean };
@@ -301,9 +302,13 @@ export async function indexNativeHarnessThreads(raw: unknown) {
     orderBy: [{ nativePinOrder: { sort: 'asc', nulls: 'last' } }, { updatedAt: 'desc' }, { id: 'asc' }],
     take: 30, select: { threadId: true },
   }) : [];
+  const refreshId = randomUUID();
+  const reportedAt = new Date().toISOString();
+  try {
   const page = await requestHarnessRead(node, 'index', { cursor: cursor ?? null, ...(harness === 'codex' ? {} : { harness }),
     ...(archived && organization ? { archived: true } : {}),
     ...(recheck.length ? { recheckThreadIds: recheck.flatMap((row) => row.threadId ? [row.threadId] : []) } : {}) });
+  const complete = !cursor && !page.nextCursor;
   await prisma.$transaction(async (tx) => {
     const available = await tx.agentNode.findFirst({ where: { id: nodeId, tokenHash: node?.tokenHash, status: 'active', deletedAt: null } });
     if (!available) throw new DomainError('NODE_REVOKED', '电脑已断开', 409);
@@ -354,8 +359,16 @@ export async function indexNativeHarnessThreads(raw: unknown) {
         ...nativeOrganizationUpdate(thread.organization),
       } });
     }
+    if (!archived) await replaceHarnessPathReports(tx, {
+      nodeId, harness, complete, refreshId, reportedAt,
+      projects: page.projects ?? [], threads: [...(page.priorityThreads ?? []), ...page.threads],
+    });
   }, { timeout: 15_000 });
   return { nextCursor: page.nextCursor };
+  } catch (error) {
+    if (!archived) await markHarnessReportIncomplete(nodeId, harness);
+    throw error;
+  }
 }
 
 export async function updateHarnessMetadata(id: string, raw: unknown) {

@@ -149,6 +149,7 @@ export const approvalReasonKeys: Readonly<Record<string, string>> = {
   PERSONAL_SOURCE_CHANGED: 'sourceChanged', PERSONAL_CONTEXT_CHANGED: 'sourceChanged',
   APPROVAL_DENIED: 'denied', APPROVAL_REVOKED: 'revoked',
   PERSONAL_APPROVAL_DENIED: 'denied', PERSONAL_APPROVAL_REVOKED: 'revoked',
+  READS_RETIRED: 'readsRetired',
 };
 const invalidGrantStates = ['denied', 'revoked', 'expired'];
 function invalidGrant(row: Turn) {

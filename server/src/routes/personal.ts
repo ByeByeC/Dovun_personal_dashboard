@@ -7,13 +7,13 @@ import { personalStore as db } from '../infrastructure/prisma.js';
 import { findOriginals, missing, page, timelineFor, turnWithEvidence, visibleGrants } from '../personal/store.js';
 import { factInput, factVersions } from '../personal/facts.js';
 import { listPersonalFacts, memoryScopeFor } from '../memory-access/entry.js';
-import { selectPersonalDirectory, deviceInput, revokeHistoricalRead, chooseInput } from '../personal/device.js';
+import { selectPersonalDirectory, revokeHistoricalRead, chooseInput } from '../personal/device.js';
 import { previewPersonalContext } from '../personal/context/production.js';
 import { PersonalContextError } from '../personal/context/index.js';
 import { SettingsService } from '../application/settings.js';
 import { choosePersonalRead, decidePersonalRead, projectsV2 } from '../personal/authorization/production.js';
-import { deviceIntent } from '../personal/device-intent.js';
 import { resolvePersonalSource } from '../personal/sources.js';
+import { approveWorkspaceGrant, listWorkspaceProjects, revokeWorkspaceGrant } from '../personal/workspace-grant.js';
 
 import { PERSONAL_CONTRACT, runtimeConflict } from '../personal/runtime/authority.js';
 import type { PersonalRuntime } from '../personal/runtime/runtime.js';
@@ -126,11 +126,9 @@ export function personalRouter(
       const input = chat.parse(req.body);
       const { quote, ...body } = input;
       const remembered = !quote && body.question.match(/^(?:请)?(?:记住[：:]|remember:)[ \t]*(.{1,1500})$/is)?.[1].trim();
-      const device = !quote && deviceIntent(body.question);
       const accepted = await runtime.acceptInput(scope, remembered
         ? { ...body, kind: 'fact', fact: { requestKey: body.requestKey, action: 'remember', content: remembered, audiences: [] } }
-        : device ? { ...body, kind: 'device_intent', ...device }
-          : { ...body, kind: 'chat', quoteSeq: quote });
+        : { ...body, kind: 'chat', quoteSeq: quote });
       return readTurn(scope, accepted.turn.seq);
     }),
   );
@@ -169,12 +167,22 @@ export function personalRouter(
     '/projects',
     handler((_id, _req, scope) => projectsV2(scope, clock())),
   );
+  router.get(
+    '/workspace-projects',
+    handler((_id, req, scope) => listWorkspaceProjects(getActor(req), scope)),
+  );
+  router.post(
+    '/workspace-grants/revoke',
+    handler((_id, req, scope) => revokeWorkspaceGrant(getActor(req), scope)),
+  );
+  router.post(
+    '/workspace-grants',
+    handler((_id, req, scope) => approveWorkspaceGrant(getActor(req), scope, req.body)),
+  );
   router.post(
     '/reads',
-    handler(async (_id, req, scope) => {
-      const input = deviceInput.parse(req.body);
-      const accepted = await runtime.acceptInput(scope, { ...input, kind: 'read' });
-      return readTurn(scope, accepted.turn.seq);
+    handler(async () => {
+      throw new DomainError('READS_RETIRED', '个人助手不再读取分支或文件', 409);
     }),
   );
   const v2Grant = z.object({ approvalId: z.string().min(1), grantRevision: z.number().int().positive() });

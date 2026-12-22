@@ -23,7 +23,7 @@ async function resetOnce() {
   // The normal startup always runs the personal worker. Reset its rows
   // together so a tick cannot create a receipt between table deletions.
   await e2eDatabase.$transaction(async tx => {
-    for (const model of ['personalRuntimeRun', 'personalInbox', 'personalRuntimeTask', 'personalSchedule', 'personalRuntimeAuthority', 'personalTerm', 'personalDeviceRead', 'personalProjectDirectory', 'personalTopicState', 'personalFactAccess', 'personalTurn', 'personalTimeline'] as const) {
+    for (const model of ['personalWorkspaceGrant', 'harnessPathReport', 'harnessReportRefresh', 'personalRuntimeRun', 'personalInbox', 'personalRuntimeTask', 'personalSchedule', 'personalRuntimeAuthority', 'personalTerm', 'personalDeviceRead', 'personalProjectDirectory', 'personalTopicState', 'personalFactAccess', 'personalTurn', 'personalTimeline'] as const) {
       const delegate: ResetDelegate = tx[model];
       await delegate.deleteMany();
     }

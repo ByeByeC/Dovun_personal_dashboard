@@ -6,7 +6,7 @@ import { personalRecord, personalRoute } from '../personal/assistant-routing.js'
 import { assertOwner, type Actor } from './security.js';
 import { assertLocalAuthority, assertLocalWorkspace } from './work-activity-results.js';
 import { CommandService, commandDigest, runSerializedCommand } from './commands.js';
-import { matchDispatchTargets, dispatchIntentText } from './work-dispatch.js';
+import { personalWorkspaceCandidates } from '../personal/workspace-grant.js';
 import { persistFrozenWorkRequest, resolveTarget, workDispatchText, type FrozenBrief } from './work-requests.js';
 import { isOnline } from './orchestration/nodes.js';
 import { indexNativeHarnessThreads } from './harness-sessions.js';
@@ -79,17 +79,26 @@ export async function personalDelegation(
     const brief: FrozenBrief = { version: 1, instruction: turn.question, scope: rule, acceptance, attachments: [], truncated: false, capturedAt: issuedAt };
     const sendText = workDispatchText(brief);
     if (sendText.length > HARNESS_TEXT_LIMIT) throw new DomainError('BRIEF_TOO_LONG', '交代超过 Harness 单次发送上限，请拆分后再派发', 409);
-    const { targets } = await matchDispatchTargets(tx, dispatchIntentText(turn.question));
-    const eligible = targets;
+    const picked = await personalWorkspaceCandidates(tx, { timelineId: line, question: turn.question, discoveryPartial });
+    if ('blocked' in picked) {
+      if (consent) throw expired();
+      return { id: null, offers: [], blocked: picked.blocked, ...(picked.discoveryPartial ? { discoveryPartial: true } : {}) };
+    }
+    const { grant, harnesses } = picked;
     const offers = [];
-    for (const candidate of eligible.slice(0, 24)) {
-      const target = await resolveTarget(tx, candidate, issuedAt);
+    for (const harness of harnesses) {
+      let target;
+      try {
+        target = await resolveTarget(tx, { nodeId: grant.nodeId, locationId: grant.locationId, harness }, issuedAt);
+      } catch { continue; }
+      if (target.snapshot.path !== grant.path || target.snapshot.pairingRevision !== grant.pairingRevision) continue;
       const proof = { kind: 'personal', operationId, workspaceId, ownerId: actor.id, seq, line, issuedAt, sendText,
-        target: target.snapshot, candidates: commandDigest(eligible) };
+        target: target.snapshot, candidates: commandDigest(harnesses),
+        workspaceGrant: { id: grant.id, revision: grant.revision } };
       const planHash = commandDigest(proof);
       if (!consent) {
-        offers.push({ planHash, issuedAt, node: candidate.nodeName, project: candidate.projectName,
-          harness: candidate.harness, path: candidate.path });
+        offers.push({ planHash, issuedAt, node: String(target.snapshot.nodeName ?? grant.nodeName), project: grant.projectName,
+          harness, path: grant.path });
         continue;
       }
       if (consent.planHash !== planHash) continue;
@@ -111,11 +120,10 @@ export async function personalDelegation(
       return { id: saved.id, offers: [] };
     }
     if (consent) throw expired();
-    return { id: null, sendText, offers, total: eligible.length };
+    if (!offers.length) return { id: null, offers: [], blocked: 'pairing' as const };
+    return { id: null, sendText, offers, total: offers.length };
   });
-  if (!result.record) {
-    return { ...result, ...(discoveryPartial ? { discoveryPartial: true } : {}) };
-  }
+  if (!result.record) return result;
   const { record, operationId, workspaceId, issuedAt, planHash } = result;
   let changeId = result.changeId;
   if (consent && !changeId) {

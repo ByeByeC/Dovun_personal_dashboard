@@ -22,7 +22,7 @@ type Delivery = Summary & {
   history: { proof?: { hash: string; text: string; messageId: string }; action: Action; text?: string; at: string; commandId: string }[];
 };
 type Offer = { planHash: string; issuedAt: string; node: string; project: string; harness: string; path: string };
-type Proposal = { record?: { kind: string; title: string; content?: string; changeId: string | null; issuedAt: string; planHash: string }; id: string | null; offers: Offer[]; sendText?: string; total?: number; discoveryPartial?: boolean };
+type Proposal = { record?: { kind: string; title: string; content?: string; changeId: string | null; issuedAt: string; planHash: string }; id: string | null; offers: Offer[]; sendText?: string; total?: number; discoveryPartial?: boolean; blocked?: 'needs_grant' | 'discovery' | 'outside' | 'pairing' };
 const base = '/api/v1/work-requests/';
 const local = (read: ReceiptScope) => {
   const boundary = workspaceReadBoundary.get();
@@ -90,8 +90,9 @@ export function PersonalDelegation({ seq, line }: { seq: number; line: string })
   const chosen = plan?.offers.length === 1 ? plan.offers[0] : plan?.offers.find(o => o.planHash === selected);
   return <Surface tone="subtle" className="mt-2 space-y-2 rounded-xl break-words p-3 text-sm">
     {(failed || query.isError) && <p role="alert">{t('delivery.changed')}</p>}
-    {plan?.discoveryPartial && <p role="status">{t('delivery.discoveryPartial')}</p>}
-    {plan && !plan.offers.length && <p>{t('delivery.none')}</p>}
+    {plan?.blocked && <p role="status">{t('delivery.blocked.' + plan.blocked)}</p>}
+    {!plan?.blocked && plan?.discoveryPartial && <p role="status">{t('delivery.discoveryPartial')}</p>}
+    {plan && !plan.blocked && !plan.offers.length && <p>{t('delivery.none')}</p>}
     {plan && plan.offers.length > 1 && <p>{t('delivery.choose', { count: plan.total })}</p>}
     {plan?.offers.map(offer => <Button key={offer.planHash} variant="row" size="bare" aria-pressed={offer === chosen}
       className="flex min-h-11 w-full flex-col items-start gap-1 whitespace-normal text-left"

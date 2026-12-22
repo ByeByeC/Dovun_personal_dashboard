@@ -312,170 +312,40 @@ test('personal HTTP acceptance survives a process exit and records the resumed p
   await restarted.command('clock', { now: branchAt });
   assert.ok((await heartbeat(restarted)).accepts.includes('personal_project_read_v2'));
   assert.deepEqual((await heartbeat(restarted, secondToken, { feature: 'personal_project_read_v1' })).jobs, []);
-  const originalQuestion = `[personal-e2e:${marker}] 合成分支调查`;
+  const jobsBefore = await db.nodeJob.count();
   const readResponse = await restarted.http('/reads', {
     requestKey: randomUUID(), nodeId: node.id, locationId: location.id, projectPath: project,
-    question: originalQuestion, selection: { kind: 'branch' },
+    question: `[personal-e2e:${marker}] 合成分支调查`, selection: { kind: 'branch' },
   });
-  assert.equal(readResponse.status, 200, readResponse.body);
-  const original = json(readResponse).data;
+  assert.equal(readResponse.status, 409, readResponse.body);
+  assert.equal(json(readResponse).code, 'READS_RETIRED');
+  assert.equal(await db.nodeJob.count(), jobsBefore);
+  assert.equal(await db.personalDeviceRead.count(), 0);
+  const branchChat = await send(restarted, '请查 synthetic-project 当前 Git 分支');
   await restarted.command('run');
-  const approval = (await getTurn(restarted, original.seq)).grant;
-  assert.equal(approval.status, 'offered');
-  const approvalRef = { approvalId: approval.approvalId, grantRevision: approval.grantRevision };
-  assert.equal((await restarted.http('/reads/' + original.seq + '/decision', { ...approvalRef, grantRevision: 99, approve: true })).status, 409);
-  const decisions = await Promise.all([true, true].map(approve =>
-    restarted.http('/reads/' + original.seq + '/decision', { ...approvalRef, approve })));
-  assert.deepEqual(decisions.map(reply => reply.status), [200, 200]);
-  assert.equal((await restarted.http('/reads/' + original.seq + '/decision', { ...approvalRef, approve: false })).status, 409);
-  await restarted.command('run');
-  const firstLease = (await heartbeat(restarted)).jobs[0];
-  assert.equal(firstLease.kind, 'personal_read');
+  const branchTurn = await getTurn(restarted, branchChat.seq);
+  assert.equal(branchTurn.activity.state, 'completed');
+  assert.match(branchTurn.answer, /Mock 模型回复/);
+  assert.equal(branchTurn.grant, undefined);
+  assert.equal(await db.nodeJob.count(), jobsBefore);
   const unrelated = await send(restarted, '另外，合成切换话题香蕉编号九');
   await restarted.command('run');
   assert.equal((await getTurn(restarted, unrelated.seq)).activity.state, 'completed');
-  assert.equal((await getTurn(restarted, original.seq)).activity.state, 'waiting_receipt');
   await providerRequest({ path: capturePath });
   await stop(restarted.child);
 
   const beforeBegin = await startApi('2026-12-02T08:01:11.000Z', restarted.port ?? 0);
-  assert.deepEqual((await heartbeat(beforeBegin, secondToken)).jobs, []);
-  const sameJob = (await heartbeat(beforeBegin)).jobs[0];
-  assert.equal(sameJob.id, firstLease.id);
-  assert.equal(sameJob.payload.dispatchKey, firstLease.payload.dispatchKey);
-  assert.notEqual(sameJob.leaseToken, firstLease.leaseToken);
-  const nodePath = '/jobs/' + sameJob.id;
-  const begin = { leaseToken: sameJob.leaseToken, dispatchKey: sameJob.payload.dispatchKey, grantRevision: sameJob.payload.grantRevision };
-  assert.equal((await nodePost(beforeBegin, nodePath + '/personal-read/begin', begin, secondToken)).status, 404);
-  assert.equal((await nodePost(beforeBegin, nodePath + '/personal-read/begin', { ...begin, grantRevision: 9 })).status, 409);
-  assert.equal((await nodePost(beforeBegin, nodePath + '/personal-read/begin', { ...begin, leaseToken: firstLease.leaseToken })).status, 409);
-  const admission = json(await nodePost(beforeBegin, nodePath + '/personal-read/begin', begin)).data;
-  assert.ok(admission.admissionId);
-  assert.deepEqual(admission.selection, { kind: 'branch' });
-  assert.equal(admission.root, project);
+  assert.deepEqual((await heartbeat(beforeBegin)).jobs, []);
   await stop(beforeBegin.child);
 
   const afterBegin = await startApi('2026-12-02T08:01:23.000Z', beforeBegin.port ?? 0);
   assert.deepEqual((await heartbeat(afterBegin)).jobs, []);
-  assert.deepEqual(json(await nodePost(afterBegin, nodePath + '/personal-read/begin', begin)).data, { state: 'unknown' });
-  await afterBegin.command('tick');
+  const textChat = await send(afterBegin, '请读取 synthetic-project notes.md 从字节 3 开始读取 4 字节');
   await afterBegin.command('run');
-  assert.equal((await getTurn(afterBegin, original.seq)).activity.state, 'reconciling');
-  const report = { leaseToken: sameJob.leaseToken, ok: true, result: {
-    version: 2, dispatchKey: sameJob.payload.dispatchKey, grantRevision: 1,
-    admissionId: admission.admissionId, outcome: { kind: 'ok', value: 'synthetic/branch' },
-  } };
-  const receipts = await Promise.all([1, 2].map(() => nodePost(afterBegin, nodePath + '/result', report)));
-  for (const reply of receipts) assert.deepEqual(json(reply).data, { state: 'succeeded', receiptId: sameJob.id }, reply.body);
-  const modified = { ...report, result: { ...report.result, outcome: { kind: 'ok', value: 'changed/branch' } } };
-  assert.equal((await nodePost(afterBegin, nodePath + '/result', modified)).status, 409);
-  assert.equal(await afterBegin.command('run'), true);
-  const settled = await getTurn(afterBegin, original.seq);
-  assert.equal(settled.taskId, original.taskId);
-  assert.equal(settled.activity.state, 'completed');
-  assert.equal(settled.readResult, 'synthetic/branch');
-  assert.equal((await getTurn(afterBegin, unrelated.seq)).readResult, undefined);
-  const background = json(await providerRequest({ path: capturePath })).find(call => call.messages.at(-1).content === originalQuestion);
-  assert.deepEqual(background.tools, []);
-  assert.equal(background.messages.length, 3);
-  assert.ok(background.messages[1].content.includes('synthetic/branch'));
-  assert.ok(!JSON.stringify(background.messages).includes(unrelated.question));
-  const sourcePath = '/sources/personal_read/' + original.seq;
-  assert.equal(json(await afterBegin.http(sourcePath)).data.content, 'synthetic/branch');
-  const quote = await send(afterBegin, '合成引用已完成的分支回执', { quote: original.seq });
-  await afterBegin.command('clock', { now: '2026-12-02T08:01:24.000Z' });
-  // Accept a new request after the receipt became visible, including on the fixed test clock.
-  const quoted = await send(afterBegin, '合成引用：分支读到了什么', { quote: original.seq });
-  await afterBegin.command('run');
-  await afterBegin.command('clock', { now: '2026-12-02T08:01:25.000Z' });
-  await afterBegin.command('run');
-  await afterBegin.command('clock', { now: '2026-12-02T08:01:27.000Z' });
-  await afterBegin.command('run');
-  // The first same-timestamp quote is intentionally fenced. It must finish retrying before the next chat.
-  for (const now of ['2026-12-02T08:01:30.000Z', '2026-12-02T08:01:31.000Z']) {
-    await afterBegin.command('clock', { now });
-    await afterBegin.command('run');
-  }
-  assert.equal((await getTurn(afterBegin, quote.seq)).activity.state, 'failed');
-  assert.equal((await getTurn(afterBegin, quoted.seq)).activity.state, 'completed');
-  assert.equal((await afterBegin.http('/reads/' + original.seq + '/revoke', approvalRef)).status, 200);
-  assert.equal((await afterBegin.http(sourcePath)).status, 404);
-  assert.equal((await getTurn(afterBegin, original.seq)).readResult, undefined);
-  assert.equal((await getTurn(afterBegin, quoted.seq)).answer, '');
-  assert.equal(json(await nodePost(afterBegin, nodePath + '/result', report)).data.receiptId, sameJob.id);
-  await afterBegin.command('run');
-  assert.equal(await db.nodeJob.count({ where: { dispatchKey: sameJob.payload.dispatchKey } }), 1);
-  assert.equal(await db.personalInbox.count({ where: { taskId: original.taskId, kind: 'device.receipt' } }), 1);
-  t.diagnostic(JSON.stringify({ scenario: 'device admission and restart', seq: original.seq, taskId: original.taskId,
-    dispatchKey: sameJob.payload.dispatchKey, jobId: sameJob.id, receiptId: sameJob.id, apiPids: [restarted.child.pid, beforeBegin.child.pid, afterBegin.child.pid] }));
-
-  await heartbeat(afterBegin, secondToken);
-  const choice = await send(afterBegin, '请读取 synthetic-project notes.md 从字节 3 开始读取 4 字节');
-  await afterBegin.command('run');
-  const choosing = await getTurn(afterBegin, choice.seq);
-  assert.equal(choosing.activity.state, 'choosing');
-  assert.deepEqual(new Set(choosing.deviceChoices.map(row => row.id)), new Set([location.id, secondary.id]));
-  const choose = { waitId: choosing.activity.waitId, nodeId: node.id, locationId: location.id };
-  assert.equal((await afterBegin.http('/reads/' + choice.seq + '/choose', { ...choose, waitId: 'wrong' })).status, 409);
-  const choices = await Promise.all([1, 2].map(() => afterBegin.http('/reads/' + choice.seq + '/choose', choose)));
-  assert.deepEqual(choices.map(reply => reply.status), [200, 200]);
-  await afterBegin.command('run');
-  const text = await getTurn(afterBegin, choice.seq);
-  assert.deepEqual(text.grant.operation, { kind: 'text', path: 'notes.md', offset: 3, length: 4 });
-  const textRef = { approvalId: text.grant.approvalId, grantRevision: text.grant.grantRevision };
-  await db.agentNode.update({ where: { id: node.id }, data: { lastSeenAt: start } });
-  assert.equal((await afterBegin.http('/reads/' + text.seq + '/decision', { ...textRef, approve: true })).status, 200);
-  await afterBegin.command('run');
-  assert.equal((await getTurn(afterBegin, text.seq)).activity.state, 'waiting_device');
-  await heartbeat(afterBegin);
-  await heartbeat(afterBegin);
-  assert.equal(await db.personalInbox.count({ where: { taskId: text.taskId, kind: 'device.reconnected' } }), 1);
-  await afterBegin.command('run');
-  const textJob = (await heartbeat(afterBegin)).jobs[0];
-  const textPath = '/jobs/' + textJob.id;
-  const textBegin = { leaseToken: textJob.leaseToken, dispatchKey: textJob.payload.dispatchKey, grantRevision: 1 };
-  await heartbeat(afterBegin, nodeToken, { allowedRoots: [roots + '/different-root'] });
-  assert.equal(json(await nodePost(afterBegin, textPath + '/personal-read/begin', textBegin)).code, 'SHARED_ROOT_CHANGED');
-  await heartbeat(afterBegin);
-  const textAdmission = json(await nodePost(afterBegin, textPath + '/personal-read/begin', textBegin)).data;
-  assert.deepEqual(textAdmission.selection, { kind: 'text', path: 'notes.md', offset: 3, length: 4 });
-  assert.equal((await afterBegin.http('/reads/' + text.seq + '/revoke', textRef)).status, 200);
-  await afterBegin.command('run');
-  const reconciling = await getTurn(afterBegin, text.seq);
-  assert.equal(reconciling.activity.state, 'reconciling');
-  const finishPath = '/reads/' + text.seq + '/finish';
-  assert.equal((await afterBegin.http(finishPath, { expectedRevision: reconciling.activity.revision + 1 })).status, 409);
-  for (const _ of [1, 2]) {
-    const closed = await afterBegin.http(finishPath, { expectedRevision: reconciling.activity.revision });
-    assert.equal(closed.status, 200, closed.body);
-    assert.equal(json(closed).data.activity.reasonCode, 'RECONCILIATION_CLOSED');
-  }
-  const late = await nodePost(afterBegin, textPath + '/result', {
-    leaseToken: textJob.leaseToken, ok: true, result: { version: 2, dispatchKey: textJob.payload.dispatchKey,
-      grantRevision: 1, admissionId: textAdmission.admissionId, outcome: { kind: 'ok', value: 'abcd' } },
-  });
-  assert.deepEqual(json(late).data, { state: 'succeeded', receiptId: textJob.id }, late.body);
-  await afterBegin.command('run');
-  assert.equal((await getTurn(afterBegin, text.seq)).answer, '');
-  assert.equal((await getTurn(afterBegin, text.seq)).activity.state, 'cancelled');
-  assert.equal((await afterBegin.http('/sources/personal_read/' + text.seq)).status, 404);
-  assert.equal((await db.nodeJob.findUnique({ where: { id: textJob.id } })).resultJson, null);
-  t.diagnostic(JSON.stringify({ scenario: 'text scope, reconnect, revoke and late result', seq: text.seq, taskId: text.taskId, jobId: textJob.id }));
-
-  const expiring = await send(afterBegin, '请查 synthetic-project 当前 Git 分支');
-  await afterBegin.command('run');
-  const expiringChoice = await getTurn(afterBegin, expiring.seq);
-  await afterBegin.http('/reads/' + expiring.seq + '/choose', { ...choose, waitId: expiringChoice.activity.waitId });
-  await afterBegin.command('run');
-  const expiringGrant = (await getTurn(afterBegin, expiring.seq)).grant;
-  await afterBegin.command('clock', { now: '2026-12-02T08:03:00.000Z' });
-  const expired = await afterBegin.http('/reads/' + expiring.seq + '/decision', {
-    approvalId: expiringGrant.approvalId, grantRevision: expiringGrant.grantRevision, approve: true,
-  });
-  assert.equal(expired.status, 409);
-  assert.equal(json(expired).code, 'PERSONAL_APPROVAL_EXPIRED');
-  await afterBegin.command('run');
-  assert.equal((await getTurn(afterBegin, expiring.seq)).activity.reasonCode, 'GRANT_EXPIRED');
+  const textTurn = await getTurn(afterBegin, textChat.seq);
+  assert.equal(textTurn.activity.state, 'completed');
+  assert.equal(textTurn.deviceChoices, undefined);
+  assert.equal(await db.nodeJob.count(), jobsBefore);
 
   const recurring = await afterBegin.http('/schedules', { requestKey: randomUUID(), firstAt: '2026-12-02T08:04:00.000Z',
     timeZone: 'UTC', repeat: { unit: 'day', step: 1 }, intent: { kind: 'check', question: '合成无需动作' },
@@ -515,23 +385,14 @@ test('personal HTTP acceptance survives a process exit and records the resumed p
   assert.equal((await recurringApi.command('tick')).due, 1);
   await recurringApi.command('run');
   const occurrence = await db.personalRuntimeTask.findFirst({ where: { scheduleId: rule.id } });
+  assert.equal(occurrence.state, 'cancelled');
+  assert.equal(occurrence.reasonCode, 'READS_RETIRED');
   const scheduledTurn = await getTurn(recurringApi, occurrence.originSeq);
-  assert.equal(scheduledTurn.activity.state, 'awaiting_approval');
+  assert.equal(scheduledTurn.activity.state, 'cancelled');
+  assert.equal(scheduledTurn.activity.reasonCode, 'READS_RETIRED');
+  assert.equal(scheduledTurn.grant, undefined);
   assert.deepEqual((await heartbeat(recurringApi)).jobs, []);
-  assert.equal((await recurringApi.http('/reads/' + scheduledTurn.seq + '/decision', {
-    approvalId: scheduledTurn.grant.approvalId, grantRevision: scheduledTurn.grant.grantRevision, approve: true,
-  })).status, 200);
-  await recurringApi.command('run');
-  const scheduledJob = (await heartbeat(recurringApi)).jobs[0];
-  assert.equal((await recurringApi.http('/schedules/' + rule.id + '/cancel', { expectedRevision: rule.revision })).status, 200);
-  const noAdmission = await nodePost(recurringApi, '/jobs/' + scheduledJob.id + '/personal-read/begin', {
-    leaseToken: scheduledJob.leaseToken, dispatchKey: scheduledJob.payload.dispatchKey, grantRevision: 1,
-  });
-  assert.equal(noAdmission.status, 409);
-  await recurringApi.command('tick');
-  await recurringApi.command('run');
-  assert.equal((await getTurn(recurringApi, scheduledTurn.seq)).activity.state, 'cancelled');
-  assert.equal((await db.nodeJob.findUnique({ where: { id: scheduledJob.id } })).personalAdmissionId, null);
+  assert.equal(await db.nodeJob.count(), jobsBefore);
 
   const foreign = await db.personalTimeline.create({
     data: { ownerId: 'synthetic-other-owner', workspaceId: 'synthetic-other-workspace' },

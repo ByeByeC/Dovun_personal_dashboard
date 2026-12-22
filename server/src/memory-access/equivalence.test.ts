@@ -68,7 +68,7 @@ it('同一组合成输入下，三类助手实际发送的请求与抽共用入�
   expect(memoryAccessFlags()).toMatchObject({ diagnostics: false, shadow: false });
   const cases = await captureMemoryGolden({ app, prisma: personalStore });
   expect(cases).toHaveLength(21);
-  expect(cases.reduce((sum, item) => sum + item.requests.length, 0)).toBe(27);
+  expect(cases.reduce((sum, item) => sum + item.requests.length, 0)).toBe(24);
   expectSameAsGolden(cases);
 }, 120_000);
 

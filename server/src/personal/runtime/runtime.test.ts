@@ -15,6 +15,44 @@ const migrations = fileURLToPath(new URL('../../../prisma/migrations/', import.m
 const runtimeMigration = '20261202030000_personal_runtime';
 const cutover = '20261202040000_personal_v2_only';
 const sql = (name: string) => readFileSync(join(migrations, name, 'migration.sql'), 'utf8');
+function sqlStatements(text: string) {
+  const statements: string[] = [];
+  let current = '';
+  let quote = '';
+  for (let index = 0; index < text.length; index++) {
+    const char = text[index];
+    if (quote) {
+      current += char;
+      if (char === quote) quote = '';
+      continue;
+    }
+    if (char === "'" || char === '"') { quote = char; current += char; continue; }
+    if (char === '-' && text[index + 1] === '-') {
+      const end = text.indexOf('\n', index);
+      index = end === -1 ? text.length : end;
+      continue;
+    }
+    if (char === ';') {
+      if (current.trim()) statements.push(current.trim());
+      current = '';
+      continue;
+    }
+    current += char;
+  }
+  if (current.trim()) statements.push(current.trim());
+  return statements;
+}
+function applyMigration(database: DatabaseSync, text: string) {
+  for (const statement of sqlStatements(text)) {
+    try { database.exec(statement); }
+    catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      // Merged dispatch migrations repeat columns and tables already created by the earlier copy.
+      if (/duplicate column name|already exists/i.test(message)) continue;
+      throw error;
+    }
+  }
+}
 const scope: Scope = { workspaceId: 'synthetic-workspace', ownerId: 'local-owner', timelineId: 'synthetic-timeline' };
 const start = '2026-12-02T08:00:00.000Z';
 const reply: AdvanceOutcome = {
@@ -62,8 +100,14 @@ beforeAll(() => {
   directory = mkdtempSync(join(tmpdir(), 'dovun-personal-runtime-'));
   const source = new DatabaseSync(join(directory, 'base.db'));
   try {
+    const repeatedMigrations = new Set([
+      '20261211080000_dispatch_authorization_hash',
+      '20261211090000_dispatch_hub_lease_and_trust',
+      '20261211090000_work_final_results',
+    ]);
     for (const entry of readdirSync(migrations, { withFileTypes: true }).filter(entry => entry.isDirectory()).sort((a, b) => a.name.localeCompare(b.name))) {
-      source.exec(sql(entry.name));
+      if (repeatedMigrations.has(entry.name)) applyMigration(source, sql(entry.name));
+      else source.exec(sql(entry.name));
       if (entry.name === '20261202020000_personal_turn_evidence_and_selection') {
         source.exec(`VACUUM INTO '${join(directory, 'legacy-copy.db').replaceAll("'", "''")}'`);
       }

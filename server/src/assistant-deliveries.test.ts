@@ -25,11 +25,23 @@ async function prepare() {
     projectId: project.id, nodeId, path: '/tmp/' + randomUUID(), status: 'verified', verifiedAt: now(), createdAt: now(), updatedAt: now(),
   } });
   const location = await addLocation();
+  await prisma.harnessReportRefresh.create({ data: {
+    nodeId: node.id, harness: 'codex', refreshId: randomUUID(), complete: true, reportedAt: now(),
+  } });
+  await prisma.harnessPathReport.create({ data: {
+    nodeId: node.id, harness: 'codex', path: location.path, name: project.name, refreshId: randomUUID(),
+  } });
+  await prisma.personalWorkspaceGrant.updateMany({ where: { timelineId: line, status: 'active' }, data: { status: 'replaced' } });
+  await prisma.personalWorkspaceGrant.create({ data: {
+    timelineId: line, nodeId: node.id, locationId: location.id, path: location.path, projectName: project.name,
+    nodeName: node.name, pairingRevision: node.pairingRevision, revision: 1, status: 'active', createdAt: now(),
+  } });
   const { seq } = await prisma.personalTurn.create({ data: {
     timelineId: line, requestKey: randomUUID(), inputHash: 'test', kind: 'chat', question: '请让 Codex 在' + project.name + '项目里整理记录',
     status: 'completed', topic: 'delivery:v1', createdAt: now(), updatedAt: now(),
   } });
-  const preview = () => personalDelegation(owner, seq, { line });
+  const discover = async () => false;
+  const preview = () => personalDelegation(owner, seq, { line }, false, discover);
   const offer = (await preview()).offers[0]!;
   const confirm = () => personalDelegation(owner, seq, { line, planHash: offer.planHash, issuedAt: offer.issuedAt }, true);
   return { node, location, preview, seq, addLocation, confirm, line };
@@ -133,13 +145,41 @@ describe('owner deliveries', () => {
     let discoveries = 0;
     const discover = async () => { discoveries += 1; return true; };
     const preview = await personalDelegation(owner, seq, { line }, false, discover);
+    expect(preview.offers).toEqual([]);
+    expect(preview).toMatchObject({ blocked: 'discovery', discoveryPartial: true });
+    expect(await prisma.workRequest.count({ where: { sourceKind: 'personal', sourceSnapshotJson: { contains: '"seq":' + seq + ',' } } })).toBe(0);
+    await expect(personalDelegation(owner, seq, { line, planHash: 'a'.repeat(64), issuedAt: now() }, true, discover)).rejects.toMatchObject({ code: 'DELIVERY_CHANGED' });
+    expect(discoveries).toBe(1);
+  });
+  it('offers only the Harnesses that reported the authorized path', async () => {
+    const line = (await timelineFor(owner.id)).id;
+    const node = await nativeNode(['codex', 'claude']);
+    const directory = await prisma.harnessDirectory.create({ data: {
+      nodeId: node.id, path: '/tmp/personal-' + randomUUID(), name: '个人原生项目',
+    } });
+    const refreshId = randomUUID();
+    await prisma.harnessReportRefresh.createMany({ data: ['codex', 'claude'].map(harness => ({
+      nodeId: node.id, harness, refreshId, complete: true, reportedAt: now(),
+    })) });
+    await prisma.harnessPathReport.createMany({ data: ['codex', 'claude'].map(harness => ({
+      nodeId: node.id, harness, path: directory.path, name: directory.name, refreshId,
+    })) });
+    await prisma.personalWorkspaceGrant.create({ data: {
+      timelineId: line, nodeId: node.id, locationId: directory.id, path: directory.path, projectName: directory.name,
+      nodeName: node.name, pairingRevision: node.pairingRevision, revision: 1, status: 'active', createdAt: now(),
+    } });
+    const { seq } = await prisma.personalTurn.create({ data: {
+      timelineId: line, requestKey: randomUUID(), inputHash: 'test', kind: 'chat', question: '请让 Harness 整理记录',
+      status: 'completed', topic: 'delivery:v1', createdAt: now(), updatedAt: now(),
+    } });
+    const discover = async () => false;
+    const preview = await personalDelegation(owner, seq, { line }, false, discover);
     const choices = preview.offers.filter(offer => offer.path === directory.path);
     expect(choices.map(offer => offer.harness).sort()).toEqual(['claude', 'codex']);
-    expect(preview).toMatchObject({ discoveryPartial: true });
+    expect(preview.discoveryPartial).toBeUndefined();
     expect(await prisma.workRequest.count({ where: { sourceKind: 'personal', sourceSnapshotJson: { contains: '"seq":' + seq + ',' } } })).toBe(0);
     const offer = choices.find(choice => choice.harness === 'claude')!;
     const confirmed = await personalDelegation(owner, seq, { line, planHash: offer.planHash, issuedAt: offer.issuedAt }, true, discover);
-    expect(discoveries).toBe(1);
     const request = await prisma.workRequest.findUniqueOrThrow({ where: { id: confirmed.id! } });
     expect(JSON.parse(request.targetJson)).toMatchObject({
       nodeId: node.id, locationId: directory.id, path: directory.path, kind: 'directory', harness: 'claude',
@@ -162,18 +202,49 @@ describe('owner deliveries', () => {
     expect((await confirm()).record?.changeId).toBe(first.record?.changeId);
     expect(await prisma.task.count({ where: { title } })).toBe(1);
   });
-  it('requires the original timeline and a fresh selection after candidates change', async () => {
-    const { confirm, preview, seq, addLocation } = await prepare();
-    expect((await preview()).offers).toHaveLength(1);
+  it('keeps another computer from changing the authorized offer and drops a stale confirmation', async () => {
+    const { confirm, preview, seq, addLocation, node, line } = await prepare();
+    const first = await preview();
+    expect(first.offers).toHaveLength(1);
     await expect(personalDelegation(owner, seq, { line: 'foreign' })).rejects.toMatchObject({ code: 'DELIVERY_CHANGED' });
     const other = await prisma.agentNode.create({ data: {
       name: '另一台电脑', tokenHash: randomUUID(), status: 'active', platform: 'darwin', version: 'fixture',
       capabilitiesJson: JSON.stringify({ harnessSessions: HARNESS_FEATURE }), lastSeenAt: now(), createdAt: now(), updatedAt: now(),
     } });
     await addLocation(other.id);
-    expect((await preview()).offers).toHaveLength(2);
+    const again = await preview();
+    expect(again.offers).toHaveLength(1);
+    expect(again.offers[0]).toMatchObject({
+      node: first.offers[0].node, project: first.offers[0].project, harness: first.offers[0].harness, path: first.offers[0].path,
+    });
+    await prisma.agentNode.update({ where: { id: node.id }, data: { pairingRevision: 2 } });
+    expect(await preview()).toMatchObject({ blocked: 'pairing', offers: [] });
+    await expect(confirm()).rejects.toMatchObject({ code: 'DELIVERY_CHANGED' });
+    await prisma.agentNode.update({ where: { id: node.id }, data: { pairingRevision: 1 } });
+    const current = await prisma.personalWorkspaceGrant.findFirstOrThrow({ where: { timelineId: line, status: 'active' } });
+    await prisma.personalWorkspaceGrant.update({ where: { id: current.id }, data: { status: 'replaced' } });
+    await prisma.personalWorkspaceGrant.create({ data: {
+      timelineId: line, nodeId: node.id, locationId: current.locationId, path: current.path, projectName: current.projectName,
+      nodeName: current.nodeName, pairingRevision: 1, revision: current.revision + 1, status: 'active', createdAt: now(),
+    } });
+    const renewed = await preview();
+    expect(renewed.offers).toHaveLength(1);
+    expect(renewed.offers[0].planHash).not.toBe(first.offers[0].planHash);
     await expect(confirm()).rejects.toMatchObject({ code: 'DELIVERY_CHANGED' });
     expect(await prisma.workRequest.count({ where: { sourceKind: 'personal', sourceSnapshotJson: { contains: '"seq":' + seq + ',' } } })).toBe(0);
+  });
+  it('stops a named Harness that did not report the authorized path', async () => {
+    const { seq, line } = await prepare();
+    const { seq: named } = await prisma.personalTurn.create({ data: {
+      timelineId: line, requestKey: randomUUID(), inputHash: 'test', kind: 'chat', question: '请让 Claude Code 整理记录',
+      status: 'completed', topic: 'delivery:v1', createdAt: now(), updatedAt: now(),
+    } });
+    const discover = async () => false;
+    const preview = await personalDelegation(owner, named, { line }, false, discover);
+    expect(preview).toMatchObject({ blocked: 'outside', offers: [] });
+    await expect(personalDelegation(owner, named, { line, planHash: 'b'.repeat(64), issuedAt: now() }, true, discover))
+      .rejects.toMatchObject({ code: 'DELIVERY_CHANGED' });
+    expect(seq).toBeGreaterThan(0);
   });
   it('recovers a question from disk, fences conflicting devices and keeps the answer on one thread', async () => {
     const { read, id, finish, where, sessionId } = await start();

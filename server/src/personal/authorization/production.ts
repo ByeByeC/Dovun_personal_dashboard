@@ -16,7 +16,7 @@ import { currentScheduleIntent } from '../runtime/schedules.js';
 import type { PersonalRuntime, RuntimePorts } from '../runtime/runtime.js';
 import {
   authorizeReadBegin, canRequeueReadJob, checkReadGrant, checkReadPublication, chooseReadTarget, classifyReadReceipt,
-  decideReadGrant, discoverReadTarget, getReadStatus, offerReadGrant, personalReadJobPayload,
+  decideReadGrant, getReadStatus, offerReadGrant, personalReadJobPayload,
   parseReadJobPayload, readNodeOnline, PERSONAL_READ_V2,
   type DiscoverReadInput, type ReadCandidate, type ReadDecision, type ReadGrantV2,
 } from './index.js';
@@ -238,13 +238,18 @@ export async function advanceDevice(tx: Tx, work: ClaimedWork, now: string, targ
   }
   if (event.kind === 'wait.timeout') {
     const snapshot = cp.action?.jobId ? await jobSnapshot(tx, cp.action.jobId) : null;
-    if (snapshot?.current.job.admission) return reconciliation(cp, now);
-    if (unstarted(snapshot) && snapshot!.row.expiresAt > now) return { state: 'waiting', nextStage: 'dispatch', wait: {
-      kind: 'receipt', match: { dispatchKey: cp.action!.dispatchKey }, waitId: randomUUID(), deadlineAt: snapshot!.row.expiresAt,
+    if (!snapshot) return cancelled('READS_RETIRED');
+    if (snapshot.current.job.admission) return reconciliation(cp, now);
+    if (unstarted(snapshot) && snapshot.row.expiresAt > now) return { state: 'waiting', nextStage: 'dispatch', wait: {
+      kind: 'receipt', match: { dispatchKey: cp.action!.dispatchKey }, waitId: randomUUID(), deadlineAt: snapshot.row.expiresAt,
     } };
     return cancelled(cp.wait?.kind === 'device_choice' ? 'CHOICE_EXPIRED' : cp.action ? 'GRANT_EXPIRED' : 'DEVICE_OFFLINE');
   }
   if (cp.action && (event.kind === 'approval.changed' || event.kind === 'device.reconnected')) {
+    const existingJob = cp.action.jobId
+      ? await tx.nodeJob.findFirst({ where: { id: cp.action.jobId, kind: 'personal_read' } })
+      : null;
+    if (!existingJob) return cancelled('READS_RETIRED');
     const row = await tx.personalDeviceRead.findUniqueOrThrow({ where: { id: cp.action.approvalId } });
     const original = grantFrom(row);
     if (!original || !sameScope(original.scope, cp.scope)) throw runtimeMissing();
@@ -264,35 +269,7 @@ export async function advanceDevice(tx: Tx, work: ClaimedWork, now: string, targ
     } };
   }
   if (!target || !selection) return;
-  if (cp.originSeq === null) throw runtimeConflict();
-  const catalog = await readCatalog(tx, cp.scope);
-  const identity = { scope: cp.scope, taskId: cp.taskId, originSeq: cp.originSeq };
-  const discovery = event.kind === 'device.choice' ? await storedChoice(tx, cp, event.payload.waitId, event.payload.choice, event.acceptedAt)
-    : event.kind === 'device.reconnected' ? await storedCandidates(tx, cp).then(
-      stored => ({ kind: 'offered' as const, candidate: stored.candidates[0], selection: stored.selection }))
-    : discoverReadTarget({ scope: cp.scope, target, selection }, catalog, now);
-  if (discovery.kind === 'cancelled') return cancelled('CHOICE_CANCELLED');
-  if (discovery.kind === 'denied' || discovery.kind === 'none') return failed(discovery.reasonCode);
-  if (discovery.kind === 'choose' || (discovery.kind === 'offline' && discovery.candidates.length > 1)) return {
-    state: 'waiting', nextStage: 'choose',
-    deviceOptions: { candidates: discovery.candidates, selection: discovery.selection },
-    wait: { kind: 'device_choice', waitId: randomUUID(), deadlineAt: discovery.kind === 'choose' ? discovery.expiresAt : after(now, 60_000),
-      match: { candidates: discovery.candidates.map(({ nodeId, locationId }) => ({ nodeId, locationId })) } },
-  };
-  const candidate = discovery.kind === 'offline' ? discovery.candidates[0] : discovery.candidate;
-  const offer = offerReadGrant({ ...identity, candidate, selection: discovery.selection, approvalId: randomUUID(), grantRevision: 1 }, catalog, now);
-  if (offer.kind === 'denied') {
-    if (offer.reasonCode !== 'DEVICE_OFFLINE') return failed(offer.reasonCode);
-    const node = await tx.agentNode.findUniqueOrThrow({ where: { id: candidate.nodeId } });
-    return { state: 'waiting', nextStage: 'discover', deviceOptions: { candidates: [candidate], selection: discovery.selection },
-      wait: { kind: 'device_online', waitId: randomUUID(), deadlineAt: after(now, 60_000),
-        match: { nodeId: node.id, connectionEpoch: node.connectionEpoch } } };
-  }
-  const grant = offer.record.grant;
-  return { state: 'waiting', nextStage: 'approve', output: { kind: 'ask_approval', grant }, wait: {
-    kind: 'approval', waitId: randomUUID(), deadlineAt: grant.expiresAt,
-    match: { approvalId: grant.approvalId, grantRevision: grant.grantRevision },
-  } };
+  return cancelled('READS_RETIRED');
 }
 
 export function publication(tx: Tx, cp: CheckpointV1, now: string) {

@@ -4,7 +4,7 @@ import { useScratchDatabase } from '../../test/scratch-db.mjs';
 import type { GoldenCase } from '../../test/memory-golden.mjs';
 
 /**
- * 统一记忆图谱负向验收 N6：开关打开、但没有命中任何实体别名时，21 组输入的 27 份请求必须与基准逐字节相同。
+ * 统一记忆图谱负向验收 N6：开关打开、但没有命中任何实体别名时，21 组输入的 24 份请求必须与基准逐字节相同。
  * 与 equivalence.test.ts 一样使用独立 scratch 库，并且只在 useScratchDatabase() 之后动态加载业务模块。
  */
 
@@ -27,12 +27,12 @@ afterAll(async () => {
   await scratch?.close();
 });
 
-it('N6 开关打开但没有命中别名时，21 组输入的 27 份请求与基准逐字节相同', async () => {
+it('N6 开关打开但没有命中别名时，21 组输入的 24 份请求与基准逐字节相同', async () => {
   const { captureMemoryGolden } = await import('../../test/memory-golden.mjs');
   setGraph(true);
   const cases = await captureMemoryGolden({ app, prisma: db });
   expect(cases).toHaveLength(21);
-  expect(cases.reduce((sum, item) => sum + item.requests.length, 0)).toBe(27);
+  expect(cases.reduce((sum, item) => sum + item.requests.length, 0)).toBe(24);
   const left = JSON.stringify(golden.cases);
   const right = JSON.stringify(cases);
   if (left !== right) {

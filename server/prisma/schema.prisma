@@ -2328,3 +2328,41 @@ model PersonalSchedule {
   @@index([ownerId, workspaceId, timelineId, status, nextDueAt])
   @@index([workspaceId, status])
 }
+
+/// One current workspace authorization on a personal timeline. A new approval marks the previous row replaced.
+model PersonalWorkspaceGrant {
+  id              String @id @default(cuid())
+  timelineId      String
+  nodeId          String
+  locationId      String
+  path            String
+  projectName     String
+  nodeName        String
+  pairingRevision Int
+  revision        Int
+  status          String
+  createdAt       String
+  @@index([timelineId, status, revision])
+}
+
+/// Paths a Harness reported in one complete native index. Incomplete refreshes delete these rows.
+model HarnessPathReport {
+  id        String @id @default(cuid())
+  nodeId    String
+  harness   String
+  path      String
+  name      String
+  refreshId String
+  @@unique([nodeId, harness, path])
+  @@index([nodeId, path])
+}
+
+/// Whether the latest non-archived index for a computer and Harness is a complete path list.
+model HarnessReportRefresh {
+  nodeId     String
+  harness    String
+  refreshId  String
+  complete   Boolean
+  reportedAt String
+  @@id([nodeId, harness])
+}
