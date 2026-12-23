@@ -61,6 +61,7 @@
     "revokeGrant": "撤销授权",
     "pathLabel": "路径",
     "harnessLabel": "Harness",
+    "listSeparator": "、",
     "executorVersion": "执行器版本",
     "readsRetired": "个人助手不再读取分支或文件",
     "olderVersions": "查看较早版本",

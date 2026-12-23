@@ -352,7 +352,7 @@ export function PersonalTools({
                         [p('deviceLabel'), selected.nodeName],
                         [p('projectLabel'), selected.projectName],
                         [p('pathLabel'), selected.path],
-                        [p('harnessLabel'), selected.harnesses.map(harnessLabel).join('、')],
+                        [p('harnessLabel'), selected.harnesses.map(harnessLabel).join(p('listSeparator'))],
                         [p('executorVersion'), selected.nodeVersion || '—'],
                       ] as const).map(([label, value]) => (
                         <div key={label} className="flex items-baseline gap-2 text-[11px]">
@@ -370,7 +370,7 @@ export function PersonalTools({
                       [p('deviceLabel')]: selected.nodeName,
                       [p('projectLabel')]: selected.projectName,
                       [p('pathLabel')]: selected.path,
-                      [p('harnessLabel')]: selected.harnesses.map(harnessLabel).join('、'),
+                      [p('harnessLabel')]: selected.harnesses.map(harnessLabel).join(p('listSeparator')),
                       [p('executorVersion')]: selected.nodeVersion || '—',
                     },
                   }}

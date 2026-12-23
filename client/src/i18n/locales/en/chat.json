@@ -61,6 +61,7 @@
     "revokeGrant": "Revoke authorization",
     "pathLabel": "Path",
     "harnessLabel": "Harness",
+    "listSeparator": ", ",
     "executorVersion": "Executor version",
     "readsRetired": "The personal assistant no longer reads branches or files",
     "olderVersions": "Earlier versions",
