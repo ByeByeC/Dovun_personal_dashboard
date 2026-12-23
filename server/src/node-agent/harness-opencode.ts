@@ -2,10 +2,10 @@ import { randomUUID } from 'node:crypto';
 import { asObject, CodexRejected, type HarnessNotification, type HarnessRuntime } from './harness-codex.js';
 import { codexItems, codexText } from './harness-history.js';
 import {
-  ensureOpenCodeService, OpenCodeError, openCodeRequest, subscribeOpenCodeEvents, type OpenCodeService,
+  ensureOpenCodeService, OpenCodeError, openCodeRequest, resolveOpenCodeService, subscribeOpenCodeEvents, type OpenCodeService,
 } from './harness-opencode-client.js';
 import {
-  openCodeSessionBusy, openCodeToolKind, openCodeToolResult, openCodeUserItem, readOpenCodeThread, readOpenCodeTurns,
+  openCodeSessionBusy, openCodeToolKind, openCodeToolResult, openCodeTurnError, readOpenCodeThread, readOpenCodeTurns,
 } from './harness-opencode-library.js';
 import { HARNESS_EVENTS, type HarnessSettingsSelection } from './harness-protocol.js';
 
@@ -19,6 +19,7 @@ export class OpenCodeHarnessRuntime implements HarnessRuntime {
   private threadId = '';
   private turn: string | null = null;
   private pendingEvents: Frame[] | null = null;
+  private readonly approvalIds = new Set<string>();
   private model = '';
   // OpenCode stamps state-changing frames with a per-session durable sequence. Frames at or
   // below the last seen sequence are a replayed or late copy and must not mutate a newer turn.
@@ -50,10 +51,6 @@ export class OpenCodeHarnessRuntime implements HarnessRuntime {
     try {
       await subscribeOpenCodeEvents(service, (event) => this.receive(event), this.stream.signal, () => this.reconnect());
       this.reconnectAttempts = 0;
-      // A running native turn may have started before this SSE subscription. Adopt it from
-      // the service's own message/permission state instead of waiting for a start event that
-      // already happened. This is the reconnect path, never a second send.
-      if (this.threadId) void this.adoptForeignTurn().catch(() => undefined);
       return service;
     } finally { clearTimeout(timeout); }
   }
@@ -77,15 +74,29 @@ export class OpenCodeHarnessRuntime implements HarnessRuntime {
 
   private async resubscribe() {
     if (this.closing) return;
+    if (this.pendingEvents) { this.reconnect(); return; }
+    const events: Frame[] = this.pendingEvents = [];
+    const attempt = new AbortController();
+    const signal = AbortSignal.any([this.stream.signal, attempt.signal]);
+    const timeout = setTimeout(() => attempt.abort(), 8_000);
     try {
-      const service = await ensureOpenCodeService();
-      await subscribeOpenCodeEvents(service, (event) => this.receive(event), this.stream.signal, () => this.reconnect());
+      // The shared service owns the session. Re-resolve its address without starting or replacing it.
+      const service = await resolveOpenCodeService();
+      await subscribeOpenCodeEvents(service, (event) => this.receive(event), signal, () => this.reconnect());
+      clearTimeout(timeout);
       this.connection = Promise.resolve(service);
+      if (this.threadId) {
+        await readOpenCodeThread(service, this.threadId, this.cwd, [this.cwd]);
+        await this.reconcileTurn(service, this.threadId);
+      }
       this.reconnectAttempts = 0;
-      if (this.threadId) void this.adoptForeignTurn().catch(() => undefined);
-    } catch {
-      if (this.reconnectAttempts < 7) this.reconnect();
-      else this.disconnect();
+    } catch (error) {
+      attempt.abort();
+      if (error instanceof CodexRejected && error.message === '找不到 OpenCode 原会话，无法恢复') this.disconnect();
+      else this.reconnect();
+    } finally {
+      clearTimeout(timeout);
+      this.replay(events);
     }
   }
 
@@ -130,23 +141,53 @@ export class OpenCodeHarnessRuntime implements HarnessRuntime {
   private async adoptForeignTurn() {
     if (this.pendingEvents || this.turn) return;
     const events: Frame[] = this.pendingEvents = [];
-    try {
-      const service = await this.connect();
-      const threadId = this.threadId;
-      if (!await openCodeSessionBusy(service, threadId)) return;
-      const path = `/api/session/${encodeURIComponent(threadId)}`;
-      const page = await openCodeRequest<{ data?: Frame[] }>(service, 'GET', path + '/message?limit=50');
-      const user = codexItems(page.data).find((message) => message.type === 'user' && codexText(message.id));
-      if (!user) throw new Error('无法识别正在运行的 OpenCode 轮次');
-      const item = openCodeUserItem(user);
-      this.turn = item.id;
-      this.emit('turn/started', { turn: { id: item.id, status: 'inProgress' } });
-      this.emit('item/completed', { turnId: item.id, item });
-      const approvals = await openCodeRequest<{ data?: Frame[] }>(service, 'GET', path + '/permission');
-      for (const request of codexItems(approvals.data)) {
-        if (request.sessionID === threadId) this.approval(request, item.id);
-      }
-    } finally { this.replay(events); }
+    try { await this.reconcileTurn(await this.connect(), this.threadId); }
+    finally { this.replay(events); }
+  }
+
+  private async reconcileTurn(service: OpenCodeService, threadId: string) {
+    const attachedTurn = this.turn;
+    const path = `/api/session/${encodeURIComponent(threadId)}`;
+    const busy = await openCodeSessionBusy(service, threadId);
+    if (!attachedTurn && !busy) return;
+    const { data } = await readOpenCodeTurns(service, threadId, null, attachedTurn ? 20 : 1, false, { requireNativeOutcome: true });
+    if (this.closing || threadId !== this.threadId || this.turn !== attachedTurn) return;
+    const nativeTurn = attachedTurn ? data.find((turn) => turn.id === attachedTurn) : data[0];
+    if (attachedTurn && nativeTurn && ['completed', 'failed', 'interrupted'].includes(nativeTurn.status)) {
+      for (const item of nativeTurn.items) this.emit('item/completed', { turnId: attachedTurn, item });
+      this.completeTurn(nativeTurn.status, nativeTurn.error);
+      return;
+    }
+    if (!busy || (!attachedTurn && nativeTurn?.status !== 'unknown')) return;
+    const turnId = attachedTurn ?? nativeTurn?.id;
+    if (!turnId) return;
+    const approvals = await openCodeRequest<{ data?: Frame[] }>(service, 'GET', path + '/permission');
+    if (this.closing || threadId !== this.threadId || this.turn !== attachedTurn) return;
+    if (!attachedTurn && nativeTurn) {
+      this.turn = turnId;
+      this.emit('turn/started', { turn: { id: turnId, status: 'inProgress' } });
+    }
+    for (const item of nativeTurn?.items ?? []) {
+      if (item.status === 'inProgress') {
+        this.toolStarted.set(codexText(item.id), item);
+        this.emit('item/started', { turnId, item });
+      } else this.emit('item/completed', { turnId, item });
+    }
+    const requests = codexItems(approvals.data).filter((request) => request.sessionID === threadId && codexText(request.id));
+    const ids = new Set(requests.map((request) => codexText(request.id)));
+    for (const id of this.approvalIds) {
+      if (!ids.has(id)) this.resolveApproval(id);
+    }
+    for (const request of requests) this.approval(request, turnId);
+  }
+
+  private completeTurn(status: string, error?: string) {
+    const id = this.turn;
+    if (!id) return;
+    this.turn = null;
+    this.toolStarted.clear();
+    this.approvalIds.clear();
+    this.emit('turn/completed', { turn: { id, status, ...(error ? { error } : {}) } });
   }
 
   async isBusy() {
@@ -382,17 +423,9 @@ export class OpenCodeHarnessRuntime implements HarnessRuntime {
       return;
     }
     if (type === 'session.execution.succeeded' || type === 'session.execution.failed' || type === 'session.execution.interrupted') {
-      const turn = this.turn;
-      this.turn = null;
-      if (!turn) return;
       const status = type === 'session.execution.succeeded' ? 'completed'
         : type === 'session.execution.interrupted' ? 'interrupted' : 'failed';
-      const detail = asObject(data.error);
-      const modelIssue = /model|variant/i.test([codexText(detail.message), codexText(detail._tag), codexText(detail.code)].join(' '));
-      this.toolStarted.clear();
-      this.emit('turn/completed', { turn: { id: turn, status, ...(status === 'failed' ? {
-        error: modelIssue ? 'OpenCode 模型或思考档位不可用，请刷新会话设置并检查本机模型' : 'OpenCode 当前轮执行失败',
-      } : {}) } });
+      this.completeTurn(status, status === 'failed' ? openCodeTurnError(data.error).error : undefined);
       return;
     }
     const turn = this.turn;
@@ -424,13 +457,14 @@ export class OpenCodeHarnessRuntime implements HarnessRuntime {
       this.approval(data, turn);
     } else if (type === 'permission.replied') {
       const id = codexText(data.requestID);
-      if (id) this.emit('serverRequest/resolved', { requestId: id });
+      if (id) this.resolveApproval(id);
     }
   }
 
   private approval(data: Frame, turnId: string) {
     const id = codexText(data.id);
-    if (!id) return;
+    if (!id || this.approvalIds.has(id)) return;
+    this.approvalIds.add(id);
     const action = codexText(data.action);
     const resources = Array.isArray(data.resources) ? data.resources.map(codexText) : [];
     const patterns = Array.isArray(data.save) ? data.save.map(codexText).filter(Boolean) : [];
@@ -447,6 +481,10 @@ export class OpenCodeHarnessRuntime implements HarnessRuntime {
 
   private toolStarted = new Map<string, Frame>();
 
+  private resolveApproval(id: string) {
+    if (this.approvalIds.delete(id)) this.emit('serverRequest/resolved', { requestId: id });
+  }
+
   async reply(id: string | number, result: Frame) {
     const key = String(id);
     const decision = result.optionId ?? (result.decision === 'accept' ? 'once' : result.decision === 'decline' ? 'reject' : null);
@@ -458,7 +496,7 @@ export class OpenCodeHarnessRuntime implements HarnessRuntime {
         if (error instanceof OpenCodeError && error.status === 404) throw new CodexRejected('这条权限请求已处理');
         throw error;
       });
-    this.emit('serverRequest/resolved', { requestId: key });
+    this.resolveApproval(key);
   }
 
   async unsupported(_id: string | number) { /* The shared service rejects unknown requests itself. */ }

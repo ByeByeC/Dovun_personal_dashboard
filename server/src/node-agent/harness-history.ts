@@ -104,6 +104,9 @@ export function codexTurn(value: Record<string, unknown>, harness: HarnessKind =
   if (!id) return null;
   const status = value.status;
   if (status === 'inProgress' || status === 'completed' || status === 'interrupted') return { id, status };
+  if (status === 'failed' && harness === 'opencode' && codexText(value.error)) {
+    return { id, status, error: codexText(value.error).slice(0, 500) };
+  }
   if (status === 'failed') return { id, status, error: harness === 'dsh' ? dshTurnError(value.dshFailure) : `${harnessNames[harness]} 当前轮执行失败` };
   return { id, status: 'unknown' };
 }

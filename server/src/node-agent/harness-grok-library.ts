@@ -1,5 +1,5 @@
 import { createReadStream } from 'node:fs';
-import { lstat, readdir, readFile, stat } from 'node:fs/promises';
+import { lstat, open, readdir, readFile, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { resolve } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -107,7 +107,35 @@ export async function listGrokThreads(roots: string[], cursor: string | null, cw
 }
 
 export function grokTurnStatus(reason: string) {
-  return reason === 'end_turn' ? 'completed' : reason === 'cancelled' ? 'interrupted' : 'failed';
+  return reason === 'end_turn' ? 'completed' : reason === 'cancelled' || reason === 'interrupted' ? 'interrupted' : 'failed';
+}
+
+/** Only an explicit terminal record for this prompt can settle a live ACP turn. */
+export async function readGrokPromptOutcome(cwd: string, sessionId: string, promptId: string) {
+  if (!sessionIdPattern.test(sessionId)) return undefined;
+  const session = await readSummary(cwd, sessionId);
+  if (!session) return undefined;
+  const file = await open(resolve(session.path, 'updates.jsonl'), 'r');
+  try {
+    const { size } = await file.stat();
+    const start = Math.max(0, size - 1024 * 1024);
+    const buffer = Buffer.alloc(size - start);
+    const { bytesRead } = await file.read(buffer, 0, buffer.length, start);
+    const lines = buffer.toString('utf8', 0, bytesRead).split('\n');
+    if (start) lines.shift();
+    for (const line of lines.reverse()) {
+      if (!line.includes(promptId) || !line.includes('turn_completed')) continue;
+      let frame: Record<string, unknown>;
+      try { frame = asObject(JSON.parse(line)); } catch { continue; }
+      const params = asObject(frame.params);
+      const update = asObject(params.update);
+      if ((frame.method === '_x.ai/session/update' || frame.method === 'session/update')
+          && params.sessionId === sessionId && update.sessionUpdate === 'turn_completed'
+          && update.prompt_id === promptId && typeof update.stop_reason === 'string' && update.stop_reason) {
+        return update.stop_reason;
+      }
+    }
+  } finally { await file.close(); }
 }
 
 type TurnRow = { id: string; status: ReturnType<typeof grokTurnStatus>; items: Array<Record<string, unknown>> };

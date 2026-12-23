@@ -176,7 +176,7 @@ describe('owner deliveries', () => {
     const preview = await personalDelegation(owner, seq, { line }, false, discover);
     const choices = preview.offers.filter(offer => offer.path === directory.path);
     expect(choices.map(offer => offer.harness).sort()).toEqual(['claude', 'codex']);
-    expect(preview.discoveryPartial).toBeUndefined();
+    expect('discoveryPartial' in preview ? preview.discoveryPartial : undefined).toBeUndefined();
     expect(await prisma.workRequest.count({ where: { sourceKind: 'personal', sourceSnapshotJson: { contains: '"seq":' + seq + ',' } } })).toBe(0);
     const offer = choices.find(choice => choice.harness === 'claude')!;
     const confirmed = await personalDelegation(owner, seq, { line, planHash: offer.planHash, issuedAt: offer.issuedAt }, true, discover);

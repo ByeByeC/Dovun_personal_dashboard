@@ -21,6 +21,7 @@ const approvedProjects = new Set();
 let durableSeq = 0;
 const lastTerminal = new Map(); // session id -> the exact terminal frame it last emitted
 let dropPromptResponse = process.env.HARNESS_TEST_OPENCODE_DROP === '1';
+let eventsPaused = false;
 
 const emit = (event) => {
   // OpenCode 2 stamps state-changing frames with a per-session durable sequence. The runtime
@@ -54,9 +55,13 @@ async function run(sessionId, text) {
     row.running = false;
     row.outcome = 'failed';
     row.time.updated = row.time.idle = Date.now();
-    row.messages.push(message('msg_idle_' + randomUUID().slice(0, 8), 'idle', { outcome: 'failed' }));
+    const error = process.env.HARNESS_TEST_OPENCODE_NATIVE_ERROR === '1'
+      ? { type: 'provider.transport', message: 'ECONNRESET: The socket connection was closed unexpectedly.',
+          response: { body: 'private provider response' } }
+      : undefined;
+    row.messages.push(message('msg_idle_' + randomUUID().slice(0, 8), 'idle', { outcome: 'failed', error }));
     save(data);
-    lastTerminal.set(sessionId, emit({ type: 'session.execution.failed', data: { sessionID: sessionId } }));
+    lastTerminal.set(sessionId, emit({ type: 'session.execution.failed', data: { sessionID: sessionId, error } }));
     return;
   }
   const native = read().sessions.find((row) => row.id === sessionId);
@@ -103,6 +108,10 @@ async function run(sessionId, text) {
     emit({ type: 'session.tool.called', data: { sessionID: sessionId, assistantMessageID: assistant,
       id: call, name: 'shell', input: { command: 'printf hello' } } });
     if (process.env.HARNESS_TEST_OPENCODE_HOLD) {
+      const data = read();
+      const running = data.sessions.find((row) => row.id === sessionId).messages.find((row) => row.id === assistant);
+      running.content = [{ type: 'tool', id: call, name: 'shell', state: { status: 'running', input: { command: 'printf hello' } } }];
+      save(data);
       const gate = storePath + '.gate';
       for (let attempt = 0; !existsSync(gate) && attempt < 600 && isRunning(sessionId); attempt++) {
         await new Promise((resolve) => setTimeout(resolve, 50));
@@ -125,6 +134,7 @@ async function run(sessionId, text) {
     row.time.idle = Date.now();
     row.time.updated = Date.now();
     row.title = 'Stub 对话';
+    row.messages.push(message('msg_idle_' + randomUUID().slice(0, 8), 'idle', { outcome: 'succeeded' }));
     save(data);
   }
   lastTerminal.set(sessionId, emit({ type: 'session.execution.succeeded', data: { sessionID: sessionId } }));
@@ -148,11 +158,20 @@ const server = createServer(async (request, response) => {
     return send(200, { version: '2.4.1', pid: process.pid, urls: [`http://127.0.0.1:${server.address().port}`] });
   }
   if (request.method === 'GET' && url.pathname === '/api/event') {
+    if (eventsPaused) return send(503, {});
     response.writeHead(200, { 'content-type': 'text/event-stream' });
     response.write('data: ' + JSON.stringify({ id: 'evt_hello', type: 'server.connected', data: {} }) + '\n\n');
     subscribers.add(response);
     response.on('close', () => subscribers.delete(response));
     return;
+  }
+  if (request.method === 'POST' && url.pathname === '/test/events') {
+    eventsPaused = body.paused === true;
+    if (eventsPaused) {
+      for (const subscriber of subscribers) subscriber.end();
+      subscribers.clear();
+    }
+    return send(200, {});
   }
   if (request.method === 'GET' && url.pathname === '/api/session/active') {
     return send(200, { data: Object.fromEntries(read().sessions.filter((row) => row.running).map((row) => [row.id, { type: 'run' }])) });

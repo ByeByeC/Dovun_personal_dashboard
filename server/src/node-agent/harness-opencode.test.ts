@@ -8,7 +8,7 @@ import { CodexRejected, type HarnessNotification } from './harness-codex.js';
 import { projectCodexHistory } from './harness-history.js';
 import { openCodeRequest, resolveOpenCodeService } from './harness-opencode-client.js';
 import { OpenCodeHarnessRuntime } from './harness-opencode.js';
-import { readOpenCodeTurns } from './harness-opencode-library.js';
+import { openCodeTurnError, readOpenCodeTurns } from './harness-opencode-library.js';
 import { changeCodexSelection, readCodexSelection, readOpenCodeSettings } from './harness-settings.js';
 
 type Recorded = { method: string; params: Record<string, unknown>; id?: string };
@@ -254,6 +254,75 @@ it('reopens the accepted native prompt by its original id when its HTTP response
   expect(page.data).toMatchObject([{ id: 'response-lost', status: 'completed',
     items: [expect.objectContaining({ type: 'userMessage', clientId: 'response-lost' }), expect.any(Object)] }]);
   await restored.close();
+});
+
+it('preserves the native failure live and in history, including after missing its terminal event', async () => {
+  const directory = await startService({ HARNESS_TEST_OPENCODE_NATIVE_ERROR: '1' });
+  const app = runtime();
+  const threadId = await started(app);
+  const sendFailure = (id: string) => app.request('turn/start', { threadId, clientUserMessageId: id,
+    input: [{ type: 'text', text: '模拟 OpenCode 执行失败' }] });
+  const error = 'OpenCode 模型连接被重置 · provider.transport · ECONNRESET';
+  try {
+    await sendFailure('live-failure');
+    await until(() => methods('turn/completed').length === 1);
+    expect(find('turn/completed')?.params.turn).toEqual({ id: 'live-failure', status: 'failed', error });
+
+    await sendFailure('missed-failure');
+    const native = await resolveOpenCodeService();
+    await openCodeRequest(native, 'POST', '/test/events', { paused: true });
+    const store = join(directory, 'store.json');
+    await until(() => methods('turn/started').length === 2);
+    await expect.poll(async () => {
+      const row = JSON.parse(await readFile(store, 'utf8')).sessions[0];
+      return row.outcome === 'failed' && !row.running;
+    }).toBe(true);
+    expect(methods('turn/completed')).toHaveLength(1);
+    await openCodeRequest(native, 'POST', '/test/events', { paused: false });
+    await until(() => methods('turn/completed').length === 2);
+    expect(find('turn/completed')).toMatchObject({ params: { threadId, turn: { id: 'missed-failure', status: 'failed', error } } });
+
+    const page = await app.request('thread/turns/list', { threadId, limit: 20 });
+    const restored = await projectCodexHistory(page.data, cwd, [cwd], true, true, undefined, 'opencode');
+    expect(restored.view.turns).toEqual([
+      { id: 'live-failure', status: 'failed', error }, { id: 'missed-failure', status: 'failed', error },
+    ]);
+    expect(page.data).toHaveLength(2);
+  } finally { await app.close(); }
+});
+
+it('filters sensitive OpenCode error fields while retaining a readable native summary', () => {
+  const error = openCodeTurnError({ type: 'provider.auth', message: 'Access denied by https://example.test/?token=private apiKey=private\ntrace',
+    response: { body: 'private' } }).error;
+  expect(error).toBe('OpenCode 当前轮执行失败 · provider.auth · Access denied by [URL] [REDACTED]');
+});
+
+it('reconnects to a running turn and clears approvals answered while the stream was down', async () => {
+  const directory = await startService({ HARNESS_TEST_OPENCODE_ASK: '1', HARNESS_TEST_OPENCODE_HOLD: '1' });
+  const app = runtime();
+  const threadId = await started(app);
+  const native = await resolveOpenCodeService();
+  try {
+    await app.request('turn/start', { threadId, clientUserMessageId: 'original',
+      input: [{ type: 'text', text: 'keep running' }] });
+    await until(() => Boolean(find('item/commandExecution/requestApproval')));
+    const approval = find('item/commandExecution/requestApproval')!.id;
+    await openCodeRequest(native, 'POST', '/test/events', { paused: true });
+    await openCodeRequest(native, 'POST', `/api/session/${threadId}/permission/${approval}/reply`, { decision: 'once' });
+    await openCodeRequest(native, 'POST', '/test/events', { paused: false });
+    await until(() => Boolean(find('serverRequest/resolved')));
+    expect(find('serverRequest/resolved')?.params).toMatchObject({ threadId, requestId: approval });
+    expect(await app.isBusy()).toBe(true);
+    expect(methods('turn/completed')).toHaveLength(0);
+    const recoveredTool = methods('item/started').map(itemOf).find((item) => item?.type === 'commandExecution');
+    expect(recoveredTool).toMatchObject({ type: 'commandExecution', command: 'printf hello', status: 'inProgress' });
+    await writeFile(join(directory, 'store.json.gate'), '');
+    await until(() => methods('turn/completed').length === 1);
+    expect(find('turn/completed')?.params.turn).toEqual({ id: 'original', status: 'completed' });
+    expect(methods('item/completed').map(itemOf).find((item) => item?.id === recoveredTool?.id))
+      .toMatchObject({ type: 'commandExecution', status: 'completed' });
+    expect(methods('turn/started')).toHaveLength(1);
+  } finally { await app.close(); }
 });
 
 it('maps the effort choice to a model variant and keeps the base model on resume', async () => {

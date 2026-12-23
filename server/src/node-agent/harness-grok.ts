@@ -8,12 +8,13 @@ import { providerEnvironment } from '../runner/environment.js';
 import { runtimeEnv } from '../shared/runtime-env.js';
 import { asObject, CodexRejected, type HarnessNotification, type HarnessRuntime } from './harness-codex.js';
 import { codexItems as items, codexText as text } from './harness-history.js';
-import { grokSessionExists, grokToolCategory, grokToolFeed, grokToolItem, grokTurnStatus, readGrokThread, readGrokTurns, type GrokToolState } from './harness-grok-library.js';
+import { grokSessionExists, grokToolCategory, grokToolFeed, grokToolItem, grokTurnStatus, readGrokPromptOutcome, readGrokThread, readGrokTurns, type GrokToolState } from './harness-grok-library.js';
 import { HARNESS_TEXT_LIMIT, grokPermissionMode } from './harness-protocol.js';
 
 const exec = promisify(execFile);
 /** Harness display name reused by the shared message templates in the server locale. */
 const GROK = 'Grok';
+const PROMPT_STATUS_CHECK_MS = 30 * 60_000;
 
 type RpcId = string | number;
 type Pending = { resolve: (value: Record<string, unknown>) => void; reject: (error: Error) => void; timer: NodeJS.Timeout };
@@ -407,15 +408,22 @@ export class GrokAgentRuntime implements HarnessRuntime {
     this.emit('item/started', { turnId, item: { ...item, text: '' } });
     this.emit('item/completed', { turnId, item });
     const id = ++this.cursor;
-    const timer = setTimeout(() => {
-      this.pending.delete(id);
-      this.turn = null;
-      this.emit('turn/completed', { turn: { id: turnId, status: 'failed', error: 'Grok 当前轮超时，结果待核实' } });
-      this.lastTurnId = turnId;
-    }, 30 * 60_000);
-    this.pending.set(id, {
+    const sessionId = this.sessionId!;
+    const checkOutcome = async () => {
+      const reason = await readGrokPromptOutcome(this.cwd, sessionId, turnId).catch(() => undefined);
+      const pending = this.pending.get(id);
+      if (!pending || this.turn?.id !== turnId) return;
+      if (reason) {
+        this.pending.delete(id);
+        pending.resolve({ stopReason: reason });
+      } else {
+        // A missing record says nothing about liveness. Keep accepting the original ACP reply.
+        pending.timer = setTimeout(checkOutcome, PROMPT_STATUS_CHECK_MS);
+      }
+    };
+    const pending: Pending = {
       resolve: (result) => {
-        clearTimeout(timer);
+        clearTimeout(pending.timer);
         const status = grokTurnStatus(text(result.stopReason));
         this.closeMessageRun(status === 'completed');
         const turn = { id: turnId, status, ...(status === 'failed' ? { error: `${GROK} 当前轮执行失败` } : {}) };
@@ -424,15 +432,20 @@ export class GrokAgentRuntime implements HarnessRuntime {
         this.emit('turn/completed', { turn });
       },
       reject: (error) => {
-        clearTimeout(timer);
+        clearTimeout(pending.timer);
         this.closeMessageRun(false);
         this.turn = null;
         this.lastTurnId = turnId;
         this.emit('turn/completed', { turn: { id: turnId, status: 'failed', error: error.message.slice(0, 500) } });
       },
-      timer,
+      timer: setTimeout(checkOutcome, PROMPT_STATUS_CHECK_MS),
+    };
+    this.pending.set(id, pending);
+    // xAI echoes promptId in the native completion record, even if the RPC reply is lost.
+    this.child!.stdin.write(JSON.stringify({ id, method: 'session/prompt',
+      params: { sessionId, prompt, _meta: { promptId: turnId, requestId: turnId } } }) + '\n', (error) => {
+      if (error && this.pending.delete(id)) pending.reject(new Error(`${GROK} 连接已断开，操作结果待核实`));
     });
-    void this.child!.stdin.write(JSON.stringify({ id, method: 'session/prompt', params: { sessionId: this.sessionId, prompt } }) + '\n');
     return { turn: { id: turnId, status: 'inProgress' } };
   }
 

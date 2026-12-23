@@ -839,11 +839,12 @@ describe('app knowledge covers the visible receipt boundary', () => {
     expect(runs?.content).toContain('不改变任何 Harness 的原生权限');
     expect(runs?.content).not.toContain('信任并添加');
     const personal = appKnowledge.find((entry) => entry.id === 'personal');
-    expect(personal?.content).toContain('不必预先指定电脑、Harness 或项目');
-    expect(personal?.content).toContain('唯一匹配直接显示预览');
-    expect(personal?.content).toContain('电脑、项目、Harness 和完整路径');
-    expect(personal?.content).toContain('确认前不会派发');
-    expect(personal?.content).toContain('不需要先添加共享目录或绑定同步工作区');
-    expect(personal?.content).toContain('可点「刷新」重试');
+    expect(personal?.content).toContain('先在输入工具「引用电脑项目」里');
+    expect(personal?.content).toContain('批准卡写明电脑、项目、完整路径和上报该路径的 Harness');
+    expect(personal?.content).toContain('一条个人时间线只有一份当前授权');
+    expect(personal?.content).toContain('预览只使用仍上报该授权路径的 Harness');
+    expect(personal?.content).toContain('确认前不创建工作请求、执行会话或发送命令');
+    expect(personal?.content).toContain('发现不完整时不能授权，也不能交办');
+    expect(personal?.content).toContain('授权本身不读取 Git 分支或文件内容');
   });
 });

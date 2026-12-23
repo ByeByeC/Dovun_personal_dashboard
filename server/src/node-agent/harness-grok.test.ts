@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
 import { readCodexSelection, readGrokSettings, changeGrokSelection, codexTurnSettings } from './harness-settings.js';
 import { GrokAgentRuntime, grokAvailable } from './harness-grok.js';
+import { grokSessionDirectory } from './harness-grok-library.js';
 
 const sessionId = '01a21348-ae50-7260-9166-0480e752ad35';
 
@@ -114,6 +115,40 @@ async function harness() {
   };
   return { runtime, notifications, project, root, until, log };
 }
+
+it('retains the original Grok process across the wait threshold and only reconciles its own terminal record', async () => {
+  const setup = await harness();
+  try {
+    await setup.runtime.request('thread/start', { cwd: setup.project });
+    const pid = setup.runtime.pid;
+    const session = grokSessionDirectory(setup.project, sessionId);
+    await mkdir(session, { recursive: true });
+    await writeFile(join(session, 'summary.json'), JSON.stringify({ info: { id: sessionId, cwd: setup.project } }));
+    const log = join(session, 'updates.jsonl');
+    const completion = (promptId: string) => JSON.stringify({ method: '_x.ai/session/update',
+      params: { sessionId, update: { sessionUpdate: 'turn_completed', prompt_id: promptId, stop_reason: 'end_turn' } } }) + '\n';
+    await writeFile(log, completion('previous-prompt'));
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const sent = await setup.runtime.request('turn/start', { threadId: sessionId, input: [{ type: 'text', text: 'SLOW' }] });
+    const turnId = (sent.turn as { id: string }).id;
+    await vi.advanceTimersByTimeAsync(30 * 60_000);
+    expect(setup.notifications.filter((entry) => entry.method === 'turn/completed')).toHaveLength(0);
+    expect(() => process.kill(pid!, 0)).not.toThrow();
+
+    // Drain the first read before appending the original prompt's terminal record.
+    await vi.waitFor(() => expect(vi.getTimerCount()).toBe(1));
+    await writeFile(log, completion('previous-prompt') + completion(turnId));
+    await vi.advanceTimersByTimeAsync(30 * 60_000);
+    await vi.waitFor(() => expect(setup.notifications.filter((entry) => entry.method === 'turn/completed'))
+      .toMatchObject([{ params: { turn: { id: turnId, status: 'completed' } } }]));
+    expect(setup.runtime.pid).toBe(pid);
+  } finally {
+    vi.useRealTimers();
+    await setup.runtime.close();
+    vi.unstubAllEnvs();
+    await rm(setup.root, { recursive: true, force: true });
+  }
+});
 
 it('starts a session, streams a turn and maps native updates onto the shared contract', async () => {
   const setup = await harness();

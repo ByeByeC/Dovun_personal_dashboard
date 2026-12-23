@@ -83,20 +83,50 @@ export function openCodeUserItem(message: OpenCodeMessage) {
   };
 }
 
-type TurnDraft = { id: string; status: string; items: OpenCodeMessage[] };
+type TurnDraft = { id: string; status: string; error?: string; items: OpenCodeMessage[] };
 
-function assistantItems(message: OpenCodeMessage): OpenCodeMessage[] {
+/** Forward only the error summary, never the provider response body, headers or stack. */
+export function openCodeTurnError(value: unknown) {
+  const error = asObject(value);
+  const rawType = codexText(error.type) || codexText(error._tag) || codexText(error.code);
+  const type = /^[a-z][\w.-]{0,63}$/i.test(rawType) ? rawType : '';
+  const rawMessage = codexText(error.message);
+  if (/\bECONNRESET\b/.test(rawMessage)) {
+    return { error: type ? `OpenCode 模型连接被重置 · ${type} · ECONNRESET` : 'OpenCode 模型连接被重置 · ECONNRESET' };
+  }
+  const message = rawMessage.split(/[\r\n]/, 1)[0]
+    .replace(/\bhttps?:\/\/[^\s<>"']+/gi, '[URL]')
+    .replace(/\b(?:Bearer|Basic)\s+[^\s,;]+/gi, '[REDACTED]')
+    .replace(/\b(?:sk-[\w-]{12,}|gh[pousr]_[\w]{12,})\b/g, '[REDACTED]')
+    .replace(/["']?\b(?:authorization|api[-_ ]?key|cookie|(?:access[-_ ]?|refresh[-_ ]?)token|secret|password)["']?\s*[:=]\s*.*/i, '[REDACTED]')
+    .trim().slice(0, 380);
+  const detail = [type, message].filter(Boolean).join(' · ');
+  return { error: detail ? `OpenCode 当前轮执行失败 · ${detail}` : 'OpenCode 当前轮执行失败' };
+}
+
+function assistantItems(message: OpenCodeMessage, recoveringActive = false): OpenCodeMessage[] {
   const items: OpenCodeMessage[] = [];
   const tools: OpenCodeMessage[] = [];
   // OpenCode 的 text 事件 ordinal 只数 text part，而 content 数组把 reasoning/tool 也计入下标。
   // 历史项必须沿用 text ordinal，才能和实时事件生成同一个 item id，否则恢复时会重复显示正文。
   let textOrdinal = 0;
   for (const part of codexItems(message.content)) {
-    if (part.type === 'text') items.push({ id: `${codexText(message.id)}#${textOrdinal++}`, type: 'agentMessage',
-      text: codexText(part.text).slice(0, 24_000), phase: 'final_answer' });
+    if (part.type === 'text') {
+      const id = `${codexText(message.id)}#${textOrdinal++}`;
+      if (!recoveringActive || typeof asObject(message.time).completed === 'number'
+          || typeof asObject(part.time).end === 'number') {
+        items.push({ id, type: 'agentMessage', text: codexText(part.text).slice(0, 24_000), phase: 'final_answer' });
+      }
+    }
     if (part.type === 'tool') {
+      const status = asObject(part.state).status;
+      if (recoveringActive && (status === 'pending' || status === 'running')) {
+        const item = toolItem(part, false);
+        if (item) tools.push({ ...item, status: 'inProgress' });
+        continue;
+      }
       const item = toolItem(part, true);
-      if (item) tools.push(item);
+      if (item) tools.push(status === 'error' ? { ...item, status: 'failed' } : item);
     }
   }
   items.push(...tools);
@@ -108,7 +138,7 @@ function assistantItems(message: OpenCodeMessage): OpenCodeMessage[] {
  * oldest user message of the page above, mirroring the Claude library's boundary behavior.
  */
 export async function readOpenCodeTurns(service: OpenCodeService, threadId: string, cursor: string | null,
-  limit: number, lastRunning: boolean): Promise<{ data: TurnDraft[]; nextCursor: string | null }> {
+  limit: number, lastRunning: boolean, { requireNativeOutcome = false } = {}): Promise<{ data: TurnDraft[]; nextCursor: string | null }> {
   const turns: TurnDraft[] = [];
   let boundary = !cursor;
   let matched = !cursor;
@@ -119,13 +149,14 @@ export async function readOpenCodeTurns(service: OpenCodeService, threadId: stri
     const following = tail.slice().reverse();
     tail.length = 0;
     const idle = following.find((row) => codexText(row.type) === 'idle');
-    const outcome = codexText(asObject(idle).outcome);
+    const outcome = codexText(idle?.outcome);
     const item = openCodeUserItem(user);
     const items: OpenCodeMessage[] = [item];
     for (const row of following) {
-      if (codexText(row.type) === 'assistant') items.push(...assistantItems(row));
+      if (codexText(row.type) === 'assistant') items.push(...assistantItems(row, requireNativeOutcome && !outcome));
     }
-    turns.push({ id: item.id, status: outcome === 'succeeded' ? 'completed' : outcome, items });
+    turns.push({ id: item.id, status: outcome === 'succeeded' ? 'completed' : outcome,
+      ...(outcome === 'failed' ? openCodeTurnError(idle?.error) : {}), items });
   };
   while (turns.length <= limit && batches < 40) {
     batches += 1;
@@ -153,7 +184,7 @@ export async function readOpenCodeTurns(service: OpenCodeService, threadId: stri
   const running = lastRunning && !cursor && await openCodeSessionBusy(service, threadId);
   for (const [index, turn] of turns.entries()) {
     if (turn.status === 'completed' || turn.status === 'failed' || turn.status === 'interrupted') continue;
-    turn.status = index === 0 && running && lastRunning ? 'inProgress' : 'completed';
+    turn.status = index === 0 && running && lastRunning ? 'inProgress' : requireNativeOutcome ? 'unknown' : 'completed';
   }
   const data = turns.slice(0, limit);
   return { data, nextCursor: turns.length > limit ? data.at(-1)?.id ?? null : null };
