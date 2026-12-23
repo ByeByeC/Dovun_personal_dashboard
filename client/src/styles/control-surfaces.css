@@ -131,11 +131,11 @@
 .dovun-corner-stack:empty { display: none; }
 .dovun-corner-item { pointer-events: auto; max-width: 100%; }
 @media (min-width: 1024px) { :root:has(.app-backdrop[data-assistant-open]) .dovun-corner-stack { right: calc(var(--dovun-right-reserved) + 16px); } }
-/* Phones: the floating row (nav · assistant, 44px at bottom 16) sits below the stack, so content and the stack clear it. */
+/* Phones: the assistant ball (44px at bottom 16) sits below the stack, so content and the stack clear it. */
 @media (max-width: 1023px) {
   :root { --dovun-float-clearance: calc(76px + env(safe-area-inset-bottom)); }
   .dovun-corner-stack { bottom: calc(16px + 44px + 12px + env(safe-area-inset-bottom)); }
-  .dovun-workspace:has(> :is(.mobile-global-nav, .mobile-global-assistant)) > .dovun-main:not([data-under-sheet]) { padding-bottom: var(--dovun-float-clearance); }
+  .dovun-workspace:has(> .mobile-global-assistant) > .dovun-main:not([data-under-sheet]) { padding-bottom: var(--dovun-float-clearance); }
 }
 [data-sonner-toaster] { z-index: var(--layer-toast) !important; }
 .surface-modal-backdrop { position: fixed; inset: 0; z-index: var(--layer-dialog-raised); background: var(--overlay-backdrop); backdrop-filter: blur(var(--overlay-backdrop-blur)); }
@@ -179,7 +179,7 @@
   :is(.dovun-page-header, .workspace-page > header, [data-settings-section], [data-slot='dialog-content'], [data-task-editor], .dovun-task-assistant-footer, .guided-unit, .connections-page)
     .glass-button[data-size='default'],
   :is([data-settings-section], .worktree-node) .glass-button[data-size='sm'],
-  :is(.workspace-page > header, .dovun-page-header) .glass-button[data-size^='icon'] {
+  :is(.workspace-page > header, .dovun-page-header, .library-titlebar, .reading-toolbar, .document-workspace-bar, .source-view-banner) .glass-button[data-size^='icon'] {
     min-height: 44px;
     min-width: 44px;
   }

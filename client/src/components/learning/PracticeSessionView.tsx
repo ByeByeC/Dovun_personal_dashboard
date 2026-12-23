@@ -24,20 +24,21 @@ import { GradeFeedback, GradeHistory, PreviousAttempts } from './PracticeHistory
 
 import { useLearningEditorLease, type LearningEditorLease } from '@/lib/learning-editor-lease.js';
 import { BackButton } from '@/components/ui/nav-buttons.js';
+import { PageNavButton } from '@/components/layout/page-nav.js';
 
 type SessionOperation={path:string;body:Record<string,unknown>};
 type SessionProps = {scope:string;sessionId:string;onBack:(mapId?:string)=>void;onAskAssistant?:()=>boolean|void;onAgain:(mapId:string)=>void};
 export function PracticeSessionView(props: SessionProps) {
   const lease = useLearningEditorLease(props.scope, `session:${props.sessionId}`);
   const {t} = useTranslation('learning');
-  if (!lease.owned) return <section role="status" data-testid="practice-editor-occupied" className="space-y-2 rounded-lg border p-3 text-sm"><p>{t('workflow.editorInUse')}</p><Button variant="outline" onClick={lease.acquire}>{t('retry')}</Button><Button variant="ghost" onClick={()=>props.onBack()}>{t('back')}</Button></section>;
+  if (!lease.owned) return <section role="status" data-testid="practice-editor-occupied" className="space-y-2 rounded-lg border p-3 text-sm"><header className="dovun-page-header flex items-center gap-2"><Button variant="ghost" onClick={()=>props.onBack()}>{t('back')}</Button><PageNavButton /></header><p>{t('workflow.editorInUse')}</p><Button variant="outline" onClick={lease.acquire}>{t('retry')}</Button></section>;
   return <OwnedPracticeSession {...props} lease={lease}/>;
 }
 function OwnedPracticeSession({scope,sessionId,onBack,onAskAssistant,onAgain,lease}:SessionProps & {lease:LearningEditorLease}){
   const {t}=useTranslation('learning');
   const query=useQuery({queryKey:learningKey(scope,'session',sessionId),queryFn:()=>loadPracticeSession(scope,sessionId),refetchInterval:query=>query.state.data?.session.items.some(item=>item.attempts.some(attempt=>['queued','running'].includes(attempt.gradingState)))?1800:false});
-  if(query.isLoading)return <div className="space-y-3"><Skeleton className="h-12 w-full"/><Skeleton className="h-72 w-full"/></div>;
-  if(query.isError||!query.data)return <div role="alert" className="space-y-3"><p>{query.error instanceof Error?query.error.message:t('workflow.failed')}</p><Button variant="outline" onClick={()=>onBack()}>{t('back')}</Button><Button onClick={()=>void query.refetch()}>{t('retry')}</Button></div>;
+  if(query.isLoading)return <div className="space-y-3"><header className="dovun-page-header"><PageNavButton /></header><Skeleton className="h-12 w-full"/><Skeleton className="h-72 w-full"/></div>;
+  if(query.isError||!query.data)return <div role="alert" className="space-y-3"><header className="dovun-page-header flex items-center gap-2"><Button variant="outline" onClick={()=>onBack()}>{t('back')}</Button><PageNavButton /></header><p>{query.error instanceof Error?query.error.message:t('workflow.failed')}</p><Button onClick={()=>void query.refetch()}>{t('retry')}</Button></div>;
   if (query.data.session.mode === 'guided') return <GuidedSession key={scope+sessionId} scope={scope} sessionId={sessionId} lease={lease}
     onBack={()=>onBack(query.data.session.mapId)} onAskAssistant={onAskAssistant}/>;
   return <PracticeSessionContent key={`${scope}:${sessionId}`} lease={lease} scope={scope} session={query.data.session} offline={query.data.offline} cacheFailed={Boolean(query.data.storageFailed)} refresh={async()=>{await query.refetch();}} onBack={()=>onBack(query.data.session.mapId)} onAskAssistant={onAskAssistant} onAgain={onAgain}/>;
@@ -113,7 +114,7 @@ function PracticeSessionContent({lease,scope,session,offline,cacheFailed,refresh
   if(!item)return <div role="alert"><p>{t('workflow.practice.noQuestions')}</p><Button onClick={onBack}>{t('back')}</Button></div>;
   const answerPanel = <PracticeAnswerPanel key={`${item.id}:${item.draft.activeAttemptId}`} lease={lease} scope={scope} item={item} readOnly={isFinished||session.state==='paused'||session.archived||item.question.archived} operationBusy={!operationsReady||busy||Boolean(pending)} refresh={refresh} onEvent={type=>operation(`/practice/items/${item.id}/events`,{activeAttemptId:item.draft.activeAttemptId,type})} onRetry={async answer=>{if(answer!==undefined)await writeLearningRecord(scope,'carry-answer',item.id,{fromAttemptId:item.draft.activeAttemptId,answer});return operation(`/practice/items/${item.id}/retry`,{expectedDraftRevision:item.draft.revision});}} onRegrade={id=>{setReason('');setRegrade(id);}} onAsk={answer=>ask(item,answer)}/>;
   return <section className="mx-auto w-full max-w-3xl space-y-4" data-testid="practice-session" data-session-id={session.id}>
-    <header className="flex flex-wrap items-center justify-between gap-2"><BackButton className="max-sm:min-h-11" label={t('workflow.practice.back')} onClick={onBack}/><span className="text-xs text-muted-foreground">{session.mapTitle}</span>{!isFinished&&<Button variant="outline" className="min-h-11" disabled={!operationsReady||busy||Boolean(pending)} onClick={()=>void setState('paused')}><Pause/>{t('workflow.practice.pause')}</Button>}</header>
+    <header className="dovun-page-header flex flex-wrap items-center justify-between gap-2"><span className="flex min-w-0 items-center gap-2"><BackButton className="max-sm:min-h-11" label={t('workflow.practice.back')} onClick={onBack}/><PageNavButton /><span className="truncate text-xs text-muted-foreground">{session.mapTitle}</span></span>{!isFinished&&<Button variant="outline" className="min-h-11" disabled={!operationsReady||busy||Boolean(pending)} onClick={()=>void setState('paused')}><Pause/>{t('workflow.practice.pause')}</Button>}</header>
     {offline&&<p role="status" className="rounded-lg border p-3 text-sm">{t('workflow.practice.offline')}</p>}
     {cacheFailed&&<p role="alert" className="text-sm text-destructive">{t('workflow.practice.cacheFailed')}</p>}
     {(session.archived||item.question.archived)&&<p role="status" className="rounded-lg border p-3 text-sm">{t('workflow.practice.archived')}</p>}

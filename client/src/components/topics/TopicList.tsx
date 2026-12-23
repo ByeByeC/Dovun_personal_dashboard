@@ -7,6 +7,7 @@ import { cn } from '@/lib/utils.js';
 import { Button } from '@/components/ui/button.js';
 import { Skeleton } from '@/components/ui/skeleton.js';
 import { ThemeToggle } from '@/components/layout/ThemeToggle.js';
+import { PageNavButton } from '@/components/layout/page-nav.js';
 
 const today = () => localDate();
 
@@ -100,7 +101,8 @@ export function TopicListPage({ topics, topicsLoading, selectedTopicId, onSelect
   const { t } = useTranslation('settings');
   return (
     <div className="workspace-page workspace-topics flex h-full flex-col">
-      <header className="flex flex-wrap items-center justify-between gap-4">
+      <header className="dovun-page-header flex flex-wrap items-center justify-between gap-4">
+        <PageNavButton />
         <div className="min-w-0 flex-1 basis-40">
           <h1 className="text-lg font-semibold tracking-tight">{t('topicList.title')}</h1>
           <p className="mt-0.5 text-xs text-muted-foreground">{t('topicList.subtitle')}</p>

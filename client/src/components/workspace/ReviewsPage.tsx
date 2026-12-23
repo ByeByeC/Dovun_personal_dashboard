@@ -11,6 +11,7 @@ import { latestBatchByRule, sortRules } from '@/lib/review-format.js';
 import { useHashRoute } from '@/hooks/useHashRoute.js';
 import { settingsHash } from '@/components/settings/settings-categories.js';
 import { Button } from '@/components/ui/button.js';
+import { PageNavButton } from '@/components/layout/page-nav.js';
 import { Skeleton } from '@/components/ui/skeleton.js';
 import { ConfirmDialog } from '@/components/dialogs/ConfirmDialog.js';
 import { ReviewEmpty, type ReviewDraftSeed } from './reviews/ReviewEmpty.js';
@@ -153,9 +154,10 @@ export function ReviewsPage({ topics }: { topics: Topic[] }) {
   const openCreate = (seed: ReviewDraftSeed = blankSeed()) => setDialog({ kind: 'create', key: crypto.randomUUID(), seed });
   return (
     <section className="workspace-page mx-auto max-w-4xl space-y-6 p-5 sm:p-7">
-      <header className="flex items-start justify-between gap-3">
+      <header className="dovun-page-header flex items-start justify-between gap-3">
+        <PageNavButton />
         <div className="min-w-0 flex-1">
-          <h1 className="text-2xl font-semibold">{t('reviews.title')}</h1>
+          <h1>{t('reviews.title')}</h1>
         </div>
         <Button type="button" className="shrink-0" aria-label={t('reviews.new')} onClick={() => openCreate()}>
           <Plus aria-hidden="true" />

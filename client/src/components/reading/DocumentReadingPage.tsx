@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next';
 import { LearningFigureViewer } from '@/components/learning/LearningFigureViewer.js';
 import { Button } from '@/components/ui/button.js';
 import { PanelHeader } from '@/components/ui/panel-header.js';
+import { PageNavButton } from '@/components/layout/page-nav.js';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover.js';
 import { Skeleton } from '@/components/ui/skeleton.js';
 import { Surface } from '@/components/ui/surface.js';
@@ -43,7 +44,7 @@ const READING_FIGURE_CLEARANCE = { bottom: 72 };
 const LANDING_MS = 1200;
 
 export function DocumentReadingPage(props: Props) {
-  if (!props.scope) return <div className="reading-page p-5" data-testid="reading-page"><Skeleton className="h-12 w-full" /></div>;
+  if (!props.scope) return <div className="reading-page p-5" data-testid="reading-page"><header className="reading-toolbar"><div className="reading-toolbar-title"><PageNavButton /></div></header><Skeleton className="h-12 w-full" /></div>;
   return <ReadingPageContent key={props.scope} {...props} scope={props.scope} />;
 }
 
@@ -404,7 +405,7 @@ function ReadingPageContent({ scope, mapId, resourceId, onQuery, onAskAssistant,
 
   return <div data-testid="reading-page" className="reading-page">
     {mapPage && figure && <section data-testid="reading-map-page" className="reading-map px-4 py-3" aria-label={t('reading.figure')}>
-      <PanelHeader nav={{ back: { text: t('reading.backToReading'), label: t('reading.backToReading'), onClick: closeMap } }}>
+      <PanelHeader className="dovun-page-header" nav={{ back: { text: t('reading.backToReading'), label: t('reading.backToReading'), onClick: closeMap }, extra: <PageNavButton /> }}>
         <h1 ref={mapHeadingRef} tabIndex={-1} className="truncate text-base font-semibold">{t('reading.figure')}</h1>
       </PanelHeader>
       <div className="mt-3">
@@ -414,7 +415,10 @@ function ReadingPageContent({ scope, mapId, resourceId, onQuery, onAskAssistant,
       </div>
     </section>}
     <header className={mapPage ? 'hidden' : 'reading-toolbar border-b px-4 py-3'}>
-      <h1 className="min-w-0 flex-1 truncate text-lg font-semibold">{document?.title || t('reading.title')}</h1>
+      <div className="reading-toolbar-title">
+        <PageNavButton />
+        <h1 className="min-w-0 flex-1 truncate text-lg font-semibold">{document?.title || t('reading.title')}</h1>
+      </div>
       <Popover open={peekOpen && !mapPage} onOpenChange={onPeek}>
         <PopoverTrigger asChild>
           <Button ref={figureButtonRef} variant="outline" size="sm" className="pointer-coarse:min-h-11" aria-expanded={peekOpen} aria-haspopup="dialog" aria-keyshortcuts="M" aria-label={t('reading.figure')} disabled={!figure}>{t('reading.figureShort')}</Button>

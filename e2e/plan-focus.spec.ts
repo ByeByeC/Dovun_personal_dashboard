@@ -170,7 +170,7 @@ test('375px 周视图可横滑，专注芯片在悬浮按钮上方', async ({ pa
   await page.setViewportSize({ width: 375, height: 800 });
   await page.goto('/#/plan');
   await page.getByRole('button', { name: '日', exact: true }).click();
-  // 底部标签栏已换成侧栏抽屉，入口是左下角的悬浮「主导航」按钮。
+  // 手机主导航在固定标题栏左侧，底部只留助手按钮。
   await expect(page.getByRole('button', { name: '主导航', exact: true })).toBeVisible();
   await page.getByRole('button', { name: '周', exact: true }).click();
   const scroll = await page.getByTestId('calendar-horizontal-scroll').evaluate((node) => ({ scrollWidth: node.scrollWidth, clientWidth: node.clientWidth, pageWidth: document.documentElement.scrollWidth }));

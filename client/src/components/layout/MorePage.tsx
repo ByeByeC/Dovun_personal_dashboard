@@ -10,6 +10,7 @@ import { HarnessRecentCard } from '@/components/workspace/HarnessRecentCard.js';
 import { usePendingMemoryProposalCount } from '@/lib/use-pending-proposal-count.js';
 import { NavCount } from '@/components/layout/NavCount.js';
 import { ThemeToggle } from '@/components/layout/ThemeToggle.js';
+import { PageNavButton } from '@/components/layout/page-nav.js';
 import { cn } from '@/lib/utils.js';
 
 
@@ -25,8 +26,9 @@ export function MorePage({ route, onNavigate, onOpenHarness }: MorePageProps) {
   const HarnessIcon = harnessItem.icon;
   return (
     <div className="workspace-page mx-auto w-full max-w-2xl p-4 pb-10 sm:p-6 lg:max-w-4xl">
-      <header className="mb-5 flex items-center justify-between gap-3">
-        <h1 className="text-2xl font-semibold">{t('morePage.title')}</h1>
+      <header className="dovun-page-header mb-5 flex items-center justify-between gap-3">
+        <PageNavButton />
+        <h1 className="min-w-0 flex-1 truncate">{t('morePage.title')}</h1>
         <ThemeToggle />
       </header>
       <section aria-label={harnessItem.label} className="mb-6 grid gap-2">

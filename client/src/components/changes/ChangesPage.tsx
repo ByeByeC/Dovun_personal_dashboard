@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useInfiniteQuery, useQueryClient, type InfiniteData } from '@tanstack/react-query';
-import { History } from 'lucide-react';
 import { ApiError, api, type ChangeListItem, type ChangePage } from '@/lib/api.js';
 import { usePageContext } from '@/lib/assistant-context.js';
 import { markChangeUndone } from '@/lib/change-list-cache.js';
@@ -68,10 +67,10 @@ export function ChangesPage() {
   }
 
   return <div className="workspace-page min-h-full px-4 pt-5 pb-24 sm:px-8 sm:pt-7 lg:pb-7">
-    <header className="border-b glass-divider pb-4">
-      <div className="flex items-center gap-2"><History className="size-5 text-brand-link" /><div><span className="text-[11px] font-bold tracking-[0.13em] text-muted-foreground uppercase">{t('changes.eyebrow')}</span><h1 className="mt-1 text-2xl font-semibold tracking-tight">{t('changes.title')}</h1></div><div className="ml-auto"><ChangesFilterMenu filters={filters} connections={connections} onList={commitList} onRange={commitRange} onReplace={replaceFilters} /></div></div>
-      <p className="mt-2 text-[13px] text-muted-foreground">{t('changes.description')}</p>
-    </header>
+    <div className="flex items-start justify-between gap-3 border-b glass-divider pb-4">
+      <p className="text-[13px] text-muted-foreground">{t('changes.description')}</p>
+      <div className="shrink-0"><ChangesFilterMenu filters={filters} connections={connections} onList={commitList} onRange={commitRange} onReplace={replaceFilters} /></div>
+    </div>
     <ChangesFilters filters={filters} connections={connections} loaded={list.data ? items.length : null} total={total} onSearch={commitSearch} onReplace={replaceFilters} />
     <ChangesList
       items={items}

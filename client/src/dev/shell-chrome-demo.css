@@ -1,0 +1,304 @@
+/* Development-only comparison for the mobile page banner and corner buttons. */
+
+.shell-page {
+  max-width: 1080px;
+  margin: 0 auto;
+  padding: 24px 16px 64px;
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+
+.shell-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.shell-header h1 {
+  margin: 2px 0 0;
+  font-size: 22px;
+  font-weight: 600;
+}
+
+.shell-lead {
+  margin: 8px 0 0;
+  max-width: 62ch;
+  color: var(--muted-foreground);
+  font-size: 14px;
+  line-height: 1.6;
+}
+
+.shell-header-actions,
+.shell-switch {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.shell-stage {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 20px;
+  align-items: start;
+}
+
+@media (max-width: 860px) {
+  .shell-stage { grid-template-columns: 1fr; }
+}
+
+.shell-column {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.shell-column h2 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.shell-note {
+  margin: 0;
+  color: var(--muted-foreground);
+  font-size: 13px;
+  line-height: 1.55;
+}
+
+.shell-phone {
+  position: relative;
+  height: min(740px, 78dvh);
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: 28px;
+  background: var(--background);
+  box-shadow: var(--surface-overlay-shadow);
+}
+
+.shell-phone > .shell-scroller {
+  height: 100%;
+  overflow: auto;
+  background: var(--glass-bg-strong);
+}
+
+.shell-phone .dovun-page-header {
+  --glass-chrome-pad: 12px;
+  margin-top: 0;
+  padding: 12px 12px 8px 8px;
+}
+
+.shell-banner-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+
+.shell-banner-copy {
+  min-width: 0;
+  flex: 1;
+}
+
+.shell-banner-copy h1 {
+  margin: 0;
+  font-size: 28px;
+  font-weight: 650;
+  letter-spacing: -0.04em;
+  line-height: 1.15;
+}
+
+.shell-phone .dovun-page-date {
+  margin: 0 0 2px;
+  color: var(--muted-foreground);
+  font-size: 13px;
+}
+
+.shell-flow-header {
+  padding: 20px 4px 14px;
+  border-bottom: 1px solid var(--workspace-divider);
+}
+
+.shell-flow-header p {
+  margin: 0 0 4px;
+  color: var(--muted-foreground);
+  font-size: 13px;
+}
+
+.shell-flow-header h1 {
+  margin: 0;
+  font-size: 28px;
+  font-weight: 650;
+  letter-spacing: -0.04em;
+}
+
+.shell-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 16px 16px 92px;
+}
+
+.shell-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 52px;
+  padding: 10px 12px;
+}
+
+.shell-row span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.shell-time {
+  flex: none;
+  color: var(--muted-foreground);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.shell-metrics {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.shell-metric {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 14px;
+}
+
+.shell-metric strong {
+  font-size: 22px;
+  font-weight: 650;
+  letter-spacing: -0.03em;
+}
+
+.shell-metric span,
+.shell-file small {
+  color: var(--muted-foreground);
+  font-size: 12px;
+}
+
+.shell-file {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  align-items: flex-start;
+}
+
+/* The product rule that draws these circles is a viewport media query, so it
+   does not apply inside a phone frame on a wide window. Repeat it here. */
+.shell-phone .mobile-global-nav,
+.shell-phone .mobile-global-assistant {
+  position: absolute;
+  bottom: 16px;
+  z-index: var(--layer-float);
+  display: inline-flex;
+  width: 44px;
+  height: 44px;
+  border: 1px solid var(--glass-border-soft);
+  border-radius: 50%;
+  background: var(--glass-bg-strong);
+  box-shadow: var(--surface-float-shadow);
+}
+
+.shell-phone .mobile-global-nav { left: 16px; }
+.shell-phone .mobile-global-assistant { right: 16px; }
+
+.shell-veil,
+.shell-drawer,
+.shell-assistant {
+  position: absolute;
+  z-index: var(--layer-sheet);
+}
+
+.shell-phone .shell-veil {
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  border: 0;
+  border-radius: 0;
+  background: rgb(0 0 0 / 0.28);
+  box-shadow: none;
+  animation: shell-veil-in 220ms ease both;
+}
+
+.shell-drawer {
+  top: 0;
+  bottom: 0;
+  left: 0;
+  display: flex;
+  width: min(300px, 86%);
+  flex-direction: column;
+  padding: 16px 12px;
+  border-radius: 0 18px 18px 0;
+  animation: shell-drawer-in 280ms var(--nav-drawer-ease, ease) both;
+}
+
+.shell-drawer-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 44px;
+  padding: 0 4px 8px;
+}
+
+.shell-drawer-head strong {
+  font-size: 18px;
+  letter-spacing: -0.04em;
+}
+
+.shell-drawer nav {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.shell-assistant {
+  right: 16px;
+  bottom: 72px;
+  left: 16px;
+  animation: shell-sheet-in 220ms var(--nav-drawer-ease, ease) both;
+}
+
+.shell-assistant-card {
+  padding: 8px 12px 14px;
+}
+
+.shell-assistant-card p {
+  margin: 4px 8px 0;
+  color: var(--muted-foreground);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+@keyframes shell-drawer-in {
+  from { transform: translateX(-101%); }
+  to { transform: translateX(0); }
+}
+
+@keyframes shell-veil-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes shell-sheet-in {
+  from { opacity: 0; transform: translateY(8px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .shell-veil,
+  .shell-drawer,
+  .shell-assistant { animation: none; }
+}

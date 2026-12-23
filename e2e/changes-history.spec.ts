@@ -165,7 +165,7 @@ async function scrollToEnd(page: Page) {
 
 async function applyTaskReversibleToday(page: Page, isMobile: boolean) {
   if (isMobile) {
-    await page.locator('header').filter({ has: page.getByRole('heading', { name: '变更历史' }) }).getByRole('button', { name: /^更多/ }).click();
+    await page.getByRole('dialog', { name: '变更历史' }).getByRole('button', { name: /^更多/ }).click();
     await page.getByRole('menuitem', { name: '筛选', exact: true }).click();
     const panel = page.getByRole('dialog', { name: '筛选' });
     await expect(panel).toBeVisible();
@@ -181,7 +181,7 @@ async function applyTaskReversibleToday(page: Page, isMobile: boolean) {
     await expect(panel).toBeHidden();
     return;
   }
-  await page.locator('header').filter({ has: page.getByRole('heading', { name: '变更历史' }) }).getByRole('button', { name: /^更多/ }).click();
+  await page.getByRole('dialog', { name: '变更历史' }).getByRole('button', { name: /^更多/ }).click();
   await page.getByRole('menuitemcheckbox', { name: '任务', exact: true }).click();
   await page.getByRole('menuitemcheckbox', { name: '可撤销', exact: true }).click();
   const filtered = page.waitForResponse((response) => {
@@ -351,7 +351,7 @@ test('手机筛选面板关闭后 chip 可横滑，点置灰按钮外层出现�
   test.skip(!isMobile, '底部筛选面板只在手机视口');
   test.setTimeout(60_000);
   await openChanges(page);
-  await page.locator('header').filter({ has: page.getByRole('heading', { name: '变更历史' }) }).getByRole('button', { name: /^更多/ }).click();
+  await page.getByRole('dialog', { name: '变更历史' }).getByRole('button', { name: /^更多/ }).click();
   await page.getByRole('menuitem', { name: '筛选', exact: true }).click();
   const panel = page.getByRole('dialog', { name: '筛选' });
   const objects = panel.locator('section').filter({ has: page.getByRole('heading', { name: '对象', exact: true }) });

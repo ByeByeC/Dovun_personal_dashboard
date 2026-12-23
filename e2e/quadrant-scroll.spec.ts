@@ -161,7 +161,8 @@ for (const size of phones) {
 
     // 矩阵底边让开底部悬浮按钮。
     const matrix = await box(page.getByTestId('quadrant-board').locator('.quadrant-matrix'));
-    const floats = page.locator('.mobile-global-assistant, .mobile-global-nav');
+    await expect(page.locator('.mobile-global-nav')).toHaveCount(0);
+    const floats = page.locator('.mobile-global-assistant');
     for (let index = 0; index < await floats.count(); index += 1) {
       const float = await box(floats.nth(index));
       expect(matrix.y + matrix.height, '矩阵底边应在悬浮按钮上方').toBeLessThanOrEqual(float.y + 1);

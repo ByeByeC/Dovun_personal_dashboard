@@ -2,6 +2,7 @@ import type { ReactNode } from 'react';
 import { Plus } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { Button } from '@/components/ui/button.js';
+import { PageNavButton } from '@/components/layout/page-nav.js';
 import { cn } from '@/lib/utils.js';
 
 type Props = {
@@ -23,7 +24,8 @@ export function TaskPageHeader({ title, className, testId, compactTitle, wrap, n
   return <header className={cn('dovun-page-header mb-5', compactTitle && 'dovun-compact-page-title', className)} data-testid={testId}>
     <div className={cn('flex items-start justify-between gap-3', wrap && 'flex-wrap')}>
       {navigation}
-      <div className="min-w-0 space-y-1">
+      <PageNavButton />
+      <div className="min-w-0 flex-1 space-y-1">
         {eyebrow}
         <h1 className={cn('text-xl font-semibold tracking-tight', !wrap && 'truncate')} title={title}>{title}</h1>
         {titleDetail}

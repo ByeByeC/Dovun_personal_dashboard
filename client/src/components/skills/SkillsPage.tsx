@@ -19,6 +19,7 @@ import { cn } from '@/lib/utils.js';
 import { SkillHistory } from './SkillHistory.js';
 import { openSkillEditor, skillImportErrorText, skillOriginLabel, type SkillDetail, type SkillListItem } from './skill-format.js';
 import { BackButton } from '@/components/ui/nav-buttons.js';
+import { PageNavButton } from '@/components/layout/page-nav.js';
 
 type StatusFilter = 'all' | 'enabled' | 'disabled' | 'deleted';
 type ImportConflict = { markdown: string; draft: { name: string; description: string }; skillId: string; revision: number };
@@ -174,9 +175,10 @@ export function SkillsPage() {
   const empty = status === 'deleted' ? t('page.emptyDeleted') : q || origin || status !== 'all' ? t('page.emptyFiltered') : t('page.empty');
   return (
     <section className="workspace-page @container mx-auto flex h-full max-w-6xl min-h-[30rem] flex-col gap-4 p-5 sm:p-7" aria-label={t('page.label')}>
-      <header className="flex shrink-0 flex-wrap items-start gap-2">
+      <header className="dovun-page-header flex shrink-0 flex-wrap items-start gap-2">
+        <PageNavButton />
         <div className="min-w-0 flex-1">
-          <h1 className="text-2xl font-semibold">{t('page.title')}</h1>
+          <h1>{t('page.title')}</h1>
           <p className="mt-2 text-sm text-muted-foreground">{t('page.subtitle')}</p>
         </div>
         <Button onClick={() => openSkillEditor({})}><Plus />{t('action.create')}</Button>

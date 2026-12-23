@@ -12,6 +12,7 @@ import { askAssistant, contextLabel } from '@/lib/assistant-context.js';
 import { Button } from '@/components/ui/button.js';
 import { Textarea } from '@/components/ui/textarea.js';
 import { PanelHeader } from '@/components/ui/panel-header.js';
+import { PageNavButton } from '@/components/layout/page-nav.js';
 import { Surface } from '@/components/ui/surface.js';
 import { MarkdownView } from '@/components/shared/MarkdownView.js';
 import { FormDialog } from '@/components/dialogs/FormDialog.js';
@@ -85,7 +86,7 @@ export function GuidedSession({ scope, sessionId, lease, onBack, onAskAssistant 
       learningAttemptId: item.draft.activeAttemptId, learningIntent: 'hint', unsaved: !item.draft.submitted }, { prompt: t('askHint') });
   }
   const content = <section className="guided-unit mx-auto w-full max-w-3xl space-y-4" data-testid="guided-unit" data-session-id={sessionId} data-phase={unit.phase}>
-  <PanelHeader nav={{ back: { label: t('back'), onClick: onBack } }}><h2 className="font-semibold">{unit.goal}</h2></PanelHeader>
+  <PanelHeader className="dovun-page-header" nav={{ back: { label: t('back'), onClick: onBack }, extra: <PageNavButton /> }}><h2 className="font-semibold">{unit.goal}</h2></PanelHeader>
   <p className="text-sm">{t('goalBudget', { minutes: unit.budgetMinutes })} · {unit.endCondition}</p>
   {query.data?.offline && <p role="status">{t('offline')}</p>}
   <p role="status">{t('phase.' + unit.phase)}</p>

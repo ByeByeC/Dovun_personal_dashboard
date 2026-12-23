@@ -35,6 +35,7 @@ import { DocumentChanges } from './DocumentChanges.js';
 import { ResourceReferencePicker, insertResourceReference } from './ResourceReferencePicker.js';
 import './documents.css';
 import { BackButton } from '@/components/ui/nav-buttons.js';
+import { PageNavButton } from '@/components/layout/page-nav.js';
 
 const idleSubscribe = () => () => {};
 const creations = new Map<string, Promise<DocumentSession>>();
@@ -94,6 +95,7 @@ export function DocumentWorkspace({ scopeKey, onOpenTask }: { scopeKey: string; 
   return <section className="document-workspace" data-testid="document-workspace" aria-label={t('document.workspace')}>
     <div className="document-workspace-bar">
       <BackButton className="shrink-0" label={t('document.back')} onClick={() => { void leaveCurrent(() => documentTabs.showList(scopeKey), [active, secondary]); }} />
+      <PageNavButton />
       <div className="document-open-tabs" role="tablist" aria-label={t('document.opened')}>
         {state.tabs.map((tab) => <div className="document-tab-wrap" key={tab.key}>
           <Button size="sm" variant="tab" role="tab" tabIndex={state.active === tab.key ? 0 : -1} aria-selected={state.active === tab.key} data-document-tab={tab.key} onKeyDown={(event) => activateByKey(event, tab.key)} onClick={() => { void leaveCurrent(() => documentTabs.activate(scopeKey, tab.key)); }} title={tab.title || t('document.untitled')}><span className="truncate">{tab.title || t('document.untitled')}</span>{tab.revision != null && <span className="library-meta">v{tab.revision}</span>}</Button>

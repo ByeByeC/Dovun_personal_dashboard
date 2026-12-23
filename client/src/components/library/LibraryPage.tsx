@@ -38,6 +38,7 @@ import { enqueueUploads, filesFromList, filesFromTransfer, onLibraryChanged } fr
 import { activeFilterCount, pageCount, pageSelection, toggleId, togglePage } from './selection.js';
 import { knowledgeHash } from '@/hooks/useHashRoute.js';
 import { PanelHeader } from '@/components/ui/panel-header.js';
+import { PageNavButton } from '@/components/layout/page-nav.js';
 
 const kindIcon: Record<MaterialKind, ReactNode> = {
   document: <FileText aria-hidden="true" />, text: <AlignLeft aria-hidden="true" />, markdown: <FileCode2 aria-hidden="true" />,
@@ -375,6 +376,7 @@ export function LibraryPage({ topics, selectedTopicId = '', onOpenTask }: { topi
       {!documentOpen && <>
       <header className="library-titlebar">
         <div className="library-title-group">
+          <PageNavButton />
           <h1 className="library-title">{t('shared.library')}</h1>
           {documents.tabs.length > 0 && !documentOpen && <Button size="xs" variant="ghost" onClick={() => documentTabs.activate(documentScope, documents.tabs[documents.tabs.length - 1].key)}>{t('libraryPage.openedCount', { count: documents.tabs.length })}</Button>}
         </div>

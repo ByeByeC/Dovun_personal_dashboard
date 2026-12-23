@@ -46,13 +46,12 @@
 .dovun-compact-group { border-top: 1px solid var(--glass-divider); padding-top: 5px; margin-top: 5px; }
 .dovun-rail-badge { position: absolute; top: 8px; right: 8px; width: 5px; height: 5px; border-radius: 50%; background: var(--workbench-coral); }
 .dovun-workspace .sidebar-link[data-active='true']:not([aria-current='page']) { background: var(--selected); color: var(--foreground); box-shadow: none; }
-.mobile-global-assistant,
-.mobile-global-nav { display: none; }
+.mobile-global-assistant { display: none; }
 @media (max-width: 1023px) {
-  .dovun-workspace .mobile-global-assistant,
-  .dovun-workspace .mobile-global-nav {
+  .dovun-workspace .mobile-global-assistant {
     display: inline-flex;
     position: absolute;
+    right: 16px;
     bottom: calc(16px + env(safe-area-inset-bottom));
     z-index: var(--layer-float);
     width: 44px;
@@ -62,10 +61,6 @@
     background: var(--glass-bg-strong);
     box-shadow: var(--surface-float-shadow);
   }
-
-  .dovun-workspace .mobile-global-assistant { right: 16px; }
-
-  .dovun-workspace .mobile-global-nav { left: 16px; }
 
   /* 手机导航抽屉：复用 Sidebar 的左侧滑出面板，替代原底栏；跟手滑入见 glass-chrome.css。 */
   .assistant-navigation-sheet {

@@ -183,7 +183,7 @@ test.describe('actual mobile route and native touch', () => {
     const dateBefore = await snapshot(page);
     const height = () => page.getByTestId('timeline-scroll').evaluate(el => {
       const grid = el.getBoundingClientRect();
-      const bottom = document.querySelector('[data-testid="staging-dock"], .mobile-global-nav');
+      const bottom = document.querySelector('[data-testid="staging-dock"], .mobile-global-assistant');
       const dock = document.querySelector('[data-testid="staging-dock"]');
       const limit = dock?.getBoundingClientRect().top ?? bottom?.getBoundingClientRect().top ?? innerHeight;
       return Math.max(0, Math.min(grid.bottom, limit) - Math.max(0, grid.top));

@@ -21,14 +21,27 @@
   align-items: center;
 }
 .reading-toolbar { border-color: var(--workspace-divider); }
+.reading-toolbar-title {
+  display: flex;
+  min-width: 0;
+  flex: 1;
+  align-items: center;
+  gap: 4px;
+}
 .reading-toolbar h1 {
   font-family: var(--porcelain-heading);
   font-size: 20px;
   line-height: 1.35;
   font-weight: 650;
 }
+/* The map scroller is not the page scroller, so its banner must not use the page header's negative margin. */
+.dovun-workspace .dovun-main .reading-page .dovun-page-header {
+  margin-top: 0;
+  padding-top: 0;
+  margin-bottom: 12px;
+}
 @container reading (max-width: 639px) {
-  .reading-toolbar h1 { flex-basis: 100%; }
+  .reading-toolbar-title { flex-basis: 100%; }
   .reading-toolbar button { min-height: 44px; }
 }
 .reading-layout {

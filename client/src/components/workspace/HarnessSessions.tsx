@@ -16,6 +16,7 @@ import { ComposerAttachments, ComposerToolsButton, ContextUsageButton, Conversat
 import { Button } from '@/components/ui/button.js';
 import { NativeSelect } from '@/components/ui/native-select.js';
 import { NavIconButton } from '@/components/ui/nav-buttons.js';
+import { PageNavButton } from '@/components/layout/page-nav.js';
 import { PanelHeader } from '@/components/ui/panel-header.js';
 import { Surface } from '@/components/ui/surface.js';
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog.js';
@@ -735,7 +736,7 @@ export function HarnessSessions({ id, harness, project: routeProject, navigation
     else { setApprovalsOnly(false); selectHarness(providerId, true); }
   };
   const chooser = <section className="harness-list-pane min-h-0">
-    <PanelHeader className="harness-list-header px-3" nav={panelOpen ? { close: { label: t('harness.closePanel'), onClick: mobileDrawer!.close } } : undefined}>
+    <PanelHeader className="harness-list-header px-3" nav={panelOpen ? { close: { label: t('harness.closePanel'), onClick: mobileDrawer!.close } } : { extra: <PageNavButton /> }}>
       <h1 className="truncate text-[15px] font-semibold">{t('harness.chooseHarness')}</h1>
     </PanelHeader>
     <div className="harness-list-scroll">
@@ -755,7 +756,7 @@ export function HarnessSessions({ id, harness, project: routeProject, navigation
         <div className="harness-list-top">
           {!mobile && navigation}
           <PanelHeader className="harness-list-header"
-            nav={listNav}
+            nav={{ ...(listNav ?? {}), extra: <>{!panelOpen && <PageNavButton />}{listNav?.extra}</> }}
             actions={!panelOpen && <>{canCreate && <HarnessStartDialog compactTrigger open={createOpen} onOpenChange={changeCreateOpen} harnessName={selected.name}
               locations={locations} value={choice?.id ?? ''} onSelect={setLocationId} onStart={start}
               unavailable={projectComputer && (!projectComputer.online ? t('harness.selectedOffline', { computer: projectComputer.name })

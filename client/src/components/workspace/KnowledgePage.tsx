@@ -3,6 +3,7 @@ import { NativeSelect } from '@/components/ui/native-select.js';
 import { Disclosure, DisclosureTrigger } from '@/components/ui/disclosure.js';
 import { Surface } from '@/components/ui/surface.js';
 import { PanelHeader } from '@/components/ui/panel-header.js';
+import { PageNavButton } from '@/components/layout/page-nav.js';
 import { MemoryExtractionJobs } from './MemoryExtractionJobs.js';
 import { usePageContext } from '@/lib/assistant-context.js';
 import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
@@ -321,16 +322,17 @@ export function KnowledgePage({
   const headerActions = subView || searchMode ? moreMenu
       : narrow ? <><Button variant="ghost" size="icon" type="button" className="ctx-icon-btn" aria-label={t('page.search.label')} title={t('page.search.label')} onClick={() => setMobileSearch(true)}><Search aria-hidden="true" /></Button>{moreMenu}</>
         : <>{searchField}{moreMenu}</>;
+  const pageNav = <PageNavButton />;
   const nav = subView
-    ? { back: { onClick: backToMain, label: t('page.wc.backLabel'), text: narrow ? undefined : t('page.title') } }
-    : searchMode ? { back: { onClick: clearSearch, label: t('page.wc.searchExit') } } : undefined;
+    ? { back: { onClick: backToMain, label: t('page.wc.backLabel'), text: narrow ? undefined : t('page.title') }, extra: pageNav }
+    : searchMode ? { back: { onClick: clearSearch, label: t('page.wc.searchExit') }, extra: pageNav } : { extra: pageNav };
   const archived = knownTopics.filter((topic) => topic.archivedAt || (archivedTopics.some((item) => item.id === topic.id) && !topics.some((item) => item.id === topic.id)));
   const active = knownTopics.filter((topic) => !archived.includes(topic));
   const showTabs = !subView && !searching;
   return <section data-testid="work-context" className="work-context">
     <div className="work-context-frame">
       <div className="work-context-main">
-        <PanelHeader data-testid="context-toolbar" className="ctx-head" nav={nav} actions={headerActions}>
+        <PanelHeader data-testid="context-toolbar" className="ctx-head dovun-page-header" nav={nav} actions={headerActions}>
           {searchMode ? searchField : <div className="ctx-title-row">
             <h1 className="ctx-title">{viewTitle}</h1>
             <span className="ctx-title-sep" aria-hidden="true">/</span>

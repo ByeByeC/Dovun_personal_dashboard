@@ -5,6 +5,7 @@ import { useTranslation } from 'react-i18next';
 import { usePageContext } from '@/lib/assistant-context.js';
 import { Ellipsis, Pause, Play, SkipForward, Square, Timer } from 'lucide-react';
 import { PanelHeader } from '@/components/ui/panel-header.js';
+import { PageNavButton } from '@/components/layout/page-nav.js';
 import { useLocalDate, useFocusSessions, useTasks } from '@/hooks/useTodo.js';
 import { addDays, formatTime, mondayOf } from '@/lib/schedule.js';
 import { elapsedRatio, phaseLabel, type FocusPhase } from '@/lib/focus.js';
@@ -70,7 +71,7 @@ export function FocusPage({ presentation = 'direct', onExpand, onShrink, onClose
       <h2 className="min-w-0 flex-1 truncate text-sm font-semibold">{t('focus.title')}</h2>
     </PanelHeader>}
     <div className={compact ? 'glass-scrollbar min-h-0 flex-1 space-y-4 overflow-x-hidden overflow-y-auto p-3' : 'workspace-page mx-auto w-full max-w-5xl space-y-6'}>
-    {!compact && <PanelHeader as="div" className="gap-2" actions={settings} nav={presentation === 'expanded' && onShrink ? { shrink: { onClick: onShrink, label: t('focus.shrink') } } : undefined}><h1 className="truncate text-2xl font-semibold">{t('focus.title')}</h1></PanelHeader>}
+    {!compact && <PanelHeader as="div" className="dovun-page-header gap-2" actions={settings} nav={{ ...(presentation === 'expanded' && onShrink ? { shrink: { onClick: onShrink, label: t('focus.shrink') } } : {}), extra: <PageNavButton /> }}><h1 className="truncate">{t('focus.title')}</h1></PanelHeader>}
     <Surface as="section" tone="sheet" className={compact ? 'glass-subtle flex flex-col items-center gap-4 rounded-2xl p-4' : 'glass-subtle flex flex-col items-center gap-6 rounded-2xl p-4 sm:p-8'}>
       <div className={compact ? 'relative grid size-[180px] place-items-center' : 'relative grid size-[240px] place-items-center'}>
         <svg width={ring} height={ring} viewBox={`0 0 ${ring} ${ring}`} aria-hidden="true">

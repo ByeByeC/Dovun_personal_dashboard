@@ -71,7 +71,21 @@
 .assistant-navigation-sheet.glass-overlay[data-dragging] { box-shadow: inset -1px 0 0 var(--glass-highlight); }
 .assistant-navigation-sheet .app-sidebar { background: transparent; }
 
-/* The open drawer replaces the corner buttons. Keep the banner clear of its last link. */
+/* A source excerpt replaces the page, so its own banner sticks inside that scroller. */
+[data-source-view] > .source-view-banner {
+  position: sticky;
+  top: 0;
+  z-index: var(--layer-sticky);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: -20px -20px 12px;
+  padding: 12px 20px;
+  background: color-mix(in srgb, var(--glass-chrome-base, var(--background)) var(--glass-chrome-tint), transparent);
+  backdrop-filter: blur(var(--glass-chrome-blur)) saturate(1.5);
+  -webkit-backdrop-filter: blur(var(--glass-chrome-blur)) saturate(1.5);
+}
+/* The open drawer replaces the assistant ball. Keep the banner clear of its last link. */
 @media (max-width: 639px) {
   body:has(.assistant-navigation-sheet) [data-sonner-toaster][data-y-position='bottom'] {
     bottom: calc(8px + env(safe-area-inset-bottom));

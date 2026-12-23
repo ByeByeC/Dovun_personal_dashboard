@@ -8,6 +8,7 @@ import { toast } from 'sonner';
 import { api } from '@/lib/api.js';
 import { intlLocale, t } from '@/i18n/index.js';
 import { Button } from '@/components/ui/button.js';
+import { PageNavButton } from '@/components/layout/page-nav.js';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog.js';
 import { orchestrationStatusLabels } from './labels.js';
 import './worktrees.css';
@@ -35,8 +36,8 @@ export function WorktreesPage() {
   const { t: tr } = useTranslation('orchestration');
   const overview = useQuery({ queryKey: ['worktrees'], queryFn: () => api<NodeView[]>('/api/worktrees'), refetchInterval: (query) => (query.state.data ?? []).some((item) => item.refreshing || item.cleaning) ? 1500 : 10_000 });
   return <div className="workspace-page space-y-6 p-5 sm:p-7" aria-label={tr('worktrees.aria')}>
-    <div><h1 className="text-2xl font-semibold">{tr('worktrees.title')}</h1>
-      <p className="mt-1 text-sm text-muted-foreground">{tr('worktrees.intro')}</p></div>
+    <header className="dovun-page-header"><div className="flex items-start gap-2"><PageNavButton /><div className="min-w-0 flex-1"><h1>{tr('worktrees.title')}</h1>
+      <p className="mt-1 text-sm text-muted-foreground">{tr('worktrees.intro')}</p></div></div></header>
     {overview.isLoading && <p className="text-sm text-muted-foreground">{tr('worktrees.loading')}</p>}
     {overview.error && <p role="alert" className="text-sm text-destructive">{(overview.error as Error).message}</p>}
     {overview.data && !overview.data.length && <p className="workspace-sheet workspace-empty">{tr('worktrees.empty')}</p>}
