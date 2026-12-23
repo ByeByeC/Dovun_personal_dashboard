@@ -1,17 +1,44 @@
 import { describe, expect, it, vi } from 'vitest';
 import { statsInsight } from './stats-insight.js';
+import type { InsightStore, StoredInsight } from './stats-insight-store.js';
 import type { AiSection, FocusSection, PlanSection, TasksSection } from './stats-overview.js';
 
-// The insight cache is module-level and keyed by range, so every test that
-// counts model calls gets its own range.
+// Process state (running generations, recent failures) is module-level and keyed
+// by range, so every test that counts model calls gets its own range.
 let rangeSeq = 0;
 function freshRange() {
   rangeSeq += 1;
   const day = String(rangeSeq).padStart(2, '0');
   return { from: `2099-01-${day}`, to: `2099-01-${day}`, tz: 'Asia/Shanghai' };
 }
+const key = (range: { from: string; to: string; tz: string }) => `${range.from}|${range.to}|${range.tz}`;
+const NOW = new Date('2099-03-08T06:32:00Z');
+const HOUR = 3_600_000;
+const iso = (ms: number) => new Date(ms).toISOString();
 const pair = (value = 0, previous = 0) => ({ value, previous });
 const rate = (value: number | null = null) => ({ value, previous: null as number | null });
+
+/** A store that only lives in memory, so no test touches the data directory. */
+function memoryStore(saved: Record<string, StoredInsight> = {}) {
+  const entries = new Map(Object.entries(saved));
+  return {
+    entries,
+    load: async (key: string) => entries.get(key) ?? null,
+    save: async (key: string, entry: StoredInsight) => { entries.set(key, entry); },
+  } satisfies InsightStore & { entries: Map<string, StoredInsight> };
+}
+
+const OLD = { headline: '保存过的结论', notes: [] };
+const NEW = { headline: '重新生成后的结论', notes: [] };
+/** A saved conclusion generated `ms` before NOW. */
+const savedAgo = (ms: number): StoredInsight => ({ payload: OLD, generatedAt: iso(NOW.getTime() - ms) });
+
+/** Lets a background generation finish: waits for the model, then drains what follows the call. */
+async function settled(model: { complete: { mock: { calls: unknown[] } } }) {
+  await vi.waitFor(() => expect(model.complete.mock.calls.length).toBeGreaterThan(0));
+  await new Promise((resolve) => setTimeout(resolve, 0));
+}
+const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 function emptyTasks(): TasksSection {
   return { completedByDay: [], createdByDay: [], created: pair(), completed: pair(), overdue: 0, overdueTop: [], overdueOldestDays: 0, byTopic: [], byTag: [], estimatedCount: pair() };
@@ -50,6 +77,7 @@ function busyAi(): AiSection {
 }
 
 type ModelMessages = Array<{ role: 'system' | 'user'; content: string }>;
+type Deps = Partial<Parameters<typeof statsInsight>[1]>;
 
 const GOOD_JSON = JSON.stringify({
   headline: '近 7 天完成 18 项（↑23%），3 项逾期需要处理。',
@@ -61,22 +89,31 @@ const GOOD_JSON = JSON.stringify({
   ],
   extra: 'ignored',
 });
+const NEW_JSON = JSON.stringify({ ...NEW, extra: 'ignored' });
 
-function depsWith(overrides: Partial<Parameters<typeof statsInsight>[1]> = {}) {
+function depsWith(overrides: Deps = {}) {
   return {
-    now: new Date('2099-03-08T06:32:00Z'),
+    now: NOW,
+    store: memoryStore(),
     tasks: async () => busyTasks(),
     focus: async () => busyFocus(),
     plan: async () => busyPlan(),
     ai: async () => busyAi(),
-    model: { complete: vi.fn(async (_messages: ModelMessages) => ({ text: GOOD_JSON })) },
+    model: { complete: vi.fn(async (_messages: ModelMessages, _signal?: AbortSignal) => ({ text: GOOD_JSON })) },
     ...overrides,
   };
 }
 
+/** A model call the test holds open until it releases the gate. */
+function gatedModel(text: string) {
+  let release = () => {};
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  return { model: { complete: vi.fn(async () => { await gate; return { text }; }) }, release: () => release() };
+}
+
 describe('statsInsight', () => {
   it('empty workspace resolves sparse without calling the model', async () => {
-    const model = { complete: vi.fn(async (_messages: ModelMessages) => ({ text: GOOD_JSON })) };
+    const model = { complete: vi.fn(async (_messages: ModelMessages, _signal?: AbortSignal) => ({ text: GOOD_JSON })) };
     const deps = depsWith({ model, tasks: async () => emptyTasks(), focus: async () => emptyFocus(), plan: async () => emptyPlan(), ai: async () => emptyAi() });
     const result = await statsInsight(freshRange(), deps);
     expect(result).toEqual({ insight: null, reason: 'sparse' });
@@ -94,7 +131,7 @@ describe('statsInsight', () => {
   });
 
   it('sends a compact digest with the key numbers', async () => {
-    const model = { complete: vi.fn(async (_messages: ModelMessages) => ({ text: GOOD_JSON })) };
+    const model = { complete: vi.fn(async (_messages: ModelMessages, _signal?: AbortSignal) => ({ text: GOOD_JSON })) };
     await statsInsight(freshRange(), depsWith({ model }));
     const messages = model.complete.mock.calls[0]![0];
     expect(String(messages[0]?.content)).toContain('[统计洞察]');
@@ -106,9 +143,9 @@ describe('statsInsight', () => {
     expect(digest).not.toContain('byDay');
   });
 
-  it('serves the same range from cache until refreshed', async () => {
+  it('serves the same range from the saved conclusion until refreshed', async () => {
     const range = freshRange();
-    const model = { complete: vi.fn(async (_messages: ModelMessages) => ({ text: GOOD_JSON })) };
+    const model = { complete: vi.fn(async (_messages: ModelMessages, _signal?: AbortSignal) => ({ text: GOOD_JSON })) };
     const deps = depsWith({ model });
     const first = await statsInsight(range, deps);
     const second = await statsInsight(range, deps);
@@ -120,17 +157,146 @@ describe('statsInsight', () => {
   });
 
   it('joins an in-flight generation for the same range', async () => {
-    let release = () => {};
-    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const gated = gatedModel(GOOD_JSON);
     const range = freshRange();
-    const model = { complete: vi.fn(async (_messages: ModelMessages) => { await gate; return { text: GOOD_JSON }; }) };
-    const deps = depsWith({ model });
+    const deps = depsWith({ model: gated.model });
     const first = statsInsight(range, deps);
     const second = statsInsight(range, deps);
-    release();
+    gated.release();
     const [left, right] = await Promise.all([first, second]);
     expect(left.insight).toEqual(right.insight);
+    expect(gated.model.complete).toHaveBeenCalledTimes(1);
+  });
+
+  it('serves a conclusion saved 11 hours 59 minutes ago without calling the model', async () => {
+    const model = { complete: vi.fn(async (_messages: ModelMessages, _signal?: AbortSignal) => ({ text: NEW_JSON })) };
+    const range = freshRange();
+    const result = await statsInsight(range, depsWith({ model, store: memoryStore({ [key(range)]: savedAgo(12 * HOUR - 60_000) }) }));
+    expect(result).toEqual({ insight: OLD, generatedAt: iso(NOW.getTime() - 12 * HOUR + 60_000) });
+    expect(model.complete).not.toHaveBeenCalled();
+  });
+
+  it('returns a conclusion saved 12 hours ago at once and regenerates in the background', async () => {
+    const model = { complete: vi.fn(async (_messages: ModelMessages, _signal?: AbortSignal) => ({ text: NEW_JSON })) };
+    const range = freshRange();
+    const deps = depsWith({ model, store: memoryStore({ [key(range)]: savedAgo(12 * HOUR) }) });
+    const first = await statsInsight(range, deps);
+    expect(first).toEqual({ insight: OLD, generatedAt: savedAgo(12 * HOUR).generatedAt, refreshing: true });
+    await settled(model);
+    const second = await statsInsight(range, deps);
+    expect(second).toEqual({ insight: NEW, generatedAt: NOW.toISOString() });
     expect(model.complete).toHaveBeenCalledTimes(1);
+    await expect(deps.store.load(key(range))).resolves.toEqual({ payload: NEW, generatedAt: NOW.toISOString() });
+  });
+
+  it('joins a background regeneration instead of calling the model again', async () => {
+    const gated = gatedModel(NEW_JSON);
+    const range = freshRange();
+    const deps = depsWith({ model: gated.model, store: memoryStore({ [key(range)]: savedAgo(12 * HOUR) }) });
+    const first = await statsInsight(range, deps);
+    const second = await statsInsight(range, deps);
+    expect(first).toMatchObject({ insight: OLD, refreshing: true });
+    expect(second).toMatchObject({ insight: OLD, refreshing: true });
+    await vi.waitFor(() => expect(gated.model.complete).toHaveBeenCalledTimes(1));
+    gated.release();
+    await flush();
+    expect(await statsInsight(range, deps)).toMatchObject({ insight: NEW });
+    expect(gated.model.complete).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the old conclusion and backs off after a failed regeneration', async () => {
+    const model = { complete: vi.fn(async () => { throw new Error('模型网络请求失败'); }) };
+    const range = freshRange();
+    const deps = depsWith({ model, store: memoryStore({ [key(range)]: savedAgo(12 * HOUR) }) });
+    expect(await statsInsight(range, deps)).toMatchObject({ insight: OLD, refreshing: true });
+    await settled(model);
+    expect(await statsInsight(range, deps)).toEqual({ insight: OLD, generatedAt: savedAgo(12 * HOUR).generatedAt });
+    expect(model.complete).toHaveBeenCalledTimes(1);
+    // Ten minutes later the range is generated again.
+    expect(await statsInsight(range, { ...deps, now: new Date(NOW.getTime() + 10 * 60_000) })).toMatchObject({ insight: OLD, refreshing: true });
+    await settled(model);
+    expect(model.complete).toHaveBeenCalledTimes(2);
+  });
+
+  it('answers no-model once a background regeneration finds no model configured', async () => {
+    const model = { complete: vi.fn(async (_messages: ModelMessages, _signal?: AbortSignal) => { throw new Error('未配置模型服务'); }) };
+    const range = freshRange();
+    const deps = depsWith({ model, store: memoryStore({ [key(range)]: savedAgo(12 * HOUR) }) });
+    expect(await statsInsight(range, deps)).toMatchObject({ insight: OLD, refreshing: true });
+    await settled(model);
+    expect(await statsInsight(range, deps)).toEqual({ insight: null, reason: 'no-model' });
+    expect(model.complete).toHaveBeenCalledTimes(1);
+    // A minute later the model is probed again and works now.
+    model.complete.mockImplementation(async () => ({ text: NEW_JSON }));
+    const later = { ...deps, now: new Date(NOW.getTime() + 60_001) };
+    expect(await statsInsight(range, later)).toMatchObject({ insight: OLD, refreshing: true });
+    await settled(model);
+    expect(await statsInsight(range, later)).toMatchObject({ insight: NEW });
+  });
+
+  it('keeps the old conclusion without reporting progress once the range has no data left', async () => {
+    const model = { complete: vi.fn(async (_messages: ModelMessages, _signal?: AbortSignal) => ({ text: NEW_JSON })) };
+    const range = freshRange();
+    const deps = depsWith({ model, store: memoryStore({ [key(range)]: savedAgo(12 * HOUR) }), tasks: async () => emptyTasks(), focus: async () => emptyFocus(), plan: async () => emptyPlan(), ai: async () => emptyAi() });
+    expect(await statsInsight(range, deps)).toMatchObject({ insight: OLD, refreshing: true });
+    await flush();
+    expect(await statsInsight(range, deps)).toEqual({ insight: OLD, generatedAt: savedAgo(12 * HOUR).generatedAt });
+    expect(model.complete).not.toHaveBeenCalled();
+  });
+
+  it('does not call the model again for a range that just failed', async () => {
+    const model = { complete: vi.fn(async () => { throw new Error('模型网络请求失败'); }) };
+    const range = freshRange();
+    const deps = depsWith({ model });
+    expect(await statsInsight(range, deps)).toEqual({ insight: null, reason: 'failed' });
+    expect(await statsInsight(range, deps)).toEqual({ insight: null, reason: 'failed' });
+    expect(model.complete).toHaveBeenCalledTimes(1);
+    // A manual retry is not held back, and neither is an automatic one ten minutes later.
+    expect(await statsInsight(range, { ...deps, refresh: true })).toEqual({ insight: null, reason: 'failed' });
+    expect(await statsInsight(range, { ...deps, now: new Date(NOW.getTime() + 10 * 60_000) })).toEqual({ insight: null, reason: 'failed' });
+    expect(model.complete).toHaveBeenCalledTimes(3);
+  });
+
+  it('manual re-analysis joins a running generation', async () => {
+    const gated = gatedModel(GOOD_JSON);
+    const range = freshRange();
+    const deps = depsWith({ model: gated.model });
+    const first = statsInsight(range, deps);
+    const manual = statsInsight(range, { ...deps, refresh: true });
+    gated.release();
+    const [left, right] = await Promise.all([first, manual]);
+    expect(right.insight).toEqual(left.insight);
+    expect(gated.model.complete).toHaveBeenCalledTimes(1);
+  });
+
+  it('manual re-analysis regenerates a fresh conclusion and saves it', async () => {
+    const model = { complete: vi.fn(async (_messages: ModelMessages, _signal?: AbortSignal) => ({ text: NEW_JSON })) };
+    const range = freshRange();
+    const deps = depsWith({ model, store: memoryStore({ [key(range)]: savedAgo(HOUR) }) });
+    expect(await statsInsight(range, { ...deps, refresh: true })).toEqual({ insight: NEW, generatedAt: NOW.toISOString() });
+    expect(await statsInsight(range, deps)).toEqual({ insight: NEW, generatedAt: NOW.toISOString() });
+    expect(model.complete).toHaveBeenCalledTimes(1);
+  });
+
+  it('manual re-analysis failure leaves the saved conclusion untouched', async () => {
+    const model = { complete: vi.fn(async () => { throw new Error('模型网络请求失败'); }) };
+    const range = freshRange();
+    const deps = depsWith({ model, store: memoryStore({ [key(range)]: savedAgo(HOUR) }) });
+    expect(await statsInsight(range, { ...deps, refresh: true })).toEqual({ insight: null, reason: 'failed' });
+    expect(await statsInsight(range, deps)).toEqual({ insight: OLD, generatedAt: savedAgo(HOUR).generatedAt });
+    expect(model.complete).toHaveBeenCalledTimes(1);
+  });
+
+  it('cancels a model that never answers at the deadline and settles', async () => {
+    const signalSeen = vi.fn();
+    const model = { complete: vi.fn((_messages: ModelMessages, signal?: AbortSignal) => new Promise<never>((_resolve, reject) => { signalSeen(signal); signal!.addEventListener('abort', () => reject(signal!.reason)); })) };
+    const range = freshRange();
+    const deps = depsWith({ model, modelDeadlineMs: 20, store: memoryStore({ [key(range)]: savedAgo(12 * HOUR) }) });
+    expect(await statsInsight(range, deps)).toMatchObject({ insight: OLD, refreshing: true });
+    await vi.waitFor(() => expect(signalSeen.mock.calls[0]?.[0]?.aborted).toBe(true));
+    await flush();
+    expect(await statsInsight(range, deps)).toEqual({ insight: OLD, generatedAt: savedAgo(12 * HOUR).generatedAt });
+    expect(await statsInsight(freshRange(), depsWith({ model, modelDeadlineMs: 20 }))).toEqual({ insight: null, reason: 'failed' });
   });
 
   it('unconfigured model resolves no-model', async () => {
@@ -150,7 +316,7 @@ describe('statsInsight', () => {
 
   it('every section failing resolves failed without calling the model', async () => {
     const boom = async () => { throw new Error('boom'); };
-    const model = { complete: vi.fn(async (_messages: ModelMessages) => ({ text: GOOD_JSON })) };
+    const model = { complete: vi.fn(async (_messages: ModelMessages, _signal?: AbortSignal) => ({ text: GOOD_JSON })) };
     const deps = depsWith({ model, tasks: boom, focus: boom, plan: boom, ai: boom });
     expect(await statsInsight(freshRange(), deps)).toEqual({ insight: null, reason: 'failed' });
     expect(model.complete).not.toHaveBeenCalled();
@@ -158,7 +324,7 @@ describe('statsInsight', () => {
 
   it('survives one section failing and analyzes the rest', async () => {
     const focus = async () => { throw new Error('boom'); };
-    const model = { complete: vi.fn(async (_messages: ModelMessages) => ({ text: GOOD_JSON })) };
+    const model = { complete: vi.fn(async (_messages: ModelMessages, _signal?: AbortSignal) => ({ text: GOOD_JSON })) };
     const result = await statsInsight(freshRange(), depsWith({ model, focus }));
     expect(result.insight?.headline).toContain('18 项');
     const digest = String(model.complete.mock.calls[0]![0][1]?.content ?? '');

@@ -4,12 +4,14 @@
  * 200 so the banner can choose between hiding (sparse, no model) and offering a
  * retry (failed); only an invalid range throws.
  *
- * The cache is in-memory on purpose: insights are derived commentary, the range
- * set is small, and a table would add a migration for data we can regenerate.
- * Same-range requests that arrive while a generation is in flight share it.
+ * Conclusions are saved in the deployment's data directory (see stats-insight-store)
+ * and stay fresh for 12 hours. A saved conclusion past its freshness is returned
+ * at once with `refreshing: true` while a new one is generated in the background,
+ * so entering the page never waits for the model once a conclusion exists.
  */
 import { MemoryModelAdapter, type MemoryCompletion } from './auto-memory-model.js';
 import { loadAi, loadFocus, loadPlan, loadTasks, parseOverviewQuery, type AiSection, type FocusSection, type OverviewRange, type PlanSection, type TasksSection } from './stats-overview.js';
+import { sharedInsightStore, type InsightStore } from './stats-insight-store.js';
 
 export type StatsInsightNote = { tone: 'warn' | 'info' | 'idea'; label: string; text: string };
 export type StatsInsightPayload = { headline: string; notes: StatsInsightNote[] };
@@ -17,15 +19,22 @@ export type StatsInsightResult = {
   insight: StatsInsightPayload | null;
   reason?: 'sparse' | 'no-model' | 'failed';
   generatedAt?: string;
+  /** A new conclusion is being generated in the background; ask again shortly. */
+  refreshing?: boolean;
 };
 
-type InsightModel = { complete(messages: Array<{ role: 'system' | 'user'; content: string }>): Promise<MemoryCompletion> };
+type InsightModel = { complete(messages: Array<{ role: 'system' | 'user'; content: string }>, signal?: AbortSignal): Promise<MemoryCompletion> };
 
-const INSIGHT_TTL_MS = 60 * 60 * 1000;
-const INSIGHT_CACHE_MAX = 24;
+const INSIGHT_TTL_MS = 12 * 60 * 60 * 1000;
+const MODEL_DEADLINE_MS = 60 * 1000;
+/** How long a range waits before generating again after it could not. Probing for a model or for data costs no model call, so it repeats sooner. */
+const RETRY_MS: Record<NonNullable<StatsInsightResult['reason']>, number> = { failed: 10 * 60_000, 'no-model': 60_000, sparse: 60_000 };
 const MAX_NOTES = 4;
-const cache = new Map<string, { payload: StatsInsightPayload; generatedAt: string }>();
+
+// Process state, deliberately not persisted: one generation per range at a time,
+// and when a range last failed to generate. A restart retries at most once more.
 const inflight = new Map<string, Promise<StatsInsightResult>>();
+const failures = new Map<string, { reason: NonNullable<StatsInsightResult['reason']>; at: number }>();
 
 const SYSTEM_PROMPT = [
   '[统计洞察] 你是任务工作台的统计分析师，只根据给出的数字写分析，不编造数据。',
@@ -112,6 +121,9 @@ function parseInsight(text: string): StatsInsightPayload | null {
 export type StatsInsightDeps = {
   now?: Date;
   model?: InsightModel;
+  store?: InsightStore;
+  /** Overrides the model call deadline; tests use a short one. */
+  modelDeadlineMs?: number;
   tasks?: (range: OverviewRange) => Promise<TasksSection>;
   focus?: (range: OverviewRange) => Promise<FocusSection>;
   plan?: (range: OverviewRange) => Promise<PlanSection>;
@@ -120,54 +132,84 @@ export type StatsInsightDeps = {
 
 function cacheKey(range: Pick<OverviewRange, 'from' | 'to' | 'tz'>) { return `${range.from}|${range.to}|${range.tz}`; }
 
+/** Reads the four sections and asks the model once. The call is cancelled at the deadline so a hung model cannot hold the range. */
+async function analyze(range: OverviewRange, options: StatsInsightDeps): Promise<StatsInsightResult> {
+  const [tasks, focus, plan, ai] = await Promise.allSettled([
+    (options.tasks ?? loadTasks)(range),
+    (options.focus ?? loadFocus)(range),
+    (options.plan ?? loadPlan)(range),
+    (options.ai ?? loadAi)(range),
+  ]);
+  const settled = [tasks, focus, plan, ai].map((result) => result.status === 'fulfilled' ? result.value : null);
+  if (settled.every((section) => section == null)) return { insight: null, reason: 'failed' };
+  const [taskSection, focusSection, planSection, aiSection] = settled as [TasksSection | null, FocusSection | null, PlanSection | null, AiSection | null];
+  if (sectionsAreEmpty(taskSection, focusSection, planSection, aiSection)) return { insight: null, reason: 'sparse' };
+  const digest = buildDigest(range, taskSection, focusSection, planSection, aiSection);
+  let completion: MemoryCompletion;
+  try {
+    completion = await (options.model ?? new MemoryModelAdapter()).complete([
+      { role: 'system', content: SYSTEM_PROMPT },
+      { role: 'user', content: JSON.stringify(digest) },
+    ], AbortSignal.timeout(options.modelDeadlineMs ?? MODEL_DEADLINE_MS));
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    if (message.includes('未配置模型')) return { insight: null, reason: 'no-model' };
+    console.error(`[stats-insight] model call failed: ${message}`);
+    return { insight: null, reason: 'failed' };
+  }
+  const payload = parseInsight(completion.text);
+  if (!payload) {
+    console.error('[stats-insight] model returned unusable JSON');
+    return { insight: null, reason: 'failed' };
+  }
+  return { insight: payload, generatedAt: (options.now ?? new Date()).toISOString() };
+}
+
+/** The single generation path: first analysis, background refresh and manual re-analysis all share it. */
+function generate(range: OverviewRange, key: string, options: StatsInsightDeps, store: InsightStore): Promise<StatsInsightResult> {
+  const run = (async (): Promise<StatsInsightResult> => {
+    try {
+      const result = await analyze(range, options);
+      if (result.insight) {
+        failures.delete(key);
+        await store.save(key, { payload: result.insight, generatedAt: result.generatedAt! });
+      } else if (result.reason) {
+        failures.set(key, { reason: result.reason, at: (options.now ?? new Date()).getTime() });
+      }
+      return result;
+    } finally {
+      inflight.delete(key);
+    }
+  })();
+  inflight.set(key, run);
+  return run;
+}
+
 export async function statsInsight(query: { from: string; to: string; tz: string }, options: { refresh?: boolean } & StatsInsightDeps = {}): Promise<StatsInsightResult> {
   const range = parseOverviewQuery(query, options.now);
   const key = cacheKey(range);
-  if (!options.refresh) {
-    const hit = cache.get(key);
-    if (hit && Date.now() - Date.parse(hit.generatedAt) < INSIGHT_TTL_MS) return { insight: hit.payload, generatedAt: hit.generatedAt };
+  const store = options.store ?? sharedInsightStore();
+  const now = () => (options.now ?? new Date()).getTime();
+
+  // Manual re-analysis joins a running generation for the range, or starts one regardless of freshness or backoff.
+  if (options.refresh) return inflight.get(key) ?? generate(range, key, options, store);
+
+  const stored = await store.load(key);
+  if (!stored) {
+    // Nothing saved: generate now, but do not call the model again for a range that just failed.
+    const failure = failures.get(key);
+    if (failure?.reason === 'failed' && now() - failure.at < RETRY_MS.failed) return { insight: null, reason: 'failed' };
+    return inflight.get(key) ?? generate(range, key, options, store);
   }
-  const pending = inflight.get(key);
-  if (pending && !options.refresh) return pending;
-  const run = (async (): Promise<StatsInsightResult> => {
-    const [tasks, focus, plan, ai] = await Promise.allSettled([
-      (options.tasks ?? loadTasks)(range),
-      (options.focus ?? loadFocus)(range),
-      (options.plan ?? loadPlan)(range),
-      (options.ai ?? loadAi)(range),
-    ]);
-    const settled = [tasks, focus, plan, ai].map((result) => result.status === 'fulfilled' ? result.value : null);
-    if (settled.every((section) => section == null)) return { insight: null, reason: 'failed' };
-    const [taskSection, focusSection, planSection, aiSection] = settled as [TasksSection | null, FocusSection | null, PlanSection | null, AiSection | null];
-    if (sectionsAreEmpty(taskSection, focusSection, planSection, aiSection)) return { insight: null, reason: 'sparse' };
-    const digest = buildDigest(range, taskSection, focusSection, planSection, aiSection);
-    let completion: MemoryCompletion;
-    try {
-      completion = await (options.model ?? new MemoryModelAdapter()).complete([
-        { role: 'system', content: SYSTEM_PROMPT },
-        { role: 'user', content: JSON.stringify(digest) },
-      ]);
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      if (message.includes('未配置模型')) return { insight: null, reason: 'no-model' };
-      console.error(`[stats-insight] model call failed: ${message}`);
-      return { insight: null, reason: 'failed' };
-    }
-    const payload = parseInsight(completion.text);
-    if (!payload) {
-      console.error('[stats-insight] model returned unusable JSON');
-      return { insight: null, reason: 'failed' };
-    }
-    const generatedAt = (options.now ?? new Date()).toISOString();
-    cache.delete(key);
-    cache.set(key, { payload, generatedAt });
-    while (cache.size > INSIGHT_CACHE_MAX) cache.delete(cache.keys().next().value!);
-    return { insight: payload, generatedAt };
-  })();
-  if (!options.refresh) inflight.set(key, run);
-  try {
-    return await run;
-  } finally {
-    if (!options.refresh) inflight.delete(key);
+  if (now() - Date.parse(stored.generatedAt) < INSIGHT_TTL_MS) return { insight: stored.payload, generatedAt: stored.generatedAt };
+
+  // Past freshness: answer with the saved conclusion and regenerate behind it, unless it just could not.
+  const old = { insight: stored.payload, generatedAt: stored.generatedAt };
+  if (inflight.has(key)) return { ...old, refreshing: true };
+  const failure = failures.get(key);
+  if (failure && now() - failure.at < RETRY_MS[failure.reason]) {
+    return failure.reason === 'no-model' ? { insight: null, reason: 'no-model' } : old;
   }
+  void generate(range, key, options, store).catch(() => undefined);
+  return { ...old, refreshing: true };
 }

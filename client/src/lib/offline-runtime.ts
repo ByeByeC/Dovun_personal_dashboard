@@ -335,9 +335,12 @@ export async function restoreOfflineBrowserReplica(network: NetworkApi): Promise
 export function browserReplica() { return current; }
 export function pauseBrowserReplica() { current?.pause(); fileScope(null); }
 export async function offlineRequest(path: string, init?: RequestInit) { return current?.request(path, init); }
-export const cacheableOfflineRead = (path: string, method = 'GET') => method.toUpperCase() === 'GET' && /^\/api\/(?:conversations(?:\/|\?|$)|v1\/library(?:\/|\?|$)|v1\/knowledge(?:\/|\?|$)|v1\/assistant\/sources\/|tasks\/[^/]+\/(?:activity|topic-history|ai-history)(?:\?|$)|plan\/|focus-sessions(?:\?|$)|stats\/|skills(?:\/|\?|$))/.test(path)
+// An explicit refresh asks for a fresh answer, so an older cached one must never stand in for it.
+export const cacheableOfflineRead = (path: string, method = 'GET') => method.toUpperCase() === 'GET' && !/[?&]refresh=1(?:&|$)/.test(path) && /^\/api\/(?:conversations(?:\/|\?|$)|v1\/library(?:\/|\?|$)|v1\/knowledge(?:\/|\?|$)|v1\/assistant\/sources\/|tasks\/[^/]+\/(?:activity|topic-history|ai-history)(?:\?|$)|plan\/|focus-sessions(?:\?|$)|stats\/|skills(?:\/|\?|$))/.test(path)
   && !/\/(?:file|download|raw)(?:\?|$)/.test(path)
   // Commit receipts must be fresh; binary originals are handled by the scoped binary relay cache.
   && !/^\/api\/v1\/library\/resources\/(?:receipts\/|[^/]+\/versions\/[^/]+\/(?:original|source-original)(?:\?|$))/.test(path);
 export async function cachedOfflineRead(path: string, runtime: BrowserOfflineRuntime | null) { return runtime?.store.cached(runtime.scope, path); }
-export async function cacheOfflineRead(path: string, value: unknown, runtime: BrowserOfflineRuntime | null) { if (runtime) await runtime.store.cache(runtime.scope, path, value).catch(() => {}); }
+/** A response that only reports a running refresh must never be replayed, or polling would read it back for as long as the network is down. */
+export const transientOfflineRead = (path: string, value: unknown) => /^\/api\/stats\/insight\?/.test(path) && (value as { data?: { refreshing?: unknown } } | undefined)?.data?.refreshing === true;
+export async function cacheOfflineRead(path: string, value: unknown, runtime: BrowserOfflineRuntime | null) { if (runtime && !transientOfflineRead(path, value)) await runtime.store.cache(runtime.scope, path, value).catch(() => {}); }

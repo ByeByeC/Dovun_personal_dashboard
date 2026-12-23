@@ -7,6 +7,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 import { toast } from 'sonner';
 import { workspaceReadBoundary } from '@/lib/workspace-read-boundary.js';
+import { excludesStatsInsight, STATS_INSIGHT_QUERY_KEY } from '@/components/stats/stats-insight-query.js';
 
 /** 任务文字保存等高频变更只刷新任务相关查询；未挂载的 query 失效只标脏、不发请求。 */
 const TASK_SCOPES = ['tasks', 'task', 'changes', 'task-topic-history', 'trash'] as const;
@@ -30,7 +31,7 @@ export function useWorkspaceEvents() {
   const client = useQueryClient();
   const editor = useEditorRuntime();
   useEffect(() => {
-    const refresh = () => { if (document.visibilityState === 'visible') void client.invalidateQueries(); };
+    const refresh = () => { if (document.visibilityState === 'visible') void client.invalidateQueries({ predicate: excludesStatsInsight }); };
     const replicaRefresh = (event: Event) => { if ((event as CustomEvent).detail?.rowsChanged !== false) refresh(); };
     const events = new EventSource('/api/v1/events', { withCredentials: true });
     const notified = new Set<string>();
@@ -66,7 +67,7 @@ export function useWorkspaceEvents() {
       if (pendingAll) {
         pendingAll = false;
         pending.clear();
-        void client.invalidateQueries();
+        void client.invalidateQueries({ predicate: excludesStatsInsight });
         return;
       }
       const scopes = [...pending];
@@ -80,7 +81,8 @@ export function useWorkspaceEvents() {
       if (timer === undefined) timer = window.setTimeout(flush, COALESCE_MS);
       try {
         const event = JSON.parse(message.data);
-        if (event.kind === 'sync-binding') workspaceReadBoundary.invalidate();
+        // 换了绑定的工作区后，同一区间的日期键会继续显示原工作区的结论，所以定向移除。
+        if (event.kind === 'sync-binding') { workspaceReadBoundary.invalidate(); void client.removeQueries({ queryKey: [STATS_INSIGHT_QUERY_KEY] }); }
         if (event.kind === 'delivery' && typeof event.deliveryId === 'string' && typeof event.commandId === 'string') {
           void attention(event.deliveryId, event.commandId).catch(() => { /* Surface remains recoverable from the inbox. */ });
         }

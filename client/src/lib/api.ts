@@ -367,4 +367,6 @@ export type StatsInsightResponse = {
   insight: { headline: string; notes: StatsInsightNote[] } | null;
   reason?: 'sparse' | 'no-model' | 'failed';
   generatedAt?: string;
+  /** A new conclusion is being generated in the background; ask again shortly. */
+  refreshing?: boolean;
 };

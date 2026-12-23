@@ -1,5 +1,5 @@
 import { runtimeEnv, runtimeSetting } from '../shared/runtime-env.js';
-import { existsSync, readdirSync, renameSync } from 'node:fs';
+import { existsSync, readdirSync, renameSync, rmSync } from 'node:fs';
 import { mkdir, mkdtemp, readdir, readFile, rename, rm, stat, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -13,6 +13,7 @@ import { serverVersion } from './security.js';
 import { desktopDataDir } from './desktop-paths.js';
 import { knowledgeStorageRoot } from './knowledge-blobs.js';
 import { mergeSnapshotDatabase } from './snapshot-merge.js';
+import { insightStorePath } from './stats-insight-store.js';
 
 const appVersion = serverVersion;
 
@@ -203,6 +204,8 @@ export function applyPendingImport() {
   if (!existsSync(pending)) return false;
   try { renameSync(live, `${live}.before-import`); } catch { /* First boot has no live database. */ }
   renameSync(pending, live);
+  // Saved stats insights describe the data that was just replaced, and no request has loaded them yet.
+  rmSync(insightStorePath(), { force: true });
   console.log('已应用导入的快照数据库');
   return true;
 }

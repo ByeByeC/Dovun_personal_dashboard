@@ -129,7 +129,10 @@ describe('snapshot import', () => {
     expect(backups.length).toBe(1);
 
     expect(existsSync(`${join(target, 'agent-studio.db')}.pending-import`)).toBe(true);
+    // Saved stats insights describe the data that was just replaced.
+    writeFileSync(join(target, 'data', 'stats-insights.json'), JSON.stringify({ version: 1, insights: {} }));
     expect(snapshots.applyPendingImport()).toBe(true);
+    expect(existsSync(join(target, 'data', 'stats-insights.json'))).toBe(false);
     expect(existsSync(join(target, 'agent-studio.db'))).toBe(true);
 
     const restored = new PrismaClient({ datasourceUrl: process.env.DATABASE_URL });
