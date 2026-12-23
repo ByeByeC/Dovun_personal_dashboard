@@ -117,6 +117,7 @@ it('keeps Claude Code internal rows out of imported titles and user bubbles', as
       { id: 'u-limit', type: 'agentMessage', phase: 'commentary', text: claudeNotice.taskLimited },
     ]);
     expect(turns[2].items[1]).toEqual({ id: 'msg_3', type: 'agentMessage', phase: 'commentary', text: claudeNotice.requestFailed });
+    expect(turns[2]).toMatchObject({ status: 'failed', error: claudeNotice.requestFailed });
     expect(turns[6]).toMatchObject({ status: 'interrupted', items: [{}, { phase: 'commentary', text: claudeNotice.requestLimited }] });
     // Pasted user content is kept verbatim; only the native internal rows are checked for leaks.
     const serialized = JSON.stringify(page.data.filter((turn) => !['u-paste', 'u-bare', 'u-stdout2', 'u-caveat2'].includes(turn.id)));

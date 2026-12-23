@@ -63,7 +63,7 @@ function rowStatus(value: unknown): HarnessTurn['status'] {
 }
 
 export function zcodeTurns(rows: unknown) {
-  const turns = new Map<string, { id: string; status: HarnessTurn['status']; items: Array<Record<string, unknown>> }>();
+  const turns = new Map<string, { id: string; status: HarnessTurn['status']; sourceCommandId?: string; error?: unknown; items: Array<Record<string, unknown>> }>();
   for (const row of items(rows)) {
     const id = text(row.productTurnId) || text(row.turnId);
     if (!id) continue;
@@ -72,6 +72,8 @@ export function zcodeTurns(rows: unknown) {
     turns.set(id, turn);
     if (row.kind === 'turnHeader') {
       turn.status = rowStatus(row.state);
+      turn.sourceCommandId = text(row.sourceCommandId);
+      turn.error = row.error;
       continue;
     }
     const itemId = text(row.entityId) || (Number.isSafeInteger(row.rowId) ? 'zcode-row-' + row.rowId : '');

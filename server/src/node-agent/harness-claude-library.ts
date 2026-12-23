@@ -225,14 +225,16 @@ export async function readClaudeTurns(id: string, cwd: string, cursor: string | 
   const summary = await readClaudeThread(id, cwd);
   if (!summary) return { data: [], nextCursor: null };
   if ((await stat(summary.path)).size > 64 * 1024 * 1024) throw new CodexRejected('这条 Claude Code 历史过大，请在本机查看');
-  const turns: Array<{ id: string; status: 'completed' | 'interrupted'; items: Array<Record<string, unknown>> }> = [];
+  const turns: Array<{ id: string; status: 'completed' | 'interrupted' | 'failed'; error?: string; items: Array<Record<string, unknown>> }> = [];
   let current: typeof turns[number] | undefined;
   let foundCursor = !cursor, afterCommand = false;
   for await (const row of transcript(summary.path)) {
     const message = asObject(row.message);
     const key = text(row.uuid);
     const body = content(message.content).slice(0, HARNESS_TEXT_LIMIT);
-    if (row.sessionId !== id || !key || !body) continue;
+    if (row.sessionId !== id || !key) continue;
+    const notice = row.type === 'assistant' ? claudeApiErrorNotice(row, body) : null;
+    if (!body && !notice) continue;
     const user = userRow(row, afterCommand);
     if (user && user.kind !== 'hidden') afterCommand = user.kind === 'command';
     if (user?.kind === 'prompt' || user?.kind === 'command') {
@@ -242,13 +244,17 @@ export async function readClaudeTurns(id: string, cwd: string, cursor: string | 
       turns.push(current);
       if (turns.length > limit + 1) turns.shift();
     } else if (user?.kind === 'interrupt') {
-      if (current) current.status = 'interrupted';
+      if (current) {
+        current.status = 'interrupted';
+        delete current.error;
+      }
     } else if (user?.kind === 'notice') {
       // Background-task wake-ups belong to the turn they report on; only failures leave a one-line status.
       if (current && user.text) current.items.push({ id: key, type: 'agentMessage', phase: 'commentary', text: user.text });
     } else if (row.type === 'assistant' && current) {
-      current.status = 'completed';
-      const notice = claudeApiErrorNotice(row, body);
+      current.status = notice ? 'failed' : 'completed';
+      if (notice) current.error = notice;
+      else delete current.error;
       const part = notice ? { id: text(message.id) || key, type: 'agentMessage', phase: 'commentary', text: notice }
         : { id: text(message.id) || key, type: 'agentMessage', text: body };
       const index = current.items.findIndex((item) => item.id === part.id);

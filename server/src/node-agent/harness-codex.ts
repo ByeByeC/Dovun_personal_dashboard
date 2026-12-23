@@ -6,11 +6,14 @@ import { createInterface } from 'node:readline';
 import { Agent, WebSocket } from 'undici';
 import { providerEnvironment } from '../runner/environment.js';
 import { resolveLocalCli } from './cli.js';
+import { nativeFailureSummary } from './harness-native-failure.js';
 
 type RpcId = string | number;
 type JsonObject = Record<string, unknown>;
 export type HarnessNotification = (method: string, params: JsonObject, id?: RpcId) => void;
-export type HarnessRuntime = Pick<CodexAppServer, 'request' | 'reply' | 'unsupported' | 'pid' | 'close'>;
+export type HarnessRuntime = Pick<CodexAppServer, 'request' | 'reply' | 'unsupported' | 'pid' | 'close'> & {
+  hasUnsettledTurn?(): boolean;
+};
 
 export function asObject(value: unknown): JsonObject {
   return value && typeof value === 'object' && !Array.isArray(value) ? value as JsonObject : {};
@@ -23,6 +26,7 @@ export class CodexAppServer {
   private active = true;
   private closing = false;
   private readonly pending = new Map<number, {
+    method: string;
     resolve: (value: JsonObject) => void;
     reject: (error: Error) => void;
     timer: NodeJS.Timeout;
@@ -71,7 +75,10 @@ export class CodexAppServer {
     if (!pending) return;
     this.pending.delete(message.id);
     clearTimeout(pending.timer);
-    if (message.error) pending.reject(new CodexRejected(`${this.name} 拒绝了操作，请刷新会话状态后重试`));
+    if (message.error) {
+      const detail = this.name === 'Codex' && pending.method === 'turn/start' ? nativeFailureSummary(message.error) : '';
+      pending.reject(new CodexRejected(detail || `${this.name} 拒绝了操作，请刷新会话状态后重试`));
+    }
     else pending.resolve(asObject(message.result));
   }
 
@@ -150,7 +157,7 @@ export class CodexAppServer {
         this.pending.delete(id);
         reject(new Error(`${this.name} 响应超时，操作结果待核实`));
       }, 15_000);
-      this.pending.set(id, { resolve, reject, timer });
+      this.pending.set(id, { method, resolve, reject, timer });
       void this.write({ id, method, params }).catch(() => this.fail());
     });
   }

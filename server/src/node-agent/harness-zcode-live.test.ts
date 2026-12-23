@@ -314,15 +314,15 @@ async function openFixture(input: {
   let emit: (wire: Record<string, unknown>) => void = () => { throw new Error('fixture wire is not ready'); };
   const resumes: unknown[] = [];
   const commands: Record<string, unknown>[] = [];
-  const publish = (next?: { revision?: number; config?: Record<string, unknown>; rows?: Record<string, unknown>[]; sessionId?: string }) => {
+  const publish = (next?: { revision?: number; config?: Record<string, unknown>; rows?: Record<string, unknown>[]; sessionId?: string; control?: Record<string, unknown> }) => {
     const nextRevision = next?.revision ?? revision;
     cursor = nextRevision;
     emit({ topic, subscriptionId, wireVersion: 3, kind: 'complete', frame: { topic, subscriptionId, fromSeq: 0, toSeq: nextRevision, payload: {
       kind: 'snapshot', snapshot: { sessionId: next?.sessionId ?? threadId, revision: nextRevision, config: next?.config ?? config,
-        rows: { window: next?.rows ?? rows }, pendingInteractions: [] },
+        rows: { window: next?.rows ?? rows }, pendingInteractions: [], control: next?.control },
     } } });
   };
-  const request = vi.fn(async (name: string, arg: Record<string, unknown>) => {
+  const request = vi.fn(async (name: string, arg: Record<string, unknown>): Promise<Record<string, unknown>> => {
     if (name === 'session/list') return { sessions: [{ sessionId: threadId, workspace, updatedAt: 1 }] };
     if (name === 'session/resume') {
       resumes.push(arg.sessionId);
@@ -505,4 +505,72 @@ it('keeps history and the previous selection when a change is rejected, stale, o
     expect(JSON.stringify(settings)).not.toContain('desktop-only-model');
     await expect(unsupported.live.selectPermission({ permissionMode: 'guarded' }, 'modes', settings.revision)).rejects.toThrow('本机不支持这个会话操作');
   } finally { await unsupported.live.close(); }
+});
+
+it('checks the original ZCode command after lost receipt and protects it until its native failure', async () => {
+  const fixture = await openFixture({
+    threadId: 'sess_receipt',
+    control: { resume: 'ok', registry: 'ok', command: 'accept' },
+    config: { provider: 'glm', model: 'GLM-4.6' },
+    available: [fixtureModel('glm', 'GLM-4.6', ['low'], 'low')],
+  });
+  const { live, request, publish } = fixture;
+  const normal = request.getMockImplementation()!;
+  let originalVisible = false;
+  const failedAt = 1770000000000;
+  const original = [
+    { rowId: 1, kind: 'turnHeader', turnId: 'original', sourceCommandId: 'original-command', state: 'running' },
+    { rowId: 2, kind: 'userInput', turnId: 'original', sourceCommandId: 'original-command', text: 'same prompt' },
+  ];
+  request.mockImplementation(async (method, params) => {
+    if (method === 'v4/command') throw new Error('native response timed out');
+    if (method === 'v4/commands/query') return { results: [
+      { key: { sessionId: 'another-session', commandId: 'original-command' }, result: { commandId: 'original-command', status: 'accepted' } },
+    ] };
+    if (method === 'v4/conversation/resync') {
+      publish({ revision: 12, rows: originalVisible ? original : [
+        { ...original[0], sourceCommandId: 'another-command', turnId: 'unrelated' },
+        { ...original[1], sourceCommandId: 'another-command', turnId: 'unrelated' },
+      ] });
+      return {};
+    }
+    return normal(method, params);
+  });
+  try {
+    await expect(live.send('same prompt', 'original-command')).rejects.toThrow('native response timed out');
+    expect(request).toHaveBeenCalledWith('v4/commands/query', { commands: [{ sessionId: 'sess_receipt', commandId: 'original-command' }] });
+    expect(request.mock.calls.filter(([method]) => method === 'v4/conversation/resync')).toHaveLength(1);
+    expect(live.hasUnsettledTurn()).toBe(true);
+    await expect(live.send('same prompt', 'original-command')).rejects.toThrow('操作结果待核实');
+    originalVisible = true;
+    publish({ revision: 13, rows: original });
+    await expect(live.send('same prompt', 'original-command')).resolves.toBe('duplicate');
+    publish({ revision: 14, rows: [{ ...original[0], state: 'failed', endedAt: failedAt }, original[1]],
+      control: { lastError: { at: failedAt, code: 'fault.provider.overloaded',
+        message: 'Provider overloaded Bearer fixture-token', detail: 'raw-response-body' } } });
+    expect((await live.view()).view.turn).toEqual({
+      id: 'original', status: 'failed', error: 'fault.provider.overloaded · Provider overloaded [REDACTED]',
+    });
+    expect(live.hasUnsettledTurn()).toBe(false);
+    expect(request.mock.calls.filter(([method]) => method === 'v4/command')).toHaveLength(1);
+    request.mockImplementation(async (method, params) => {
+      if (method === 'v4/command') throw new Error('second response lost');
+      if (method === 'v4/commands/query') return { results: [{ key: { sessionId: 'sess_receipt', commandId: 'second-command' },
+        result: { commandId: 'second-command', status: 'accepted' }, turn: { turnId: 'second', state: 'running' } }] };
+      if (method === 'v4/conversation/resync') {
+        publish({ revision: 15, rows: [
+          { ...original[0], state: 'failed', endedAt: failedAt }, original[1],
+          { rowId: 3, kind: 'turnHeader', turnId: 'second', sourceCommandId: 'second-command', state: 'running' },
+        ] });
+        return {};
+      }
+      return normal(method, params);
+    });
+    await expect(live.send('second prompt', 'second-command')).resolves.toBe('accepted');
+    expect((await live.view()).view.turns).toMatchObject([
+      { id: 'original', status: 'failed', error: 'fault.provider.overloaded · Provider overloaded [REDACTED]' },
+      { id: 'second', status: 'inProgress' },
+    ]);
+    expect(request.mock.calls.filter(([method]) => method === 'v4/command')).toHaveLength(2);
+  } finally { await live.close(); }
 });

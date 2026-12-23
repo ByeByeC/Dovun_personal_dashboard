@@ -14,6 +14,7 @@ import { zcodeHarnessTool } from './harness-zcode-tools.js';
 import { readHarnessArtifacts } from './harness-artifacts.js';
 import { codexInput } from './harness-files.js';
 import { codexText as text, codexItems as items, codexMessage as message, codexTurn as turn, projectCodexHistory } from './harness-history.js';
+import { nativeFailureSummary } from './harness-native-failure.js';
 import { assertNativeThreadIdle, readProjectThread } from './harness-library.js';
 import { changeClaudeSelection, changeCodexSelection, changeGrokSelection, changeKimiSelection, changeOpenCodeSelection, sameOpenCodeSelection, codexModelId, codexTurnSettings, openCodeSelection, readClaudePermissionModes, readClaudeSettings, readCodexSelection, readCodexSettings, readDshSettings, readGrokSettings, readKimiSettings, readOpenCodeSettings } from './harness-settings.js';
 import { codexHarnessTool, harnessFilePaths, harnessFileDiffs, harnessOutput } from './harness-tools.js';
@@ -80,6 +81,7 @@ export class HarnessController {
   private opening: Promise<HarnessRuntime> | null = null;
   private appClose: Promise<void> | null = null;
   private view = emptyView();
+  private codexFailure?: { turnId: string; detail: string };
   private restoredClients = new Set<string>();
   private approvals = new Map<string, { id: RpcId; method: string; permissions: Record<string, unknown> }>();
   private approvalAcks = new Map<RpcId, { requestId: string; finish: (error?: unknown) => void }>();
@@ -931,13 +933,22 @@ export class HarnessController {
       return;
     }
     const turnId = text(params.turnId);
+    if (this.harness === 'codex' && method === 'error' && params.willRetry === false
+        && turnId && this.view.turn?.id === turnId && this.view.turn.status === 'inProgress') {
+      const detail = nativeFailureSummary(params.error);
+      if (detail) this.codexFailure = { turnId, detail };
+      return;
+    }
     if (method === 'turn/started' || method === 'turn/completed') {
-      const change = turn(asObject(params.turn), this.harness);
+      const native = asObject(params.turn);
+      const recentError = this.codexFailure;
+      const change = turn(recentError && native.id === recentError.turnId && native.status === 'failed' && !native.error
+        ? { ...native, error: recentError.detail } : native, this.harness);
       if (!change || this.view.turns?.some((prior) => prior.id === change.id
           && (prior.status === 'completed' || prior.status === 'failed' || prior.status === 'interrupted'))) return;
-      if (this.harness === 'zcode' && change.status === 'failed') change.error = new Error('ZCode 当前轮执行失败，请检查本机模型和登录状态').message;
       if (method === 'turn/completed' && this.view.turn?.id !== change.id) return;
       if (method === 'turn/completed') {
+        this.codexFailure = undefined;
         this.approvals.clear();
         this.fileChanges.clear();
       }
@@ -1126,7 +1137,7 @@ export class HarnessController {
   parkIfIdle() {
     if (this.stopped || this.work || this.upload || this.events.length || this.approvalAcks.size || this.historyRead
         || this.workspace && this.binding?.queue?.items[0]?.status === 'queued'
-        || this.view.turn?.status === 'inProgress' || this.view.approvals.length || Date.now() - this.lastWork < 120_000) return;
+        || this.app?.hasUnsettledTurn?.() || this.view.turn?.status === 'inProgress' || this.view.approvals.length || Date.now() - this.lastWork < 120_000) return;
     return this.close(Boolean(this.app && this.binding && !this.snapshotNeeded));
   }
 

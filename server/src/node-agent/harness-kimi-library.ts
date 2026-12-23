@@ -5,6 +5,7 @@ import { assertAllowed } from './git.js';
 import { codexItems as items, codexText as text } from './harness-history.js';
 import { HARNESS_TEXT_LIMIT } from './harness-protocol.js';
 import { openKimiAcp } from './harness-kimi-client.js';
+import { kimiUserText, readKimiRecordedTurns, type KimiRecordedTurn } from './harness-kimi-history.js';
 
 type Frame = Record<string, unknown>;
 export type KimiToolState = {
@@ -18,7 +19,7 @@ export type KimiToolState = {
   diffs?: Array<{ path: string; oldText: string; newText: string }>;
   locations?: string[];
 };
-type TurnRow = { id: string; status: 'completed' | 'interrupted'; items: Frame[] };
+type TurnRow = { id: string; status: 'completed' | 'interrupted' | 'failed'; error?: string; items: Frame[] };
 type Summary = { sessionId: string; cwd: string; title: string; updatedAt: number };
 
 function failure(error: unknown): never {
@@ -140,12 +141,13 @@ export function kimiToolItem(state: KimiToolState, completed: boolean): Frame {
   return { ...base, type: 'dynamicToolCall', tool: state.title || kind, ...(completed && output ? { output: output.slice(-24_000) } : {}) };
 }
 
-export function kimiHistoryTurns(updates: Frame[], sessionId: string) {
+export function kimiHistoryTurns(updates: Frame[], sessionId: string, recorded: KimiRecordedTurn[] = []) {
   const turns: TurnRow[] = [];
   let current: TurnRow | undefined;
   let tools = new Map<string, KimiToolState>();
   let run: { id: string; text: string; thought: boolean } | undefined;
   let runs = 0;
+  let replayedInput = '';
   const closeRun = (final: boolean) => {
     if (!current || !run) return;
     const item = { id: run.id, type: 'agentMessage', text: run.text.slice(0, HARNESS_TEXT_LIMIT),
@@ -159,18 +161,23 @@ export function kimiHistoryTurns(updates: Frame[], sessionId: string) {
     const update = params.update as Frame ?? {};
     const kind = text(update.sessionUpdate);
     if (kind === 'user_message_chunk') {
-      const body = text((update.content as Frame)?.text);
-      if (!body.trim() || /^\s*<system-reminder>[\s\S]*<\/system-reminder>\s*$/.test(body)) continue;
+      const body = kimiUserText((update.content as Frame)?.text);
+      if (!body) continue;
       // The previous turn's last answer is still buffered in `run`; commit it before deciding whether this
       // user chunk starts a new turn, otherwise two native turns replay as one.
       closeRun(true);
-      if (!current || current.items.some((item) => item.type !== 'userMessage')) {
+      const previousInput = recorded[turns.length - 1]?.input;
+      if (!current || previousInput && replayedInput === previousInput || current.items.some((item) => item.type !== 'userMessage')) {
+        if (recorded.length && current && previousInput !== replayedInput) return kimiHistoryTurns(updates, sessionId);
         const id = `kimi-turn-${turns.length + 1}`;
         current = { id, status: 'interrupted', items: [{ id: `${id}:user`, type: 'userMessage', content: [] }] };
         turns.push(current);
         tools = new Map();
         runs = 0;
+        replayedInput = '';
       }
+      replayedInput += body;
+      if (recorded.length && !recorded[turns.length - 1]?.input.startsWith(replayedInput)) return kimiHistoryTurns(updates, sessionId);
       const user = current.items[0];
       (user.content as Frame[]).push({ type: 'text', text: body.slice(0, HARNESS_TEXT_LIMIT) });
       continue;
@@ -204,14 +211,24 @@ export function kimiHistoryTurns(updates: Frame[], sessionId: string) {
     }
   }
   closeRun(true);
-  for (const turn of turns) {
-    if (turn.items.some((item) => item.type !== 'userMessage')) turn.status = 'completed';
+  if (recorded.length && (turns.length !== recorded.length || replayedInput !== recorded.at(-1)?.input)) {
+    return kimiHistoryTurns(updates, sessionId);
+  }
+  for (const [index, turn] of turns.entries()) {
+    const native = recorded[index];
+    if (native?.status) {
+      turn.status = native.status;
+      if (native.error) turn.error = native.error;
+      for (const item of turn.items) {
+        if (item.phase === 'final_answer') item.phase = 'commentary';
+      }
+    } else if (turn.items.some((item) => item.type !== 'userMessage')) turn.status = 'completed';
   }
   return turns;
 }
 
-export function kimiTurnPage(updates: Frame[], id: string, cursor: string | null, limit: number) {
-  const turns = kimiHistoryTurns(updates, id);
+export function kimiTurnPage(updates: Frame[], id: string, cursor: string | null, limit: number, recorded?: KimiRecordedTurn[]) {
+  const turns = kimiHistoryTurns(updates, id, recorded);
   const end = cursor ? turns.findIndex((turn) => turn.id === cursor) : turns.length;
   if (end === -1) throw new CodexRejected('历史页已变化，请从最新一页重新读取');
   const start = Math.max(0, end - limit);
@@ -226,5 +243,5 @@ export async function readKimiTurns(id: string, cwd: string, cursor: string | nu
   await withKimi(cwd, updates, async (acp) => {
     await acp.request('session/load', { sessionId: id, cwd, mcpServers: [] }, 120_000);
   });
-  return kimiTurnPage(updates, id, cursor, limit);
+  return kimiTurnPage(updates, id, cursor, limit, await readKimiRecordedTurns(id, cwd));
 }

@@ -3,6 +3,7 @@ import { createInterface } from 'node:readline';
 import { DatabaseSync } from 'node:sqlite';
 import { asObject, CodexRejected, type HarnessNotification } from './harness-codex.js';
 import { codexItems as items, codexText as text, projectCodexHistory } from './harness-history.js';
+import { nativeFailureSummary } from './harness-native-failure.js';
 import { resolveZCode, withZCode, zcodeSessionStore } from './harness-zcode-client.js';
 import { readZCodeRows, readZCodeThread, zcodeTurns } from './harness-zcode-library.js';
 import { ZCodeLiveConversation, type ZCodeSessionTarget } from './harness-zcode-live.js';
@@ -45,10 +46,41 @@ async function readNativeSessionState(installation: Awaited<ReturnType<typeof re
   } finally { db?.close(); }
 }
 
+function readOriginalMessage(path: string, threadId: string, after?: number, prompt?: string, ownerPid?: number) {
+  let db: DatabaseSync | undefined;
+  try {
+    db = new DatabaseSync(path, { readOnly: true });
+    db.exec('PRAGMA busy_timeout=250');
+    if (after === undefined) {
+      const last = db.prepare('SELECT max(sequence) AS sequence FROM message WHERE session_id = ?').get(threadId);
+      return { sequence: Number(last?.sequence ?? -1), id: '' };
+    }
+    if (ownerPid !== undefined && !db.prepare('SELECT 1 FROM session_runtime_presence WHERE session_id = ? AND process_id = ?')
+      .get(threadId, ownerPid)) return;
+    const users = db.prepare(`SELECT id, sequence FROM message WHERE session_id = ? AND sequence > ?
+      AND json_extract(data, '$.role') = 'user' ORDER BY sequence LIMIT 2`).all(threadId, after);
+    const user = users[0];
+    if (users.length !== 1 || typeof user?.id !== 'string' || typeof user.sequence !== 'number') return;
+    const parts = db.prepare(`SELECT json_extract(data, '$.text') AS text FROM part
+      WHERE session_id = ? AND message_id = ? AND json_extract(data, '$.type') = 'text' ORDER BY sequence`).all(threadId, user.id);
+    if (parts.map((part) => part.text).join('\n') !== prompt) return;
+    const assistant = db.prepare(`SELECT json_extract(data, '$.error') AS error FROM message
+      WHERE session_id = ? AND sequence > ? AND json_extract(data, '$.parentID') = ?
+      ORDER BY sequence DESC LIMIT 1`).get(threadId, user.sequence, user.id);
+    return { id: user.id, sequence: user.sequence,
+      ...(typeof assistant?.error === 'string' ? { error: nativeFailureSummary(JSON.parse(assistant.error)) } : {}) };
+  } catch {
+    // Older stores can lack the message projection. The child stream remains authoritative.
+    return undefined;
+  } finally { db?.close(); }
+}
+
 type Running = {
   child: ChildProcessWithoutNullStreams;
   done: Promise<void>;
   turnId: string;
+  streamTurnId?: string;
+  error?: string;
   interrupted: boolean;
   sawResult: boolean;
   failed: boolean;
@@ -67,6 +99,7 @@ export class ZCodeHarnessRuntime {
     private readonly disconnected: () => void, private readonly liveEnabled: boolean, private readonly nativePermissions = () => false) {}
 
   get attached() { return this.live?.connected === true; }
+  hasUnsettledTurn() { return this.running !== null || this.live?.hasUnsettledTurn() === true; }
 
   liveView() { return this.live?.connected ? this.live.view() : undefined; }
 
@@ -150,7 +183,7 @@ export class ZCodeHarnessRuntime {
       case 'turn/start':
         if (this.live?.connected) return this.live.send(text(items(params.input)[0]?.text), text(params.clientUserMessageId))
           .then(() => ({ nativeDelivery: true }));
-        return this.start(threadId, text(items(params.input)[0]?.text));
+        return this.start(threadId, text(items(params.input)[0]?.text), text(params.clientUserMessageId));
       case 'turn/interrupt':
         if (this.live?.connected) return this.live.stop(text(params.commandId), text(params.turnId)).then(() => ({}));
         return this.interrupt(text(params.turnId));
@@ -159,10 +192,13 @@ export class ZCodeHarnessRuntime {
     }
   }
 
-  private async start(threadId: string, prompt: string) {
+  private async start(threadId: string, prompt: string, commandId: string) {
     if (!threadId || !prompt.trim() || this.running) throw new CodexRejected('本机不支持这个会话操作');
     const installation = await resolveZCode();
     const { mode } = await readNativeSessionState(installation, this.cwd, threadId);
+    const path = zcodeSessionStore(installation, this.cwd);
+    const baseline = readOriginalMessage(path, threadId)?.sequence;
+    const original = (ownerPid?: number) => baseline === undefined ? undefined : readOriginalMessage(path, threadId, baseline, prompt, ownerPid);
     const { node, script, env } = installation;
     const child = spawn(node, ['-e', readPrompt, script, '--resume', threadId, '--output-format', 'stream-json',
       '--mode', mode, '--no-color'], { cwd: this.cwd, env, windowsHide: true, stdio: 'pipe' });
@@ -174,13 +210,29 @@ export class ZCodeHarnessRuntime {
       accepted = resolve;
       unknown = reject;
     });
-    const deadline = setTimeout(() => unknown(new Error('ZCode 开始新一轮的结果待核实')), 15_000);
+    const accept = (id: string) => {
+      clearTimeout(deadline);
+      if (current.turnId) return;
+      current.turnId = id;
+      const turn = { id, status: 'inProgress' };
+      this.emit('turn/started', { threadId, turn });
+      this.emit('item/completed', { threadId, turnId: id, item: { id: id + ':input', type: 'userMessage',
+        clientId: commandId, content: [{ type: 'text', text: prompt }] } });
+      accepted({ turn });
+    };
+    const deadline = setTimeout(() => {
+      const persisted = child.pid ? original(child.pid) : undefined;
+      if (persisted) accept(persisted.id);
+      else unknown(new Error('ZCode 开始新一轮的结果待核实'));
+    }, 15_000);
     const current: Running = {
       child, turnId: '', interrupted: false, sawResult: false, failed: false, receivedText: false, tools: new Map(),
       done: new Promise((resolve) => child.once('close', (code) => {
         clearTimeout(deadline);
         lines.close();
+        const persisted = current.turnId && (code !== 0 || current.failed || !current.sawResult) ? original() : undefined;
         if (!current.turnId) unknown(new Error('ZCode 开始新一轮的结果待核实'));
+        current.error ||= persisted?.error;
         void this.finish(threadId, current, code).catch(() => undefined).finally(() => {
           if (this.running === current) this.running = null;
           resolve();
@@ -192,10 +244,7 @@ export class ZCodeHarnessRuntime {
       let event: Record<string, unknown>;
       try { event = asObject(JSON.parse(line)); } catch { return; }
       if (event.sessionId !== threadId) return;
-      this.receive(current, event, threadId, prompt, (id) => {
-        clearTimeout(deadline);
-        accepted({ turn: { id, status: 'inProgress' } });
-      });
+      this.receive(current, event, threadId, accept);
     });
     child.on('error', () => unknown(new Error('ZCode 开始新一轮的结果待核实')));
     child.stdin.on('error', () => unknown(new Error('ZCode 开始新一轮的结果待核实')));
@@ -214,26 +263,28 @@ export class ZCodeHarnessRuntime {
         if (view.turn?.status === 'completed' && await this.replaceHistory(run.turnId, view)) return;
       } catch { /* Keep the streamed response available when the history read fails. */ }
     }
-    this.emit('turn/completed', { threadId, turn: { id: run.turnId, status } });
+    this.emit('turn/completed', { threadId, turn: { id: run.turnId, status, ...(run.error ? { error: run.error } : {}) } });
   }
 
-  private receive(run: Running, event: Record<string, unknown>, threadId: string, prompt: string, accepted: (turnId: string) => void) {
-    const turnId = text(event.turnId);
-    if (!turnId) return;
-    if (!run.turnId && (event.type === 'turn.started' || event.type === 'result')) {
-      run.turnId = turnId;
-      this.emit('turn/started', { threadId, turn: { id: turnId, status: 'inProgress' } });
-      this.emit('item/completed', { threadId, turnId, item: { id: turnId + ':input', type: 'userMessage', content: [{ type: 'text', text: prompt }] } });
-      accepted(turnId);
+  private receive(run: Running, event: Record<string, unknown>, threadId: string, accepted: (turnId: string) => void) {
+    const nativeId = text(event.turnId);
+    if (!nativeId) return;
+    if (!run.streamTurnId && (event.type === 'turn.started' || event.type === 'result' || event.type === 'turn.failed')) {
+      run.streamTurnId = nativeId;
+      accepted(nativeId);
     }
-    if (run.turnId !== turnId) return;
+    if (run.streamTurnId !== nativeId) return;
+    const turnId = run.turnId;
     const payload = asObject(event.payload);
     const itemId = turnId + ':answer';
     if (event.type === 'model.streaming' && payload.kind === 'text_delta' && typeof payload.delta === 'string') {
       run.receivedText = true;
       this.emit('item/agentMessage/delta', { threadId, turnId, itemId, delta: payload.delta });
     }
-    if (event.type === 'turn.failed') run.failed = true;
+    if (event.type === 'turn.failed') {
+      run.failed = true;
+      run.error = nativeFailureSummary(payload.error ?? event.error ?? payload);
+    }
     if (event.type === 'tool.updated') this.receiveTool(run, threadId, payload);
     if (event.type === 'result') {
       run.sawResult = true;

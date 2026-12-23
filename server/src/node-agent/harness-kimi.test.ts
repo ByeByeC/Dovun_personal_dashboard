@@ -16,7 +16,7 @@ let directory = '';
 let cwd = '';
 let store = '';
 let notifications: Recorded[] = [];
-const knobs = ['HARNESS_TEST_KIMI_ASK', 'HARNESS_TEST_KIMI_HOLD', 'HARNESS_TEST_KIMI_LOCKED', 'HARNESS_TEST_KIMI_NO_IMAGE', 'HARNESS_TEST_KIMI_NO_MODEL', 'HARNESS_TEST_KIMI_CATALOG'];
+const knobs = ['HARNESS_TEST_KIMI_ASK', 'HARNESS_TEST_KIMI_HOLD', 'HARNESS_TEST_KIMI_LOCKED', 'HARNESS_TEST_KIMI_NO_IMAGE', 'HARNESS_TEST_KIMI_NO_MODEL', 'HARNESS_TEST_KIMI_CATALOG', 'HARNESS_TEST_KIMI_WIRE_FAILURE'];
 
 const until = async (check: () => boolean) => {
   const deadline = Date.now() + 10_000;
@@ -260,4 +260,37 @@ it('recovers missing ACP current model independently of the selectable catalogue
       });
     } finally { await restored.close(); }
   } finally { await app.close(); }
+});
+
+it('restores the failed Kimi turn and retains a later successful repeat of the same prompt', async () => {
+  await start({ HARNESS_TEST_KIMI_WIRE_FAILURE: '1' });
+  const live = runtime();
+  const text = 'repeat exactly';
+  let threadId: string;
+  try {
+    threadId = await started(live);
+    await send(live, threadId, 'failed-command', text);
+    expect(await settled('failed-command')).toMatchObject({
+      status: 'failed', error: expect.stringContaining('Model busy at [REDACTED] [REDACTED]'),
+    });
+    await send(live, threadId, 'succeeded-command', text);
+    expect(await settled('succeeded-command')).toMatchObject({ status: 'completed' });
+  } finally { await live.close(); }
+
+  const reopened = runtime();
+  try {
+    await reopened.request('thread/resume', { threadId });
+    const page = await reopened.request('thread/turns/list', { threadId, limit: 10 });
+    expect(page.data).toMatchObject([
+      { id: 'kimi-turn-2', status: 'completed' },
+      { id: 'kimi-turn-1', status: 'failed',
+        error: 'provider.api_error · Model busy at [REDACTED] [REDACTED]',
+        items: [{ type: 'userMessage' }, { type: 'agentMessage', phase: 'commentary', text: 'Partial thought' }] },
+    ]);
+    expect(JSON.stringify(page.data)).not.toMatch(/private\.invalid|fixture-token|provider body/);
+  } finally { await reopened.close(); }
+  const history = await readKimiTurns(threadId, cwd, null, 1);
+  expect(history.nextCursor).toBe('kimi-turn-2');
+  const failed = await readKimiTurns(threadId, cwd, history.nextCursor, 1);
+  expect(failed.data[0]).toMatchObject({ id: 'kimi-turn-1', status: 'failed' });
 });

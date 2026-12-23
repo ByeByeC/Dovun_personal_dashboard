@@ -3,6 +3,8 @@ import { AcpConnection, AcpError } from './harness-acp.js';
 import { asObject, CodexRejected, type HarnessNotification, type HarnessRuntime } from './harness-codex.js';
 import { codexItems as items, codexText as text } from './harness-history.js';
 import { openKimiAcp } from './harness-kimi-client.js';
+import { readKimiRecordedTurns } from './harness-kimi-history.js';
+import { nativeFailureSummary } from './harness-native-failure.js';
 import {
   kimiToolFeed, kimiToolItem, kimiTurnPage, readKimiThread, type KimiToolState,
 } from './harness-kimi-library.js';
@@ -239,7 +241,7 @@ export class KimiHarnessRuntime implements HarnessRuntime {
     try {
       const loaded = await acp.request('session/load', { sessionId: threadId, cwd: this.cwd, mcpServers: [] }, 120_000).catch(failure);
       this.adopt(loaded, threadId);
-      return kimiTurnPage(updates, threadId, cursor, limit);
+      return kimiTurnPage(updates, threadId, cursor, limit, await readKimiRecordedTurns(threadId, this.cwd));
     } finally { this.replay = null; }
   }
 
@@ -279,8 +281,8 @@ export class KimiHarnessRuntime implements HarnessRuntime {
     this.turn = null;
     const detail = error instanceof AcpError && /authentication required/i.test(error.message)
       ? 'Kimi Code 需要登录，请先在本机终端运行 kimi login'
-      : error instanceof Error ? error.message : 'Kimi Code 当前轮执行失败';
-    this.emit('turn/completed', { turn: { id: turn.id, status, ...(status === 'failed' ? { error: detail.slice(0, 500) } : {}) } });
+      : nativeFailureSummary(error instanceof AcpError ? error : error instanceof Error ? error.message : stopReason);
+    this.emit('turn/completed', { turn: { id: turn.id, status, ...(status === 'failed' && detail ? { error: detail } : {}) } });
   }
 
   async request(method: string, params: Frame): Promise<Frame> {

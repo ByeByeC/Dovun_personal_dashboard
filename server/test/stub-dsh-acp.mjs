@@ -141,6 +141,10 @@ async function run(id, text) {
     throw [-32602, 'fixture prompt rejected before admission'];
   }
   let current = patch(id, { running: true, turn: found.turn + 1, step: 0, cancel: false });
+  const gate = process.env.HARNESS_TEST_DSH_ADMISSION_GATE;
+  if (gate) {
+    while (!existsSync(gate)) await new Promise((resolve) => setTimeout(resolve, 25));
+  }
   const messageId = 'user_' + randomUUID().slice(0, 8);
   record(current, { type: 'user/message', data: { content: [{ type: 'text', text }], source: { kind: 'user' }, role: 'user', id: messageId } });
   toBridge({ event: 'prompt', sessionId: id, messageId });

@@ -1,6 +1,7 @@
 #!/usr/bin/env node
-import { existsSync, readFileSync, writeFileSync, realpathSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync, realpathSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
+import { join } from 'node:path';
 
 // Minimal Kimi Code 2.6.3 ACP fixture. Its store is test-only and does not imitate Kimi's private disk format.
 if (process.argv.includes('--version')) {
@@ -102,6 +103,29 @@ async function run(sessionId, prompt) {
     if (session(sessionId).cancel) stopReason = 'cancelled';
   }
   const answer = stopReason === 'cancelled' ? '已打断' : images.length ? 'Kimi stub 收到图片' : 'Kimi stub 记得 ' + text;
+  if (process.env.HARNESS_TEST_KIMI_WIRE_FAILURE === '1') {
+    const wire = join(process.env.KIMI_CODE_HOME, 'sessions', 'wd_fixture', 'session_' + sessionId, 'agents', 'main');
+    mkdirSync(wire, { recursive: true });
+    const turnId = current.turns.length + 1;
+    const failed = turnId === 1;
+    const error = { code: 'provider.api_error', message: 'Model busy at https://private.invalid Bearer fixture-token',
+      details: 'do not expose provider body' };
+    if (failed) {
+      update(sessionId, { sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'Partial thought' } });
+      items.push({ type: 'thought', text: 'Partial thought' });
+    } else {
+      update(sessionId, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: answer } });
+      items.push({ type: 'answer', text: answer });
+    }
+    appendFileSync(join(wire, 'wire.jsonl'), [
+      { type: 'environment.set_binding', cwd: current.cwd },
+      { type: 'turn.prompt', turnId, input: prompt, origin: { kind: 'user' } },
+      { type: 'turn.ended', turnId, reason: failed ? 'failed' : 'completed', ...(failed ? { error } : {}) },
+    ].map((entry) => JSON.stringify(entry)).join('\n') + '\n');
+    patch(sessionId, { running: false, turns: [...session(sessionId).turns, { user: prompt, items }] });
+    if (failed) throw [-32603, error.message];
+    return 'end_turn';
+  }
   if (stopReason !== 'cancelled') {
     update(sessionId, { sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: '先核对请求' } });
     update(sessionId, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: answer.slice(0, 5) } });

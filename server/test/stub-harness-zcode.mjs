@@ -28,6 +28,22 @@ if (promptArgument !== undefined) {
   const turnId = 'turn-' + (original.rows.length + 1);
   const text = 'ZCode remembers ' + original.rows.find((row) => row.kind === 'userInput')?.text + ' · ' + prompt;
   const event = (type, payload) => output({ type, sessionId: threadId, turnId, payload });
+  const receiptGate = process.env.HARNESS_TEST_ZCODE_RECEIPT_GATE;
+  if (receiptGate) {
+    const native = new DatabaseSync(process.env.ZCODE_SESSION_DB_PATH);
+    native.prepare('INSERT INTO session_runtime_presence VALUES (?, ?)').run(threadId, process.pid);
+    native.prepare('INSERT INTO message VALUES (?, ?, ?, ?)').run('native-user', threadId, 2, JSON.stringify({ role: 'user' }));
+    native.prepare('INSERT INTO part VALUES (?, ?, ?, ?)').run(threadId, 'native-user', 1, JSON.stringify({ type: 'text', text: prompt }));
+    for (let attempt = 0; attempt < 200 && !existsSync(receiptGate); attempt++) {
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+    event('turn.started');
+    event('model.streaming', { kind: 'text_delta', delta: 'partial reply' });
+    event('turn.failed', { error: { type: 'Unavailable', message: 'Provider busy Bearer fixture-secret', stack: 'private-stack' } });
+    native.prepare('DELETE FROM session_runtime_presence WHERE session_id = ?').run(threadId);
+    native.close();
+    process.exit(1);
+  }
   event('turn.started');
   const toolCallId = 'local-command';
   const command = 'printf fixture';

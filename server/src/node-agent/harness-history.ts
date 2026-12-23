@@ -1,4 +1,5 @@
 import { asObject } from './harness-codex.js';
+import { nativeFailureSummary } from './harness-native-failure.js';
 import { dshTurnError } from './harness-dsh-failure.js';
 import { readHarnessArtifacts } from './harness-artifacts.js';
 import { codexHarnessTool } from './harness-tools.js';
@@ -107,7 +108,13 @@ export function codexTurn(value: Record<string, unknown>, harness: HarnessKind =
   if (status === 'failed' && harness === 'opencode' && codexText(value.error)) {
     return { id, status, error: codexText(value.error).slice(0, 500) };
   }
-  if (status === 'failed') return { id, status, error: harness === 'dsh' ? dshTurnError(value.dshFailure) : `${harnessNames[harness]} 当前轮执行失败` };
+  if (status === 'failed') {
+    if (harness === 'dsh') return { id, status, error: dshTurnError(value.dshFailure) };
+    const detail = harness === 'codex' || harness === 'zcode' || harness === 'kimi' ? nativeFailureSummary(value.error)
+      : harness === 'claude' ? codexText(value.error) : '';
+    return { id, status, error: detail || (harness === 'zcode'
+      ? 'ZCode 当前轮执行失败，请检查本机模型和登录状态' : `${harnessNames[harness]} 当前轮执行失败`) };
+  }
   return { id, status: 'unknown' };
 }
 

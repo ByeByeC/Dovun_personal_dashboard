@@ -19,7 +19,7 @@ vi.setConfig({ testTimeout: 15_000 });
 const stub = fileURLToPath(new URL('../../test/stub-dsh-acp.mjs', import.meta.url));
 const knobs = ['HARNESS_TEST_DSH_LOCKED', 'HARNESS_TEST_DSH_ASK', 'HARNESS_TEST_DSH_HOLD', 'HARNESS_TEST_DSH_NO_BRIDGE',
   'HARNESS_TEST_DSH_COMMIT_ORDER', 'HARNESS_TEST_DSH_NO_MODEL', 'HARNESS_TEST_DSH_CATALOG', 'HARNESS_TEST_DSH_PROMPT_FAILURE',
-  'HARNESS_TEST_DSH_SAVE_GATE', 'HARNESS_TEST_DSH_VERSION'];
+  'HARNESS_TEST_DSH_SAVE_GATE', 'HARNESS_TEST_DSH_VERSION', 'HARNESS_TEST_DSH_ADMISSION_GATE'];
 const model = '["stub","stub-model"]';
 
 type Recorded = { method: string; params: Record<string, unknown>; id?: number | string };
@@ -558,3 +558,40 @@ it('refreshes the DSH bridge registry without changing the current session prese
     expect(notifications).toEqual([]);
   } finally { await app.close(); bridge.mockRestore(); }
 });
+
+it('keeps the original DSH process alive after an unconfirmed receipt and sees its late admission', async () => {
+  await start({ HARNESS_TEST_DSH_NO_BRIDGE: '1' });
+  const gate = join(directory, 'admission');
+  process.env.HARNESS_TEST_DSH_ADMISSION_GATE = gate;
+  let snapshot: HarnessSnapshot | undefined;
+  const receipts = new Map<string, HarnessReceipt>();
+  const controller = new HarnessController(join(directory, 'executor'), 'late-dsh', [cwd], async (_, frame) => {
+    if (frame.type === 'snapshot') snapshot = frame;
+    if (frame.type === 'events' && snapshot) {
+      snapshot = { ...snapshot, view: frame.events.reduce((view, { event }) => applyHarnessEvent(view, event), snapshot.view) };
+    }
+    if (frame.type === 'receipt') receipts.set(frame.commandId, frame);
+    return {};
+  }, true, 'dsh');
+  const consume = (command: HarnessDelivery['command']) => controller.consume({
+    sessionId: 'late-dsh', threadId: snapshot?.threadId ?? null, epoch: snapshot?.epoch ?? 0, snapshotRequested: true,
+    commands: [{ sessionId: 'late-dsh', command, expiresAt: new Date(Date.now() + 30_000).toISOString() }],
+  }, true, true, true, true, true, true, true);
+  try {
+    await consume({ operation: 'start', commandId: 'open', cwd });
+    const threadId = snapshot!.threadId;
+    await consume({ operation: 'send', commandId: 'original-command', expectedEpoch: snapshot!.epoch, text: 'delayed admission' });
+    expect(receipts.get('original-command')?.status).toBe('unknown');
+    expect(snapshot?.view.turn).toBeNull();
+    const now = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now + 125_000);
+    try { expect(controller.parkIfIdle()).toBeUndefined(); }
+    finally { clock.mockRestore(); }
+    await writeFile(gate, '');
+    await until(() => snapshot?.view.turn?.status === 'completed');
+    expect(snapshot?.view.messages.filter((message) => message.role === 'user')).toMatchObject([
+      { text: 'delayed admission', clientCommandId: 'original-command' },
+    ]);
+    expect(readRecords(sessionDirectory(home, cwd, threadId)).filter((row) => row.type === 'user/message')).toHaveLength(1);
+  } finally { await controller.close(); }
+}, 24_000);

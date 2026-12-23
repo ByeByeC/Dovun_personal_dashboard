@@ -52,6 +52,7 @@ export class DshHarnessRuntime implements HarnessRuntime {
   /** True once the bridge plugin joined this launch, which is what makes preset switching and streaming available. */
   get bridgeReady() { return this.bridge?.ready ?? false; }
   get pid() { return this.acp?.pid; }
+  hasUnsettledTurn() { return this.turn !== null; }
 
   private emit(method: string, params: Frame, id?: number | string) {
     this.notify(method, { threadId: this.threadId, ...params }, id);
@@ -284,15 +285,28 @@ export class DshHarnessRuntime implements HarnessRuntime {
     const settled = acp.request('session/prompt', { sessionId: this.threadId, prompt: [{ type: 'text', text }, ...images] }, 0)
       .then((result) => this.finish(turn, result), (error: Error) => this.finish(turn, {}, error));
     // The read-only fallback also covers a bridge that stopped reporting during prompt admission.
-    const poll = setInterval(() => { void this.readCommitted(turn); }, 250);
+    let poll = setInterval(() => { void this.readCommitted(turn); }, 250);
+    poll.unref();
+    const stopPolling = () => clearInterval(poll);
+    void admitted.then(stopPolling);
+    void settled.then(stopPolling, stopPolling);
     let timer: NodeJS.Timeout | undefined;
     const timeout = new Promise<never>((_, reject) => {
-      timer = setTimeout(() => reject(new Error('DSH 尚未确认收件，操作结果待核实')), 12_000);
+      timer = setTimeout(() => {
+        void this.readCommitted(turn).then(() => {
+          if (turn.id) return;
+          stopPolling();
+          if (this.turn === turn) {
+            poll = setInterval(() => { void this.readCommitted(turn); }, 2_000);
+            poll.unref();
+          }
+          reject(new Error('DSH 尚未确认收件，操作结果待核实'));
+        });
+      }, 12_000);
     });
     try {
       return await Promise.race([admitted, settled.then(() => admitted), timeout]);
     } finally {
-      clearInterval(poll);
       clearTimeout(timer);
     }
   }

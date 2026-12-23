@@ -12,6 +12,7 @@ import {
   type ZCodeModelProbe, type ZCodeNativeModel,
 } from './harness-zcode-session-model.js';
 import { zcodeHarnessTool } from './harness-zcode-tools.js';
+import { nativeFailureSummary } from './harness-native-failure.js';
 
 type Fields = Record<string, unknown>;
 export type ZCodeSessionTarget = string | { createCommandId: string; threadId?: string; config?: Fields };
@@ -19,6 +20,13 @@ const timeout = () => new Error('ZCode 原会话更新超时，操作结果待�
 const nativeRows = 120;
 const limitBytes = 16 * 1024 * 1024;
 const clientMode = 'desktop-continuous';
+const queryUnavailable = 'fault.command.queryUnavailable';
+
+function commandRejection(ack: Fields, showNative: boolean) {
+  if (ack.status === 'stale') return new CodexRejected('ZCode 原会话已变化，请刷新后重试');
+  const detail = showNative ? nativeFailureSummary({ code: ack.reasonCode, message: ack.message }) : '';
+  return new CodexRejected(detail || '本机 ZCode 拒绝了会话操作');
+}
 
 /** Use the shared delta channel whenever it reproduces the native window exactly. */
 export function zcodeStreamEvents(previous: HarnessView, next: HarnessView): HarnessEvent[] | null {
@@ -97,14 +105,17 @@ export class ZCodeLiveConversation {
   private readonly workspace: ReturnType<typeof zcodeWorkspace>;
   private readonly conversation: TopicState = { id: '' };
   private rows = new Map<number, Fields>();
+  private turnErrors = new Map<number, { turnId: unknown; at: number; detail: string }>();
   private config: Fields = {};
   private control: Fields = {};
+  private pendingCommands: Fields[] = [];
   private permissions: HarnessApproval[] = [];
   private options = new Map<string, ZCodeNativeModel>();
   private catalogAvailable = false;
   private probe: ZCodeModelProbe = 'not-confirmed';
   private sawOldSnapshot = false;
   private unconfirmed = false;
+  private pendingSend?: string;
   private revision = 0;
   private snapshotNumber = 0;
   private repairing = false;
@@ -183,6 +194,7 @@ export class ZCodeLiveConversation {
         for (const row of items(asObject(snapshot.rows).window).slice(-nativeRows)) this.put(row);
         this.config = asObject(snapshot.config);
         this.control = asObject(snapshot.control);
+        this.pendingCommands = items(snapshot.pendingCommands);
         this.updatePermissions(snapshot.pendingInteractions);
         this.revision = nextRevision;
         this.snapshotNumber++;
@@ -196,6 +208,7 @@ export class ZCodeLiveConversation {
       for (const delta of items(payload.deltas)) this.apply(delta);
     } else return;
     topic.seq = sequence;
+    this.captureTurnError();
     if (!this.update) {
       this.update = setTimeout(() => { this.update = undefined; if (this.connected) this.changed(); }, 100);
       this.update.unref();
@@ -236,6 +249,7 @@ export class ZCodeLiveConversation {
       this.sawOldSnapshot = false;
       if (patch.config) this.config = asObject(patch.config);
       if (patch.control) this.control = asObject(patch.control);
+      if (Array.isArray(patch.pendingCommands)) this.pendingCommands = items(patch.pendingCommands);
       if (Array.isArray(patch.pendingInteractions)) this.updatePermissions(patch.pendingInteractions);
       if (typeof next === 'number' && Number.isSafeInteger(next)) this.revision = Math.max(this.revision, next);
     }
@@ -327,7 +341,27 @@ export class ZCodeLiveConversation {
     });
   }
 
-  turns() { return zcodeTurns([...this.rows.values()]); }
+  private captureTurnError() {
+    for (const [id, recorded] of this.turnErrors) {
+      const row = this.rows.get(id);
+      if (!row || row.turnId !== recorded.turnId || row.endedAt !== recorded.at || row.state !== 'failed') this.turnErrors.delete(id);
+    }
+    const error = asObject(this.control.lastError);
+    // The native projector stamps the failed header and control error with the same terminal event time.
+    if (typeof error.at !== 'number') return;
+    const failed = [...this.rows.entries()].filter(([, row]) => row.kind === 'turnHeader' && row.state === 'failed' && row.endedAt === error.at);
+    if (failed.length !== 1) return;
+    const [id, row] = failed[0];
+    const detail = nativeFailureSummary(error);
+    if (detail) this.turnErrors.set(id, { turnId: row.turnId, at: error.at, detail });
+  }
+
+  turns() {
+    return zcodeTurns([...this.rows.entries()].map(([id, row]) => {
+      const cached = this.turnErrors.get(id);
+      return cached ? { ...row, error: cached.detail } : row;
+    }));
+  }
 
   async view() {
     const { view, clients } = await projectCodexHistory(this.turns(), this.cwd, [this.cwd], true, true, zcodeHarnessTool, 'zcode');
@@ -356,23 +390,90 @@ export class ZCodeLiveConversation {
 
   private async command(commandId: string, type: 'sendText' | 'switchModelConfig' | 'switchCollaborationMode' | 'resolveInteraction' | 'stop', payload: Fields, revision?: number) {
     await this.assertAvailable(this.app.pid, this.threadId);
-    const model = this.currentModelId();
-    if (type === 'sendText' && model && !this.options.has(model)) {
-      throw new CodexRejected('当前 ZCode 模型在 Mac 上不可用，请先切换模型');
-    }
+    return this.submitCommand(commandId, type, payload, revision);
+  }
+
+  private async submitCommand(commandId: string, type: 'sendText' | 'switchModelConfig' | 'switchCollaborationMode' | 'resolveInteraction' | 'stop',
+    payload: Fields, revision?: number) {
     const ack = await this.app.request('v4/command', {
       workspace: this.workspace, sessionId: this.threadId, clientId: 'dovun', commandId,
       type, payload, issuedAt: Date.now(), ...(revision !== undefined ? { baseRevision: revision } : {}),
     });
     if (ack.commandId !== commandId) throw timeout();
-    if (ack.status === 'stale') throw new CodexRejected('ZCode 原会话已变化，请刷新后重试');
-    if (ack.status === 'rejected' || ack.status === 'failed') throw new CodexRejected('本机 ZCode 拒绝了会话操作');
+    if (type === 'sendText' && ack.reasonCode === queryUnavailable) throw timeout();
+    if (ack.status === 'stale' || ack.status === 'rejected' || ack.status === 'failed') throw commandRejection(ack, type === 'sendText');
     if (ack.status !== 'accepted' && ack.status !== 'duplicate' && ack.status !== 'noop') throw timeout();
     return ack.status;
   }
 
-  send(value: string, commandId: string) {
-    return this.command(commandId, 'sendText', { text: value });
+  hasUnsettledTurn() {
+    const turns = this.turns();
+    if (this.pendingSend) {
+      const original = turns.find((turn) => turn.sourceCommandId === this.pendingSend || turn.items.some((item) => item.clientId === this.pendingSend));
+      if (original?.status === 'completed' || original?.status === 'failed' || original?.status === 'interrupted') this.pendingSend = undefined;
+    }
+    return this.pendingSend !== undefined || turns[0]?.status === 'inProgress'
+      || items(this.control.activeWorks).some((work) => work.kind === 'primaryTurn');
+  }
+
+  private hasOriginalSend(commandId: string) {
+    return this.pendingCommands.some((entry) => entry.commandId === commandId && entry.clientId === 'dovun' && entry.type === 'sendText')
+      || items(this.control.activeWorks).some((work) => work.kind === 'primaryTurn' && work.sourceCommandId === commandId && work.clientId === 'dovun')
+      || [...this.rows.values()].some((row) => (row.kind === 'userInput' || row.kind === 'turnHeader') && row.sourceCommandId === commandId);
+  }
+
+  private async checkOriginalSend(commandId: string) {
+    const key = { sessionId: this.threadId, commandId };
+    const answer = await this.app.request('v4/commands/query', { commands: [key] }).catch(() => undefined);
+    const entry = items(answer?.results).find((row) => {
+      const original = asObject(row.key);
+      return original.sessionId === key.sessionId && original.commandId === key.commandId;
+    });
+    await this.refresh().catch(() => undefined);
+    const native = asObject(entry?.turn);
+    const state = text(native.turnId) ? native.state : undefined;
+    if (state === 'completedSuccess' || state === 'completedInterrupted' || state === 'failed') {
+      this.pendingSend = undefined;
+      return 'accepted';
+    }
+    if (state === 'running' || this.hasOriginalSend(commandId)) return 'accepted';
+    const ack = asObject(entry?.result);
+    if (ack.commandId !== commandId || ack.reasonCode === queryUnavailable) return;
+    if (ack.status === 'accepted' || ack.status === 'duplicate') return ack.status;
+    if (ack.status === 'noop') {
+      this.pendingSend = undefined;
+      return 'noop';
+    }
+    if (ack.status === 'stale' || ack.status === 'rejected' || ack.status === 'failed') {
+      this.pendingSend = undefined;
+      throw commandRejection(ack, true);
+    }
+  }
+
+  async send(value: string, commandId: string) {
+    await this.assertAvailable(this.app.pid, this.threadId);
+    const model = this.currentModelId();
+    if (model && !this.options.has(model)) throw new CodexRejected('当前 ZCode 模型在 Mac 上不可用，请先切换模型');
+    this.hasUnsettledTurn();
+    if (this.pendingSend === commandId) {
+      if (this.hasOriginalSend(commandId)) return 'duplicate';
+      throw timeout();
+    }
+    if (this.pendingSend) throw new CodexRejected('当前轮仍在运行，请稍候再试');
+    this.pendingSend = commandId;
+    try {
+      const result = await this.submitCommand(commandId, 'sendText', { text: value });
+      if (result === 'noop' && !this.hasOriginalSend(commandId)) this.pendingSend = undefined;
+      return result;
+    } catch (error) {
+      if (error instanceof CodexRejected) {
+        this.pendingSend = undefined;
+        throw error;
+      }
+      const result = await this.checkOriginalSend(commandId);
+      if (result) return result;
+      throw error;
+    }
   }
 
   async stop(commandId: string, turnId: string) {

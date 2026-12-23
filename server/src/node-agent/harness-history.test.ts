@@ -83,3 +83,15 @@ it('does not merge a running live turn with an older native turn that shares its
 
   expect(adoptLiveTurnIdentities(history, live)).toBe(history);
 });
+
+it('keeps the Codex error type and reason in history without forwarding provider diagnostics', async () => {
+  const { projectCodexHistory } = await import('./harness-history.js');
+  const { view } = await projectCodexHistory([{ id: 'original', status: 'failed', items: [], error: {
+    codexErrorInfo: { httpConnectionFailed: { httpStatusCode: 503 } },
+    message: 'Provider unavailable at https://user:pass@private.invalid/rpc Bearer sample-secret {"request":"private-body"}\nsecret-stack',
+    additionalDetails: 'internal-token',
+  } }], '/tmp', ['/tmp'], true);
+  expect(view.turn).toEqual({
+    id: 'original', status: 'failed', error: 'httpConnectionFailed · HTTP 503 · Provider unavailable at [REDACTED] [REDACTED]',
+  });
+});
