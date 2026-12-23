@@ -16,8 +16,8 @@ export function changedFiles(tools: HarnessTool[]) {
 }
 
 /** The watch bar describes the running turn, or the newest turn once that run has settled. */
-export function watchedTurn<T extends { id: string }>(turns: T[], currentId: string | undefined, running: boolean) {
-  const latest = turns.at(-1);
+export function watchedTurn<T extends { id: string }>(turns: T[], currentId: string | undefined, running: boolean): T | undefined {
+  const latest = turns[turns.length - 1];
   if (!latest || !running) return latest;
   return turns.find((turn) => turn.id === currentId) ?? latest;
 }

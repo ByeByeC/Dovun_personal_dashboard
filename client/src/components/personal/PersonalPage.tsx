@@ -35,7 +35,7 @@ export function PersonalPage(props: PersonalPageProps) {
 function PersonalTimeline({ scope, mobile, openNavigation }: PersonalPageProps) {
   const { t } = useTranslation('chat');
   const p = (key: string) => t('personal.' + key);
-  const boundary = useSyncExternalStore(workspaceReadBoundary.subscribe, workspaceReadBoundary.get);
+  const boundary = useSyncExternalStore(workspaceReadBoundary.subscribe, workspaceReadBoundary.get, workspaceReadBoundary.get);
   const canAuthorizeWorkspace = boundary.binding?.mode === 'local' && !boundary.binding.bound && !boundary.denial;
   const prefix = 'dovun.personal:' + scope;
   const [draft, setDraft] = useState(() => localStorage.getItem(prefix + ':draft') ?? '');
