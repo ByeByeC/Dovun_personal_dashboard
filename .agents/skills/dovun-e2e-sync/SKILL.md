@@ -30,6 +30,8 @@ description: Run and align Dovun Playwright e2e specs after UI changes without w
 
 以下 spec 只在自己的配置下跑，不要用主配置跑它们：离线 `playwright.offline.config.ts`、学习助手 `playwright.learning-assistant.config.ts`、学习流程 `playwright.learning-workflow.config.ts`、文档 `playwright.documents*.config.ts`、编排 `playwright.orchestration.config.ts`、流式 `playwright.production-streaming.config.ts` 与 `playwright.streaming-render.config.ts`。
 
+交付和已绑定桌面另有两套隔离的真实服务夹具：`assistant-deliveries.spec.ts` 用 `playwright.item23-real.config.ts`（要 `E2E_MOCK_PORT`，主配置下会在「确认交办」处失败）；`bound-desktop.spec.ts` 用 `playwright.bound-desktop.config.ts`，它起一个服务器模式的 Hub 和一个启动前就配对好的本机服务，页面只连后者。
+
 ## 做法
 
 1. **找受影响的 spec**：按改动的组件和页面 grep `e2e/`（文案、`aria-label`、`data-testid`、类名）。再看改动的页面在哪些 WebKit 项目的 `testMatch` 里。

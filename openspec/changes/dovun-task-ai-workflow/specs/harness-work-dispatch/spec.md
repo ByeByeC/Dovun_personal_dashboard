@@ -36,11 +36,12 @@
 - **WHEN** owner 查询 `GET /api/v1/work-activities/:id/legacy-history` 或对应 HEAD
 - **THEN** 仅明确未绑定的桌面读取本机旧记录，配对桌面、Hub 直登和设备 relay 均拒绝该入口
 
-#### Scenario: 配对查询入口拒绝写入
+#### Scenario: 配对查询入口拒绝清单活动写入
 
 - **GIVEN** 客户端通过配对桌面或设备 relay 访问工作记录入口
-- **WHEN** 请求创建、派发、附加尝试、升级活动或调用其他工作记录写操作
-- **THEN** 本阶段只读入口拒绝该请求，且本机不产生工作记录、尝试或 Harness 命令
+- **WHEN** 请求创建、派发、附加尝试、升级活动或调用其他清单活动写操作
+- **THEN** 只读入口拒绝该请求，且本机不产生工作记录、尝试或 Harness 命令
+- **AND** 个人助手的工作区授权、交办确认和交付跟进不走这些入口：它们经专用入口核对桌面 owner 会话和签名后由 Hub 处理，见 `personal-workspace-status-and-hub-delegation`
 
 ### Requirement: 原聊天可直接派发 Harness
 
