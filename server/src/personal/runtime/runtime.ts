@@ -37,6 +37,8 @@ export type RuntimePorts = {
   applyOutcome?(tx: Tx, work: ClaimedWork, next: CheckpointV1, outcome: AdvanceOutcome, now: string): Promise<void>;
   connectionEpoch?(tx: Tx, scope: Scope, nodeId: string, now: string): Promise<number | undefined>;
   validateSources?(tx: Tx, work: ClaimedWork, checkpoint: CheckpointV1, refs: PersonalSourceRef[], now: string): Promise<boolean>;
+  /** The workspace grant a reply described is still the active one when the reply is committed. */
+  validateWorkspace?(tx: Tx, work: ClaimedWork, checkpoint: CheckpointV1, grant: string | null, now: string): Promise<boolean>;
 };
 
 const positive = z.number().int().positive();
@@ -575,6 +577,11 @@ export class PersonalRuntime {
           ? await this.ports.validateSources(tx, work, next, refs, now)
           : await sourcesStillCurrent(tx, scope.timelineId, refs);
         if (!valid) throw runtimeConflict('PERSONAL_SOURCE_CHANGED');
+      }
+      // Any outcome, a silent one included, commits only while the grant its status block described is still current.
+      if (outcome.workspace && this.ports.validateWorkspace
+        && !await this.ports.validateWorkspace(tx, work, next, outcome.workspace.grant, now)) {
+        throw runtimeConflict('PERSONAL_SOURCE_CHANGED');
       }
       if (!scheduleCancelled || cp.action?.jobId) await this.ports.applyOutcome?.(tx, work, next, outcome, now);
       const reasonCode = outcome.reasonCode ?? (output?.kind === 'silent' ? output.reasonCode : undefined);

@@ -83,5 +83,20 @@ export function createContextPacker(budget: number) {
     return { message: packed.message, tokens: packed.tokens, parts: packed.parts, clipped: packed.clipped };
   }
 
-  return { add, sourceRefs, get remaining() { return remaining; }, get clipped() { return clipped; } };
+  /** A live status block has no parts and no sources, so there is nothing to cite. The caller places its message. */
+  function status(full: ModelMessage, shrunk: ModelMessage, cap: number) {
+    let tokens = messagesTokens([full]);
+    let message = full;
+    if (tokens > Math.min(remaining, cap)) {
+      // The short form still goes out: a missing block reads as "not connected". The base check
+      // already kept room for it, so the request stays inside its budget.
+      message = shrunk;
+      tokens = messagesTokens([shrunk]);
+      clipped = true;
+    }
+    remaining = Math.max(0, remaining - tokens);
+    return { message, tokens };
+  }
+
+  return { add, status, sourceRefs, get remaining() { return remaining; }, get clipped() { return clipped; } };
 }

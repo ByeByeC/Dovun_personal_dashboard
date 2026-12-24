@@ -153,6 +153,14 @@ describe('personal assistant contracts', () => {
     expect(html).not.toContain('personal-read-receipt');
     expect(html).not.toContain('assistant-sources');
   });
+
+  it('says so when a failed computer read carries no further reason', async () => {
+    await i18n.changeLanguage('zh-CN');
+    const html = renderTurn({ ...approval, grant: undefined, status: 'failed', error: '',
+      activity: { state: 'failed', revision: 8, reasonCode: 'READ_FAILED' } }, at);
+    expect(html.match(/role="status"/g)).toHaveLength(1);
+    expect(html).toContain('电脑未提供进一步的失败原因');
+  });
 });
 
 function renderTurn(turn: Turn, now: number) {

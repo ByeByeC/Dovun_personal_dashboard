@@ -9,7 +9,7 @@
 | 模型与上下文 | `claimNext` 领取 lease 后，用 `inspectWork` 在调用模型前读取原文或定时意图，并核对租约和定时版本。前台的 `cutoffAt` 取根事件 `acceptedAt`。后台以事件和 checkpoint 为入口。生产需接 `buildPersonalContext`、授权证据复核、显式记忆事务和 `ModelAdapter.stream(messages, signal, false, [], 'personal')`。 |
 | worker | `startPersonalWorker({ runtime, scopes, process, onError })` 只处理当前工作区的本地权威 scope。短运行由 `advance` 或 `retry` 收尾。绑定和关闭时停 worker。生产启动点在 `server/src/index.ts`。 |
 | 选择、审批、重连、回执 | 适配器先验证 producer 身份，调用 `acceptEvent(scope, event, commit, businessInputHash?)`。首次事件和 durable effect 同事务。设备回执传结果的规范摘要；回执正文只写结果记录。过期批准应写独立 `expire` 事件，等事务提交后再返回 409。 |
-| 节点与授权 | `applyOutcome` 接同一 Prisma 事务里的 grant 和 NodeJob 写入，`validateDeviceEvent` 校验当前状态，`validateSources` 校验首次发布，`connectionEpoch` 复查节点早于等待上线的情形。首次 begin 在运行时写事务内校验 scope、动作绑定、协议、协调器、定时版本、当前配对、grant 与租约，并原子记录 admission。定时取消后保留已排队动作的绑定，节点适配器负责撤销和对账。通用 NodeJob lease、report、过期和撤销流程把 `personal_read` 留给专用适配器。 |
+| 节点与授权 | `applyOutcome` 接同一 Prisma 事务里的 grant 和 NodeJob 写入，`validateDeviceEvent` 校验当前状态，`validateSources` 校验首次发布，`validateWorkspace` 在提交前比对回复所述的工作区授权标识（不落库，心跳变化不算变化），`connectionEpoch` 复查节点早于等待上线的情形。首次 begin 在运行时写事务内校验 scope、动作绑定、协议、协调器、定时版本、当前配对、grant 与租约，并原子记录 admission。定时取消后保留已排队动作的绑定，节点适配器负责撤销和对账。通用 NodeJob lease、report、过期和撤销流程把 `personal_read` 留给专用适配器。 |
 | 降级和双权威 | 已绑定桌面经 relay 交远端权威，暂停或绑定时本机 V2 拒绝推进。绑定前检查本地未结任务、事件及活动定时。协议标记保留在权威库，供识别已迁移工作区。 |
 
 正式 API、定时 worker 和节点协议共用 `integration.ts`。个人助手统一执行 V2。旧客户端可读历史，写操作需要版本 2 的请求头。设备读取进入原时间线，浏览器与桌面共用待办和回执投影。没有注册测试专用接口到应用。

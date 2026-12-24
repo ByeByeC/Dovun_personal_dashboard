@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import { PrismaClient } from '@prisma/client';
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { assertRebindable, executionRole } from './authority.js';
 import { dispatchKey } from './encoding.js';
 import type { AdvanceOutcome, ClaimedWork, ReadGrantV2, Scope } from './contracts.js';
@@ -541,4 +541,21 @@ it('keeps accepted request hashes and legacy pending inputs when routing device-
   await advance(claim, reply);
   const simple = await runtime.acceptInput(scope, { ...raw, requestKey: 'simple', question: '查 蓝本 当前 Git 分支', project: '蓝本' });
   expect(simple.turn.kind).toBe('device');
+});
+
+describe('workspace grant at commit', () => {
+  it('rechecks the grant an outcome was built on, a silent one included', async () => {
+    const validateWorkspace = vi.fn<NonNullable<RuntimePorts['validateWorkspace']>>().mockResolvedValue(true);
+    const target = instance(db, { validateWorkspace });
+    const silent: AdvanceOutcome = {
+      state: 'completed', nextStage: 'settle', workspace: { grant: 'grant-a:1' }, output: { kind: 'silent', reasonCode: 'NO_CHANGE' },
+    };
+    await chat('silent-check', '合成检查', target);
+    const work = must(await target.claimNext(scope));
+    validateWorkspace.mockResolvedValue(false);
+    await expect(advance(work, silent, target)).rejects.toMatchObject({ code: 'PERSONAL_SOURCE_CHANGED' });
+    expect(validateWorkspace).toHaveBeenLastCalledWith(expect.anything(), expect.anything(), expect.anything(), 'grant-a:1', now);
+    validateWorkspace.mockResolvedValue(true);
+    await expect(advance(work, silent, target)).resolves.toMatchObject({ checkpoint: expect.anything() });
+  });
 });

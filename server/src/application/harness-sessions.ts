@@ -21,6 +21,7 @@ import { adoptLiveTurnIdentities, adoptsLiveTurnIdentities } from '../node-agent
 import { recordWorkAttemptEvidence, type AttemptEvidenceFact } from './work-attempt-evidence.js';
 import { recordWorkAttemptFinalResults } from './work-final-results.js';
 import { markHarnessReportIncomplete, replaceHarnessPathReports } from './harness-path-reports.js';
+import { personalGrantCurrent } from './personal-delivery-authority.js';
 
 type Frame = { seq: number; event: HarnessEvent };
 type Cache = { snapshot: HarnessSnapshot; frames: Frame[]; stale: boolean };
@@ -669,16 +670,57 @@ export async function leaseHarnessLibrary(nodeId: string, tokenHash: string): Pr
   return leases;
 }
 
+/** Ends a delegation the computer never received because its workspace grant was revoked or replaced.
+ *  Waiting for the command to expire would read as an ordinary miss and offer a retry. A command that
+ *  was already handed over is left alone: the computer may be running it. */
+async function endForChangedGrant(tx: Prisma.TransactionClient, intent: { id: string }, sessionId: string, commandId: string) {
+  const ended = await tx.harnessCommand.updateMany({
+    where: { sessionId, commandId, status: 'queued' },
+    data: { status: 'failed', error: '工作区授权已撤销或已变化，未执行' },
+  });
+  if (!ended.count) return;
+  // A session whose start was withheld never gets a thread. It ends the way an expired start ends one,
+  // so it does not keep holding the computer against the next delegation.
+  await tx.harnessSession.updateMany({
+    where: { id: sessionId, status: 'creating', startCommandId: commandId },
+    data: { status: 'failed', activeNodeId: null, error: '工作区授权已撤销或已变化，未执行', updatedAt: new Date().toISOString() },
+  });
+  await tx.harnessDispatch.updateMany({
+    where: { id: intent.id, state: { in: ['pending_session', 'pending_send', 'sending', 'sent'] } },
+    data: { state: 'failed', lastError: 'WORKSPACE_GRANT_CHANGED', leaseUntil: null, nextTryAt: null, updatedAt: new Date().toISOString() },
+  });
+}
+
+type LeaseSession = Pick<HarnessSession, 'id' | 'startCommandId' | 'nodeId' | 'locationId' | 'harness'>;
+
+/** The session a dispatch's own start created, before the worker recorded it: the same start id on the
+ *  computer, the location and the Harness the dispatch froze. */
+function startedByDispatch(intent: { startCommandId: string; targetJson: string }, session: LeaseSession, commandId: string) {
+  if (intent.startCommandId !== commandId || session.startCommandId !== commandId) return false;
+  try {
+    const target = JSON.parse(intent.targetJson) as { nodeId?: unknown; locationId?: unknown; harness?: unknown };
+    return target.nodeId === session.nodeId && target.locationId === session.locationId && target.harness === session.harness;
+  } catch { return false; }
+}
+
+/** The session being leased is the one a command was queued for only when the dispatch recorded it, or
+ *  when the dispatch has not recorded a session yet and its own start created this one. */
+function ownsLeaseSession(
+  intent: { sessionId: string | null; startCommandId: string; targetJson: string }, session: LeaseSession, commandId: string,
+) {
+  return intent.sessionId === session.id || intent.sessionId === null && startedByDispatch(intent, session, commandId);
+}
+
 /** Direct work-dispatch commands may only be leased while their owner authorization, workspace,
  * pairing and target root still match. Manual Harness commands never match this namespace. */
-async function blockedDirectCommands(tx: Prisma.TransactionClient, node: AgentNode, commandIds: string[]) {
+async function blockedDirectCommands(tx: Prisma.TransactionClient, node: AgentNode, session: LeaseSession, commandIds: string[]) {
   const direct = commandIds.filter((commandId) => directDispatchCommandId.test(commandId));
   if (!direct.length) return new Set<string>();
   if ((await import('./sync-replica.js')).activeSyncBinding()) return new Set(direct);
   const rows = await tx.harnessDispatch.findMany({
     where: { OR: [{ startCommandId: { in: direct } }, { sendCommandId: { in: direct } }] },
     select: {
-      startCommandId: true, sendCommandId: true, authorizedAt: true, authorizationId: true, authorizationHash: true,
+      id: true, sessionId: true, startCommandId: true, sendCommandId: true, authorizedAt: true, authorizationId: true, authorizationHash: true,
       authorizationJson: true, hubLeaseAt: true, hubLeaseId: true,
       state: true, workspaceId: true, targetJson: true, ownerId: true, operationId: true, conversationId: true, sourceMessageId: true,
     },
@@ -692,7 +734,10 @@ async function blockedDirectCommands(tx: Prisma.TransactionClient, node: AgentNo
   const planIds = [...new Set(rows.map((row) => row.authorizationId).filter((value): value is string => Boolean(value)))];
   const plans = planIds.length ? await tx.harnessDispatchPlan.findMany({
     where: { id: { in: planIds } },
-    select: { id: true, planHash: true, usedAt: true, workspaceId: true, ownerId: true, operationId: true, conversationId: true, sourceMessageId: true },
+    select: {
+      id: true, planHash: true, usedAt: true, workspaceId: true, ownerId: true, operationId: true, conversationId: true,
+      sourceMessageId: true, inputJson: true,
+    },
   }) : [];
   const planById = new Map(plans.map((plan) => [plan.id, plan]));
   const blocked = new Set<string>();
@@ -718,6 +763,16 @@ async function blockedDirectCommands(tx: Prisma.TransactionClient, node: AgentNo
           blocked.add(commandId); continue;
         }
       }
+    }
+    // A personal delegation that was queued before its workspace grant was revoked never reaches the
+    // computer, on the Hub and on an unbound desktop alike. It ends with that reason here, as one still
+    // waiting for its lease already does.
+    if (!await personalGrantCurrent(tx, plan.inputJson)) {
+      blocked.add(commandId);
+      // Only the dispatch's own command is ended. A command queued in another session under the same
+      // id is withheld like any other, and nothing of that session or dispatch is written.
+      if (ownsLeaseSession(intent, session, commandId)) await endForChangedGrant(tx, intent, session.id, commandId);
+      continue;
     }
     if (intent.conversationId && intent.sourceMessageId) {
       const [conversation, message] = await Promise.all([
@@ -782,7 +837,7 @@ async function dispatchHarness(id: string, nodeId: string, tokenHash: string, li
       where: { NOT: excluded, sessionId: row.id, OR: [{ status: 'dispatched' }, { status: 'queued', expiresAt: { gt: dispatchTime } }] },
       orderBy: [{ createdAt: 'asc' }, { commandId: 'asc' }], take: 16, select: { commandId: true },
     });
-    const blocked = await blockedDirectCommands(tx, node, candidates.map(({ commandId }) => commandId));
+    const blocked = await blockedDirectCommands(tx, node, row, candidates.map(({ commandId }) => commandId));
     const allowedCandidates = candidates.filter(({ commandId }) => !blocked.has(commandId));
     const ids: string[] = [];
     let bytes = 0;

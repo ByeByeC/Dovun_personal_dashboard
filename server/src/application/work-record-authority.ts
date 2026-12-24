@@ -1,13 +1,15 @@
+import type { Prisma } from '@prisma/client';
 import { DomainError } from '../domain/task.js';
 import { prisma } from '../infrastructure/prisma.js';
 
 const workFamily = /^\/api\/v1\/work-(?:requests|activities)(?:\/|$)/i;
-const workReads = /^\/api\/v1\/(?:work-requests(?:\/([\w.~\-]+)(?:\/receipt)?)?|work-activities\/plans\/[\w.~\-]+|work-activities(?:\/([\w.~\-]+)(?:\/attempts\/[\w.~\-]+\/artifacts\/[^/]+)?)?)\/?$/i;
+// Delivery reads (personal preview, inbox, delivery state) follow the workspace authority like every other work record.
+const workReads = /^\/api\/v1\/(?:work-requests(?:\/(?:personal\/\d+|inbox\/deliveries|[\w.~\-]+(?:\/(?:receipt|delivery))?))?|work-activities\/plans\/[\w.~\-]+|work-activities(?:\/([\w.~\-]+)(?:\/attempts\/[\w.~\-]+\/artifacts\/[^/]+)?)?)\/?$/i;
 
 export function isWorkRecordPath(path: string) { return workFamily.test(path); }
 
+/** History that only an unbound desktop keeps; neither a bound desktop nor the Hub can serve it. */
 export function isLocalWorkHistoryPath(path: string) {
-  if (/^\/api\/v1\/work-requests\/(?:inbox\/deliveries|personal\/\d+|[\w~-]+\/delivery)\/?$/i.test(path)) return true;
   const id = /^\/api\/v1\/work-activities\/([\w.~\-]+)\/legacy-history\/?$/i.exec(path)?.[1];
   return id !== undefined && id !== '.' && id !== '..';
 }
@@ -36,9 +38,9 @@ export function assertWorkWorkspace(expected: unknown, actual: unknown) {
 }
 
 /** Work reads must not bootstrap a workspace from a client-supplied scope. */
-export async function verifyWorkWorkspace(expected: unknown) {
+export async function verifyWorkWorkspace(expected: unknown, db: Prisma.TransactionClient | typeof prisma = prisma) {
   const workspaceId = requireWorkWorkspace(expected);
-  const identity = await prisma.syncWorkspace.findUnique({ where: { id: 'workspace' }, select: { workspaceId: true } });
+  const identity = await db.syncWorkspace.findUnique({ where: { id: 'workspace' }, select: { workspaceId: true } });
   assertWorkWorkspace(workspaceId, identity?.workspaceId);
 }
 

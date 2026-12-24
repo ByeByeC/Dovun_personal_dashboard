@@ -4,8 +4,11 @@ import { DomainError } from '../domain/task.js';
 import { prisma } from '../infrastructure/prisma.js';
 import { personalRecord, personalRoute } from '../personal/assistant-routing.js';
 import { assertOwner, type Actor } from './security.js';
-import { assertLocalAuthority, assertLocalWorkspace } from './work-activity-results.js';
+import { assertWorkAuthority, assertWorkAuthorityScope } from './work-activity-results.js';
 import { CommandService, commandDigest, runSerializedCommand } from './commands.js';
+import { isServerMode } from './desktop-paths.js';
+import { desktopOwnerFacts, verifyDesktopOwnerConfirmation } from './desktop-owner-confirmation.js';
+import { personalDelegationFacts, type PersonalDeliveryAuthority } from './personal-delivery-authority.js';
 import { personalWorkspaceCandidates } from '../personal/workspace-grant.js';
 import { persistFrozenWorkRequest, resolveTarget, workDispatchText, type FrozenBrief } from './work-requests.js';
 import { isOnline } from './orchestration/nodes.js';
@@ -39,9 +42,12 @@ async function shouldDiscoverPersonalTargets(actor: Actor, line: string, seq: nu
 export async function personalDelegation(
   actor: Actor, seq: number, raw: unknown, authorize = false,
   discover: typeof discoverPersonalHarnessProjects = discoverPersonalHarnessProjects,
-) {
+  relayed?: PersonalDeliveryAuthority,
+  ) {
   assertOwner(actor);
-  assertLocalAuthority();
+  assertWorkAuthority();
+  // On the Hub a confirmed delegation parks for the lease worker instead of running straight away.
+  const hub = relayed?.source === 'replica' ? relayed : isServerMode() ? { source: 'hub-owner' as const } : undefined;
   const { line } = (authorize ? confirmation : scope).parse(raw);
   const consent = authorize ? confirmation.parse(raw) : null;
   const discoveryPartial = !consent && await shouldDiscoverPersonalTargets(actor, line, seq)
@@ -50,7 +56,11 @@ export async function personalDelegation(
     const timeline = await tx.personalTimeline.findFirst({ where: { id: line, ownerId: actor.id } });
     if (!timeline) throw expired();
     const workspaceId = timeline.workspaceId;
-    await assertLocalWorkspace(tx, actor, workspaceId);
+    await assertWorkAuthorityScope(tx, actor, workspaceId);
+    // A relayed confirmation proves itself on every branch, before any write or replay.
+    const confirmed = (planHash: string) => hub?.source === 'replica'
+      ? verifyDesktopOwnerConfirmation(tx, hub.desktopOwner, { ...personalDelegationFacts(line, seq, planHash), workspaceId, ownerId: actor.id })
+      : null;
     const turn = await tx.personalTurn.findFirst({ where: { timelineId: line, seq, kind: 'chat', status: 'completed' } });
     if (!turn || turn.topic !== 'delivery:v1') throw expired();
     const operationId = 'personal-' + commandDigest([workspaceId, line, turn.requestKey]);
@@ -64,12 +74,14 @@ export async function personalDelegation(
       if (receipt && receipt.requestHash !== commandDigest([record])) throw expired();
       const changeId = receipt && JSON.parse(receipt.response).result?.changeId;
       if (receipt && !changeId) throw expired();
+      if (consent) await confirmed(planHash);
       return { record, operationId, workspaceId, issuedAt, planHash, changeId: changeId as string | null };
     }
     if (personalRoute(turn.question) !== 'delegate') throw expired();
     const existing = await tx.workRequest.findUnique({ where: { ownerId_requestId: { ownerId: actor.id, requestId: operationId } } });
     if (existing) {
       if (existing.sourceKind !== 'personal' || (consent && consent.planHash !== existing.requestHash)) throw expired();
+      if (consent) await confirmed(existing.requestHash);
       return { id: existing.id, offers: [] };
     }
     const now = new Date().toISOString();
@@ -102,6 +114,8 @@ export async function personalDelegation(
         continue;
       }
       if (consent.planHash !== planHash) continue;
+      const desktopProof = hub?.source === 'replica' ? hub.desktopOwner : undefined;
+      const desktopTrust = await confirmed(planHash);
       const plan = await tx.harnessDispatchPlan.create({ data: {
         ownerId: actor.id, operationId, workspaceId, conversationId: '', sourceMessageId: '',
         planHash, inputJson: JSON.stringify(proof), targetJson: JSON.stringify(target.snapshot), createdAt: issuedAt,
@@ -116,8 +130,13 @@ export async function personalDelegation(
         snapshot: { kind: 'personal', timelineId: line, seq, contentHash, capturedAt: issuedAt }, dto: { contentHash },
       }, target, brief, null, {
         operationId, workspaceId, authorizationId: plan.id, authorizationHash: planHash, authorizedAt: now,
+        deferExecution: Boolean(hub),
+        ...(hub ? { authorizationFacts: {
+          planHash, sourceBinding: null, continuation: null,
+          ...(desktopTrust && desktopProof ? { desktopOwner: desktopOwnerFacts(desktopProof, desktopTrust) } : {}),
+        } } : {}),
       });
-      return { id: saved.id, offers: [] };
+      return { id: saved.id, offers: [], ...(hub ? { execution: 'awaiting_hub_lease' as const } : {}) };
     }
     if (consent) throw expired();
     if (!offers.length) return { id: null, offers: [], blocked: 'pairing' as const };
@@ -129,7 +148,7 @@ export async function personalDelegation(
   if (consent && !changeId) {
     const saved = await new CommandService().submit(actor, { requestId: operationId, commands: [record] }, {
       beforePersist: async tx => {
-        await assertLocalWorkspace(tx, actor, workspaceId);
+        await assertWorkAuthorityScope(tx, actor, workspaceId);
         const turn = await tx.personalTurn.findFirst({ where: { timelineId: line, seq, topic: 'delivery:v1', status: 'completed' } });
         if (!turn || commandDigest(personalRecord(turn.question)) !== commandDigest(record)) throw expired();
       },

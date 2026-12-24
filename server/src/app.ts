@@ -56,6 +56,7 @@ import { workDispatchPlansRouter } from './routes/work-dispatch-plans.js';
 import { workActivitiesRouter } from './routes/work-activities.js';
 import { workDispatchAuthorityRouter } from './routes/work-dispatch-authority.js';
 import { hubWorkDispatchPlans } from './routes/hub-work-dispatch-plans.js';
+import { hubPersonalDeliveries } from './routes/hub-personal-deliveries.js';
 import { createSyncRouter } from './routes/sync.js';
 import { acceptReplicaRelay, relayBoundWorkspace } from './application/workspace-relay.js';
 import { createLearningPracticeRouter } from './routes/learning-practice.js';
@@ -66,7 +67,7 @@ app.use(cors(corsOptions));
 app.use(express.json({ limit: '12mb' }));
 // After the body parser: its stream callbacks would otherwise drop the request's locale context.
 app.use(localeMiddleware);
-app.use(hubWorkDispatchPlans, acceptReplicaRelay, relayBoundWorkspace);
+app.use(hubWorkDispatchPlans, hubPersonalDeliveries, acceptReplicaRelay, relayBoundWorkspace);
 registerKnowledgeCommands();
 registerGraphCommands();
 registerLibraryCommands();

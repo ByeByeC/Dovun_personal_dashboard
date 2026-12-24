@@ -219,7 +219,7 @@ describe('statsInsight', () => {
   });
 
   it('answers no-model once a background regeneration finds no model configured', async () => {
-    const model = { complete: vi.fn(async (_messages: ModelMessages, _signal?: AbortSignal) => { throw new Error('未配置模型服务'); }) };
+    const model = { complete: vi.fn(async (_messages: ModelMessages, _signal?: AbortSignal): Promise<{ text: string }> => { throw new Error('未配置模型服务'); }) };
     const range = freshRange();
     const deps = depsWith({ model, store: memoryStore({ [key(range)]: savedAgo(12 * HOUR) }) });
     expect(await statsInsight(range, deps)).toMatchObject({ insight: OLD, refreshing: true });

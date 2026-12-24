@@ -10,7 +10,7 @@ import {
   finalResultMatches, readStoredFinalResult, type StoredFinalResult,
 } from './work-activity-final-result.js';
 import {
-  assertLocalAuthority, assertLocalWorkspace, readWorkActivityExecutionBinding, resolveWorkActivityAttempt,
+  assertWorkAuthority, assertWorkAuthorityScope, readWorkActivityExecutionBinding, resolveWorkActivityAttempt,
   workActivityExecutionIdentity, workActivityFinalOutputIdentity, type ReadResultEvidence, type WorkActivityResultEvidence,
 } from './work-activity-results.js';
 
@@ -62,7 +62,7 @@ function storedJson(value: string): unknown {
 async function readObservation(
   tx: Prisma.TransactionClient, actor: Actor, workspaceId: string, activityId: string, attemptId: string,
 ): Promise<ObservationResult> {
-  await assertLocalWorkspace(tx, actor, workspaceId);
+  await assertWorkAuthorityScope(tx, actor, workspaceId);
   const { activity, attempt } = await resolveWorkActivityAttempt(tx, actor, { activityId, attemptId });
   // This worktree deliberately does not install C's migrations. Once integrated,
   // use its typed stores with the same narrow projection.
@@ -123,7 +123,7 @@ async function readObservation(
   // unambiguous hard terminal, independently of any output proof.
   const resultId = terminal ? createHash('sha256')
     .update([execution.attemptId, String(execution.epoch), execution.nativeTurnId, observed.turnStatus].join('\0')).digest('hex') : null;
-  assertLocalAuthority();
+  assertWorkAuthority();
   return {
     status: 'observed', execution,
     request: {
@@ -152,7 +152,7 @@ export function workActivityCoreEvidence(
         || stored.observation.turnStatus !== 'completed') return null;
     const final = await readStoredFinalResult(tx, stored.execution.attemptId);
     if (!final || !finalResultMatches(final, stored.execution)) return null;
-    assertLocalAuthority();
+    assertWorkAuthority();
     return {
       execution: stored.execution, resultId: final.resultId, final,
       output: { messageId: final.nativeMessageId, contentHash: final.contentHash },
@@ -181,7 +181,7 @@ export function workActivityCoreEvidence(
       });
       if (!current || current.epoch !== execution.epoch || current.status !== 'ready' || current.activeNodeId !== current.nodeId) return unknown;
       const live = await native.readLiveTurn(tx, stored.execution);
-      assertLocalAuthority();
+      assertWorkAuthority();
       if (!live || commandDigest(live.execution) !== commandDigest(stored.execution)) return unknown;
       return { execution: stored.execution, status: live.status };
     },
@@ -195,7 +195,7 @@ export function workActivityCoreEvidence(
       const entry = artifactEntry.safeParse(await native.readArtifactEntry(tx, final, nativeId));
       if (!entry.success || entry.data.nativeId !== nativeId || entry.data.resultId !== final.resultId
           || entry.data.turnId !== final.execution.nativeTurnId || entry.data.messageId !== final.output.messageId) return null;
-      assertLocalAuthority();
+      assertWorkAuthority();
       return { ...evidence(final), resultMessageId: final.output.messageId, artifact: entry.data };
     },
   };

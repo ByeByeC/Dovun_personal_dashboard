@@ -9,7 +9,9 @@ import { currentScheduleIntent } from '../runtime/schedules.js';
 import { sourcesStillCurrent } from '../sources.js';
 import { tokens } from '../store.js';
 import { memoryScopeFor, personalContextFacts } from '../../memory-access/entry.js';
+import { ownerActor } from '../../application/security.js';
 import { buildPersonalContext } from './index.js';
+import { readWorkspaceStatus, workspaceGrantKey } from '../workspace-status.js';
 import type { BackgroundContextInput, ContextInput, ContextLookup, ContextRange, ContextTurn, PersonalContextReads } from './contracts.js';
 
 type Tx = Prisma.TransactionClient;
@@ -154,6 +156,12 @@ export function personalContextReads(tx: Tx, modelWindowTokens?: number | null, 
       const mutable = refs.filter(ref => !(firstReceipt && options?.currentTaskSources
         && ref.kind === 'personal_read' && ref.id === String(input.checkpoint.originSeq)));
       return sourcesStillCurrent(tx, scope.timelineId, [...mutable]);
+    },
+    // Live state comes from the database of the process running the workspace, inside the same read.
+    readWorkspaceStatus: ({ scope }) => readWorkspaceStatus(tx, ownerActor, scope),
+    async workspaceStillCurrent(input, grant) {
+      await assertScope(tx, input.scope);
+      return await workspaceGrantKey(tx, input.scope.timelineId) === grant;
     },
   };
 }

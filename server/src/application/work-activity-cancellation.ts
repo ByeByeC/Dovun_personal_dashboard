@@ -8,7 +8,7 @@ import { harnessProjection, queueHarnessCommandInTransaction } from './harness-s
 import { notifyHarnessNode } from './harness-wake.js';
 import type { Actor } from './security.js';
 import {
-  assertCurrentWorkActivityAttempt, assertLocalAuthority, assertLocalWorkspace, readWorkActivityExecutionBinding,
+  assertCurrentWorkActivityAttempt, assertWorkAuthority, assertWorkAuthorityScope, readWorkActivityExecutionBinding,
   resolveWorkActivityAttempt, workActivityExecutionIdentity,
 } from './work-activity-results.js';
 import { now } from './workspace-store.js';
@@ -130,7 +130,7 @@ async function readOperation(
     return project(input, execution, null, null);
   }
   const turn = await exactTurn(tx, execution, readEvidence);
-  assertLocalAuthority();
+  assertWorkAuthority();
   if (turn?.status === 'inProgress') {
     const live = harnessProjection(execution.sessionId, execution.epoch)?.turn;
     if (live?.id !== execution.nativeTurnId || live.status !== 'inProgress') return project(input, execution, command, null);
@@ -146,7 +146,7 @@ export function workActivityCancellationService(readEvidence: ReadTurnEvidence) 
     async request(actor: Actor, workspaceId: string, raw: unknown) {
       const input = inputSchema.parse(raw);
       const { result, wakeNodeId } = await runSerializedCommand(async (tx) => {
-        await assertLocalWorkspace(tx, actor, workspaceId);
+        await assertWorkAuthorityScope(tx, actor, workspaceId);
         const prior = await findOperation(tx, actor, workspaceId, input);
         const { activity, attempt } = await resolveWorkActivityAttempt(tx, actor, input);
         if (prior) return { result: await readOperation(tx, actor, input, prior, attempt, readEvidence), wakeNodeId: null };
@@ -158,7 +158,7 @@ export function workActivityCancellationService(readEvidence: ReadTurnEvidence) 
         if (!turn || turn.status === 'unknown') throw unverified();
         if (turn.status !== 'inProgress') throw notRunning();
         await assertInterruptTarget(tx, execution, attempt);
-        assertLocalAuthority();
+        assertWorkAuthority();
         const command = harnessCommandSchema.parse(nativeInterrupt(execution));
         const queued = await queueHarnessCommandInTransaction(tx, execution.sessionId, command);
         await tx.requestReceipt.create({
@@ -167,7 +167,7 @@ export function workActivityCancellationService(readEvidence: ReadTurnEvidence) 
             response: JSON.stringify({ internalScope, execution }), createdAt: now(),
           },
         });
-        assertLocalAuthority();
+        assertWorkAuthority();
         return { result: project(input, execution, queued.receipt, turn), wakeNodeId: queued.wakeNodeId };
       });
       if (wakeNodeId) notifyHarnessNode(wakeNodeId);
@@ -177,7 +177,7 @@ export function workActivityCancellationService(readEvidence: ReadTurnEvidence) 
     async read(actor: Actor, workspaceId: string, raw: unknown) {
       const input = inputSchema.parse(raw);
       return prisma.$transaction(async (tx) => {
-        await assertLocalWorkspace(tx, actor, workspaceId);
+        await assertWorkAuthorityScope(tx, actor, workspaceId);
         const execution = await findOperation(tx, actor, workspaceId, input);
         const { attempt } = await resolveWorkActivityAttempt(tx, actor, input);
         if (!execution) throw new DomainError('WORK_ACTIVITY_CANCEL_NOT_FOUND', '未找到这次操作', 404);

@@ -3,7 +3,6 @@ import { z } from 'zod';
 import { DomainError } from '../domain/task.js';
 import { harnessCommandSchema } from '../node-agent/harness-protocol.js';
 import { commandDigest } from './commands.js';
-import { isServerMode } from './desktop-paths.js';
 import { assertOwner, type Actor } from './security.js';
 import { activeSyncBinding } from './sync-replica.js';
 import { workActivityGroupWhere } from './work-activities.js';
@@ -40,15 +39,17 @@ type ResultScope = Pick<ExecutionIdentity, 'workspaceId' | 'ownerId' | 'attemptI
 export type ReadResultEvidence<T extends WorkActivityResultEvidence = WorkActivityResultEvidence> =
   (tx: Prisma.TransactionClient, scope: ResultScope) => Promise<T | null>;
 
-export function assertLocalAuthority() {
-  if (isServerMode() || activeSyncBinding()) {
-    throw new DomainError('WORK_ACTIVITY_LOCAL_ONLY', '工作活动目前仅支持未绑定的本机工作区', 409);
+/** Work records belong to the process that runs the workspace: an unbound desktop or the Hub.
+ * A bound desktop is only a replica and forwards work records to the Hub. */
+export function assertWorkAuthority() {
+  if (activeSyncBinding()) {
+    throw new DomainError('WORK_ACTIVITY_LOCAL_ONLY', '这台桌面已绑定工作区，工作记录由服务器处理', 409);
   }
 }
 
-export async function assertLocalWorkspace(tx: Prisma.TransactionClient, actor: Actor, workspaceId: string) {
+export async function assertWorkAuthorityScope(tx: Prisma.TransactionClient, actor: Actor, workspaceId: string) {
   assertOwner(actor);
-  assertLocalAuthority();
+  assertWorkAuthority();
   const workspace = await tx.syncWorkspace.findUnique({ where: { id: 'workspace' } });
   if (!workspace || workspace.workspaceId !== workspaceId) {
     throw new DomainError('WORKSPACE_CHANGED', '工作区身份已变化，本机待同步修改已保留', 409);
@@ -125,7 +126,7 @@ export async function verifyWorkActivityResult<T extends WorkActivityResultEvide
   const { ownerId, attemptId, sessionId, commandId } = binding;
   const evidence = await readResultEvidence(tx, { workspaceId, ownerId, attemptId, sessionId, commandId });
   if (!evidence || !verifiedResult(evidence, binding, resultId)) throw unverified();
-  assertLocalAuthority();
+  assertWorkAuthority();
   return evidence;
 }
 

@@ -181,6 +181,14 @@ export async function requestDesktopOwnerTrust(binding: SyncBinding, keys = desk
   };
 }
 
+/** Ask the Hub owner again on the next confirmation, keeping the key this desktop already registered.
+ *  The key may have been created during the request that just got refused, so never write a stale copy.
+ *  Environment-only sync configuration is refused before a request reaches this point; it carries no file to reread. */
+export function resetDesktopOwnerTrust(binding: SyncBinding) {
+  const current = runtimeEnv('SYNC_URL') || runtimeEnv('SYNC_TOKEN') ? binding : readSyncBinding() ?? binding;
+  writeSyncBinding({ ...current, ownerTrustRequested: false });
+}
+
 /** Ensure a key exists and its pending trust request reached the Hub; approval stays with the owner. */
 export async function ensureDesktopOwnerKey(binding: SyncBinding): Promise<DesktopOwnerKeyPair | null> {
   const existing = binding.ownerKey?.publicKey && binding.ownerKey.privateKey ? binding.ownerKey : null;

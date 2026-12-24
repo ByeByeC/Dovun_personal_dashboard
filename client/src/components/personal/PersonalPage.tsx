@@ -36,7 +36,8 @@ function PersonalTimeline({ scope, mobile, openNavigation }: PersonalPageProps) 
   const { t } = useTranslation('chat');
   const p = (key: string) => t('personal.' + key);
   const boundary = useSyncExternalStore(workspaceReadBoundary.subscribe, workspaceReadBoundary.get, workspaceReadBoundary.get);
-  const canAuthorizeWorkspace = boundary.binding?.mode === 'local' && !boundary.binding.bound && !boundary.denial;
+  // Grants and delegations follow the workspace authority: an unbound desktop, the Hub, or a desktop bound to it.
+  const canAuthorizeWorkspace = !boundary.denial;
   const prefix = 'dovun.personal:' + scope;
   const [draft, setDraft] = useState(() => localStorage.getItem(prefix + ':draft') ?? '');
   const [pending, setPending] = useState<Pending | null>(() => {
@@ -311,9 +312,10 @@ function PersonalTimeline({ scope, mobile, openNavigation }: PersonalPageProps) 
                 <Button type="button" variant="row" size="bare" className="workspace-row flex min-h-11 items-center gap-3 px-2 py-2 text-left" disabled={!line || !v2} onClick={() => choose('facts')}>
                   <BookOpen size={17} aria-hidden="true" />{p('facts')}
                 </Button>
-                {canAuthorizeWorkspace && <Button type="button" variant="row" size="bare" className="workspace-row flex min-h-11 items-center gap-3 px-2 py-2 text-left" disabled={!line || !v2} onClick={() => choose('device')}>
+                <Button type="button" variant="row" size="bare" className="workspace-row flex min-h-11 items-center gap-3 px-2 py-2 text-left" disabled={!line || !v2 || !canAuthorizeWorkspace} onClick={() => choose('device')}>
                   <Laptop size={17} aria-hidden="true" />{p('device')}
-                </Button>}
+                </Button>
+                {!canAuthorizeWorkspace && <p role="status" className="px-2 pb-1 text-xs text-muted-foreground">{p('deviceUnavailable')}</p>}
                 {v2 && <Button type="button" variant="row" size="bare" className="workspace-row flex min-h-11 items-center gap-3 px-2 py-2 text-left" onClick={() => choose('schedules')}>
                   <CalendarClock size={17} aria-hidden="true" />{t('personal.schedule.title')}
                 </Button>}

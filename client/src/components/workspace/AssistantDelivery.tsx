@@ -2,9 +2,9 @@ import { useHashRoute } from '@/hooks/useHashRoute.js';
 import { useState, useSyncExternalStore, type MouseEvent, type ReactNode } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
-import { networkApiMutation } from '@/lib/api.js';
+import { ApiError, networkApiMutation } from '@/lib/api.js';
 import { useEditorRuntime } from '@/lib/task-editor-runtime.js';
-import { receiptScopeIsCurrent, scopedDispatchRead, type ReceiptScope } from '@/lib/harness-dispatch-receipt.js';
+import { currentBoundWorkspaceHeaders, receiptScopeIsCurrent, scopedDispatchRead, type ReceiptScope } from '@/lib/harness-dispatch-receipt.js';
 import { workspaceReadBoundary } from '@/lib/workspace-read-boundary.js';
 import { Button } from '@/components/ui/button.js';
 import { Badge } from '@/components/ui/badge.js';
@@ -24,9 +24,14 @@ type Delivery = Summary & {
 type Offer = { planHash: string; issuedAt: string; node: string; project: string; harness: string; path: string };
 type Proposal = { record?: { kind: string; title: string; content?: string; changeId: string | null; issuedAt: string; planHash: string }; id: string | null; offers: Offer[]; sendText?: string; total?: number; discoveryPartial?: boolean; blocked?: 'needs_grant' | 'discovery' | 'outside' | 'pairing' };
 const base = '/api/v1/work-requests/';
-const local = (read: ReceiptScope) => {
-  const boundary = workspaceReadBoundary.get();
-  return receiptScopeIsCurrent(read) && !boundary.denial && !boundary.binding?.bound && boundary.binding?.mode !== 'server';
+/** Deliveries follow the workspace authority: an unbound desktop, the Hub, or a desktop bound to it. */
+const available = (read: ReceiptScope) => receiptScopeIsCurrent(read) && !workspaceReadBoundary.get().denial;
+/** Why the Hub refused a confirmation, each with its own next step. */
+const refusals: Record<string, string> = {
+  HUB_OWNER_TRUST_REQUIRED: 'trustRequired', DESKTOP_TRUST_REVOKED: 'trustRevoked',
+  HUB_OWNER_CONFIRMATION_REQUIRED: 'confirmationRequired', DESKTOP_OWNER_PROOF_EXPIRED: 'confirmationExpired',
+  DESKTOP_OWNER_PROOF_INVALID: 'confirmationChanged',
+  SYNC_UNAVAILABLE: 'hubUnavailable', WORKSPACE_CHANGED: 'workspaceChanged',
 };
 function useRead() {
   const scope = useEditorRuntime()?.scopeKey ?? '';
@@ -34,7 +39,7 @@ function useRead() {
   return { scope, generation };
 }
 function useDeliveryRead<T>(read: ReceiptScope, path: string, interval: number) {
-  const enabled = local(read);
+  const enabled = available(read);
   const query = useQuery({
     queryKey: ['delivery', read.scope, read.generation, path], enabled, retry: false, gcTime: 0,
     queryFn: ({ signal }) => scopedDispatchRead<T>(read, base + path, signal),
@@ -47,21 +52,30 @@ function useDeliveryRead<T>(read: ReceiptScope, path: string, interval: number) 
 function useOwnerAction(read: ReceiptScope) {
   const client = useQueryClient();
   const [busy, setBusy] = useState(false);
+  const { t } = useTranslation('chat');
   const [failed, setFailed] = useState(false);
+  const [failure, setFailure] = useState<string | null>(null);
   async function submit(event: MouseEvent, path: string, body: object) {
-    if (!event.isTrusted || busy || !local(read)) return;
+    if (!event.isTrusted || busy || !available(read)) return;
     setBusy(true);
     setFailed(false);
+    setFailure(null);
     try {
-      await networkApiMutation(base + path, { method: 'POST', body: JSON.stringify(body), cache: 'no-store' });
-    } catch { setFailed(true); }
-    finally {
+      const headers = await currentBoundWorkspaceHeaders();
+      // Reading the binding may have changed the workspace this card belongs to.
+      if (!available(read)) return;
+      await networkApiMutation(base + path, { method: 'POST', body: JSON.stringify(body), cache: 'no-store', headers });
+    } catch (error) {
+      const refusal = error instanceof ApiError && refusals[error.code ?? ''];
+      setFailure(refusal ? t('delivery.' + refusal) : null);
+      setFailed(true);
+    } finally {
       // Read back even after a lost acknowledgement. Never replay a write on reconnect.
-      if (local(read)) await client.invalidateQueries({ queryKey: ['delivery', read.scope, read.generation] });
+      if (available(read)) await client.invalidateQueries({ queryKey: ['delivery', read.scope, read.generation] });
       setBusy(false);
     }
   }
-  return { busy, failed, submit };
+  return { busy, failed, failure, submit };
 }
 
 export function PersonalDelegation({ seq, line }: { seq: number; line: string }) {
@@ -69,11 +83,11 @@ export function PersonalDelegation({ seq, line }: { seq: number; line: string })
   const read = useRead();
   const path = 'personal/' + seq;
   const query = useDeliveryRead<Proposal>(read, path + '?line=' + encodeURIComponent(line), 0);
-  const { busy, failed, submit } = useOwnerAction(read);
+  const { busy, failed, failure, submit } = useOwnerAction(read);
   const [selected, setSelected] = useState<string>();
   const plan = query.data;
   if (plan?.id) return <AssistantDelivery id={plan.id} />;
-  if (!local(read)) return <p>{t('delivery.local')}</p>;
+  if (!available(read)) return <p>{t('delivery.local')}</p>;
   if (query.isPending) return <p role="status">{t('delivery.loading')}</p>;
   if (plan?.record) {
     const { kind, title, content, changeId, issuedAt, planHash } = plan.record;
@@ -84,12 +98,13 @@ export function PersonalDelegation({ seq, line }: { seq: number; line: string })
         <Button disabled={busy} className="min-h-11" onClick={e => void submit(e, path + '/authorize', { line, planHash, issuedAt })}>
           {t(kind === 'task.create' ? 'delivery.saveTask' : 'delivery.saveMaterial')}
         </Button>}
-      {failed && <p role="alert">{t('delivery.changed')}</p>}
+      {failed && <p role="alert">{failure ?? t('delivery.changed')}</p>}
     </Surface>;
   }
   const chosen = plan?.offers.length === 1 ? plan.offers[0] : plan?.offers.find(o => o.planHash === selected);
   return <Surface tone="subtle" className="mt-2 space-y-2 rounded-xl break-words p-3 text-sm">
-    {(failed || query.isError) && <p role="alert">{t('delivery.changed')}</p>}
+    {failed && failure ? <p role="alert">{failure}</p>
+      : (failed || query.isError) && <p role="alert">{t('delivery.changed')}</p>}
     {plan?.blocked && <p role="status">{t('delivery.blocked.' + plan.blocked)}</p>}
     {!plan?.blocked && plan?.discoveryPartial && <p role="status">{t('delivery.discoveryPartial')}</p>}
     {plan && !plan.blocked && !plan.offers.length && <p>{t('delivery.none')}</p>}
@@ -113,7 +128,7 @@ export function PersonalDelegation({ seq, line }: { seq: number; line: string })
 function DeliveryContent({ read, item }: { read: ReceiptScope; item: Delivery }) {
   const { t } = useTranslation('chat');
   const [draft, setDraft] = useState('');
-  const { busy, failed, submit } = useOwnerAction(read);
+  const { busy, failed, failure, submit } = useOwnerAction(read);
   const send = (e: MouseEvent, action: Action, text?: string) => submit(e, item.id + '/respond',
     { action, text, dispatchId: item.dispatchId, revision: item.revision });
   const result = item.result;
@@ -138,7 +153,7 @@ function DeliveryContent({ read, item }: { read: ReceiptScope; item: Delivery })
         className="min-h-11" disabled={busy || action === 'followup' && !draft.trim()}
         onClick={e => void send(e, action, action === 'followup' ? draft.trim() : undefined)}>{t('delivery.' + action)}</Button>)}
     </div>
-    {failed && <p role="alert">{t('delivery.changed')}</p>}
+    {failed && <p role="alert">{failure ?? t('delivery.changed')}</p>}
     <Disclosure>
       <DisclosureTrigger className="min-h-11 px-2 py-3">{t('delivery.proof')}</DisclosureTrigger>
       <div className="space-y-1 break-all text-xs text-muted-foreground">
@@ -165,7 +180,7 @@ export function AssistantDelivery({ id, requestId, fallback, decisionOnly }: { d
   const item = query.data;
   if (!item || item.id !== id || requestId && item.requestId !== requestId) {
     if (fallback !== undefined) return <>{fallback}</>;
-    if (!local(read)) return <p>{t('delivery.local')}</p>;
+    if (!available(read)) return <p>{t('delivery.local')}</p>;
     return query.isError ? <Button variant="outline" className="min-h-11" onClick={() => void query.refetch()}>{t('delivery.refresh')}</Button>
       : <p role="status">{t('delivery.loading')}</p>;
   }
@@ -184,7 +199,7 @@ export function DeliveryInbox({ empty }: { empty: ReactNode }) {
   const query = useDeliveryRead<{ items: Summary[]; nextCursor: string | null }>(read,
     'inbox/deliveries' + (cursor ? '?cursor=' + encodeURIComponent(cursor) : ''), 6000);
   const page = query.data;
-  if (!local(read)) return <>{empty}</>;
+  if (!available(read)) return <>{empty}</>;
   if (query.isError) return <Button variant="outline" className="min-h-11" onClick={() => void query.refetch()}>{t('delivery.refresh')}</Button>;
   if (!page) return null;
   if (!page.items.length && !cursor && !selected) return <>{empty}</>;

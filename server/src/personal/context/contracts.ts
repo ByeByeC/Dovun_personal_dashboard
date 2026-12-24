@@ -48,7 +48,28 @@ export type ContextOutput = {
   sourceRefs: PersonalSourceRef[];
   recentSeqs: number[];
   evidence: { estimatedTokens: number; budgetTokens: number; clipped: boolean };
+  /** Identity of the workspace grant the status block described, when a status read supplied one. */
+  workspace?: { grant: string | null };
 };
+
+/** Live facts about the workspace. They describe the present moment, so they are never a citable source. */
+export type WorkspaceComputer = {
+  name: string; connection: 'online' | 'offline' | 'revoked' | 'unknown'; lastSeenAt: string | null; harnesses: string[];
+};
+export type WorkspaceBlockReason = 'no_grant' | 'computer_offline' | 'discovery_incomplete' | 'path_unreported';
+export type WorkspaceActivity = {
+  seq: number; kind: 'read' | 'delegation'; state: string; harness?: string; task?: string; detail?: string;
+};
+export type WorkspaceStatus =
+  | { available: false; reason: 'unavailable' | 'failed' | 'budget'; observedAt: string }
+  | {
+      available: true; observedAt: string; truncated: boolean;
+      computers: WorkspaceComputer[];
+      grant: { computer: string; project: string; path: string; revision: number; harnesses: string[] } | null;
+      canDelegate: boolean; reason: WorkspaceBlockReason | null; note: string | null;
+      recent: WorkspaceActivity[];
+    };
+export type WorkspaceStatusRead = { status: WorkspaceStatus; grant: string | null };
 
 type VisibleRecord = { scope: ContextScope; visibleAt: string };
 type VisibleSequence = VisibleRecord & { seq: number };
@@ -117,4 +138,8 @@ export interface PersonalContextReads {
   }): Promise<readonly ContextTaskSource[]>;
   /** Check live authorization, including mutable dependencies and the current timeline protection floor. */
   sourcesStillCurrent(input: ContextInput, refs: readonly PersonalSourceRef[]): Promise<boolean>;
+  /** Paired computers, the active workspace grant and recent work, read from the process that runs the workspace. */
+  readWorkspaceStatus?(query: { scope: ContextScope }): Promise<WorkspaceStatusRead>;
+  /** The grant identity a context was built with is still the active grant of this timeline. */
+  workspaceStillCurrent?(input: ContextInput, grant: string | null): Promise<boolean>;
 }

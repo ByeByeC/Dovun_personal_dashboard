@@ -53,3 +53,9 @@ export function createWorkspaceReadBoundary() {
 }
 
 export const workspaceReadBoundary = createWorkspaceReadBoundary();
+
+/** A bound desktop's own server forwards a work write only when the client names the bound workspace. */
+export function boundWorkspaceHeaders(): Record<string, string> {
+  const { binding } = workspaceReadBoundary.get();
+  return binding?.bound && binding.workspaceId ? { 'X-Dovun-Workspace-Id': binding.workspaceId } : {};
+}

@@ -37,6 +37,10 @@ export function createPersonalIntegration(
       });
       return reads.sourcesStillCurrent(input, refs);
     },
+    validateWorkspace: (tx, work, _next, grant) => {
+      const reads = personalContextReads(tx);
+      return reads.workspaceStillCurrent!(contextInput(work), grant);
+    },
     ...ports,
   });
 
@@ -144,7 +148,7 @@ export function createPersonalIntegration(
         if (!raw.trim()) throw new DomainError('PERSONAL_EMPTY_REPLY', '模型未返回正文', 502);
         outcome = { kind: isReceipt ? 'notify' : 'reply', text: raw, sourceRefs: context.sourceRefs };
       }
-      return { state: 'completed', nextStage: 'settle', output: outcome };
+      return { state: 'completed', nextStage: 'settle', output: outcome, ...(context.workspace && { workspace: context.workspace }) };
     } catch (error) {
       if (isReceipt && !signal.aborted) {
         const current = await db.$transaction(tx => publication(tx, work.checkpoint, clock()));

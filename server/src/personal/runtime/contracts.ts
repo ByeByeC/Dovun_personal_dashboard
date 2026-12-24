@@ -73,6 +73,7 @@ export type ContextInput =
 export type ContextOutput = {
   messages: ModelMessage[]; sourceRefs: PersonalSourceRef[]; recentSeqs: number[];
   evidence: { estimatedTokens: number; budgetTokens: number; clipped: boolean };
+  workspace?: { grant: string | null };
 };
 export type Output =
   | { kind: 'reply' | 'notify'; text: string; sourceRefs: PersonalSourceRef[] }
@@ -87,6 +88,8 @@ export type AdvanceOutcome = {
   reasonCode?: string;
   sourceRefs?: PersonalSourceRef[];
   deviceOptions?: { candidates: DeviceCandidate[]; selection: Selection };
+  /** Carried from the context so the commit can re-check the workspace grant it described. Never persisted. */
+  workspace?: { grant: string | null };
 };
 export type PersonalActivity = {
   state: 'queued' | 'running' | 'choosing' | 'awaiting_approval' | 'waiting_device'

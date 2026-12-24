@@ -7,7 +7,7 @@ import { requestHarnessSnapshot } from './harness-sessions.js';
 import type { Actor } from './security.js';
 import { workActivityCoreEvidence } from './work-activity-core-evidence.js';
 import {
-  assertLocalAuthority, assertLocalWorkspace, readWorkActivityExecutionBinding, resolveWorkActivityAttempt,
+  assertWorkAuthority, assertWorkAuthorityScope, readWorkActivityExecutionBinding, resolveWorkActivityAttempt,
   type WorkActivityResultEvidence,
 } from './work-activity-results.js';
 
@@ -60,7 +60,7 @@ export async function readLiveActivityArtifact(
     return { status: 'unavailable', reason: 'unverified' };
   }
   const prepared = await prisma.$transaction(async (tx) => {
-    await assertLocalWorkspace(tx, actor, workspaceId);
+    await assertWorkAuthorityScope(tx, actor, workspaceId);
     const { attempt } = await resolveWorkActivityAttempt(tx, actor, { activityId: input.activityId, attemptId: input.attemptId });
     const execution = await readWorkActivityExecutionBinding(tx, actor, workspaceId, attempt);
     if (!execution) return null;
@@ -98,7 +98,7 @@ export async function readLiveActivityArtifact(
   }
   if (!/^[^/\\:\x00-\x1f\x7f]*\.svg$/i.test(exact.name)) return { status: 'unavailable', reason: 'unsupported' };
   try { sanitizeSvg(exact.source); } catch { return { status: 'unavailable', reason: 'unsupported' }; }
-  assertLocalAuthority();
+  assertWorkAuthority();
   return {
     status: 'available',
     artifact: { nativeId: input.nativeId, kind: 'svg', name: exact.name, contentHash: contentHash(exact.source) },

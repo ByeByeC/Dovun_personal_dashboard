@@ -10,7 +10,7 @@ import { commandDigest, runSerializedCommand } from './commands.js';
 import { supportsHarness } from './harness-sessions.js';
 import { type Actor } from './security.js';
 import {
-  assertCurrentWorkActivityAttempt, assertLocalAuthority, assertLocalWorkspace, resolveWorkActivityAttempt,
+  assertCurrentWorkActivityAttempt, assertWorkAuthority, assertWorkAuthorityScope, resolveWorkActivityAttempt,
   verifyWorkActivityResult, type ReadResultEvidence, type WorkActivityResultEvidence,
 } from './work-activity-results.js';
 import { now } from './workspace-store.js';
@@ -108,7 +108,7 @@ type Selection = z.infer<typeof recordInput> | z.infer<typeof readInput>;
 async function loadArtifact(
   tx: Prisma.TransactionClient, actor: Actor, workspaceId: string, input: Selection, ports: ArtifactPorts,
 ) {
-  await assertLocalWorkspace(tx, actor, workspaceId);
+  await assertWorkAuthorityScope(tx, actor, workspaceId);
   const { activity, attempt } = await resolveWorkActivityAttempt(tx, actor, input);
   const artifactId = 'nativeId' in input
     ? commandDigest([workspaceId, actor.id, attempt.id, input.nativeId])
@@ -180,7 +180,7 @@ async function accessArtifact(actor: Actor, workspaceId: string, input: Selectio
       if (commandDigest(fresh.binding) !== commandDigest(plan.binding) || fresh.contentHash !== plan.contentHash) {
         throw new ArtifactUnavailable('unverified');
       }
-      assertLocalAuthority();
+      assertWorkAuthority();
       let row: WorkArtifactReference;
       if (fresh.row) {
         row = fresh.row;
@@ -193,7 +193,7 @@ async function accessArtifact(actor: Actor, workspaceId: string, input: Selectio
           },
         });
       }
-      assertLocalAuthority();
+      assertWorkAuthority();
       if (row.name !== filename) throw new ArtifactUnavailable('unverified');
       return {
         status: 'available' as const,

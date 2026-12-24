@@ -2,6 +2,7 @@ import { PrismaClient } from '@prisma/client';
 import express, { type NextFunction, type Request as ExpressRequest, type Response as ExpressResponse } from 'express';
 import { createHash } from 'node:crypto';
 import { copyFile, mkdir, mkdtemp, readdir, realpath, rm, stat, writeFile } from 'node:fs/promises';
+import { readFileSync } from 'node:fs';
 import { IncomingMessage, ServerResponse } from 'node:http';
 import { Socket } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -22,6 +23,7 @@ import { HARNESS_FEATURE } from './node-agent/harness-protocol.js';
 import { workActivitiesRouter } from './routes/work-activities.js';
 import { workRequestsRouter } from './routes/work-requests.js';
 import { workDispatchPlansRouter } from './routes/work-dispatch-plans.js';
+import { hubPersonalDeliveries } from './routes/hub-personal-deliveries.js';
 import type { DomainError } from './domain/task.js';
 
 type Workspace = { db: PrismaClient; dataDir: string; hub: boolean };
@@ -218,7 +220,9 @@ const fetchHub = vi.fn(async (input: URL | string | Request, init: RequestInit) 
     throw new Error('unexpected fixture fetch');
   }
   const headers = Object.fromEntries(new Headers(init.headers));
-  return (await request(hub, target.pathname + target.search, init.method, headers)).response;
+  // Like the real fetch, a forwarded confirmation keeps its JSON body.
+  const body = typeof init.body === 'string' ? JSON.parse(init.body) : undefined;
+  return (await request(hub, target.pathname + target.search, init.method, headers, body)).response;
 });
 
 beforeAll(async () => {
@@ -486,6 +490,8 @@ it('combination: reads all five resources through the real mounted router and bo
   expect(handlers.filter((handler) => handler === workRequestsRouter)).toHaveLength(1);
   expect(handlers.filter((handler) => handler === workActivitiesRouter)).toHaveLength(0);
   expect(workRequestsRouter.stack.filter((layer) => layer.handle === workActivitiesRouter)).toHaveLength(1);
+  expect(handlers.filter((handler) => handler === hubPersonalDeliveries)).toHaveLength(1);
+  expect(handlers.indexOf(hubPersonalDeliveries)).toBeLessThan(handlers.indexOf(acceptReplicaRelay));
   expect(handlers.indexOf(acceptReplicaRelay)).toBeLessThan(handlers.indexOf(relayBoundWorkspace));
   expect(handlers.indexOf(relayBoundWorkspace)).toBeLessThan(handlers.indexOf(identityMiddleware));
   expect(handlers.indexOf(identityMiddleware)).toBeLessThan(handlers.indexOf(workRequestsRouter));
@@ -817,13 +823,21 @@ it('keeps the bound and device relay paths read-only and creates no local work o
   const before = await snapshot(desktop.db);
   const hubBefore = await snapshot(hub.db);
   await bind();
-  const filesBefore = (await readdir(desktop.dataDir)).sort();
   expect((await request(desktop, requests)).response.status).toBe(200);
+  // Delivery reads follow the workspace authority like every other work record.
+  const inbox = requests + '/inbox/deliveries';
+  expect((await request(desktop, inbox)).json).toEqual((await request(hub, inbox)).json);
+  const filesBefore = (await readdir(desktop.dataDir)).sort();
   fetchHub.mockClear();
-  const mutations = [requests, requests + '/send', requests + '/personal/1/authorize', requests + '/' + sameRequest + '/respond', `${requests}/${sameRequest}/attempts`, activities, `${activities}/${sameRequest}/promote`];
+  const pair = { authorization: `Bearer ${deviceToken}`, [scope]: workspaceId(hub) };
+  const mutations = [requests, requests + '/send', `${requests}/${sameRequest}/attempts`, activities, `${activities}/${sameRequest}/promote`];
   for (const path of mutations) {
     expect((await request(desktop, path, 'POST', owner(desktop), {})).json.code).toBe('WORK_RECORDS_READ_ONLY');
-    expect((await request(hub, relay + path, 'POST', { authorization: `Bearer ${deviceToken}`, [scope]: workspaceId(hub) }, {})).json.code).toBe('SCOPE_DENIED');
+    expect((await request(hub, relay + path, 'POST', pair, {})).json.code).toBe('SCOPE_DENIED');
+  }
+  // Personal delivery writes have their own surface. The sync credential alone is refused there too.
+  for (const path of [requests + '/personal/1/authorize', requests + '/' + sameRequest + '/respond']) {
+    expect((await request(hub, relay + path, 'POST', pair, {})).json.code).toBe('HUB_OWNER_CONFIRMATION_REQUIRED');
   }
   expect((await request(desktop, requests, 'POST', { cookie: owner(desktop).cookie }, {})).json.code).toBe('CSRF_REQUIRED');
   expect((await request(hub, activities, 'POST', owner(hub), {})).json.code).toBe('WORK_ACTIVITY_LOCAL_ONLY');
@@ -832,9 +846,8 @@ it('keeps the bound and device relay paths read-only and creates no local work o
     ['GET', `${requests}/${sameRequest}/attempts`], ['GET', `${activities}/${sameActivity}/receipt`],
     ['GET', `${requests}/${sameRequest}%2Freceipt`], ['GET', `${requests}/../work-activities`],
     ['GET', `/api/v1/../v1/work-requests`],
-    ['GET', requests + '/personal/1'], ['GET', requests + '/inbox/deliveries'], ['GET', requests + '/' + sameRequest + '/delivery'],
   ]) {
-    const paired = await request(hub, relay + path, method, { authorization: `Bearer ${deviceToken}`, [scope]: workspaceId(hub) });
+    const paired = await request(hub, relay + path, method, pair);
     expect(paired.json.code).toBe('SCOPE_DENIED');
     expect((await request(desktop, path, method)).response.status).toBeGreaterThanOrEqual(400);
   }
@@ -842,6 +855,94 @@ it('keeps the bound and device relay paths read-only and creates no local work o
   expect(await snapshot(desktop.db)).toEqual(before);
   expect(await snapshot(hub.db)).toEqual(hubBefore);
   expect((await readdir(desktop.dataDir)).sort()).toEqual(filesBefore);
+});
+
+it('relays a personal delivery follow-up only with the desktop owner session, a signed proof and an approved trust', async () => {
+  const requestId = 'personal-delivery';
+  const marker = workspaceId(hub);
+  const target = JSON.stringify({ nodeName: 'Mac', path: '/Users/synthetic/project' });
+  await hub.db.workRequest.create({ data: {
+    id: requestId, tracking: 'direct', ownerId: ownerActor.id, requestId: 'personal-operation', requestHash: digest(requestId),
+    sourceKind: 'personal', sourceSnapshotJson: JSON.stringify({ kind: 'personal', seq: 3 }),
+    briefJson: JSON.stringify({ instruction: '整理分支', attachments: [], capturedAt: timestamp }), briefHash: digest('personal-brief'),
+    targetNodeId: 'fixture-node', targetLocationId: 'fixture-location', targetHarness: 'codex', targetJson: target,
+    groupId: 'personal-group', createdAt: timestamp,
+  } });
+  const dispatch = await hub.db.harnessDispatch.create({ data: {
+    workRequestId: requestId, ownerId: ownerActor.id, conversationId: '', sourceMessageId: '', targetJson: target,
+    briefHash: digest('personal-brief'), requestHash: digest(requestId), workspaceId: marker, authorizedAt: timestamp,
+    startCommandId: 'personal-start', sendCommandId: 'personal-send', state: 'failed', lastError: 'NODE_OFFLINE',
+    createdAt: timestamp, updatedAt: timestamp,
+  } });
+  const local = () => Promise.all([desktop.db.workRequest.count(), desktop.db.harnessDispatch.count(), desktop.db.harnessCommand.count()]);
+  const localBefore = await local();
+  const path = `${requests}/${requestId}/respond`;
+  let proof: Record<string, string> = {};
+  const recorded = async () => JSON.parse((await hub.db.harnessDispatch.findUniqueOrThrow({ where: { id: dispatch.id } })).responseJson ?? 'null');
+  const trustRequested = () => JSON.parse(readFileSync(bindingFile, 'utf8')).ownerTrustRequested === true;
+  try {
+    await bind();
+    const view = await request(desktop, `${requests}/${requestId}/delivery`);
+    expect(view.response.status).toBe(200);
+    expect(view.json.data).toMatchObject({ phase: 'failed', actions: ['close'], worker: { node: 'Mac', harness: 'codex' } });
+    const body = { dispatchId: view.json.data.dispatchId, revision: view.json.data.revision, action: 'close' };
+    const pair = { authorization: `Bearer ${deviceToken}`, [scope]: marker };
+
+    // Neither the sync credential nor a Hub owner session standing in for this desktop is enough.
+    expect((await request(hub, relay + path, 'POST', pair, body)).json.code).toBe('HUB_OWNER_CONFIRMATION_REQUIRED');
+    expect((await request(hub, path, 'POST', pair, body)).response.status).toBe(401);
+    // An id made only of dots is not a delivery and never reaches the application function.
+    expect((await request(hub, relay + `${requests}/../respond`, 'POST', pair, body)).json.code).not.toBe('HUB_OWNER_CONFIRMATION_REQUIRED');
+    // A bound desktop proves its own owner session before it signs anything.
+    expect((await request(desktop, path, 'POST', { [scope]: marker }, body)).json.code).toBe('AUTH_REQUIRED');
+    expect((await request(desktop, path, 'POST', { cookie: owner(desktop).cookie, [scope]: marker }, body)).json.code).toBe('CSRF_REQUIRED');
+    expect((await request(desktop, path, 'POST', { ...owner(desktop), [scope]: workspaceId(desktop) }, body)).json.code).toBe('WORKSPACE_CHANGED');
+    fetchHub.mockClear();
+
+    // The signed proof reaches the Hub, but nobody has approved this desktop yet.
+    const refused = await request(desktop, path, 'POST', { ...owner(desktop), [scope]: marker }, body);
+    expect(refused.json.code).toBe('HUB_OWNER_TRUST_REQUIRED');
+    expect(refused.response.status).toBe(403);
+    expect(fetchHub.mock.calls.map(([url]) => new URL(String(url)).pathname)).toEqual([
+      relay + '/api/v1/work-dispatch-authority/desktop-trust', relay + path,
+    ]);
+    const forwarded = Object.fromEntries(new Headers(fetchHub.mock.calls[1]![1]!.headers));
+    expect(forwarded).toMatchObject({ authorization: `Bearer ${deviceToken}`, [scope]: marker });
+    expect(trustRequested()).toBe(false);
+    expect(await recorded()).toBeNull();
+    proof = Object.fromEntries(Object.entries(forwarded).filter(([name]) => name.startsWith('x-dovun-owner-proof-')));
+
+    // Another paired device is not trusted for this key, even when it presents the same proof.
+    const alternate = await workspace.run(hub, () => pairSyncDevice('synthetic replacement'));
+    expect((await request(hub, relay + path, 'POST', { ...pair, ...proof, authorization: `Bearer ${alternate.token}` }, body)).json.code)
+      .toBe('HUB_OWNER_TRUST_REQUIRED');
+    expect(await recorded()).toBeNull();
+
+    // Only the Hub's own owner session approves this exact device and key.
+    const pending = await hub.db.desktopDispatchTrust.findFirstOrThrow({ where: { workspaceId: marker, state: 'pending', publicKey: proof['x-dovun-owner-proof-key']! } });
+    const approve = (who: Workspace) => request(hub, `/api/v1/work-dispatch-authority/desktop-trusts/${pending.id}/approve`, 'POST', owner(who), { workspaceId: marker });
+    expect((await approve(desktop)).response.status).toBe(401);
+    expect((await approve(hub)).json.data.state).toBe('active');
+    // Trust does not replace the signature: a changed signature is not the desktop's confirmation.
+    const signature = proof['x-dovun-owner-proof-signature']!;
+    const tampered = { ...proof, 'x-dovun-owner-proof-signature': (signature.startsWith('A') ? 'B' : 'A') + signature.slice(1) };
+    expect((await request(hub, relay + path, 'POST', { ...pair, ...tampered }, body)).json.code).toBe('DESKTOP_OWNER_PROOF_INVALID');
+    expect(await recorded()).toBeNull();
+
+    // With trust in place the same confirmation from the desktop is accepted and recorded on the Hub only.
+    const accepted = await request(desktop, path, 'POST', { ...owner(desktop), [scope]: marker }, body);
+    expect(accepted.response.status).toBe(200);
+    expect(accepted.json.data).toMatchObject({ replayed: false, delivery: { phase: 'closed', actions: [] } });
+    expect(await recorded()).toMatchObject({ action: 'close' });
+    expect(trustRequested()).toBe(true);
+    expect(await local()).toEqual(localBefore);
+    // Sending the same confirmation again is a harmless replay.
+    expect((await request(desktop, path, 'POST', { ...owner(desktop), [scope]: marker }, body)).json.data.replayed).toBe(true);
+  } finally {
+    await hub.db.desktopDispatchTrust.deleteMany({ where: { workspaceId: marker, publicKey: proof['x-dovun-owner-proof-key'] } });
+    await hub.db.harnessDispatch.deleteMany({ where: { workRequestId: requestId } });
+    await hub.db.workRequest.deleteMany({ where: { id: requestId } });
+  }
 });
 
 it('does not create a workspace during a scoped work read', async () => {

@@ -34,13 +34,23 @@ function fixture() {
     readTaskGoal: vi.fn<PersonalContextReads['readTaskGoal']>().mockImplementation(unexpected),
     readTaskSources: vi.fn<PersonalContextReads['readTaskSources']>().mockImplementation(unexpected),
     sourcesStillCurrent: vi.fn<PersonalContextReads['sourcesStillCurrent']>().mockResolvedValue(true),
+    readWorkspaceStatus: vi.fn<NonNullable<PersonalContextReads['readWorkspaceStatus']>>()
+      .mockResolvedValue({ status: { available: false, reason: 'unavailable', observedAt: cutoff }, grant: null }),
+    workspaceStillCurrent: vi.fn<NonNullable<PersonalContextReads['workspaceStillCurrent']>>().mockResolvedValue(true),
   };
 }
 
 type Entry = { role?: string; text: string; source: number };
 type Document = { kind: string; seq: number; quoted?: true; parts: Entry[]; clipped?: boolean };
-const documents = (context: ContextOutput): Document[] =>
-  context.messages.slice(1, -1).map(({ content }) => JSON.parse(String(content)));
+const documents = (context: ContextOutput): Document[] => context.messages.slice(1, -1)
+  .map(({ content }) => JSON.parse(String(content))).filter(({ kind }) => kind !== 'workspace-status');
+type StatusBlock = { kind: 'workspace-status' } & Record<string, unknown>;
+const blocks = (context: ContextOutput): StatusBlock[] => context.messages.flatMap(({ content }) => {
+  try {
+    const parsed = JSON.parse(String(content));
+    return parsed?.kind === 'workspace-status' ? [parsed] : [];
+  } catch { return []; }  // The system prompt and the current request are plain text.
+});
 const bodies = (context: ContextOutput) => documents(context).flatMap((x) => x.parts.map((p) => p.text));
 const documentCost = (context: ContextOutput, kind: string) =>
   messagesTokens(context.messages.slice(1, -1).filter(({ content }) => JSON.parse(String(content)).kind === kind));
@@ -73,7 +83,9 @@ describe('personal foreground context', () => {
     for await (const _delta of model.stream(context.messages, undefined, false, [], 'personal')) { /* consume */ }
 
     expect(model.requests).toEqual([{ messages: context.messages, includeTools: false, tools: [], identity: 'personal' }]);
-    expect(context.messages.map(({ role }) => role)).toEqual(['system', 'user', 'user', 'user']);
+    // system, two recent turns, the workspace status, and the actual request last.
+    expect(context.messages.map(({ role }) => role)).toEqual(['system', 'user', 'user', 'user', 'user']);
+    expect(blocks(context)).toEqual([{ kind: 'workspace-status', available: false, reason: 'unavailable', observedAt: cutoff }]);
     expect(context.messages[0].content).toContain('可信应用说明');
     expect(context.messages[0].content).not.toContain('样例甲');
     expect(context.messages.at(-1)).toEqual({ role: 'user', content: current });
@@ -270,14 +282,145 @@ describe('personal foreground context', () => {
     expect(documentCost(normal, 'fact')).toBeLessThanOrEqual(800);
     expect(documentCost(normal, 'original')).toBeLessThanOrEqual(1500);
     expect(documents(normal).map(({ kind }) => kind)).toEqual(['recent', 'fact', 'original']);
+    expect(normal.messages.map(({ role }) => role)).toEqual(['system', 'user', 'user', 'user', 'user', 'user']);
     const smaller = await buildPersonalContext(foreground, { ...reads, modelWindowTokens: 1424 });
     expect(smaller.evidence).toMatchObject({ budgetTokens: 400, clipped: true });
     expect(smaller.evidence.estimatedTokens).toBeLessThanOrEqual(400);
-    expect(bodies(smaller)).toEqual([recentText]);
+    // Facts and older turns go first. The short status notice stays, and the nearest turn yields an excerpt.
+    expect(blocks(smaller)).toEqual([{ kind: 'workspace-status', available: false, reason: 'unavailable', observedAt: cutoff }]);
+    expect(documents(smaller)).toMatchObject([{ kind: 'recent', seq: 19, clipped: true }]);
+    expect(recentText.startsWith(bodies(smaller)[0])).toBe(true);
+    expect(bodies(smaller)[0]).not.toBe(recentText);
     reads.readRecent.mockClear();
     await expect(buildPersonalContext(foreground, { ...reads, modelWindowTokens: 1050 }))
       .rejects.toMatchObject({ code: 'PERSONAL_CONTEXT_TOO_LARGE' });
     expect(reads.readRecent).not.toHaveBeenCalled();
+  });
+
+  it('sends the live workspace status after the recent chat as a block the model cannot cite', async () => {
+    const reads = fixture();
+    const live = {
+      status: {
+        available: true as const, observedAt: cutoff, truncated: false,
+        computers: [
+          { name: 'Mac', connection: 'online' as const, lastSeenAt: before, harnesses: ['codex', 'zcode'] },
+          { name: '旧电脑', connection: 'revoked' as const, lastSeenAt: null, harnesses: [] },
+        ],
+        grant: { computer: 'Mac', project: '合成项目', path: '/Users/synthetic/project', revision: 2, harnesses: ['codex'] },
+        canDelegate: true, reason: null, note: null,
+        recent: [{ seq: 12, kind: 'read' as const, state: 'failed', detail: '电脑未提供进一步的失败原因' }],
+      },
+      grant: 'grant-synthetic:2',
+    };
+    reads.readWorkspaceStatus.mockResolvedValue(live);
+    reads.readRecent.mockResolvedValue([turn(19, '电脑连上了吗')]);
+    reads.readFacts.mockResolvedValue([{ scope, seq: 1, visibleAt: before, ref: fact('sample-a'), content: '样例事实' }]);
+    const context = await buildPersonalContext(foreground, reads);
+    expect(documents(context).map(({ kind }) => kind)).toEqual(['recent', 'fact']);
+    expect(blocks(context)).toEqual([{ kind: 'workspace-status', ...live.status }]);
+    expect(messagesTokens(context.messages.filter(({ content }) => blocks({ ...context, messages: [{ role: 'user', content }] }).length)))
+      .toBeLessThanOrEqual(600);
+    expect(context.messages[0].content).toContain('kind 为 workspace-status');
+    expect(context.sourceRefs).toEqual([conversation(19), fact('sample-a')]);
+    expect(context.workspace).toEqual({ grant: 'grant-synthetic:2' });
+    expect(reads.readWorkspaceStatus).toHaveBeenCalledWith({ scope });
+    expect(context.messages.at(-1)).toEqual({ role: 'user', content: current });
+    const model = modelFixture();
+    for await (const _delta of model.stream(context.messages, undefined, false, [], 'personal')) { /* consume */ }
+    expect(model.requests[0].messages).toBe(context.messages);
+  });
+
+  it('keeps the status block when its read is missing or fails, and shrinks it before any conversation record', async () => {
+    const reads = fixture();
+    reads.readRecent.mockResolvedValue([turn(19, '近期原话'.repeat(40))]);
+    reads.readWorkspaceStatus.mockRejectedValue(new Error('database is locked'));
+    const failed = await buildPersonalContext(foreground, reads);
+    expect(blocks(failed)).toEqual([{ kind: 'workspace-status', available: false, reason: 'failed', observedAt: cutoff }]);
+    // A failed read says nothing about the grant, so nothing compares it with the real one and the
+    // model still gets to answer that the state cannot be read right now.
+    expect(failed.workspace).toBeUndefined();
+    reads.workspaceStillCurrent.mockClear();
+    await expect(assertPersonalContextCurrent(foreground, failed, reads)).resolves.toBeUndefined();
+    expect(reads.workspaceStillCurrent).not.toHaveBeenCalled();
+    const { readWorkspaceStatus: _unused, ...bare } = reads;
+    const missing = await buildPersonalContext(foreground, bare);
+    expect(blocks(missing)).toEqual([{ kind: 'workspace-status', available: false, reason: 'unavailable', observedAt: cutoff }]);
+    expect(missing.workspace).toBeUndefined();
+
+    // A large status on a small model gives way to a short "not available" block; recent turns stay.
+    reads.readWorkspaceStatus.mockResolvedValue({
+      status: {
+        available: true, observedAt: cutoff, truncated: false,
+        computers: Array.from({ length: 6 }, (_, i) => ({
+          name: `电脑${i}`, connection: 'online' as const, lastSeenAt: before, harnesses: ['codex', 'claude', 'zcode', 'opencode'],
+        })),
+        grant: { computer: '电脑0', project: '合成项目', path: '/Users/synthetic/project', revision: 1, harnesses: ['codex', 'claude'] },
+        canDelegate: true, reason: null, note: null,
+        recent: Array.from({ length: 4 }, (_, i) => ({ seq: i + 1, kind: 'delegation' as const, state: 'running', harness: 'codex', task: '合成交办' })),
+      },
+      grant: 'grant-synthetic:1',
+    });
+    const full = await buildPersonalContext(foreground, reads);
+    expect(blocks(full)[0]).toMatchObject({ available: true, canDelegate: true });
+    expect(full.workspace).toEqual({ grant: 'grant-synthetic:1' });
+    const smaller = await buildPersonalContext(foreground, { ...reads, modelWindowTokens: 1424 });
+    expect(blocks(smaller)).toEqual([{ kind: 'workspace-status', available: false, reason: 'budget', observedAt: cutoff }]);
+    expect(smaller.evidence).toMatchObject({ budgetTokens: 400, clipped: true });
+    expect(smaller.evidence.estimatedTokens).toBeLessThanOrEqual(400);
+    expect(smaller.messages.at(-1)).toEqual({ role: 'user', content: current });
+    expect(bodies(smaller)[0]?.slice(0, 4)).toBe('近期原话');
+    expect(smaller.workspace).toEqual({ grant: 'grant-synthetic:1' });
+  });
+
+  it('counts the short status block as part of what a small model window must fit', async () => {
+    const reads = fixture();
+    const plain = await buildPersonalContext(foreground, reads);
+    const base = messagesTokens(plain.messages.filter(({ role }, index, all) => role === 'system' || index === all.length - 1));
+    const short = { kind: 'workspace-status', available: false, reason: 'budget', observedAt: cutoff };
+    const floor = messagesTokens([{ role: 'user', content: JSON.stringify(short) }]);
+    expect(floor).toBeGreaterThan(0);
+    // The instructions and the request alone fill the window: nothing is left for the block that never goes away.
+    await expect(buildPersonalContext(foreground, { ...reads, modelWindowTokens: base + 1_024 }))
+      .rejects.toMatchObject({ code: 'PERSONAL_CONTEXT_TOO_LARGE' });
+    const live = {
+      status: {
+        available: true as const, observedAt: cutoff, truncated: false,
+        computers: Array.from({ length: 6 }, (_, i) => ({
+          name: `电脑${i}`, connection: 'online' as const, lastSeenAt: before, harnesses: ['codex', 'claude', 'zcode', 'opencode'],
+        })),
+        grant: null, canDelegate: false, reason: 'no_grant' as const, note: '尚未授权工作区', recent: [],
+      },
+      grant: null,
+    };
+    reads.readWorkspaceStatus.mockResolvedValue(live);
+    // One short block of room is enough: the full status shrinks and the request stays inside the window.
+    const tight = await buildPersonalContext(foreground, { ...reads, modelWindowTokens: base + floor + 1_024 });
+    expect(blocks(tight)).toEqual([short]);
+    expect(tight.evidence).toMatchObject({ budgetTokens: base + floor, clipped: true });
+    expect(tight.evidence.estimatedTokens).toBeLessThanOrEqual(tight.evidence.budgetTokens);
+    expect(tight.messages.at(-1)).toEqual({ role: 'user', content: current });
+    // With exactly enough room for the whole status, the whole status goes out and nothing is clipped.
+    const whole = messagesTokens([(await buildPersonalContext(foreground, reads)).messages[1]!]);
+    expect(whole).toBeGreaterThan(floor);
+    const exact = await buildPersonalContext(foreground, { ...reads, modelWindowTokens: base + whole + 1_024 });
+    expect(blocks(exact)).toEqual([{ kind: 'workspace-status', ...live.status }]);
+    expect(exact.evidence).toMatchObject({ budgetTokens: base + whole, clipped: false });
+    expect(exact.evidence.estimatedTokens).toBe(exact.evidence.budgetTokens);
+  });
+
+  it('fails closed when the workspace grant changes after packing or before submit', async () => {
+    const reads = fixture();
+    reads.readWorkspaceStatus.mockResolvedValue({
+      status: { available: false, reason: 'budget', observedAt: cutoff }, grant: 'grant-synthetic:2',
+    });
+    const context = await buildPersonalContext(foreground, reads);
+    await expect(assertPersonalContextCurrent(foreground, context, reads)).resolves.toBeUndefined();
+    expect(reads.workspaceStillCurrent).toHaveBeenLastCalledWith(foreground, 'grant-synthetic:2');
+    reads.workspaceStillCurrent.mockResolvedValue(false);
+    await expect(assertPersonalContextCurrent(foreground, context, reads)).rejects.toMatchObject({ code: 'PERSONAL_CONTEXT_CHANGED' });
+    // Only the grant identity is compared, so a later heartbeat is not a change.
+    reads.workspaceStillCurrent.mockImplementation(async (_input, grant) => grant === 'grant-synthetic:2');
+    await expect(assertPersonalContextCurrent(foreground, context, reads)).resolves.toBeUndefined();
   });
 
   it('fails closed when source access changes during packing or just before submit', async () => {
@@ -331,6 +474,9 @@ describe('personal background context', () => {
     for await (const _delta of model.stream(context.messages, undefined, false, [], 'personal')) { /* consume */ }
     expect(model.requests[0].messages.at(-1)?.content).toBe('原任务：查合成目录的分支');
     expect(bodies(context)).toEqual(['固定在原任务的历史原话', '合成设备回执', '已固定版本的事实']);
+    // The live status follows the task sources in the background too, after the receipt it may describe.
+    expect(blocks(context)).toEqual([{ kind: 'workspace-status', available: false, reason: 'unavailable', observedAt: cutoff }]);
+    expect(context.messages.at(-2)).toEqual({ role: 'user', content: JSON.stringify(blocks(context)[0]) });
     expect(context.recentSeqs).toEqual([]);
     expect(reads.readTaskSources).toHaveBeenCalledWith(expect.objectContaining({ input: background, refs: background.checkpoint.sourceRefs, cutoffAt: cutoff }));
     for (const read of [reads.readTimeline, reads.readOrigin, reads.readRecent, reads.readQuote, reads.readOlder, reads.readFacts])

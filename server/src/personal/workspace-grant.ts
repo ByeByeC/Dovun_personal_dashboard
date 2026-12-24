@@ -4,7 +4,7 @@ import { dispatchIntentText } from '../application/dispatch-intent.js';
 import { nodeHarnesses, supportsHarnessWorkspace } from '../application/harness-library.js';
 import { isOnline } from '../application/orchestration/nodes.js';
 import type { Actor } from '../application/security.js';
-import { assertLocalAuthority, assertLocalWorkspace } from '../application/work-activity-results.js';
+import { assertWorkAuthority, assertWorkAuthorityScope } from '../application/work-activity-results.js';
 import { DomainError } from '../domain/task.js';
 import { prisma } from '../infrastructure/prisma.js';
 import { harnessKind, harnessNames, type HarnessKind } from '../node-agent/harness-protocol.js';
@@ -41,7 +41,7 @@ function onlineWorkspaceNodes(nodes: AgentNode[]) {
   return nodes.filter(node => node.deletedAt == null && isOnline(node) && supportsHarnessWorkspace(node) && nodeHarnesses(node).length > 0);
 }
 
-async function currentGrant(tx: Prisma.TransactionClient, timelineId: string) {
+export async function currentGrant(tx: Prisma.TransactionClient, timelineId: string) {
   return tx.personalWorkspaceGrant.findFirst({ where: { timelineId, status: 'active' } });
 }
 
@@ -73,7 +73,7 @@ async function refreshComplete(tx: Prisma.TransactionClient, nodes: AgentNode[])
   return true;
 }
 
-async function reportedHarnesses(tx: Prisma.TransactionClient, node: AgentNode, path: string) {
+export async function reportedHarnesses(tx: Prisma.TransactionClient, node: AgentNode, path: string) {
   const kinds = nodeHarnesses(node);
   const reports = await tx.harnessPathReport.findMany({ where: { nodeId: node.id, path, harness: { in: kinds } } });
   return kinds.filter(kind => reports.some(row => row.harness === kind));
@@ -81,9 +81,9 @@ async function reportedHarnesses(tx: Prisma.TransactionClient, node: AgentNode, 
 
 /** Paths a Harness reported in this complete refresh. An incomplete computer is not an authorizable list. */
 export async function listWorkspaceProjects(actor: Actor, scope: Scope) {
-  assertLocalAuthority();
+  assertWorkAuthority();
   return prisma.$transaction(async tx => {
-    await assertLocalWorkspace(tx, actor, scope.workspaceId);
+    await assertWorkAuthorityScope(tx, actor, scope.workspaceId);
     const grant = grantView(await currentGrant(tx, scope.timelineId));
     const nodes = onlineWorkspaceNodes(await tx.agentNode.findMany({ where: { status: 'active', deletedAt: null } }));
     if (!await refreshComplete(tx, nodes)) return { discoveryPartial: true, items: [], grant };
@@ -137,12 +137,12 @@ function digestBody(body: z.infer<typeof approveBody>) {
 
 /** Approve one workspace for this timeline. A later approval replaces the previous active grant. */
 export async function approveWorkspaceGrant(actor: Actor, scope: Scope, raw: unknown) {
-  assertLocalAuthority();
+  assertWorkAuthority();
   const body = approveBody.parse(raw);
   const hash = digestBody(body);
   try {
     return await prisma.$transaction(async tx => {
-      await assertLocalWorkspace(tx, actor, scope.workspaceId);
+      await assertWorkAuthorityScope(tx, actor, scope.workspaceId);
       const existing = await tx.personalTurn.findUnique({
         where: { timelineId_requestKey: { timelineId: scope.timelineId, requestKey: body.requestKey } },
       });
@@ -190,9 +190,9 @@ export async function approveWorkspaceGrant(actor: Actor, scope: Scope, raw: unk
 }
 
 export async function revokeWorkspaceGrant(actor: Actor, scope: Scope) {
-  assertLocalAuthority();
+  assertWorkAuthority();
   return prisma.$transaction(async tx => {
-    await assertLocalWorkspace(tx, actor, scope.workspaceId);
+    await assertWorkAuthorityScope(tx, actor, scope.workspaceId);
     const grant = await currentGrant(tx, scope.timelineId);
     if (!grant) return { revoked: false };
     await tx.personalWorkspaceGrant.update({ where: { id: grant.id }, data: { status: 'revoked' } });

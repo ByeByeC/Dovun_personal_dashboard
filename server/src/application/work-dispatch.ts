@@ -19,8 +19,9 @@ import { isServerMode } from './desktop-paths.js';
 import { dispatchRequestId } from './work-dispatch-ids.js';
 import { withWorkspaceBindingLock, workRecordBinding } from './sync-replica.js';
 import { assertWorkWorkspace, verifyWorkWorkspace } from './work-record-authority.js';
-import { desktopOwnerKeyHash, desktopOwnerProofFresh, verifyDesktopOwnerProof, type DesktopOwnerProofHeaders } from './desktop-owner-proof.js';
-import { activeDesktopDispatchTrust } from './desktop-dispatch-trust.js';
+import type { DesktopOwnerProofHeaders } from './desktop-owner-proof.js';
+import { desktopOwnerFacts, verifyDesktopOwnerConfirmation } from './desktop-owner-confirmation.js';
+import { assertPersonalGrantCurrent } from './personal-delivery-authority.js';
 
 /**
  * Direct work dispatch from the saved owner chat turn.
@@ -235,32 +236,33 @@ function authorizationFacts(intent: HarnessDispatch): { desktopOwner?: DesktopOw
 
 /** A Hub dispatch is runnable only while the approved plan, workspace, source, target and
  * desktop trust still match. This is the lease fence, not a second editable status. */
-async function assertHubDispatchAuthority(intent: HarnessDispatch) {
+async function assertHubDispatchAuthority(intent: HarnessDispatch, db: Prisma.TransactionClient | typeof prisma = prisma) {
   if (!intent.authorizationId || !intent.authorizationHash || !intent.workspaceId || !intent.authorizedAt) {
     throw new DomainError('DISPATCH_AUTHORIZATION_MISSING', '派发授权不完整，未执行', 409);
   }
-  const plan = await prisma.harnessDispatchPlan.findUnique({ where: { id: intent.authorizationId } });
+  const plan = await db.harnessDispatchPlan.findUnique({ where: { id: intent.authorizationId } });
   if (!plan || !plan.usedAt || plan.planHash !== intent.authorizationHash || plan.ownerId !== intent.ownerId
     || plan.operationId !== intent.operationId || plan.workspaceId !== intent.workspaceId
     || plan.conversationId !== intent.conversationId || plan.sourceMessageId !== intent.sourceMessageId
     || plan.usedAt !== intent.authorizedAt) {
     throw new DomainError('DISPATCH_PLAN_CHANGED', '派发授权与当前方案不一致，未执行', 409);
   }
+  await assertPersonalGrantCurrent(db, plan.inputJson);
   const ownerFacts = authorizationFacts(intent).desktopOwner;
   if (ownerFacts) {
     if (!ownerFacts.trustId || typeof ownerFacts.trustRevision !== 'number') {
       throw new DomainError('HUB_OWNER_TRUST_REQUIRED', '桌面确认授权不完整，未执行', 403);
     }
-    const trust = await prisma.desktopDispatchTrust.findUnique({ where: { id: ownerFacts.trustId } });
+    const trust = await db.desktopDispatchTrust.findUnique({ where: { id: ownerFacts.trustId } });
     if (!trust || trust.state !== 'active' || trust.ownerId !== plan.ownerId || trust.revision !== ownerFacts.trustRevision) {
       throw new DomainError('DESKTOP_TRUST_REVOKED', '桌面确认授权已撤销或替换，未执行', 409);
     }
   }
-  await verifyWorkWorkspace(intent.workspaceId);
+  await verifyWorkWorkspace(intent.workspaceId, db);
   if (intent.conversationId && intent.sourceMessageId) {
     const [conversation, message] = await Promise.all([
-      prisma.conversation.findUnique({ where: { id: intent.conversationId }, select: { identityId: true } }),
-      prisma.message.findFirst({ where: { id: intent.sourceMessageId, conversationId: intent.conversationId, role: 'user' }, select: { id: true } }),
+      db.conversation.findUnique({ where: { id: intent.conversationId }, select: { identityId: true } }),
+      db.message.findFirst({ where: { id: intent.sourceMessageId, conversationId: intent.conversationId, role: 'user' }, select: { id: true } }),
     ]);
     if (!conversation || conversation.identityId !== 'work' || !message) {
       throw new DomainError('DISPATCH_SOURCE_CHANGED', '派发来源已变化，未执行', 409);
@@ -268,26 +270,35 @@ async function assertHubDispatchAuthority(intent: HarnessDispatch) {
   }
 }
 
-async function assertDispatchTarget(intent: HarnessDispatch) {
+async function assertDispatchTarget(intent: HarnessDispatch, db: Prisma.TransactionClient | typeof prisma = prisma) {
   const target = JSON.parse(intent.targetJson) as {
     nodeId?: unknown; pairingRevision?: unknown; kind?: unknown; locationId?: unknown; path?: unknown;
   };
   if (typeof target.nodeId !== 'string' || typeof target.locationId !== 'string' || typeof target.path !== 'string') {
     throw new DomainError('DISPATCH_TARGET_CHANGED', '派发目标不完整，未执行', 409);
   }
-  const node = await prisma.agentNode.findUnique({ where: { id: target.nodeId } });
+  const node = await db.agentNode.findUnique({ where: { id: target.nodeId } });
   if (!node || node.status !== 'active' || node.deletedAt || !isOnline(node) || node.pairingRevision !== target.pairingRevision) {
     throw new DomainError('HARNESS_OFFLINE', '派发电脑离线或配对已变化，未执行', 409);
   }
   if (target.kind === 'directory') {
-    const directory = await prisma.harnessDirectory.findFirst({ where: { id: target.locationId, nodeId: target.nodeId } });
+    const directory = await db.harnessDirectory.findFirst({ where: { id: target.locationId, nodeId: target.nodeId } });
     if (!directory || directory.path !== target.path) throw new DomainError('DISPATCH_TARGET_CHANGED', '派发目录已变化，未执行', 409);
     return;
   }
-  const location = await prisma.projectLocation.findFirst({ where: { id: target.locationId, nodeId: target.nodeId }, include: { project: true } });
+  const location = await db.projectLocation.findFirst({ where: { id: target.locationId, nodeId: target.nodeId }, include: { project: true } });
   if (!location || location.path !== target.path || location.status !== 'verified' || location.project.archivedAt) {
     throw new DomainError('DISPATCH_TARGET_CHANGED', '派发位置已变化或未验证，未执行', 409);
   }
+}
+
+/** A delivery continuation is created and sent inside one owner-confirmed transaction. On the Hub it
+ *  receives its lease in that same transaction, after the checks a parked dispatch gets on release. */
+export async function leaseHubContinuation(tx: Prisma.TransactionClient, intent: HarnessDispatch) {
+  if (!isServerMode()) return;
+  await assertHubDispatchAuthority(intent, tx);
+  await assertDispatchTarget(intent, tx);
+  await tx.harnessDispatch.update({ where: { id: intent.id }, data: { hubLeaseId: randomUUID(), hubLeaseAt: now() } });
 }
 
 /** Hub-side release of one parked confirmation. The row itself is the outbox; this only makes
@@ -427,11 +438,12 @@ async function processWorkDispatchLocked(intentId: string): Promise<'sent' | 'wa
       // The reserved attempt is already the durable owner of this command; a missing native
       // message is backfilled by a later replay instead of leaving a sent command unowned.
     }
-    await prisma.harnessDispatch.updateMany({
-      where: { id: intentId },
+    // The lease fence can end this delegation while its command is being queued. That end stands.
+    const sent = await prisma.harnessDispatch.updateMany({
+      where: { id: intentId, state: 'sending' },
       data: { state: 'sent', sessionId, leaseUntil: null, nextTryAt: null, lastError: null, updatedAt: now() },
     });
-    return 'sent';
+    return sent.count ? 'sent' : 'failed';
   } catch (error) {
     if (error instanceof DomainError && (transientCodes.has(error.code) || error.code === 'HARNESS_NOT_FOUND')) {
       if (error.code === 'HARNESS_NOT_FOUND') {
@@ -771,23 +783,10 @@ export async function readWorkDispatchPlan(actor: Actor, planId: string, convers
 }
 
 async function assertDesktopOwnerConfirmation(tx: PlanDb, scope: WorkDispatchPlanScope, plan: HarnessDispatchPlan) {
-  const proof = scope.desktopOwner;
-  if (!proof) throw new DomainError('HUB_OWNER_TRUST_REQUIRED', '请先在 Hub 原会话批准这台桌面的派发确认权限', 403);
-  const trust = await activeDesktopDispatchTrust(tx, {
-    workspaceId: plan.workspaceId, deviceId: proof.deviceId, ownerId: plan.ownerId, publicKey: proof.publicKey,
-  });
-  if (!trust) throw new DomainError('HUB_OWNER_TRUST_REQUIRED', '请先在 Hub 原会话批准这台桌面的派发确认权限', 403);
-  const facts = {
+  return verifyDesktopOwnerConfirmation(tx, scope.desktopOwner, {
     planId: plan.id, planHash: plan.planHash, conversationId: plan.conversationId,
-    workspaceId: plan.workspaceId, ownerId: plan.ownerId, signedAt: proof.signedAt,
-  };
-  if (!desktopOwnerProofFresh(proof.signedAt)) {
-    throw new DomainError('DESKTOP_OWNER_PROOF_EXPIRED', '桌面确认已过期，请重新确认派发方案', 409);
-  }
-  if (!verifyDesktopOwnerProof(proof.publicKey, facts, proof.signature)) {
-    throw new DomainError('DESKTOP_OWNER_PROOF_INVALID', '桌面确认与派发方案不一致，请重新确认', 409);
-  }
-  return trust;
+    workspaceId: plan.workspaceId, ownerId: plan.ownerId,
+  });
 }
 
 export async function authorizeWorkDispatchPlan(actor: Actor, planId: string, raw: unknown, scope?: WorkDispatchPlanScope) {
@@ -833,11 +832,7 @@ export async function authorizeWorkDispatchPlan(actor: Actor, planId: string, ra
       authorizationId: plan.id, authorizationHash: plan.planHash, authorizedAt, deferExecution: Boolean(scope),
       authorizationFacts: {
         planHash: plan.planHash, sourceBinding: preview.source.binding, continuation: preview.continuation,
-        ...(scope?.desktopOwner && desktopTrust ? { desktopOwner: {
-          deviceId: scope.desktopOwner.deviceId, signedAt: scope.desktopOwner.signedAt,
-          publicKeyHash: desktopOwnerKeyHash(scope.desktopOwner.publicKey),
-          trustId: desktopTrust.id, trustRevision: desktopTrust.revision,
-        } } : {}),
+        ...(scope?.desktopOwner && desktopTrust ? { desktopOwner: desktopOwnerFacts(scope.desktopOwner, desktopTrust) } : {}),
       },
     });
     return { workRequestId: requestId, operationId: plan.operationId };

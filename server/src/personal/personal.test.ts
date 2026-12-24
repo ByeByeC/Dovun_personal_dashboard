@@ -300,7 +300,8 @@ it('reads bounded windows and indexed originals with thousands of pre-existing m
   expect(older.rows[0].seq).toBe(initial.rows[19].seq - 1);
   const preview = await http('/api/personal/preview', { question: 'continue ' + topic });
   expect(preview.status).toBe(200);
-  expect(preview.data.messages).toBeGreaterThan(2);
+  // system, the workspace status and the current question.
+  expect(preview.data.messages).toBeGreaterThan(3);
   expect(preview.data.messages).toBeLessThanOrEqual(26);
   const model = mockPersonal(async function* () { yield { text: 'hello' }; });
   try {

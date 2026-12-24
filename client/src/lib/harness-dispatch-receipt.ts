@@ -1,7 +1,7 @@
 import type { HarnessDispatchReceiptPart } from '@/chat.js';
 import { networkApiMutation } from '@/lib/api.js';
 import { isEditorRuntimeActive } from '@/lib/task-editor-runtime.js';
-import { workspaceReadBoundary } from '@/lib/workspace-read-boundary.js';
+import { boundWorkspaceHeaders, workspaceReadBoundary } from '@/lib/workspace-read-boundary.js';
 
 export type ReceiptScope = { scope: string; generation: number };
 type ReceiptStatus = 'received' | 'waiting_device' | 'accepted' | 'running' | 'completed' | 'failed' | 'interrupted' | 'expired' | 'unknown';
@@ -42,6 +42,16 @@ export function receiptScopeIsCurrent(read: ReceiptScope) {
   const boundary = workspaceReadBoundary.get();
   return !!read.scope && boundary.generation === read.generation && !boundary.changing && boundary.denial !== 'permission'
     && isEditorRuntimeActive(read.scope);
+}
+
+/** The workspace a work write must name. A binding event or a stream reconnect clears the remembered
+ *  binding until the next status read, so read it again first instead of sending a write without it. */
+export async function currentBoundWorkspaceHeaders(): Promise<Record<string, string>> {
+  const now = workspaceReadBoundary.get();
+  if (!now.binding && !now.changing) {
+    await networkApiMutation('/api/v1/sync/status', { cache: 'no-store', signal: AbortSignal.timeout(10_000) }).catch(() => undefined);
+  }
+  return boundWorkspaceHeaders();
 }
 
 export async function scopedDispatchRead<T>(read: ReceiptScope, path: string, signal: AbortSignal): Promise<T> {

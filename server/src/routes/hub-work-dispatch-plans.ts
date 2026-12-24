@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { DomainError } from '../domain/task.js';
 import { isServerMode } from '../application/desktop-paths.js';
 import { ownerActor, requireOwner } from '../application/security.js';
-import { ensureDesktopOwnerKey, withWorkspaceBindingLock, workRecordBinding, writeSyncBinding } from '../application/sync-replica.js';
+import { ensureDesktopOwnerKey, resetDesktopOwnerTrust, withWorkspaceBindingLock, workRecordBinding } from '../application/sync-replica.js';
 import { assertWorkWorkspace, requireWorkWorkspace } from '../application/work-record-authority.js';
 import { authorizeWorkDispatchPlan, parseWorkDispatchPlanConfirmation, readWorkDispatchPlan } from '../application/work-dispatch.js';
 import { prisma } from '../infrastructure/prisma.js';
@@ -97,7 +97,7 @@ export async function hubWorkDispatchPlans(req: Request, res: Response, next: Ne
           const code = (result as { code?: unknown }).code;
           if ((response.status === 403 && code === 'HUB_OWNER_TRUST_REQUIRED')
             || (response.status === 409 && code === 'DESKTOP_TRUST_REVOKED')) {
-            writeSyncBinding({ ...binding, ownerTrustRequested: false });
+            resetDesktopOwnerTrust(binding);
           }
           res.status(response.status).json(result);
         } catch (error) {

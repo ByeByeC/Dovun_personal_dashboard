@@ -10,25 +10,29 @@ import { harnessProjection, queueHarnessCommandInTransaction } from './harness-s
 import { publishWorkspaceChange } from './workspace-events.js';
 import { harnessCommandSchema } from '../node-agent/harness-protocol.js';
 import { notifyHarnessNode } from './harness-wake.js';
+import { isServerMode } from './desktop-paths.js';
+import { desktopOwnerFacts, verifyDesktopOwnerConfirmation } from './desktop-owner-confirmation.js';
+import { personalGrantCurrent, personalResponseFacts, type PersonalDeliveryAuthority } from './personal-delivery-authority.js';
 import { assertOwner, type Actor } from './security.js';
 import { pickAttemptEvidence } from './work-attempt-evidence.js';
 import { finalResultId } from './work-final-results.js';
 import { finalResultMatches, readStoredFinalResult } from './work-activity-final-result.js';
-import { assertLocalAuthority, assertLocalWorkspace, readWorkActivityExecutionBinding } from './work-activity-results.js';
+import { assertWorkAuthority, assertWorkAuthorityScope, readWorkActivityExecutionBinding } from './work-activity-results.js';
 import { dispatchCommandIds } from './work-dispatch-ids.js';
+import { leaseHubContinuation } from './work-dispatch.js';
 import { assertTargetBinding, receiptFromHarness } from './work-requests.js';
 
 type Db = Prisma.TransactionClient;
 const changed = () => new DomainError('DELIVERY_CHANGED', '交付或原会话已变化，请刷新核对', 409);
 const missing = () => new DomainError('DELIVERY_NOT_FOUND', '这里没有这份交付', 404);
 const id = z.string().min(1).max(200);
-const response = z.object({
+export const deliveryResponseSchema = z.object({
   dispatchId: id, revision: z.string().regex(/^[a-f0-9]{64}$/),
   action: z.enum(['answer', 'followup', 'retry', 'close', 'interrupt']),
   text: z.string().trim().min(1).max(2000).optional(),
 }).strict();
-type Reply = z.infer<typeof response>;
-const storedResponse = response.extend({
+type Reply = z.infer<typeof deliveryResponseSchema>;
+const storedResponse = deliveryResponseSchema.extend({
   at: z.string(), hash: z.string(), resultId: z.string().length(64).optional(),
 });
 function decision(dispatch: HarnessDispatch) {
@@ -36,17 +40,26 @@ function decision(dispatch: HarnessDispatch) {
   return storedResponse.parse(JSON.parse(dispatch.responseJson));
 }
 
-async function readHead(tx: Db, actor: Actor, requestId: string) {
+/** Whether the workspace grant a personal delegation was built on is still the current one. Any other
+ *  plan, a follow-up included, is not tied to a grant and reads as current. */
+async function personalGrantEnded(tx: Db, planId: string) {
+  const plan = await tx.harnessDispatchPlan.findUnique({ where: { id: planId }, select: { inputJson: true } });
+  return plan ? !await personalGrantCurrent(tx, plan.inputJson) : true;
+}
+
+export async function deliveryHead(tx: Db, actor: Actor, requestId: string) {
   assertOwner(actor);
-  assertLocalAuthority();
+  assertWorkAuthority();
   const request = await tx.workRequest.findFirst({ where: { id: requestId, ownerId: actor.id } });
   const dispatch = await tx.harnessDispatch.findFirst({
     where: { workRequestId: requestId, ownerId: actor.id }, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
   });
-  if (!request || !dispatch?.authorizedAt || !dispatch.workspaceId || dispatch.hubLeaseId
+  // A Hub-leased row belongs to the Hub. Only an unbound desktop, which is not that authority, leaves it out.
+  if (!request || !dispatch?.authorizedAt || !dispatch.workspaceId || !isServerMode() && dispatch.hubLeaseId
     || dispatch.requestHash !== request.requestHash || dispatch.briefHash !== request.briefHash
     || dispatch.targetJson !== request.targetJson) throw missing();
-  await assertLocalWorkspace(tx, actor, dispatch.workspaceId);
+  const workspaceId = dispatch.workspaceId;
+  await assertWorkAuthorityScope(tx, actor, workspaceId);
   const sessionId = dispatch.sessionId;
   const commandId = dispatch.sendCommandId;
   const session = sessionId ? await tx.harnessSession.findUnique({ where: { id: sessionId } }) : null;
@@ -70,7 +83,19 @@ async function readHead(tx: Db, actor: Actor, requestId: string) {
   const interrupt = execution && receipt.status === 'running' ? await tx.harnessCommand.findUnique({
     where: { sessionId_commandId: { sessionId: execution.sessionId, commandId: 'delivery-stop-' + commandDigest(execution) } },
   }) : null;
+  // A personal delegation that never reached its computer ends with its workspace grant, whatever state
+  // the worker, the queue or a lease left behind. Started means the computer accepted a command and
+  // reported a turn; only then does a delivery go on after the authorization is taken back. Handed
+  // means a lease already carried the command out and no answer came back, or the computer went offline
+  // before it answered: the work may be running or may have run, so the follow-up may be ended but the
+  // delivery is not called unexecuted or failed.
+  const handed = !!command && ['dispatched', 'unknown'].includes(command.status);
+  const started = !!execution || !!attempt?.evidence.length
+    || !!command && !handed && !['queued', 'expired', 'rejected', 'failed'].includes(command.status);
+  const grantEnded = dispatch.lastError === 'WORKSPACE_GRANT_CHANGED'
+    || !started && request.sourceKind === 'personal' && !!dispatch.authorizationId && await personalGrantEnded(tx, dispatch.authorizationId);
   const phase = prior?.action === 'close' ? 'closed'
+    : grantEnded && !handed ? 'failed'
     : !command ? dispatch.state === 'failed' ? 'failed' : dispatch.state === 'sent' ? 'unknown' : 'waiting_device'
     : interrupt && receipt.status === 'running' && ['queued', 'accepted', 'dispatched'].includes(interrupt.status) ? 'stopping'
     : ask ? 'decision' : result ? 'result' : receipt.status === 'completed' ? 'awaiting_result' : receipt.status;
@@ -81,9 +106,13 @@ async function readHead(tx: Db, actor: Actor, requestId: string) {
   if (current && !prior && !reviewed) {
     if (phase === 'decision') actions.push('answer');
     if (phase === 'result') actions.push('followup');
-    if (['failed', 'expired', 'interrupted'].includes(phase) && (execution || command && ['expired', 'rejected', 'failed'].includes(command.status))) actions.push('retry');
+    // A delegation stopped by a revoked authorization is not retried: authorizing the workspace again is the way back.
+    if (!grantEnded && ['failed', 'expired', 'interrupted'].includes(phase)
+      && (execution || command && ['expired', 'rejected', 'failed'].includes(command.status))) actions.push('retry');
     if (phase === 'running' && execution && !interrupt && request.tracking === 'direct') actions.push('interrupt');
-    if (['decision', 'result', 'failed', 'expired', 'interrupted'].includes(phase)) actions.push('close');
+    // A command already handed over is never delivered again once the grant is gone, so its answer may
+    // never come. The owner can still end the follow-up instead of waiting on it.
+    if (['decision', 'result', 'failed', 'expired', 'interrupted'].includes(phase) || grantEnded) actions.push('close');
   }
   const target = JSON.parse(request.targetJson);
   const view = {
@@ -94,12 +123,12 @@ async function readHead(tx: Db, actor: Actor, requestId: string) {
     result: result && { id: result.resultId, messageId: result.nativeMessageId, hash: result.contentHash, text: result.text, at: result.observedAt },
     updatedAt: prior?.at ?? evidence?.observedAt ?? dispatch.updatedAt,
   };
-  return { request, dispatch, execution, session, attempt, live, view, command, interrupt };
+  return { request, dispatch, workspaceId, execution, session, attempt, live, view, command, interrupt, receipt, grantEnded };
 }
 
 export async function readDelivery(actor: Actor, requestId: string) {
   return prisma.$transaction(async tx => {
-    const { view, dispatch } = await readHead(tx, actor, requestId);
+    const { view, dispatch } = await deliveryHead(tx, actor, requestId);
     const history = await tx.harnessDispatch.findMany({
       where: { ownerId: actor.id, workspaceId: dispatch.workspaceId, workRequestId: requestId, responseJson: { not: null } },
       orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], take: 20,
@@ -123,21 +152,21 @@ export async function readDelivery(actor: Actor, requestId: string) {
 // Read through one consistent database snapshot. No session or model is started on reads.
 export async function deliveryInbox(actor: Actor, raw: unknown) {
   assertOwner(actor);
-  assertLocalAuthority();
+  assertWorkAuthority();
   const { cursor } = z.object({ cursor: id.optional() }).strict().parse(raw);
   return prisma.$transaction(async tx => {
     const workspace = await tx.syncWorkspace.findUnique({ where: { id: 'workspace' } });
     if (!workspace) return { items: [], nextCursor: null };
     const rows = await tx.workRequest.findMany({
       where: { ownerId: actor.id, tracking: 'direct', dispatches: { some: {
-        workspaceId: workspace.workspaceId, authorizedAt: { not: null }, hubLeaseId: null,
+        workspaceId: workspace.workspaceId, authorizedAt: { not: null }, ...(isServerMode() ? {} : { hubLeaseId: null }),
       } } }, select: { id: true }, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
       ...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}), take: 13,
     });
     const items = [];
     for (const row of rows.slice(0, 12)) {
       try {
-        const { view } = await readHead(tx, actor, row.id);
+        const { view } = await deliveryHead(tx, actor, row.id);
         items.push({ id: row.id, instruction: view.instruction.slice(0, 120), phase: view.phase, worker: view.worker });
       } catch (error) {
         if (!(error instanceof DomainError) || error.code !== 'DELIVERY_NOT_FOUND') throw error;
@@ -155,9 +184,13 @@ async function claim(tx: Db, parent: HarnessDispatch, input: Reply, at: string, 
   if (!claimed.count) throw changed();
 }
 
+type DesktopOwnerFacts = NonNullable<ReturnType<typeof desktopOwnerFacts>>;
+
 async function continueDelivery(tx: Db, request: WorkRequest, parent: HarnessDispatch, attempt: {
   id: string; sequence: number;
-}, session: { id: string; epoch: number; threadId: string | null }, input: Reply, text: string, at: string) {
+}, session: { id: string; epoch: number; threadId: string | null }, input: Reply, text: string, at: string,
+  // The lease later rechecks the trust of whoever confirmed this round, not of an earlier one.
+  desktopOwner: DesktopOwnerFacts | null) {
   const operationId = 'respond-' + commandDigest(parent.id);
   const ids = dispatchCommandIds(operationId);
   const proof = { kind: 'delivery', operationId, input, sessionId: session.id, epoch: session.epoch,
@@ -167,26 +200,38 @@ async function continueDelivery(tx: Db, request: WorkRequest, parent: HarnessDis
   const plan = await tx.harnessDispatchPlan.create({ data: {
     ...authority, planHash: commandDigest(proof), usedAt: at, expiresAt: new Date(Date.parse(at) + 600000).toISOString(),
   } });
-  await tx.harnessDispatch.create({ data: {
+  const continuation = await tx.harnessDispatch.create({ data: {
     ...authority, ...ids, workRequestId: request.id, requestHash: request.requestHash, briefHash: request.briefHash,
-    authorizationId: plan.id, authorizationHash: plan.planHash, authorizedAt: at, authorizationJson: parent.authorizationJson,
+    authorizationId: plan.id, authorizationHash: plan.planHash, authorizedAt: at,
+    authorizationJson: JSON.stringify({ ...JSON.parse(parent.authorizationJson),
+      ...(desktopOwner ? { desktopOwner } : { desktopOwner: undefined }) }),
     state: 'sent', pinnedSession: true, sessionId: session.id, updatedAt: at,
   } });
   await tx.workAttempt.create({ data: {
     requestId: request.id, sequence: attempt.sequence + 1, continuationOfId: attempt.id,
     sessionId: session.id, nativeThreadId: session.threadId, commandId: ids.sendCommandId, createdAt: at,
   } });
+  // A Hub node only leases a dispatch that carries a Hub lease, a continuation included.
+  await leaseHubContinuation(tx, continuation);
   return queueHarnessCommandInTransaction(tx, session.id, {
     operation: 'send', commandId: ids.sendCommandId, text, expectedEpoch: session.epoch,
   });
 }
 
-export async function respondToDelivery(actor: Actor, requestId: string, raw: unknown) {
+export async function respondToDelivery(actor: Actor, requestId: string, raw: unknown, relayed?: PersonalDeliveryAuthority) {
   assertOwner(actor);
-  const input = response.parse(raw);
+  const input = deliveryResponseSchema.parse(raw);
   const result = await runSerializedCommand(async tx => {
-    const head = await readHead(tx, actor, requestId);
-    const { dispatch, request, execution, session, view, attempt, live } = head;
+    const head = await deliveryHead(tx, actor, requestId);
+    const { dispatch, request, execution, session, view, attempt, live, workspaceId } = head;
+    // A relayed follow-up must carry the desktop owner's signature over this delivery, the revision and the action.
+    // The check refuses a missing proof the same way as an invalid one.
+    const trust = relayed?.source === 'replica'
+      ? await verifyDesktopOwnerConfirmation(tx, relayed.desktopOwner,
+        { ...personalResponseFacts(requestId, input), workspaceId, ownerId: actor.id })
+      : null;
+    const confirmedBy = trust && relayed?.source === 'replica' && relayed.desktopOwner
+      ? desktopOwnerFacts(relayed.desktopOwner, trust) : null;
     const parent = await tx.harnessDispatch.findFirst({
       where: { id: input.dispatchId, workRequestId: requestId, ownerId: actor.id, workspaceId: dispatch.workspaceId },
     });
@@ -228,7 +273,7 @@ export async function respondToDelivery(actor: Actor, requestId: string, raw: un
     const text = input.action === 'retry' ? previous.text
       : input.action === 'answer' ? '本人决定：' + input.text + '。请在原授权范围内继续，不能代替任何工具审批。'
       : input.text!;
-    return continueDelivery(tx, request, dispatch, attempt, session, input, text, at);
+    return continueDelivery(tx, request, dispatch, attempt, session, input, text, at, confirmedBy);
   });
   if (result.wakeNodeId) notifyHarnessNode(result.wakeNodeId);
   if (!('replayed' in result && result.replayed)) publishWorkspaceChange({ kind: 'delivery' });

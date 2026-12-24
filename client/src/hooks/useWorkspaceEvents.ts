@@ -39,8 +39,7 @@ export function useWorkspaceEvents() {
     // A wake-up contains identifiers only. Re-read the current owner projection before showing any notice.
     async function attention(id: string, command: string) {
       const boundary = workspaceReadBoundary.get();
-      if (!editor || boundary.denial || boundary.binding?.bound || boundary.binding?.mode === 'server'
-          || !/^[\w-]{1,200}$/.test(id) || document.visibilityState !== 'visible') return;
+      if (!editor || boundary.denial || !/^[\w-]{1,200}$/.test(id) || document.visibilityState !== 'visible') return;
       const read = { generation: boundary.generation, scope: editor.scopeKey };
       const item = await scopedDispatchRead<{ id: string; commandId: string; phase: string }>(read,
         '/api/v1/work-requests/' + id + '/delivery', lifetime.signal);

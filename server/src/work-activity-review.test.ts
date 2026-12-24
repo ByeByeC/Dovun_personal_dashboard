@@ -132,8 +132,11 @@ describe('work activity human review', () => {
     vi.stubEnv('DOVUN_SYNC_TOKEN', 'fixture-token-for-local-gate-only');
     await expect(f.review()).rejects.toMatchObject({ code: 'WORK_ACTIVITY_LOCAL_ONLY' });
     vi.unstubAllEnvs();
+    // The Hub is the authority for the workspace it runs, so this layer no longer refuses it. Its
+    // activity writes stay closed one layer up, at the write routes; a repeated decision replays the
+    // first receipt without reading evidence again.
     vi.stubEnv('DOVUN_SERVER_MODE', '1');
-    await expect(f.review()).rejects.toMatchObject({ code: 'WORK_ACTIVITY_LOCAL_ONLY' });
+    expect(await f.review()).toMatchObject({ replayed: true });
     expect(f.read).not.toHaveBeenCalled();
     expect(await f.reviews()).toHaveLength(1);
   });

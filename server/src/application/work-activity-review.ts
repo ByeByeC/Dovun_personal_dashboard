@@ -4,7 +4,7 @@ import { DomainError } from '../domain/task.js';
 import { CommandService, commandDigest, executeInTransaction, inspectCommandInTransaction, runSerializedCommand } from './commands.js';
 import { assertOwner, assertTopicAccess, type Actor } from './security.js';
 import {
-  assertCurrentWorkActivityAttempt, assertLocalAuthority, assertLocalWorkspace, resolveWorkActivityAttempt,
+  assertCurrentWorkActivityAttempt, assertWorkAuthority, assertWorkAuthorityScope, resolveWorkActivityAttempt,
   verifyWorkActivityResult, type ReadResultEvidence,
 } from './work-activity-results.js';
 import { prisma } from '../infrastructure/prisma.js';
@@ -56,7 +56,7 @@ async function prepareReview(
   }
   const { activity, attempt } = await resolveWorkActivityAttempt(tx, actor, input);
 
-  assertLocalAuthority();
+  assertWorkAuthority();
   if (prior) return { prior, activity, attempt, operationHash };
   if (input.decision === 'reject' && !input.comment) throw new DomainError('REASON_REQUIRED', '打回必须填写理由', 400);
 
@@ -72,7 +72,7 @@ async function appendReview(
   tx: Prisma.TransactionClient, actor: Actor, workspaceId: string, input: ReviewInput,
   prepared: Awaited<ReturnType<typeof prepareReview>>,
 ) {
-  assertLocalAuthority();
+  assertWorkAuthority();
   if (prepared.prior) return { review: prepared.prior, replayed: true };
   const { attempt, operationHash } = prepared;
   const review = await tx.workActivityReview.create({
@@ -82,7 +82,7 @@ async function appendReview(
       actorId: actor.id, createdAt: now(),
     },
   });
-  assertLocalAuthority();
+  assertWorkAuthority();
   return { review, replayed: false };
 }
 
@@ -91,10 +91,10 @@ export async function recordWorkActivityReview(
   actor: Actor, workspaceId: string, raw: unknown, readResultEvidence: ReadResultEvidence,
 ) {
   assertOwner(actor);
-  assertLocalAuthority();
+  assertWorkAuthority();
   const input = reviewInput.parse(raw);
   return runSerializedCommand(async (tx) => {
-    await assertLocalWorkspace(tx, actor, workspaceId);
+    await assertWorkAuthorityScope(tx, actor, workspaceId);
     if (await completionCommands(workspaceId, readResultEvidence).hasSubmission(tx, actor, input.operationId)) {
       throw new DomainError('REQUEST_CONFLICT', '相同请求 ID 不能对应不同内容', 409);
     }
@@ -143,7 +143,7 @@ function completionCommands(workspaceId: string, readResultEvidence: ReadResultE
   return new CommandService({
     kind: completionKind,
     scope: `${completionKind}:${workspaceId}`,
-    authorize: (tx, actor) => assertLocalWorkspace(tx, actor, workspaceId),
+    authorize: (tx, actor) => assertWorkAuthorityScope(tx, actor, workspaceId),
     handler: {
       ownerOnly: true,
       async inspect(tx, actor, command) {

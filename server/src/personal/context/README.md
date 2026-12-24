@@ -16,6 +16,8 @@
 - `readFacts` 使用个人助手 audience、`PersonalFactAccess` 和当前有效 `Memory` 版本。以事实访问行的变更序号和版本可见时间为界。工作和学习助手继续沿各自入口的共享授权读取。
 - `readQuote` 只读取精确选中的历史行，遵守保护下界。`conversation` 与 `personal_read` 的 ID 使用既有的序号。已接受但尚无最终答复的对话来源也需要可校验，允许回读的正文限于其可见部分。
 - `readTaskGoal` 只读取原行或固化的定时版本。`readTaskSources` 只查询已存 checkpoint 中精确固定的来源，验证每条记录和当前任务的绑定。设备回执提供原动作的 `approvalId`、`grantRevision`、`dispatchKey`、`jobId` 和原行序号；同一提交中的回执可与该回执事件时间相同。
+- `readWorkspaceStatus` 在同一事务里先 `assertScope`，再从运行这个工作区的进程的数据库读当前状态：已配对电脑（`online | offline | revoked | unknown`、最后心跳、Harness）、当前授权（电脑、项目、路径、版本、路径上的 Harness）、`canDelegate` 与不能交办的原因、最近的旧读取和交办（含失败原因）。它不是存储记录：打包成独立的 `workspace-status` 资料块，没有 `source` 编号，不能引用，也不进 `sourceRefs`。前台排在最近对话之后，后台排在任务资料之后。读取缺失或抛错时写 `{available:false, reason:unavailable|failed}`，放不下时缩成 `reason:budget`，资料块始终出现；小窗口下它先于对话记录保留位置。电脑最多 6 台、近期最多 4 条，超出标 `truncated`，整块不超过约 560 token。不含令牌、内部 ID、租约和原始能力数据。
+- 授权标识不落库：读取返回 `grant`（授权行与版本），`ContextOutput.workspace` 带着它，`assertPersonalContextCurrent` 用 `workspaceStillCurrent` 在模型调用前比对，提交前经 `AdvanceOutcome.workspace` 和端口 `validateWorkspace` 再比对一次。只比对授权标识，心跳变化不触发重试。
 - `answer.dependencies`、摘要和任务资料的 `dependencies` 要包含所有决定正文可见性的引用，包括引用链里的可撤销来源。生产 `sourcesStillCurrent` 复用现有来源检查并核对当前详情，包括保护下界、历史范围、事实授权和版本、任务与回执绑定、撤销和配对状态。空的来源列表也需要复查任务或定时定义本身的有效性。该检查可能针对单条来源，也可能针对整组。
 - 未显式引用时，近期和较早对话中依赖设备回执的答复会省略。最近原话保持原样，超预算的连续窗口可以带有 `clipped` 的摘录。资料块里的 `source` 从 1 开始，对应 `sourceRefs` 的位置。
 
