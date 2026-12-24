@@ -753,6 +753,16 @@
       "unavailable": "Session unavailable",
       "reconnecting": "Syncing"
     },
+    "statusShort": {
+      "ready": "Connected",
+      "waitingApproval": "Approval",
+      "inProgress": "Running",
+      "offline": "Offline",
+      "creating": "Starting",
+      "failed": "Failed",
+      "unavailable": "Unavailable",
+      "reconnecting": "Syncing"
+    },
     "recoveringDisconnected": "{{error}}",
     "recovering": "The session is recovering. Submitted messages are not sent again automatically.",
     "reconnect": "Sync again",

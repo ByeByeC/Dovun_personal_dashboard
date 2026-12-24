@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useInfiniteQuery, useQuery, useQueryClient, type UseQueryResult } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
-import { Archive, ChevronDown, CircleAlert, Ellipsis, GitBranch, List as ListIcon, FolderOpen, LoaderCircle, PanelLeft, PanelRight, ChevronRight, Pin, WifiOff } from 'lucide-react';
+import { Archive, ChevronDown, CircleAlert, Ellipsis, GitBranch, List as ListIcon, FolderOpen, LoaderCircle, PanelLeft, ChevronRight, Pin, WifiOff } from 'lucide-react';
 import { ApiError, api } from '@/lib/api.js';
 import { connectHarnessRelay, harnessTransport, HarnessRelayError, type HarnessRelayClient } from '@/lib/harness-relay.js';
 import { json } from '@/lib/platform.js';
@@ -1238,10 +1238,15 @@ function HarnessDetail({ id, summary, harness, detail, phone, contextPanel, back
       if (settings) act({ operation: 'approvePlan', turnId: currentPlan.turnId, expectedSettingsRevision: settings.revision });
     }} />;
 
-  const statusPill: { tone: HarnessStatusTone; label: string } = status === 'offline' ? { tone: 'offline', label: t('harness.status.offline') }
-    : status !== 'ready' ? { tone: 'muted', label: t('harness.status.' + status) }
-      : awaitingApproval ? { tone: 'attention', label: t('harness.waitingApproval') }
-        : inProgress ? { tone: 'running', label: t('harness.turn.inProgress') } : { tone: 'ready', label: t('harness.status.ready') };
+  // 顶栏状态先归成一种，再定颜色和文字。已连接时仍可能「待确认」或「执行中」，所以显示与否只看 tone。
+  const statusKind = status === 'offline' ? 'offline' : status !== 'ready' ? status : awaitingApproval ? 'waitingApproval' : inProgress ? 'inProgress' : 'ready';
+  const statusPill: { tone: HarnessStatusTone; label: string; short: string } = {
+    tone: statusKind === 'offline' ? 'offline' : statusKind === 'waitingApproval' ? 'attention' : statusKind === 'inProgress' ? 'running'
+      : statusKind === 'ready' ? 'ready' : 'muted',
+    label: t(statusKind === 'waitingApproval' ? 'harness.waitingApproval' : statusKind === 'inProgress' ? 'harness.turn.inProgress' : 'harness.status.' + statusKind),
+    // 手机上只显示这段短文字；已连接时整个胶囊不可见，由样式处理。
+    short: t('harness.statusShort.' + statusKind),
+  };
   // 确认卡片留在会话流里；头部「待确认」滚到第一张卡片、聚焦它的第一个按钮并短暂描边。
   function jumpToApproval() {
     const card = scroller.current?.element()?.querySelector<HTMLElement>('[data-harness-approval]');
@@ -1273,7 +1278,7 @@ function HarnessDetail({ id, summary, harness, detail, phone, contextPanel, back
       title: <>
         {contextPanel ? <Button type="button" variant="ghost" size="bare" className="harness-thread-title" data-context-trigger=""
           title={title} aria-label={t('harness.contextSessions')} aria-haspopup="dialog" aria-expanded={contextPanel.visible} disabled={!detail.data} onClick={contextPanel.open}>
-          <h2 className="flex min-w-0 items-center gap-1"><span className="truncate">{title}</span><PanelRight className="size-4 shrink-0" aria-hidden="true" /></h2>
+          <h2 className="flex min-w-0 items-center gap-1"><span className="truncate">{title}</span><ChevronDown className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" /></h2>
         </Button> : <HarnessSessionMenu sessions={recent.sessions} currentId={id} onOpenList={showList}
           onOpen={(sessionId) => openHarnessSessions(recent.sessions.find((item) => item.id === sessionId)?.target ?? { id: sessionId })}>
           <Button type="button" variant="ghost" size="bare" className="harness-thread-title" data-testid="harness-title-switcher" title={title}>
@@ -1283,9 +1288,10 @@ function HarnessDetail({ id, summary, harness, detail, phone, contextPanel, back
         <p className="assistant-v2-meta truncate" title={nodeName}>{name}{session && (session.title ? ' · ' + projectName : '') + ' · ' + nodeName}</p>
       </>,
       // 头部最多三项：状态（待确认时可点，跳到会话流里的确认卡片）、权限·模型、更多。低频操作都在「更多」里。
+      // 手机上：状态只在未就绪时出现并显示短文字；权限·模型是圆底图标按钮；「…」不放「前往会话列表」（返回已经在左上），没有菜单项时不显示。
       actions: <div className="harness-thread-pills" data-action-group="plain">
-        <HarnessStatusPill tone={statusPill.tone} label={statusPill.label} onClick={statusPill.tone === 'attention' ? jumpToApproval : undefined} />
-        {confirmedSettings && detail.data?.settingsAvailable ? <OpenCodeSessionSettings settings={settings} online={enabled && !!supportsConfirmedSettings}
+        <HarnessStatusPill tone={statusPill.tone} label={statusPill.label} shortLabel={phone ? statusPill.short : undefined} onClick={statusPill.tone === 'attention' ? jumpToApproval : undefined} />
+        {confirmedSettings && detail.data?.settingsAvailable ? <OpenCodeSessionSettings iconButton={phone} settings={settings} online={enabled && !!supportsConfirmedSettings}
           supported={!!supportsConfirmedSettings}
           busy={!!pending || sending || dsh && !!inProgress} refreshing={openCodeRefresh} refreshError={openCodeRefreshError}
           saving={pending?.command.operation === 'configure' && Object.keys(pending.command.changes).length > 0}
@@ -1298,17 +1304,17 @@ function HarnessDetail({ id, summary, harness, detail, phone, contextPanel, back
             disabled: actionsDisabled,
             change: (changes) => { if (settings) act({ operation: 'configure', expectedSettingsRevision: settings.revision, changes }); },
           } : undefined} />
-          : settings && <HarnessSettings trigger="pill" settings={settings} harness={provider} nativeConnected={provider !== 'zcode' || enabled} disabled={actionsDisabled} saving={pending?.command.operation === 'configure'}
+          : settings && <HarnessSettings trigger="pill" iconButton={phone} settings={settings} harness={provider} nativeConnected={provider !== 'zcode' || enabled} disabled={actionsDisabled} saving={pending?.command.operation === 'configure'}
           error={settingsError} onChange={(changes) => act({ operation: 'configure', expectedSettingsRevision: settings.revision, changes })}
           onForkProvider={codexControls && !inProgress ? (modelProvider) => act({ operation: 'fork', modelProvider }) : undefined} />}
-        <DropdownMenu>
+        {(!phone || Boolean(projectName || session?.sourceSessionId)) && <DropdownMenu>
           <DropdownMenuTrigger asChild><Button type="button" variant="ghost" size="icon-sm" data-testid="harness-more-actions" aria-label={t('harness.sessionActions')} title={t('harness.sessionActions')}><Ellipsis /></Button></DropdownMenuTrigger>
           <DropdownMenuContent data-assistant-floating align="end">
-            <DropdownMenuItem onSelect={showList}><ListIcon />{t('harness.recent.listFallback')}</DropdownMenuItem>
+            {!phone && <DropdownMenuItem onSelect={showList}><ListIcon />{t('harness.recent.listFallback')}</DropdownMenuItem>}
             {projectName && <DropdownMenuItem onSelect={chooseProject}><FolderOpen />{t('harness.chatProject', { project: projectName })}</DropdownMenuItem>}
             {session?.sourceSessionId && <DropdownMenuItem onSelect={() => openSession(session.sourceSessionId!)}><GitBranch />{t('harness.sourceSession')}</DropdownMenuItem>}
           </DropdownMenuContent>
-        </DropdownMenu>
+        </DropdownMenu>}
       </div>,
     }}
     composerLead={<>

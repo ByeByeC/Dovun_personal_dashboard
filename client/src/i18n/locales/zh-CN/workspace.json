@@ -746,6 +746,16 @@
       "unavailable": "会话暂不可用",
       "reconnecting": "正在同步"
     },
+    "statusShort": {
+      "ready": "已连接",
+      "waitingApproval": "待确认",
+      "inProgress": "执行中",
+      "offline": "离线",
+      "creating": "启动中",
+      "failed": "失败",
+      "unavailable": "不可用",
+      "reconnecting": "同步中"
+    },
     "recoveringDisconnected": "{{error}}",
     "recovering": "会话正在恢复，已提交的消息不会自动重发。",
     "reconnect": "重新同步",

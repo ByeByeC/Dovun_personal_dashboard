@@ -50,7 +50,7 @@ export function HarnessSandboxChoices({ settings, harness, mode, disabled, onCha
   </>;
 }
 
-export function HarnessSettings({ settings, harness, disabled, saving, error, onChange, onForkProvider, trigger = 'toolbar', nativeConnected = true }: {
+export function HarnessSettings({ settings, harness, disabled, saving, error, onChange, onForkProvider, trigger = 'toolbar', iconButton = false, nativeConnected = true }: {
   settings: HarnessSettingsView;
   harness?: HarnessKind;
   disabled: boolean;
@@ -60,6 +60,8 @@ export function HarnessSettings({ settings, harness, disabled, saving, error, on
   onForkProvider?: (provider: string) => void;
   /** toolbar：输入框工具栏里的模型按钮；pill：对话头部的「权限 · 模型」胶囊。两者打开同一个设置面板。 */
   trigger?: 'toolbar' | 'pill';
+  /** 手机上的 pill：做成和返回、「更多」一样的圆形图标按钮，不带常驻底色。只适合文字已被隐藏的手机宽度。 */
+  iconButton?: boolean;
   /** False when this ZCode view is cached, offline, or not attached to the Mac session. */
   nativeConnected?: boolean;
 }) {
@@ -94,7 +96,7 @@ export function HarnessSettings({ settings, harness, disabled, saving, error, on
 
   return <><Dialog onOpenChange={(open) => { if (!open) { setQuery(''); setProvider(''); setFullAccess(null); } }}>
     <DialogTrigger asChild>
-      {trigger === 'pill' ? <Button type="button" variant="ghost" size="sm" className="harness-settings-pill"
+      {trigger === 'pill' ? <Button type="button" variant="ghost" size={iconButton ? 'icon-sm' : 'sm'} className="harness-settings-pill"
         aria-label={t('harness.settings.title')} title={modelName} disabled={disabled}>
         {mode === 'plan' ? <ListChecks aria-hidden="true" className="size-3.5" /> : <SlidersHorizontal aria-hidden="true" className="size-3.5" />}
         <span className="min-w-0 truncate">{t(mode === 'plan' ? 'harness.settings.planMode' : 'harness.settings.' + settings.permission) + ' · ' + modelName}</span>

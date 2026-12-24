@@ -44,6 +44,17 @@
   }
 }
 
+/* 手机紧凑模式（HarnessStatusPill 传入 shortLabel）：不再只剩图标，改为一小段文字；
+   连接正常时整个胶囊不可见，但元素仍在，读屏能读到「已连接」。
+   选择器带上 .assistant-header，优先于上面和 harness-review.css 里把文字藏起来的规则。 */
+.harness-thread .assistant-header .harness-status-pill[data-compact] { max-width: 64px; padding-inline: 8px; }
+.harness-thread .assistant-header .harness-status-pill[data-compact] > .truncate {
+  position: static; inline-size: auto; block-size: auto; overflow: hidden; clip: auto; clip-path: none;
+}
+.harness-thread .assistant-header .harness-status-pill[data-compact][data-tone='ready'] {
+  position: absolute; inline-size: 1px; block-size: 1px; min-height: 0; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap;
+}
+
 /* 从头部「待确认」跳到会话流里的确认卡片时，短暂描边。 */
 [data-harness-approval] { transition: box-shadow 200ms ease; }
 [data-harness-approval][data-highlight] { box-shadow: 0 0 0 2px color-mix(in srgb, var(--warning) 55%, transparent); }

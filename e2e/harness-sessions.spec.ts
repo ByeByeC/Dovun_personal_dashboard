@@ -178,7 +178,7 @@ test('opens a project ZCode history on a phone and continues its original sessio
     const chat = phone.getByRole('region', { name: '会话详情' });
     const timeline = chat.getByRole('list', { name: '会话消息', exact: true });
     await expect(chat.locator('header [role=status]')).toHaveText('已连接', { timeout: 15_000 });
-    await expect(timeline.getByText('ZCode 当前轮执行失败', { exact: true })).toBeVisible();
+    await expect(timeline.getByText('ZCode 当前轮执行失败，请检查本机模型和登录状态', { exact: true })).toBeVisible();
     await expect(chat.getByRole('button', { name: '会话设置' })).toContainText('GLM-5.4');
     await chat.getByRole('button', { name: '会话设置' }).tap();
     const settings = phone.getByRole('dialog', { name: '会话设置' });
@@ -258,7 +258,7 @@ test('opens a project ZCode history on a phone and continues its original sessio
     await writeFile(finishTool, '');
     const answer = timeline.getByText('ZCode remembers ZCode 历史消息 0 · 从手机接着聊', { exact: true });
     await expect(answer).toBeVisible({ timeout: 12_000 });
-    await expect(chat.getByRole('status').filter({ hasText: /^ZCode 已受理$/ })).toBeVisible();
+    await expect(chat.getByRole('status').filter({ hasText: /^ZCode 已受理$/ })).toHaveCount(0);
     const detail = async () => data<{ threadId: string; snapshot: HarnessSnapshot | null }>(await request.get(apiUrl + '/' + id + '?timeline=1'));
     expect((await detail()).threadId).toBe(threadId);
     expect(JSON.parse(await readFile(store, 'utf8')).find((session: { sessionId: string }) => session.sessionId === threadId))
@@ -1003,12 +1003,22 @@ test('desktop and phone open and control the same Harness session', async ({ bro
     await phone.reload();
     await expect(input).toHaveValue('刷新后保留的草稿');
     await expect(phoneChat.getByRole('button', { name: '发送', exact: true })).toBeEnabled();
+    const readyStatus = phoneChat.locator('header [role=status]');
+    await expect(readyStatus).toHaveText('已连接');
+    await expect(readyStatus).toHaveCSS('clip-path', 'inset(50%)');
+    const readyBox = (await readyStatus.boundingBox())!;
+    expect(readyBox.width).toBeLessThanOrEqual(2);
+    expect(readyBox.height).toBeLessThanOrEqual(2);
+    const titleTrigger = phoneChat.getByRole('button', { name: '当前 Harness 的会话', exact: true });
+    await expect(titleTrigger).toBeEnabled();
+    await expect(titleTrigger.locator('svg.lucide-chevron-down')).toBeVisible();
     expect((await detail()).threadId).toBe('fixture-thread');
     expect(await phone.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(await phone.evaluate(() => innerWidth));
     await phone.screenshot({ path: testInfo.outputPath('phone-chat.png'), scale: 'css', animations: 'disabled' });
     await phoneChat.getByRole('button', { name: '返回会话列表', exact: true }).click();
     await expect(phoneOpenSession).toBeVisible();
-    await expect(desktopChat.getByText('Codex 已受理', { exact: true })).toBeVisible();
+    await expect(desktopChat.getByText('permission', { exact: true })).toHaveCount(1);
+    await expect(desktopChat.getByText('Codex 已受理', { exact: true })).toHaveCount(0);
     await phone.screenshot({ path: testInfo.outputPath('phone-list.png'), scale: 'css', animations: 'disabled' });
     await page.screenshot({ path: testInfo.outputPath('desktop.png'), scale: 'css', animations: 'disabled' });
     // 宽窗保持并排，缩窄后返回键出现在同一层标题栏中。
@@ -1045,7 +1055,10 @@ test('desktop and phone open and control the same Harness session', async ({ bro
     await expect(phoneChat).toBeVisible();
     expect(new URL(phone.url()).hash).toBe(phoneHash);
     await phoneChat.getByRole('button', { name: '会话操作', exact: true }).tap();
-    await phone.getByRole('menuitem', { name: '选择项目，当前为 手机自选项目', exact: true }).tap();
+    await expect(phone.getByRole('menuitem', { name: '前往会话列表', exact: true })).toHaveCount(0);
+    const chooseCurrentProject = phone.getByRole('menuitem', { name: '选择项目，当前为 手机自选项目', exact: true });
+    await expect(chooseCurrentProject).toBeVisible();
+    await chooseCurrentProject.tap();
     await projectPicker.getByRole('button', { name: /^会话测试项目.*测试电脑/ }).tap();
     await expect(phoneChat).toBeHidden();
     await expect(phone.getByText('「会话测试项目」还没有 Codex 会话。')).toBeVisible();

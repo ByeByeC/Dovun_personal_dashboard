@@ -197,7 +197,8 @@ test('offline recent session opens only itself and never enables sending', async
   await expect(page).toHaveURL(/sessionId=session-offline/);
   const chat = page.getByRole('region', { name: '会话详情' });
   await expect(chat.getByText('历史锚点：离线只读历史', { exact: true })).toBeVisible();
-  await expect(chat.locator('header [role=status]')).toHaveText('电脑离线');
+  await expect(chat.locator('header [role=status]')).toHaveText('离线');
+  await expect(chat.locator('header [role=status]')).toHaveAttribute('aria-label', '电脑离线');
   const composer = chat.getByRole('textbox', { name: '输入消息' });
   await composer.fill('离线状态不应发送');
   await expect(chat.getByRole('button', { name: '发送', exact: true })).toBeDisabled();

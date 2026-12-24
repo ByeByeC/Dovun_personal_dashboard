@@ -13,7 +13,7 @@ import { chooseOpenCodeModel, editOpenCodeDraft, openCodeDraft, openCodeSaveChan
 type RefreshState = 'idle' | 'loading' | 'ready' | 'failed';
 
 /** An editable selection is committed only after native confirmation. */
-export function OpenCodeSessionSettings({ settings, online, supported, busy, refreshing, refreshError, saving, saved, error, onRefresh, onSave, onRetry, dshPermission }: {
+export function OpenCodeSessionSettings({ settings, online, supported, busy, refreshing, refreshError, saving, saved, error, onRefresh, onSave, onRetry, dshPermission, iconButton = false }: {
   settings?: HarnessSettingsView;
   online: boolean;
   supported: boolean;
@@ -27,6 +27,8 @@ export function OpenCodeSessionSettings({ settings, online, supported, busy, ref
   onRetry?: () => void;
   onSave: (changes: HarnessSettingsChange, revision: number) => void;
   dshPermission?: { disabled: boolean; change: (changes: HarnessSettingsChange) => void };
+  /** 手机上的头部触发器：做成和返回、「更多」一样的圆形图标按钮，不带常驻底色。只适合文字已被隐藏的手机宽度。 */
+  iconButton?: boolean;
 }) {
   const { t } = useTranslation('workspace');
   const dsh = !!dshPermission;
@@ -77,7 +79,7 @@ export function OpenCodeSessionSettings({ settings, online, supported, busy, ref
     else setQuery('');
   }}>
     <DialogTrigger asChild>
-      <Button type="button" variant="ghost" size="sm" className="harness-settings-pill"
+      <Button type="button" variant="ghost" size={iconButton ? 'icon-sm' : 'sm'} className="harness-settings-pill"
         aria-label={t('harness.settings.title')} aria-busy={online && loading} title={online && loading ? t('harness.settings.openCodeLoading') : modelName}>
         {online && loading ? <LoaderCircle aria-hidden="true" className="size-3.5 animate-spin" /> : settings?.mode === 'plan' ? <ListChecks aria-hidden="true" className="size-3.5" /> : <SlidersHorizontal aria-hidden="true" className="size-3.5" />}
         <span className="min-w-0 truncate">{settings?.mode === 'plan' ? t('harness.settings.planMode') + ' · ' : ''}{modelName}</span>
