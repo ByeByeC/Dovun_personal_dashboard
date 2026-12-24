@@ -270,6 +270,86 @@ personalTest('自动原生项目批准工作区后，未点名交办仍需当轮
     await rm(folder, { recursive: true, force: true });
   }
 });
+
+personalTest('最近项目可授权，串行发现并可加载更多且保留选择', async ({ page }) => {
+  await enter(page);
+  const panel = page.getByTestId('personal-assistant');
+  const recent = {
+    id: 'recent-location', nodeId: 'native-node', nodeName: '原生电脑', nodeVersion: '1.2.3',
+    path: '/fixture/recent', projectName: '最近项目', harnesses: ['codex'],
+  };
+  const older = {
+    id: 'older-location', nodeId: 'native-node', nodeName: '原生电脑', nodeVersion: '1.2.3',
+    path: '/fixture/older', projectName: '较早项目', harnesses: ['codex'],
+  };
+  let loadedMore = false;
+  let active = 0;
+  let maxActive = 0;
+  let busyRejections = 0;
+  const reads: Array<{ nodeId: string; harness: string; cursor: string | null }> = [];
+  const grants: Array<{ nodeId: string; path: string; harnesses: string[] }> = [];
+  await page.route('**/api/v1/harness-sessions', route => route.fulfill({ json: { data: {
+    nodes: [{ id: 'native-node', online: true, harnessWorkspace: true, harnesses: ['codex', 'kimi'] }],
+  } } }));
+  await page.route('**/api/v1/harness-sessions/native/index', async route => {
+    const read = route.request().postDataJSON() as { nodeId: string; harness: string; cursor: string | null };
+    reads.push(read);
+    active += 1;
+    maxActive = Math.max(maxActive, active);
+    if (active > 1) {
+      busyRejections += 1;
+      active -= 1;
+      await route.fulfill({ status: 429, json: { data: null, error: { code: 'HARNESS_READ_BUSY', message: '电脑正在读取对话，请稍后重试' } } });
+      return;
+    }
+    try {
+      await new Promise(resolve => setTimeout(resolve, 40));
+      if (read.cursor) loadedMore = true;
+      const nextCursor = read.cursor ? null : read.harness === 'codex' ? 'codex-page-2' : null;
+      await route.fulfill({ json: { data: { nextCursor } } });
+    } finally {
+      active -= 1;
+    }
+  });
+  await page.route('**/api/personal/workspace-projects?*', route => route.fulfill({ json: { data: {
+    items: loadedMore ? [recent, older] : [recent], discoveryPartial: !loadedMore, grant: null,
+  } } }));
+  await page.route('**/api/personal/workspace-grants?*', async route => {
+    grants.push(route.request().postDataJSON());
+    await route.fulfill({ json: { data: { seq: 1, status: 'completed' } } });
+  });
+
+  await panel.getByTestId('personal-tools').click();
+  await page.getByRole('dialog', { name: '输入工具' }).getByRole('button', { name: '引用电脑项目' }).click();
+  const tool = page.getByRole('dialog', { name: '引用电脑项目' });
+  await expect(tool.getByText('最近用过的项目', { exact: true })).toBeVisible();
+  await expect(tool.getByRole('status')).toContainText('还有后续页');
+  await tool.getByRole('button', { name: '选择电脑和项目' }).click();
+  const picker = page.getByRole('dialog', { name: '选择项目' });
+  const recentRow = picker.getByRole('button', { name: /最近项目.*原生电脑/ });
+  await expect(recentRow).toBeVisible();
+  expect(maxActive).toBe(1);
+  expect(busyRejections).toBe(0);
+  expect(reads.map(read => read.cursor)).toEqual([null, null]);
+  await recentRow.click();
+  await expect(tool.getByRole('button', { name: '授权这个工作区' })).toBeEnabled();
+
+  await tool.getByRole('button', { name: '原生电脑 · 最近项目', exact: true }).click();
+  await picker.getByRole('button', { name: '加载更多原生项目' }).click();
+  await expect(picker.getByRole('button', { name: /较早项目.*原生电脑/ })).toBeVisible();
+  await expect(recentRow).toBeVisible();
+  await expect(recentRow).toHaveAttribute('data-selected', 'true');
+  expect(reads.at(-1)).toMatchObject({ harness: 'codex', cursor: 'codex-page-2' });
+  await recentRow.click();
+  await tool.getByRole('button', { name: '授权这个工作区' }).click();
+  const approval = tool.getByRole('region', { name: '需要你决定' });
+  await expect(approval).toContainText('/fixture/recent');
+  await approval.getByRole('button', { name: '批准执行' }).click();
+  await expect(tool).toHaveCount(0);
+  expect(grants).toHaveLength(1);
+  expect(grants[0]).toMatchObject({ nodeId: 'native-node', path: '/fixture/recent', harnesses: ['codex'] });
+});
+
 personalTest.afterAll(() => db.$disconnect());
 
 const fixtureLine = 'synthetic-personal-line';
