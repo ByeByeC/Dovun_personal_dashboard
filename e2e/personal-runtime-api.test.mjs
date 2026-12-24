@@ -238,7 +238,15 @@ test('personal HTTP acceptance survives a process exit and records the resumed p
   const packed = followMessages.slice(1, -1).map(message => JSON.parse(message.content));
   const recent = packed.filter(row => row.kind === 'recent');
   assert.deepEqual(recent.map(row => row.seq), [legacySeq, seq, betaTurn.seq]);
-  const originals = packed.flatMap(row => row.parts.filter(part => part.role === 'user').map(part => part.text));
+  const originals = packed.filter(row => row.parts).flatMap(row => row.parts.filter(part => part.role === 'user').map(part => part.text));
+  assert.deepEqual(originals, [legacyInput.question, question, beta]);
+  // The workspace status follows the recent chat. It is live state, not a citable part.
+  const status = packed.filter(row => row.kind === 'workspace-status');
+  assert.equal(status.length, 1);
+  assert.equal(packed.indexOf(status[0]), packed.indexOf(recent.at(-1)) + 1);
+  assert.deepEqual(status[0], { kind: 'workspace-status', available: true, observedAt: status[0].observedAt, truncated: false,
+    computers: [], grant: null, canDelegate: false, reason: 'no_grant', note: '尚未授权工作区', recent: [] });
+  assert.ok(!followMessages.slice(1, -1).some(message => message.content.includes('tokenHash')));
   assert.deepEqual(originals, [legacyInput.question, question, beta]);
   assert.ok(!JSON.stringify(followMessages).includes('withdrawn-fixture'));
   assert.equal(json(await restarted.http('/turns/' + followTurn.seq)).data.activity.state, 'completed');
@@ -458,6 +466,21 @@ test('normal startup migrates the workspace and a bound desktop forwards V2 writ
   assert.notEqual(hubPort, replicaPort);
   const hubOrigin = 'http://127.0.0.1:' + hubPort;
   const hash = value => createHash('sha256').update(value).digest('hex');
+  // A loopback model records the personal requests that carry [personal-e2e:<marker>]. The socketless
+  // transport only lets the application fetch the Hub, so the model round below runs on localhost only.
+  let providerOrigin;
+  let providerRequest;
+  if (!socketless) {
+    const mock = launch('e2e/mock-openai.mjs', { HOME: home, USERPROFILE: home, MOCK_OPENAI_PERSONAL_CAPTURE: '1' });
+    t.after(() => stop(mock));
+    const { port } = await message(mock, value => value.port);
+    providerOrigin = `http://127.0.0.1:${port}`;
+    providerRequest = async ({ path, ...request }) => {
+      const response = await fetch(providerOrigin + path, request);
+      return { status: response.status, body: await response.text() };
+    };
+  }
+  const json = response => JSON.parse(response.body);
 
   async function startApp(label, port, hub) {
     const root = join(directory, label);
@@ -540,6 +563,14 @@ test('normal startup migrates the workspace and a bound desktop forwards V2 writ
   const finished = await eventually(() => first.http('/api/personal'), reply => reply.data.rows.length === 1);
   assert.equal(finished.data.rows[0].answer, schedule.intent.text);
   await stop(first.child);
+  if (providerOrigin) {
+    const provider = { openaiBaseUrl: providerOrigin + '/v1', openaiApiKey: 'capture-fake-key', openaiModel: 'capture-model', openaiContextWindow: 128_000 };
+    await first.db.appSetting.upsert({
+      where: { id: 'default' },
+      create: { id: 'default', ...provider, mobileNavigationJson: '[]', createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() },
+      update: provider,
+    });
+  }
 
   // The cutover adds no columns. Seed the exact pre-cutover schema and its
   // migration history so the normal startup runs Prisma deploy on old rows.
@@ -616,5 +647,35 @@ test('normal startup migrates the workspace and a bound desktop forwards V2 writ
   assert.equal(await replica.db.personalSchedule.count(), 0);
   assert.equal(await replica.db.personalInbox.count(), 0);
   assert.equal(await replica.db.nodeJob.count(), 0);
+
+  // A status question from the bound desktop is answered from the authority's point of view. The replica's
+  // own database holds the opposite connection state and must not reach the model.
+  if (providerOrigin) {
+    const now = new Date().toISOString();
+    const stale = new Date(Date.now() - 10 * 60_000).toISOString();
+    for (const [db, authority] of [[again.db, true], [replica.db, false]]) {
+      await db.agentNode.createMany({ data: ['合成 Mac', '另一台电脑'].map(name => ({
+        name, tokenHash: hash(randomUUID()), status: 'active', createdAt: now, updatedAt: now,
+        lastSeenAt: (name === '合成 Mac') === authority ? now : stale,
+      })) });
+    }
+    const marker = randomUUID();
+    const capturePath = '/personal-capture/' + marker;
+    assert.equal((await providerRequest({ path: capturePath, method: 'POST' })).status, 200);
+    const question = `[personal-e2e:${marker}] 电脑连上吗`;
+    const sent = await replica.http('/api/personal/send?line=' + timelineId, { requestKey: randomUUID(), question });
+    assert.equal(sent.status, 200, sent.code);
+    await eventually(() => again.http('/api/personal'), reply => reply.data.rows.some(row => row.question === question && row.status === 'completed'));
+    const captured = json(await providerRequest({ path: capturePath }));
+    const messages = captured.find(call => call.messages.at(-1)?.content === question)?.messages;
+    assert.ok(messages, 'the authority asked the model');
+    const status = messages.slice(1, -1).map(message => JSON.parse(message.content)).find(row => row.kind === 'workspace-status');
+    assert.deepEqual(status.computers.map(({ name, connection }) => [name, connection]), [['合成 Mac', 'online'], ['另一台电脑', 'offline']]);
+    assert.equal(status.grant, null);
+    // A status question only answers; it never creates work on the authority or the replica.
+    assert.equal(await again.db.workRequest.count(), 0);
+    assert.equal(await again.db.nodeJob.count(), 0);
+    assert.equal(await replica.db.personalRuntimeTask.count(), 0);
+  }
   t.diagnostic('Normal index.ts boot, migration and restart; bound route exercised through both Express applications (' + (socketless ? 'IPC' : 'localhost') + ')');
 });

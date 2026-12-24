@@ -3,7 +3,7 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import type { APIResponse } from '@playwright/test';
 import { test, expect } from './fixtures.js';
 import { e2eDatabase as db, resetE2eDatabase } from './database.js';
-import { HARNESS_FEATURE, type HarnessLease } from '../server/src/node-agent/harness-protocol.js';
+import { HARNESS_FEATURE, HARNESS_LIBRARY_FEATURE, HARNESS_WORKSPACE_FEATURE, type HarnessLibraryLease } from '../server/src/node-agent/harness-protocol.js';
 import { NODE_PROTOCOL_VERSION } from '../server/src/node-agent/protocol.js';
 
 const api = process.env.E2E_API_URL!;
@@ -72,19 +72,36 @@ test('个人原话 → 工作助手 → 本人决定 → 原线程交付', async
   expect(await db.workRequest.count()).toBe(0);
   const cwd = info.outputPath('reading-club');
   await mkdir(cwd, { recursive: true });
+  const project = await db.project.create({ data: { name: '读书会', createdAt: now(), updatedAt: now() } });
   const { node, token } = await data<{ node: { id: string }; token: string }>(
     await request.post(api + '/api/nodes', { data: { name: '书房电脑' } }));
-  const headers = { Authorization: 'Node ' + token, 'X-Dovun-Node-Features': HARNESS_FEATURE };
-  const lease = () => request.post(api + '/api/v1/node/lease', {
-    headers, data: { capabilities: { protocol: NODE_PROTOCOL_VERSION, platform: 'darwin', version: 'fixture', providers: [],
-      allowedRoots: [cwd], harnessSessions: HARNESS_FEATURE, harnessKinds: ['codex'] }, activeJobIds: [], max: 1 },
-  }).then(data<{ harness?: HarnessLease }>);
-  await lease();
-  const project = await db.project.create({ data: { name: '读书会', createdAt: now(), updatedAt: now() } });
-  await db.projectLocation.create({ data: { nodeId: node.id, projectId: project.id, path: cwd,
+  const location = await db.projectLocation.create({ data: { nodeId: node.id, projectId: project.id, path: cwd,
     status: 'verified', verifiedAt: now(), createdAt: now(), updatedAt: now() } });
+  // A current executor takes one kind of lease for its sessions and for the questions the app asks
+  // about the computer, such as which projects its Harness reports before a card offers them.
+  const headers = { Authorization: 'Node ' + token, 'X-Dovun-Node-Features': HARNESS_FEATURE,
+    'X-Dovun-Harness-Library': HARNESS_LIBRARY_FEATURE, 'X-Dovun-Harness-Workspace': HARNESS_WORKSPACE_FEATURE };
+  const capabilities = { protocol: NODE_PROTOCOL_VERSION, platform: 'darwin', version: 'fixture', providers: [],
+    allowedRoots: [cwd], harnessSessions: HARNESS_FEATURE, harnessWorkspace: HARNESS_WORKSPACE_FEATURE,
+    harnessLibrary: HARNESS_LIBRARY_FEATURE, harnessKinds: ['codex'] };
+  const lease = async () => {
+    const body = await request.post(api + '/api/v1/node/lease', { headers, data: { capabilities, activeJobIds: [], max: 1 } })
+      .then(data<{ harnesses?: HarnessLibraryLease[]; harnessReads?: { id: string; kind: string }[] }>);
+    for (const read of body.harnessReads ?? []) await request.post(api + '/api/v1/node/harness-library/' + read.id,
+      { headers, data: { projects: [{ cwd, name: project.name }], threads: [], nextCursor: null } });
+    return body;
+  };
+  await lease();
+  // A delegation only targets the authorized workspace. The card that authorizes it is covered by
+  // personal-assistant.spec.ts, so seed the owner's grant.
+  const { timelineId } = await data<{ timelineId: string }>(await request.get(api + '/api/personal'));
+  await db.personalWorkspaceGrant.create({ data: {
+    timelineId, nodeId: node.id, locationId: location.id, path: cwd, projectName: project.name, nodeName: '书房电脑',
+    pairingRevision: 1, revision: 1, status: 'active', createdAt: now(),
+  } });
   const instruction = '请让 Codex 在读书会项目里整理报名表，按日期汇总人数';
   await send(instruction);
+  await expect.poll(async () => (await lease()).harnessReads?.length ?? 0, { timeout: 15000 }).toBeGreaterThan(0);
   const confirm = personal.getByRole('button', { name: '确认交办' });
   await expect(confirm).toBeVisible({ timeout: 12000 });
   await confirm.dispatchEvent('click');
@@ -96,9 +113,9 @@ test('个人原话 → 工作助手 → 本人决定 → 原线程交付', async
   async function command(operation: string) {
     let result = { commandId: '', text: '' };
     await expect.poll(async () => {
-      const { harness } = await lease();
-      const sent = harness?.commands.find(row => row.command.operation === operation);
-      if (!sent || !harness) return false;
+      const harness = (await lease()).harnesses?.find(row => row.commands.some(item => item.command.operation === operation));
+      const sent = harness?.commands.find(item => item.command.operation === operation);
+      if (!harness || !sent) return false;
       if (sessionId) expect(harness.sessionId).toBe(sessionId);
       sessionId = harness.sessionId;
       result = { ...result, ...sent.command };
@@ -144,7 +161,7 @@ test('个人原话 → 工作助手 → 本人决定 → 原线程交付', async
     const recovered = await data(await request.get(api + '/api/v1/work-requests/' + requestId + '/delivery'));
     expect(recovered).toMatchObject({ phase: 'decision', commandId: first.commandId, worker: { sessionId } });
     console.log('Recovered decision from isolated API', before, '→', await pid());
-    expect((await lease()).harness?.commands ?? []).toHaveLength(0);
+    expect((await lease()).harnesses?.flatMap(row => row.commands) ?? []).toHaveLength(0);
     await snapshot(2, first, question);
   }
   await page.reload();
@@ -179,5 +196,5 @@ test('个人原话 → 工作助手 → 本人决定 → 原线程交付', async
   expect(await db.workRequest.count()).toBe(1);
   expect(await db.workAttempt.count()).toBe(2);
   expect(await db.harnessSession.count()).toBe(1);
-  expect((await lease()).harness?.commands ?? []).toHaveLength(0);
+  expect((await lease()).harnesses?.flatMap(row => row.commands) ?? []).toHaveLength(0);
 });

@@ -692,8 +692,8 @@ personalTest('V2 正式入口保留跨话题原话，询问分支不再发起读
     expect(final.tools).toEqual([]);
     expect(final.messages.at(-1)).toEqual({ role: 'user', content: current });
     const history = final.messages.slice(1, -1).map((message: { content: string }) => JSON.parse(message.content));
-    expect(history.flatMap((row: { parts: Array<{ role?: string; text: string }> }) =>
-      row.parts.filter(part => part.role === 'user').map(part => part.text))).toEqual([alpha, beta]);
+    expect(history.flatMap((row: { parts?: Array<{ role?: string; text: string }> }) =>
+      (row.parts ?? []).filter(part => part.role === 'user').map(part => part.text))).toEqual([alpha, beta]);
     expect(history.filter(row => row.kind === 'fact').flatMap(row =>
       row.parts.map((part: { text: string }) => part.text))).toContain(memory);
 
@@ -715,6 +715,25 @@ personalTest('V2 正式入口保留跨话题原话，询问分支不再发起读
       return (await res.json()).data.jobs;
     };
     expect(await pulse()).toEqual([]);
+    // The live workspace status, not the chat history, answers a connection question, and no work starts.
+    type StatusRow = { kind?: string } & Record<string, unknown>;
+    const statusBlock = (call: CapturedCall) => call.messages.slice(1, -1)
+      .map(message => JSON.parse(message.content) as StatusRow).find(row => row.kind === 'workspace-status')!;
+    const connected = `[personal-e2e:${marker}] 合成 Mac 现在连着吗`;
+    const statusTurn = await sendTurn(page, connected);
+    await expect(statusTurn.getByText('Mock 模型回复。', { exact: true })).toBeVisible();
+    const statusCalls = await callsFor(connected);
+    expect(statusCalls.map(call => call.stream)).toEqual([true]);
+    await testInfo.attach('电脑连接提问的真实出站请求', { contentType: 'application/json', body: JSON.stringify(statusCalls, null, 2) });
+    expect(statusBlock(statusCalls[0])).toMatchObject({
+      available: true, truncated: false, grant: null, canDelegate: false, reason: 'no_grant', note: '尚未授权工作区', recent: [],
+    });
+    expect((statusBlock(statusCalls[0]).computers as Array<{ name: string; connection: string }>)
+      .map(computer => [computer.name, computer.connection])).toContainEqual(['合成 Mac', 'online']);
+    expect(await db.personalDeviceRead.count({ where: { timelineId: line.id } })).toBe(0);
+    expect(await db.nodeJob.count({ where: { nodeId: node.node.id } })).toBe(0);
+    expect(await pulse()).toEqual([]);
+
     const consult = '你能查合成 Mac 上 Fixture 的当前 Git 分支吗？我先了解下。';
     const info = await sendTurn(page, consult);
     await expect(info.getByText('Mock 模型回复。', { exact: true })).toBeVisible();
@@ -732,6 +751,34 @@ personalTest('V2 正式入口保留跨话题原话，询问分支不再发起读
     expect((await callsFor(polite)).map(call => call.stream)).toEqual([true]);
     expect(await db.personalDeviceRead.count({ where: { timelineId: line.id } })).toBe(0);
     expect(await db.nodeJob.count({ where: { nodeId: node.node.id, kind: 'personal_read' } })).toBe(0);
+    expect(await pulse()).toEqual([]);
+
+    // An older read that the computer never explained stays honest in the timeline and in the status.
+    const scope = { ownerId: line.ownerId, workspaceId: line.workspaceId, timelineId: line.id };
+    const legacy = await db.personalTurn.create({ data: {
+      timelineId: line.id, requestKey: randomUUID(), inputHash: 'legacy-read', kind: 'device', topic: '',
+      question: '读取合成 Mac 上 Fixture 的分支', status: 'failed', createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
+    } });
+    const taskId = 'legacy-' + legacy.seq;
+    await db.personalRuntimeTask.create({ data: {
+      ...scope, id: taskId, rootEventId: 'legacy-event-' + legacy.seq, originSeq: legacy.seq, inputKind: 'read', inputJson: '{}',
+      state: 'failed', reasonCode: 'READ_FAILED', revision: 1, checkpointJson: JSON.stringify({
+        version: 1, revision: 1, taskId, scope, rootEventId: 'legacy-event-' + legacy.seq, originSeq: legacy.seq,
+        stage: 'settle', goalRef: { kind: 'turn', seq: legacy.seq }, wait: null, action: null, sourceRefs: [],
+      }),
+    } });
+    await page.reload();
+    const legacyRow = page.getByTestId('personal-assistant').locator(`.assistant-turn[data-seq="${legacy.seq}"]`);
+    await expect(legacyRow.getByRole('status')).toContainText('电脑未提供进一步的失败原因');
+    const why = `[personal-e2e:${marker}] 刚才读取失败是为啥`;
+    const explained = await sendTurn(page, why);
+    await expect(explained.getByText('Mock 模型回复。', { exact: true })).toBeVisible();
+    const whyCalls = await callsFor(why);
+    expect(whyCalls.map(call => call.stream)).toEqual([true]);
+    await testInfo.attach('读取失败原因提问的真实出站请求', { contentType: 'application/json', body: JSON.stringify(whyCalls, null, 2) });
+    expect(statusBlock(whyCalls[0]).recent).toContainEqual({ seq: legacy.seq, kind: 'read', state: 'failed', detail: '电脑未提供进一步的失败原因' });
+    expect(await db.personalDeviceRead.count({ where: { timelineId: line.id } })).toBe(0);
+    expect(await db.nodeJob.count({ where: { nodeId: node.node.id } })).toBe(0);
     expect(await pulse()).toEqual([]);
   } finally {
     await request.delete(capture);
