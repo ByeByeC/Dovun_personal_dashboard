@@ -32,6 +32,7 @@
   color: var(--muted-foreground);
   background: var(--glass-hover);
 }
+.harness-settings-pill[data-size='icon-sm'] > :is(span, span + svg) { display: none; }
 
 /* 手机宽度：把位置让给标题。设置胶囊只留图标（aria-label 仍是「会话设置」）；
    状态胶囊只有「待确认」保留文字，其余状态文字仅对读屏可见。 */

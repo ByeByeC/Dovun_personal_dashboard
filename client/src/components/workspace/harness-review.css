@@ -73,7 +73,6 @@
   grid-template-columns: max-content minmax(0, 1fr) max-content;
 }
 .harness-thread.dovun-assistant.assistant-glass .assistant-identity { text-align: start; }
-.harness-thread .assistant-identity .assistant-v2-meta { padding-inline-start: 6px; }
 @container conversation (max-width: 640px) {
   .harness-thread .assistant-v2-meta, .harness-watch .harness-watch-issues { display: none; }
   .harness-thread .harness-settings-pill > span, .harness-thread .harness-settings-pill > svg:last-child { display: none; }

@@ -540,6 +540,20 @@ test('opens a project DSH history on a phone and continues its original session'
     const timeline = chat.getByRole('list', { name: '会话消息', exact: true });
     await expect(timeline.getByText('原 DSH 历史回复', { exact: true })).toBeVisible();
     const settingsButton = chat.getByRole('button', { name: '会话设置' });
+    const phoneViewport = phone.viewportSize()!;
+    await phone.setViewportSize({ width: 813, height: phoneViewport.height });
+    const header = chat.locator('header');
+    const meta = header.getByText(/DSH · dsh-project · DSH 测试 Mac/);
+    await expect(meta).toBeVisible();
+    await expect.poll(() => meta.evaluate((element) => {
+      const bounds = element.getBoundingClientRect();
+      const headerBottom = element.closest('header')!.getBoundingClientRect().bottom;
+      const titleAreaBottom = element.closest('[data-slot="panel-header-main"]')!.getBoundingClientRect().bottom;
+      return bounds.bottom <= Math.min(headerBottom, titleAreaBottom);
+    })).toBe(true);
+    await expect(settingsButton.locator('span')).toBeHidden();
+    await expect(settingsButton.locator('svg').last()).toBeHidden();
+    await phone.setViewportSize(phoneViewport);
     await settingsButton.tap();
     const settings = phone.getByRole('dialog', { name: '会话设置', exact: true });
     const modelList = settings.getByRole('radiogroup', { name: '模型', exact: true });

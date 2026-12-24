@@ -1257,6 +1257,8 @@ function HarnessDetail({ id, summary, harness, detail, phone, contextPanel, back
     window.setTimeout(() => { delete card.dataset.highlight; }, 1200);
   }
   const title = session?.title || projectName || t('harness.tab');
+  const titleLine = <h2 className="flex min-w-0 max-w-full items-center gap-1"><span className="truncate">{title}</span><ChevronDown className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" /></h2>;
+  const sessionMeta = <span className="assistant-v2-meta block max-w-full truncate" title={nodeName}>{name}{session && (session.title ? ' · ' + projectName : '') + ' · ' + nodeName}</span>;
   const configurePlan = settings?.planAvailable && (provider !== 'codex' || settings.model)
     ? () => act({ operation: 'configure', expectedSettingsRevision: settings.revision, changes: { mode: 'plan' } }) : undefined;
   const compact = codexControls ? () => act({ operation: 'compact' }) : undefined;
@@ -1278,14 +1280,15 @@ function HarnessDetail({ id, summary, harness, detail, phone, contextPanel, back
       title: <>
         {contextPanel ? <Button type="button" variant="ghost" size="bare" className="harness-thread-title" data-context-trigger=""
           title={title} aria-label={t('harness.contextSessions')} aria-haspopup="dialog" aria-expanded={contextPanel.visible} disabled={!detail.data} onClick={contextPanel.open}>
-          <h2 className="flex min-w-0 items-center gap-1"><span className="truncate">{title}</span><ChevronDown className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" /></h2>
+          {titleLine}
+          {sessionMeta}
         </Button> : <HarnessSessionMenu sessions={recent.sessions} currentId={id} onOpenList={showList}
           onOpen={(sessionId) => openHarnessSessions(recent.sessions.find((item) => item.id === sessionId)?.target ?? { id: sessionId })}>
           <Button type="button" variant="ghost" size="bare" className="harness-thread-title" data-testid="harness-title-switcher" title={title}>
-            <h2 className="flex min-w-0 items-center gap-1"><span className="truncate">{title}</span><ChevronDown className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" /></h2>
+            {titleLine}
           </Button>
         </HarnessSessionMenu>}
-        <p className="assistant-v2-meta truncate" title={nodeName}>{name}{session && (session.title ? ' · ' + projectName : '') + ' · ' + nodeName}</p>
+        {!contextPanel && sessionMeta}
       </>,
       // 头部最多三项：状态（待确认时可点，跳到会话流里的确认卡片）、权限·模型、更多。低频操作都在「更多」里。
       // 手机上：状态只在未就绪时出现并显示短文字；权限·模型是圆底图标按钮；「…」不放「前往会话列表」（返回已经在左上），没有菜单项时不显示。
