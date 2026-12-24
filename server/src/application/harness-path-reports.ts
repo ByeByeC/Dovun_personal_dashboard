@@ -4,7 +4,7 @@ import { prisma } from '../infrastructure/prisma.js';
 
 type ReportedPath = { cwd: string; name: string };
 
-/** Replace one Harness's path reports. An incomplete refresh keeps the marker and deletes every path. */
+/** Start a Harness path report or append another page to it. */
 export async function replaceHarnessPathReports(tx: Prisma.TransactionClient, input: {
   nodeId: string;
   harness: string;
@@ -13,8 +13,9 @@ export async function replaceHarnessPathReports(tx: Prisma.TransactionClient, in
   threads: ReportedPath[];
   refreshId: string;
   reportedAt: string;
+  append?: boolean;
 }) {
-  await tx.harnessPathReport.deleteMany({ where: { nodeId: input.nodeId, harness: input.harness } });
+  if (!input.append) await tx.harnessPathReport.deleteMany({ where: { nodeId: input.nodeId, harness: input.harness } });
   await tx.harnessReportRefresh.upsert({
     where: { nodeId_harness: { nodeId: input.nodeId, harness: input.harness } },
     create: {
@@ -23,11 +24,18 @@ export async function replaceHarnessPathReports(tx: Prisma.TransactionClient, in
     },
     update: { refreshId: input.refreshId, complete: input.complete, reportedAt: input.reportedAt },
   });
-  if (!input.complete) return;
   const paths = new Map<string, string>();
   for (const project of input.projects) paths.set(project.cwd, project.name);
   for (const thread of input.threads) if (!paths.has(thread.cwd)) paths.set(thread.cwd, thread.name);
   if (!paths.size) return;
+  if (input.append) {
+    for (const [path, name] of paths) await tx.harnessPathReport.upsert({
+      where: { nodeId_harness_path: { nodeId: input.nodeId, harness: input.harness, path } },
+      update: { name, refreshId: input.refreshId },
+      create: { nodeId: input.nodeId, harness: input.harness, path, name, refreshId: input.refreshId },
+    });
+    return;
+  }
   await tx.harnessPathReport.createMany({
     data: [...paths].map(([path, name]) => ({
       nodeId: input.nodeId, harness: input.harness, path, name, refreshId: input.refreshId,
@@ -35,10 +43,10 @@ export async function replaceHarnessPathReports(tx: Prisma.TransactionClient, in
   });
 }
 
-/** A failed non-archived refresh is not a usable project list. */
-export async function markHarnessReportIncomplete(nodeId: string, harness: string) {
+/** A failed first page starts an empty partial report; a failed continuation keeps pages already read. */
+export async function markHarnessReportIncomplete(nodeId: string, harness: string, preserve = false) {
   await prisma.$transaction(tx => replaceHarnessPathReports(tx, {
-    nodeId, harness, complete: false, projects: [], threads: [],
+    nodeId, harness, complete: false, projects: [], threads: [], append: preserve,
     refreshId: randomUUID(), reportedAt: new Date().toISOString(),
   }));
 }

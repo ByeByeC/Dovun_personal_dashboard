@@ -79,14 +79,14 @@ export async function reportedHarnesses(tx: Prisma.TransactionClient, node: Agen
   return kinds.filter(kind => reports.some(row => row.harness === kind));
 }
 
-/** Paths a Harness reported in this complete refresh. An incomplete computer is not an authorizable list. */
+/** Paths read so far. Completeness describes the list, not whether a reported path can be authorized. */
 export async function listWorkspaceProjects(actor: Actor, scope: Scope) {
   assertWorkAuthority();
   return prisma.$transaction(async tx => {
     await assertWorkAuthorityScope(tx, actor, scope.workspaceId);
     const grant = grantView(await currentGrant(tx, scope.timelineId));
     const nodes = onlineWorkspaceNodes(await tx.agentNode.findMany({ where: { status: 'active', deletedAt: null } }));
-    if (!await refreshComplete(tx, nodes)) return { discoveryPartial: true, items: [], grant };
+    const discoveryPartial = !await refreshComplete(tx, nodes);
     const items = [];
     for (const node of nodes) {
       const kinds = nodeHarnesses(node);
@@ -109,13 +109,12 @@ export async function listWorkspaceProjects(actor: Actor, scope: Scope) {
       }
     }
     items.sort((a, b) => a.nodeName.localeCompare(b.nodeName) || a.path.localeCompare(b.path));
-    return { discoveryPartial: false, items, grant };
+    return { discoveryPartial, items, grant };
   });
 }
 
 async function resolveAuthorizable(tx: Prisma.TransactionClient, body: z.infer<typeof approveBody>) {
   const nodes = onlineWorkspaceNodes(await tx.agentNode.findMany({ where: { status: 'active', deletedAt: null } }));
-  if (!await refreshComplete(tx, nodes)) throw new DomainError('DISCOVERY_INCOMPLETE', '这次刷新不完整，不能授权', 409);
   const node = nodes.find(item => item.id === body.nodeId);
   if (!node) throw new DomainError('HARNESS_UNREPORTED', '这条路径没有 Harness 上报', 409);
   const harnesses = await reportedHarnesses(tx, node, body.path);
@@ -203,8 +202,8 @@ export async function revokeWorkspaceGrant(actor: Actor, scope: Scope) {
 async function namesOutside(tx: Prisma.TransactionClient, text: string, grant: PersonalWorkspaceGrant) {
   const nodes = await tx.agentNode.findMany({ where: { status: 'active', deletedAt: null } });
   if (nodes.some(node => node.id !== grant.nodeId && (namedValue(text, node.id) || namedValue(text, node.name)))) return true;
-  const complete = await tx.harnessReportRefresh.findMany({ where: { complete: true } });
-  const fresh = new Set(complete.map(row => `${row.nodeId}\0${row.harness}`));
+  const refreshes = await tx.harnessReportRefresh.findMany();
+  const fresh = new Set(refreshes.map(row => `${row.nodeId}\0${row.harness}`));
   const reports = await tx.harnessPathReport.findMany();
   return reports.some(report => {
     if (!fresh.has(`${report.nodeId}\0${report.harness}`) || report.path === grant.path) return false;
@@ -213,11 +212,10 @@ async function namesOutside(tx: Prisma.TransactionClient, text: string, grant: P
   });
 }
 
-/** Harnesses that still report the current grant. A partial refresh is not a candidate set. */
+/** Harnesses that still report the current grant, regardless of unread index pages. */
 export async function personalWorkspaceCandidates(tx: Prisma.TransactionClient, input: {
   timelineId: string; question: string; discoveryPartial: boolean;
 }): Promise<WorkspaceCandidates> {
-  if (input.discoveryPartial) return { blocked: 'discovery', discoveryPartial: true };
   const grant = await currentGrant(tx, input.timelineId);
   if (!grant) return { blocked: 'needs_grant' };
   const node = await tx.agentNode.findFirst({ where: { id: grant.nodeId, status: 'active', deletedAt: null } });
@@ -225,7 +223,6 @@ export async function personalWorkspaceCandidates(tx: Prisma.TransactionClient, 
   if (!node || !isOnline(node) || node.pairingRevision !== grant.pairingRevision || !supported.length) {
     return { blocked: 'pairing' };
   }
-  if (!await refreshComplete(tx, [node])) return { blocked: 'discovery', discoveryPartial: true };
   const reported = await reportedHarnesses(tx, node, grant.path);
   const text = dispatchIntentText(input.question);
   const named = harnessKind.options.filter(kind => namedValue(text, kind) || namedValue(text, harnessNames[kind]));

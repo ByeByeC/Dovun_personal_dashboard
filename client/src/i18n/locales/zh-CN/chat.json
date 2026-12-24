@@ -61,9 +61,10 @@
     }
   },
   "personal": {
-    "projectDiscoveryFailed": "这次刷新不完整，不能授权。",
-    "discoveryIncomplete": "这次刷新不完整，不能授权。",
-    "noReportedProject": "这次刷新没有可授权的项目。",
+    "projectDiscoveryFailed": "部分来源没有读取完成，已保留最近读取到的项目。",
+    "discoveryIncomplete": "已显示最近读取到的项目；还有后续页或部分来源未完成，可加载更多。",
+    "recentProjects": "最近用过的项目",
+    "noReportedProject": "这次已读取的结果里没有可授权的项目。",
     "authorizeWorkspace": "授权这个工作区",
     "revokeGrant": "撤销授权",
     "pathLabel": "路径",

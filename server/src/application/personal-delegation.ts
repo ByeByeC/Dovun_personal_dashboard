@@ -26,8 +26,15 @@ export async function discoverPersonalHarnessProjects(index: typeof indexNativeH
   const nodes = await prisma.agentNode.findMany({ where: { status: 'active', deletedAt: null } });
   const reads = nodes.filter(node => isOnline(node) && supportsHarnessWorkspace(node)).flatMap(node =>
     nodeHarnesses(node).map(harness => ({ nodeId: node.id, harness, cursor: null })));
-  const results = await Promise.allSettled(reads.map(read => index(read)));
-  return results.some(result => result.status === 'rejected' || Boolean(result.value.nextCursor));
+  let partial = false;
+  for (const read of reads) {
+    try {
+      if ((await index(read)).nextCursor) partial = true;
+    } catch {
+      partial = true;
+    }
+  }
+  return partial;
 }
 
 async function shouldDiscoverPersonalTargets(actor: Actor, line: string, seq: number) {

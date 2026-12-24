@@ -1520,7 +1520,6 @@ export const en: Record<string, string> = {
   "只有当前执行的工作助手可以读取图谱": "Only the work assistant executing this run can read the graph",
   "统一图谱未开启，或当前执行端是绑定副本": "The unified graph is disabled or this executor is a bound replica",
   "当前图谱不支持这个视角": "This graph does not support this perspective",
-  "这次刷新不完整，不能授权": "This refresh is incomplete, so this workspace cannot be authorized",
   "这条路径没有 Harness 上报": "No Harness reported this path",
   "这次刷新已变化，请重新选择": "This refresh changed. Choose the project again",
   "请选择这次刷新里上报的项目": "Choose a project reported in this refresh",

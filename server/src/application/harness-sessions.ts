@@ -309,7 +309,7 @@ export async function indexNativeHarnessThreads(raw: unknown) {
   const page = await requestHarnessRead(node, 'index', { cursor: cursor ?? null, ...(harness === 'codex' ? {} : { harness }),
     ...(archived && organization ? { archived: true } : {}),
     ...(recheck.length ? { recheckThreadIds: recheck.flatMap((row) => row.threadId ? [row.threadId] : []) } : {}) });
-  const complete = !cursor && !page.nextCursor;
+  const complete = !page.nextCursor;
   await prisma.$transaction(async (tx) => {
     const available = await tx.agentNode.findFirst({ where: { id: nodeId, tokenHash: node?.tokenHash, status: 'active', deletedAt: null } });
     if (!available) throw new DomainError('NODE_REVOKED', '电脑已断开', 409);
@@ -361,13 +361,13 @@ export async function indexNativeHarnessThreads(raw: unknown) {
       } });
     }
     if (!archived) await replaceHarnessPathReports(tx, {
-      nodeId, harness, complete, refreshId, reportedAt,
+      nodeId, harness, complete, refreshId, reportedAt, append: Boolean(cursor),
       projects: page.projects ?? [], threads: [...(page.priorityThreads ?? []), ...page.threads],
     });
   }, { timeout: 15_000 });
   return { nextCursor: page.nextCursor };
   } catch (error) {
-    if (!archived) await markHarnessReportIncomplete(nodeId, harness);
+    if (!archived) await markHarnessReportIncomplete(nodeId, harness, Boolean(cursor));
     throw error;
   }
 }

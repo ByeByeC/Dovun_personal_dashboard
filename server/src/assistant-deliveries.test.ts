@@ -124,14 +124,21 @@ describe('owner deliveries', () => {
     await nativeNode(['kimi'], '2000-01-01T00:00:00.000Z');
     const reads: { nodeId: string; harness: string; cursor: null }[] = [];
     const path = '/tmp/native-' + randomUUID();
+    let active = 0;
+    let maxActive = 0;
     const partial = await discoverPersonalHarnessProjects(async raw => {
       const read = raw as { nodeId: string; harness: string; cursor: null };
+      active += 1;
+      maxActive = Math.max(maxActive, active);
       reads.push(read);
       expect(read.nodeId).toBe(node.id);
       await prisma.harnessDirectory.create({ data: { nodeId: read.nodeId, path: path + '/' + read.harness, name: '自动项目' } });
+      await new Promise(resolve => setTimeout(resolve, 0));
+      active -= 1;
       return { nextCursor: null };
     });
     expect(partial).toBe(false);
+    expect(maxActive).toBe(1);
     expect(reads.map(read => read.harness).sort()).toEqual(['claude', 'codex']);
     expect(await prisma.harnessDirectory.count({ where: { nodeId: node.id } })).toBe(2);
   });
@@ -162,12 +169,12 @@ describe('owner deliveries', () => {
     const discover = async () => { discoveries += 1; return true; };
     const preview = await personalDelegation(owner, seq, { line }, false, discover);
     expect(preview.offers).toEqual([]);
-    expect(preview).toMatchObject({ blocked: 'discovery', discoveryPartial: true });
+    expect(preview).toMatchObject({ blocked: 'needs_grant' });
     expect(await prisma.workRequest.count({ where: { sourceKind: 'personal', sourceSnapshotJson: { contains: '"seq":' + seq + ',' } } })).toBe(0);
     await expect(personalDelegation(owner, seq, { line, planHash: 'a'.repeat(64), issuedAt: now() }, true, discover)).rejects.toMatchObject({ code: 'DELIVERY_CHANGED' });
     expect(discoveries).toBe(1);
   });
-  it('offers only the Harnesses that reported the authorized path', async () => {
+  it('offers only the Harnesses that still report the authorized path during partial discovery', async () => {
     const line = (await timelineFor(owner.id)).id;
     const node = await nativeNode(['codex', 'claude']);
     const directory = await prisma.harnessDirectory.create({ data: {
@@ -175,7 +182,7 @@ describe('owner deliveries', () => {
     } });
     const refreshId = randomUUID();
     await prisma.harnessReportRefresh.createMany({ data: ['codex', 'claude'].map(harness => ({
-      nodeId: node.id, harness, refreshId, complete: true, reportedAt: now(),
+      nodeId: node.id, harness, refreshId, complete: false, reportedAt: now(),
     })) });
     await prisma.harnessPathReport.createMany({ data: ['codex', 'claude'].map(harness => ({
       nodeId: node.id, harness, path: directory.path, name: directory.name, refreshId,
@@ -188,12 +195,17 @@ describe('owner deliveries', () => {
       timelineId: line, requestKey: randomUUID(), inputHash: 'test', kind: 'chat', question: '请让 Harness 整理记录',
       status: 'completed', topic: 'delivery:v1', createdAt: now(), updatedAt: now(),
     } });
-    const discover = async () => false;
+    const discover = async () => true;
     const preview = await personalDelegation(owner, seq, { line }, false, discover);
     const choices = preview.offers.filter(offer => offer.path === directory.path);
     expect(choices.map(offer => offer.harness).sort()).toEqual(['claude', 'codex']);
     expect('discoveryPartial' in preview ? preview.discoveryPartial : undefined).toBeUndefined();
     expect(await prisma.workRequest.count({ where: { sourceKind: 'personal', sourceSnapshotJson: { contains: '"seq":' + seq + ',' } } })).toBe(0);
+    await prisma.harnessPathReport.deleteMany({ where: { nodeId: node.id, path: directory.path } });
+    expect(await personalDelegation(owner, seq, { line }, false, discover)).toMatchObject({ blocked: 'outside', offers: [] });
+    await prisma.harnessPathReport.createMany({ data: ['codex', 'claude'].map(harness => ({
+      nodeId: node.id, harness, path: directory.path, name: directory.name, refreshId,
+    })) });
     const offer = choices.find(choice => choice.harness === 'claude')!;
     const confirmed = await personalDelegation(owner, seq, { line, planHash: offer.planHash, issuedAt: offer.issuedAt }, true, discover);
     const request = await prisma.workRequest.findUniqueOrThrow({ where: { id: confirmed.id! } });

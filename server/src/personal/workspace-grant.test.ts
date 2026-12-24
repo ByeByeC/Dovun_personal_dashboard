@@ -42,7 +42,7 @@ async function report(nodeId: string, path: string, name: string, complete = tru
   await prisma.harnessReportRefresh.create({ data: {
     nodeId, harness: 'codex', refreshId, complete, reportedAt: now(),
   } });
-  if (complete) await prisma.harnessPathReport.create({ data: { nodeId, harness: 'codex', path, name, refreshId } });
+  await prisma.harnessPathReport.create({ data: { nodeId, harness: 'codex', path, name, refreshId } });
 }
 
 beforeEach(() => { read.mockReset(); });
@@ -71,16 +71,16 @@ describe('workspace grant', () => {
     expect(listed.items).toEqual([expect.objectContaining({ nodeId: node.id, path, harnesses: ['codex'], nodeVersion: '1.2.3' })]);
   });
 
-  it('rejects a path with no Harness, an incomplete refresh, a stale Harness list, and a bound desktop', async () => {
+  it('rejects a path with no Harness, a stale Harness list, and a bound desktop', async () => {
     const { scope, node, path } = await workspaceNode();
     await expect(approveWorkspaceGrant(owner, scope, { requestKey: randomUUID(), nodeId: node.id, path }))
-      .rejects.toMatchObject({ code: 'DISCOVERY_INCOMPLETE' });
+      .rejects.toMatchObject({ code: 'HARNESS_UNREPORTED' });
     await report(node.id, path, '已上报项目', false);
-    await expect(approveWorkspaceGrant(owner, scope, { requestKey: randomUUID(), nodeId: node.id, path }))
-      .rejects.toMatchObject({ code: 'DISCOVERY_INCOMPLETE' });
-    expect(await listWorkspaceProjects(owner, scope)).toMatchObject({ discoveryPartial: true, items: [] });
+    expect(await listWorkspaceProjects(owner, scope)).toMatchObject({
+      discoveryPartial: true,
+      items: expect.arrayContaining([expect.objectContaining({ nodeId: node.id, path, harnesses: ['codex'] })]),
+    });
     await prisma.harnessReportRefresh.update({ where: { nodeId_harness: { nodeId: node.id, harness: 'codex' } }, data: { complete: true } });
-    await prisma.harnessPathReport.create({ data: { nodeId: node.id, harness: 'codex', path, name: '已上报项目', refreshId: randomUUID() } });
     await expect(approveWorkspaceGrant(owner, scope, { requestKey: randomUUID(), nodeId: node.id, path: path + '/missing' }))
       .rejects.toMatchObject({ code: 'HARNESS_UNREPORTED' });
     await expect(approveWorkspaceGrant(owner, scope, { requestKey: randomUUID(), nodeId: node.id, path, harnesses: ['claude'] }))
@@ -95,7 +95,7 @@ describe('workspace grant', () => {
     expect(await prisma.personalWorkspaceGrant.count({ where: { timelineId: scope.timelineId, status: 'active' } })).toBe(0);
   });
 
-  it('keeps one active grant per timeline and drops an incomplete report', async () => {
+  it('keeps one active grant per timeline and authorizes a partial first page', async () => {
     const { scope, node, path } = await workspaceNode();
     const base = {
       timelineId: scope.timelineId, nodeId: node.id, locationId: node.id, path, projectName: '已上报项目',
@@ -107,13 +107,19 @@ describe('workspace grant', () => {
       nodeId: node.id, harness: 'codex', complete: false, projects: [], threads: [{ cwd: path, name: '已上报项目' }],
       refreshId: randomUUID(), reportedAt: now(),
     }));
-    expect(await prisma.harnessPathReport.count({ where: { nodeId: node.id } })).toBe(0);
-    expect(await listWorkspaceProjects(owner, scope)).toMatchObject({ discoveryPartial: true, items: [] });
+    expect(await prisma.harnessPathReport.count({ where: { nodeId: node.id } })).toBe(1);
+    expect(await listWorkspaceProjects(owner, scope)).toMatchObject({
+      discoveryPartial: true,
+      items: expect.arrayContaining([expect.objectContaining({ nodeId: node.id, path })]),
+    });
+    await approveWorkspaceGrant(owner, scope, { requestKey: randomUUID(), nodeId: node.id, path, harnesses: ['codex'] });
+    expect(await prisma.personalWorkspaceGrant.findFirstOrThrow({ where: { timelineId: scope.timelineId, status: 'active' } })).toMatchObject({ path });
   });
 
-  it('replaces reports only for a complete non-archived index', async () => {
+  it('keeps partial pages, accumulates continuations and preserves them after a later failure', async () => {
     const { node, path } = await workspaceNode();
     const kept = randomUUID();
+    const refresh = { nodeId_harness: { nodeId: node.id, harness: 'codex' } };
     await prisma.harnessPathReport.create({ data: { nodeId: node.id, harness: 'codex', path, name: '旧项目', refreshId: kept } });
     await prisma.harnessReportRefresh.create({ data: { nodeId: node.id, harness: 'codex', refreshId: kept, complete: true, reportedAt: now() } });
     read.mockResolvedValueOnce({ threads: [], projects: [], nextCursor: null } as never);
@@ -121,16 +127,34 @@ describe('workspace grant', () => {
     expect(await prisma.harnessPathReport.count({ where: { nodeId: node.id, path } })).toBe(1);
     read.mockRejectedValueOnce(new Error('archived failed'));
     await expect(indexNativeHarnessThreads({ nodeId: node.id, archived: true })).rejects.toThrow('archived failed');
-    expect(await prisma.harnessReportRefresh.findUnique({ where: { nodeId_harness: { nodeId: node.id, harness: 'codex' } } })).toMatchObject({ complete: true });
+    expect(await prisma.harnessReportRefresh.findUnique({ where: refresh })).toMatchObject({ complete: true });
+
     read.mockResolvedValueOnce({ threads: [], projects: [{ cwd: path, name: '已上报项目' }], nextCursor: 'more' } as never);
     await indexNativeHarnessThreads({ nodeId: node.id });
-    expect(await prisma.harnessPathReport.count({ where: { nodeId: node.id } })).toBe(0);
-    expect(await prisma.harnessReportRefresh.findUnique({ where: { nodeId_harness: { nodeId: node.id, harness: 'codex' } } })).toMatchObject({ complete: false });
-    read.mockResolvedValueOnce({ threads: [{ threadId: 't', title: 't', updatedAt: now(), cwd: path + '/thread', name: '线程' }], projects: [{ cwd: path, name: '已上报项目' }], nextCursor: null } as never);
-    await indexNativeHarnessThreads({ nodeId: node.id });
+    expect((await prisma.harnessPathReport.findMany({ where: { nodeId: node.id } })).map(row => row.path)).toEqual([path]);
+    expect(await prisma.harnessReportRefresh.findUnique({ where: refresh })).toMatchObject({ complete: false });
+
+    read.mockResolvedValueOnce({
+      threads: [{ threadId: 't', title: 't', updatedAt: now(), cwd: path + '/thread', name: '线程' }],
+      projects: [{ cwd: path, name: '已上报项目' }], nextCursor: 'last',
+    } as never);
+    await indexNativeHarnessThreads({ nodeId: node.id, cursor: 'more' });
+    expect(await prisma.harnessPathReport.count({ where: { nodeId: node.id } })).toBe(2);
+    expect(await prisma.harnessReportRefresh.findUnique({ where: refresh })).toMatchObject({ complete: false });
+
+    read.mockRejectedValueOnce(new Error('continuation failed'));
+    await expect(indexNativeHarnessThreads({ nodeId: node.id, cursor: 'last' })).rejects.toThrow('continuation failed');
+    expect(await prisma.harnessPathReport.count({ where: { nodeId: node.id } })).toBe(2);
+    expect(await prisma.harnessReportRefresh.findUnique({ where: refresh })).toMatchObject({ complete: false });
+
+    read.mockResolvedValueOnce({
+      threads: [{ threadId: 't2', title: 't2', updatedAt: now(), cwd: path + '/thread', name: '线程' }],
+      projects: [{ cwd: path, name: '已上报项目' }], nextCursor: null,
+    } as never);
+    await indexNativeHarnessThreads({ nodeId: node.id, cursor: 'last' });
     const paths = (await prisma.harnessPathReport.findMany({ where: { nodeId: node.id } })).map(row => row.path).sort();
     expect(paths).toEqual([path, path + '/thread'].sort());
-    expect(await prisma.harnessReportRefresh.findUnique({ where: { nodeId_harness: { nodeId: node.id, harness: 'codex' } } })).toMatchObject({ complete: true });
+    expect(await prisma.harnessReportRefresh.findUnique({ where: refresh })).toMatchObject({ complete: true });
   });
 });
 
@@ -219,7 +243,7 @@ describe('workspace status', () => {
     await prisma.agentNode.update({ where: { id: online.id }, data: { lastSeenAt: now() } });
     const refresh = { nodeId_harness: { nodeId: online.id, harness: 'codex' } };
     await prisma.harnessReportRefresh.update({ where: refresh, data: { complete: false } });
-    await blocked('discovery_incomplete', '电脑的 Harness 列表这次刷新不完整');
+    expect((await read()).status).toMatchObject({ canDelegate: true, reason: null, note: null });
     await prisma.harnessReportRefresh.update({ where: refresh, data: { complete: true } });
     await prisma.harnessPathReport.deleteMany({ where: { nodeId: online.id, path } });
     await blocked('path_unreported', '授权的路径已没有 Harness 上报');

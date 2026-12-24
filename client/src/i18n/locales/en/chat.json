@@ -61,9 +61,10 @@
     }
   },
   "personal": {
-    "projectDiscoveryFailed": "This refresh is incomplete, so this workspace cannot be authorized.",
-    "discoveryIncomplete": "This refresh is incomplete, so this workspace cannot be authorized.",
-    "noReportedProject": "This refresh has no project that can be authorized.",
+    "projectDiscoveryFailed": "Some sources did not finish. The recently read projects are still available.",
+    "discoveryIncomplete": "Recently read projects are shown. More pages or unfinished sources remain; load more to expand the list.",
+    "recentProjects": "Recently used projects",
+    "noReportedProject": "The projects read so far contain none that can be authorized.",
     "authorizeWorkspace": "Authorize this workspace",
     "revokeGrant": "Revoke authorization",
     "pathLabel": "Path",

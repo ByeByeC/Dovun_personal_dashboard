@@ -1,5 +1,5 @@
 import { useRef, useState, type RefObject } from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 import { api, ApiError } from '@/lib/api.js';
 import { Button } from '@/components/ui/button.js';
@@ -35,17 +35,40 @@ type WorkspaceItem = {
   harnesses: string[];
 };
 type WorkspaceGrant = { id: string; nodeName: string; projectName: string; path: string };
-type WorkspaceList = { items: WorkspaceItem[]; discoveryPartial: boolean; grant: WorkspaceGrant | null };
+type WorkspaceCursor = { nodeId: string; harness: string; cursor: string };
+type WorkspaceRead = { nodeId: string; harness: string; cursor: string | null };
+type WorkspaceList = {
+  items: WorkspaceItem[];
+  discoveryPartial: boolean;
+  grant: WorkspaceGrant | null;
+  more: WorkspaceCursor[];
+  readErrors: string[];
+};
 function harnessLabel(kind: string) {
   return kind in harnessNames ? harnessNames[kind as keyof typeof harnessNames] : kind;
 }
-async function readWorkspaceProjects(line: string): Promise<WorkspaceList> {
-  const list = await api<{ nodes: Array<{ id: string; online: boolean; harnessWorkspace?: boolean; harnesses?: string[]; supportsHarness?: boolean }> }>('/api/v1/harness-sessions');
-  const reads = list.nodes.filter((node) => node.online && node.harnessWorkspace).flatMap((node) =>
-    (node.harnesses ?? (node.supportsHarness ? ['codex'] : [])).map((harness) =>
-      api('/api/v1/harness-sessions/native/index', { method: 'POST', body: JSON.stringify({ nodeId: node.id, cursor: null, harness }) })));
-  await Promise.allSettled(reads);
-  return api<WorkspaceList>('/api/personal/workspace-projects?line=' + line);
+async function readWorkspaceProjects(line: string, pending?: WorkspaceRead[]): Promise<WorkspaceList> {
+  let reads = pending;
+  if (!reads) {
+    const list = await api<{ nodes: Array<{ id: string; online: boolean; harnessWorkspace?: boolean; harnesses?: string[]; supportsHarness?: boolean }> }>('/api/v1/harness-sessions');
+    reads = list.nodes.filter((node) => node.online && node.harnessWorkspace).flatMap((node) =>
+      (node.harnesses ?? (node.supportsHarness ? ['codex'] : [])).map((harness) => ({ nodeId: node.id, harness, cursor: null })));
+  }
+  const more: WorkspaceCursor[] = [];
+  const readErrors: string[] = [];
+  for (const read of reads) {
+    try {
+      const page = await api<{ nextCursor: string | null }>('/api/v1/harness-sessions/native/index', {
+        method: 'POST', body: JSON.stringify(read),
+      });
+      if (page.nextCursor) more.push({ nodeId: read.nodeId, harness: read.harness, cursor: page.nextCursor });
+    } catch (error) {
+      readErrors.push(String(error instanceof Error ? error.message : error));
+      if (read.cursor) more.push({ nodeId: read.nodeId, harness: read.harness, cursor: read.cursor });
+    }
+  }
+  const list = await api<Omit<WorkspaceList, 'more' | 'readErrors'>>('/api/personal/workspace-projects?line=' + line);
+  return { ...list, more, readErrors };
 }
 export function PersonalTools({
   tool,
@@ -68,6 +91,8 @@ export function PersonalTools({
 }) {
   const { t } = useTranslation('chat');
   const p = (key: string) => t('personal.' + key);
+  const queryClient = useQueryClient();
+  const projectsKey = ['personal', line, 'projects'] as const;
   const [text, setText] = useState(tool === 'facts' ? draft : '');
   const [from, setFrom] = useState('');
   const [until, setUntil] = useState('');
@@ -107,11 +132,15 @@ export function PersonalTools({
       ),
   });
   const projects = useQuery({
-    queryKey: ['personal', line, 'projects'],
+    queryKey: projectsKey,
     queryFn: () => readWorkspaceProjects(line),
     enabled: tool === 'device',
   });
   const selected = projects.data?.items.find((item) => item.id === project?.id);
+  async function loadMoreProjects() {
+    if (!projects.data?.more.length) return;
+    queryClient.setQueryData(projectsKey, await readWorkspaceProjects(line, projects.data.more));
+  }
   async function perform(action: () => Promise<void>) {
     if (inFlight.current) return;
     inFlight.current = true;
@@ -303,8 +332,9 @@ export function PersonalTools({
         )}
         {tool === 'device' && !pending && (
           <>
+            {projects.data && <p className="text-sm text-muted-foreground">{p('recentProjects')}</p>}
             {projects.data?.discoveryPartial && <p role="status">{p('discoveryIncomplete')}</p>}
-            {projects.data && !projects.data.discoveryPartial && !projects.data.items.length && <p>{p('noReportedProject')}</p>}
+            {projects.data && !projects.data.items.length && <p>{p('noReportedProject')}</p>}
             {projects.data?.grant && (
               <div className="grid gap-1">
                 <p className="break-all text-xs text-muted-foreground">{projects.data.grant.nodeName} · {projects.data.grant.projectName}</p>
@@ -316,7 +346,7 @@ export function PersonalTools({
                 })}>{p('revokeGrant')}</Button>
               </div>
             )}
-            <Button variant="outline" disabled={projects.data?.discoveryPartial} onClick={() => setPicker(true)}>
+            <Button variant="outline" onClick={() => setPicker(true)}>
               {project ? project.computerName + ' · ' + project.projectName : p('chooseProject')}
             </Button>
             <HarnessProjectPicker
@@ -325,10 +355,12 @@ export function PersonalTools({
               onChange={(next) => { setProject(next); setDeciding(false); }}
               value={project?.id}
               allowAll={false}
-              loading={projects.isLoading || projects.isFetching}
-              error={projects.error?.message ?? (projects.data?.discoveryPartial ? p('discoveryIncomplete') : undefined)}
+              loading={projects.isLoading || projects.isFetching || busy}
+              error={projects.error?.message ?? (projects.data?.readErrors.length ? projects.data.readErrors.join(' ') : undefined)}
               onRetry={() => { void projects.refetch(); }}
-              projects={(projects.data?.discoveryPartial ? [] : projects.data?.items ?? []).map((item) => ({
+              hasMore={Boolean(projects.data?.more.length)}
+              onLoadMore={() => perform(loadMoreProjects)}
+              projects={(projects.data?.items ?? []).map((item) => ({
                 id: item.id,
                 nodeId: item.nodeId,
                 path: item.path,
@@ -338,7 +370,7 @@ export function PersonalTools({
             />
             {project && <p className="break-all text-xs text-muted-foreground">{project.path}</p>}
             {selected && !deciding && (
-              <Button disabled={busy || projects.data?.discoveryPartial} onClick={() => setDeciding(true)}>
+              <Button disabled={busy} onClick={() => setDeciding(true)}>
                 {p('authorizeWorkspace')}
               </Button>
             )}

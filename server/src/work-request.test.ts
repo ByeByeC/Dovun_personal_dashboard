@@ -844,7 +844,8 @@ describe('app knowledge covers the visible receipt boundary', () => {
     expect(personal?.content).toContain('一条个人时间线只有一份当前授权');
     expect(personal?.content).toContain('预览只使用仍上报该授权路径的 Harness');
     expect(personal?.content).toContain('确认前不创建工作请求、执行会话或发送命令');
-    expect(personal?.content).toContain('发现不完整时不能授权，也不能交办');
+    expect(personal?.content).toContain('加载更多原生项目');
+    expect(personal?.content).toContain('当前授权路径仍有 Harness 上报时仍可授权和交办');
     expect(personal?.content).toContain('授权本身不读取 Git 分支或文件内容');
   });
 });
