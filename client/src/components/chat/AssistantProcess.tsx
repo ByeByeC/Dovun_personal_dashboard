@@ -7,7 +7,7 @@ import { combineGraphActivities, type GraphActivity, type GraphAttemptActivity }
 import { toolLabels } from '@/lib/api.js';
 import { Disclosure, DisclosureTrigger } from '@/components/ui/disclosure.js';
 import { ReasoningDisclosure } from './ReasoningDisclosure.js';
-import { isProcessTool, processPreview, processState } from './assistant-process.js';
+import { isProcessTool, processPreview, processState, showsWorkProcess } from './assistant-process.js';
 
 export function GraphActivityDetails({ activity }: { activity?: GraphActivity }) {
   const { t } = useTranslation('chat');
@@ -46,7 +46,7 @@ export function AssistantProcess({ messages, runActive = false, renderTool }: { 
   const peekRef = useRef<HTMLDivElement>(null);
   const hoveringRef = useRef(false);
   const state = processState(messages, runActive);
-  const workRun = messages.some(message => message.role === 'assistant' && message.identityId === 'work');
+  const workRun = messages.some(showsWorkProcess);
   const graphActivity = workRun ? combineGraphActivities(messages.map(message => message.graphActivity)) : undefined;
   const preview = processPreview(messages, runActive);
   const active = state.processing;

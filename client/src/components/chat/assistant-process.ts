@@ -17,6 +17,21 @@ export function assistantTurns(messages: ChatMessage[]): ChatMessage[][] {
   return turns;
 }
 
+function hasRealGraphActivity(activity: ChatMessage['graphActivity']) {
+  if (!activity) return false;
+  if (activity.attempts.length) return activity.attempts.some(attempt => attempt.active !== 'not_called' || attempt.automatic !== 'not_used' || attempt.queries > 0 || attempt.results > 0 || attempt.contributions > 0);
+  return (activity.active !== 'not_called' && activity.active !== 'unrecorded')
+    || (activity.automatic !== 'not_used' && activity.automatic !== 'unrecorded')
+    || activity.queries > 0 || activity.results > 0 || activity.contributions > 0;
+}
+
+/** A streaming work run has no process until real evidence arrives, so the plain streaming placeholder remains visible. */
+export function showsWorkProcess(message: ChatMessage) {
+  if (message.role !== 'assistant' || message.identityId !== 'work') return false;
+  if (message.status !== 'streaming') return true;
+  return Boolean(message.reasoning?.text) || Boolean(message.tools?.some(isProcessTool)) || hasRealGraphActivity(message.graphActivity);
+}
+
 export function processState(messages: ChatMessage[], runActive = false) {
   const tools = messages.flatMap(message => message.tools ?? []).filter(isProcessTool);
   const reasoning = messages.filter(message => message.reasoning?.text);
