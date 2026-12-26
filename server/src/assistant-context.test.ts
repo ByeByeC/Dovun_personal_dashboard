@@ -75,6 +75,14 @@ describe('global assistant context', () => {
     const result = await execute('read_page_state', { apiKey: true });
     expect(result.success).toBe(false);
   });
+  it('documents the work graph reader and per-turn activity boundaries', () => {
+    const knowledge = appKnowledge.find((row) => row.id === 'knowledge')?.content ?? '';
+    const assistant = appKnowledge.find((row) => row.id === 'assistant')?.content ?? '';
+    expect(knowledge).toContain('graph_read');
+    expect(assistant).toContain('graph_read');
+    expect(assistant).toContain('自动召回的“有贡献”只表示经无图反事实比较后');
+    expect(assistant).toContain('没有事件的旧 work 记录');
+  });
   it('documents the five work-context layers and their injection boundaries', () => {
     const help = appKnowledge.find((row) => row.id === 'knowledge')?.content ?? '';
     expect(help).toContain('| 层级 | 来源 | 用途边界 | 是否自动注入本次请求 | 是否可写 | 额度与截断 |');

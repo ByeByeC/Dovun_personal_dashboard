@@ -4,6 +4,8 @@ import { resetE2eDatabase, e2eDatabase } from './database.js';
 import { assistantHeaderAction } from './assistant-toolbar.js';
 import { builtinToolMessageId } from '../server/src/agent/ids.js';
 
+const mockPort = process.env.E2E_MOCK_PORT ?? '4010';
+
 async function send(page: import('@playwright/test').Page, text: string) {
   const panel = page.getByTestId('ai-assistant');
   await panel.getByLabel('向 AI 提问').fill(text);
@@ -27,7 +29,7 @@ async function expectSingleGraphTool(process: import('@playwright/test').Locator
 
 test('per-run graph activity survives switching, reopen, retry and legacy history', async ({ page, request }) => {
   await resetE2eDatabase();
-  expect((await request.patch(`${process.env.E2E_API_URL}/api/settings`, { data: { baseUrl: `http://127.0.0.1:${process.env.E2E_MOCK_PORT}/v1`, model: 'mock-model', apiKey: 'g137-synthetic' } })).ok()).toBe(true);
+  expect((await request.patch(`${process.env.E2E_API_URL}/api/settings`, { data: { baseUrl: `http://127.0.0.1:${mockPort}/v1`, model: 'mock-model', apiKey: 'g137-synthetic' } })).ok()).toBe(true);
   const created = await request.post(`${process.env.E2E_API_URL}/api/v1/knowledge/memories`, {
     data: { topicId: null, title: '图谱验收报销负责人', content: '小王负责图谱验收报销接口', kind: 'fact', reason: 'item137 synthetic', labels: ['小王'] },
   });
@@ -119,7 +121,7 @@ test('per-run graph activity survives switching, reopen, retry and legacy histor
   await expect(blocked.getByTestId('graph-attempts').locator('li')).toHaveCount(2);
   await expectSingleGraphTool(blocked);
   await expect(page.getByText('图谱验收回答', { exact: false })).toHaveCount(0);
-  expect((await request.post(`http://127.0.0.1:${process.env.E2E_MOCK_PORT}/g137/release`)).ok()).toBe(true);
+  expect((await request.post(`http://127.0.0.1:${mockPort}/g137/release`)).ok()).toBe(true);
   await expect(page.getByText('图谱验收回答', { exact: false })).toBeVisible({ timeout: 15_000 });
   await page.reload();
   const released = await expandLastProcess(page);
@@ -148,7 +150,7 @@ test('per-run graph activity survives switching, reopen, retry and legacy histor
 
 test('graph readback stays redacted in live and replayed browser views while non-graph sources remain intact', async ({ page, request }) => {
   await resetE2eDatabase();
-  expect((await request.patch(`${process.env.E2E_API_URL}/api/settings`, { data: { baseUrl: `http://127.0.0.1:${process.env.E2E_MOCK_PORT}/v1`, model: 'mock-model', apiKey: 'g137-synthetic' } })).ok()).toBe(true);
+  expect((await request.patch(`${process.env.E2E_API_URL}/api/settings`, { data: { baseUrl: `http://127.0.0.1:${mockPort}/v1`, model: 'mock-model', apiKey: 'g137-synthetic' } })).ok()).toBe(true);
   const created = await request.post(`${process.env.E2E_API_URL}/api/v1/knowledge/memories`, {
     data: { topicId: null, title: '图谱回读隐私', content: '小王负责图谱回读机密正文', kind: 'fact', reason: 'item137 synthetic', labels: ['小王'] },
   });
