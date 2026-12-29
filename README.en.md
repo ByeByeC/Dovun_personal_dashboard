@@ -66,7 +66,7 @@ Dovun signs you in locally. You can use tasks without an access code or an AI pr
 
 **Next time, open [wwa.cby.red](https://wwa.cby.red/)** in the same browser and keep its site data. Leave the Mac awake, online and running Dovun. Try completing a task on your phone and check it on the Mac.
 
-Dovun tries a direct connection first. When needed, the public service relays encrypted traffic. During the pilot, new users share a 100 MiB daily relay allowance. New relayed connections may be unavailable when the allowance runs low. Local tasks keep working.
+Dovun tries a direct connection first. When needed, the public service relays encrypted traffic. During the pilot, all public relay users share 10 MiB per day. New relayed connections pause when 9 MiB has been reserved. The allowance resets daily at 00:00 UTC. Local tasks keep working.
 
 If the phone prompts you to upgrade the connection, verify the device under **Connect phone** on the Mac and click **Enable full workspace** once.
 
