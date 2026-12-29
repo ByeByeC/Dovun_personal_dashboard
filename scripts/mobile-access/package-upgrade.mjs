@@ -440,8 +440,15 @@ async function exercise(bundle, sample, profile, { capture, mobile, language, en
         assert.ok(sync.bound === before.summary.bound && sync.baselineReady === before.summary.baselineReady &&
           sync.appliedHubSeq === before.summary.hubSeq && sync.pending === before.summary.pending);
         const access = await get('/api/v1/desktop/mobile-access');
-        const expectedMode = mobile && restart ? 'local' : profile === 'hub' ? 'hub' : 'unavailable';
-        assert.equal(access.mode, expectedMode);
+        // The stock desktop offers pairing before its first opt-in. A bound
+        // profile stays on its Hub and gets no public workspace address.
+        const bound = profile === 'hub';
+        assert.equal(access.mode, bound ? 'hub' : 'local');
+        if (bound) assert.equal(access.entryUrl, undefined);
+        else if (!mobile || !restart) {
+          assert.equal(access.workspaceMode, true);
+          assert.equal(access.entryUrl, 'https://wwa.cby.red/');
+        }
         if (returning) mobile.checkGrant(access);
         else assert.ok(!access.enabled && !access.devices.length && !access.invite);
         if (language && !mobile && !restart) {
