@@ -1,3 +1,4 @@
+import { workspaceKey } from './paired-workspace.js';
 import type { HarnessInputAttachment } from '../../../server/src/node-agent/harness-protocol.js';
 
 type ImageAttachment = Extract<HarnessInputAttachment, { kind: 'imageFile' }>;
@@ -9,7 +10,7 @@ let database: Promise<IDBDatabase> | undefined;
 
 function openImages() {
   database ??= new Promise<IDBDatabase>((resolve, reject) => {
-    const request = indexedDB.open('dovun-harness-drafts', 1);
+    const request = indexedDB.open(workspaceKey('dovun-harness-drafts'), 1);
     request.onupgradeneeded = () => request.result.createObjectStore(storeName, { keyPath: 'id' }).createIndex('expiresAt', 'expiresAt');
     request.onsuccess = () => resolve(request.result);
     request.onerror = () => reject(request.error);
@@ -59,10 +60,10 @@ async function restoreHarnessImage(image: ImageAttachment & { draftImageId?: str
 export function writeHarnessDraft(key: string, value: unknown) {
   try {
     if (value == null) {
-      sessionStorage.removeItem(key);
+      sessionStorage.removeItem(workspaceKey(key));
       return;
     }
-    sessionStorage.setItem(key, JSON.stringify(value, (_key, item) => {
+    sessionStorage.setItem(workspaceKey(key), JSON.stringify(value, (_key, item) => {
       const draftImageId = item?.kind === 'imageFile' ? storedIds.get(item) : undefined;
       return draftImageId ? { kind: item.kind, name: item.name, mediaType: item.mediaType, draftImageId } : item;
     }));
@@ -71,7 +72,7 @@ export function writeHarnessDraft(key: string, value: unknown) {
 
 export async function readHarnessDraft<T>(key: string): Promise<T | null> {
   const reads: Array<Promise<void>> = [];
-  const value = JSON.parse(sessionStorage.getItem(key) ?? 'null', (_key, item) => {
+  const value = JSON.parse(sessionStorage.getItem(workspaceKey(key)) ?? 'null', (_key, item) => {
     if (item?.kind === 'imageFile' && typeof item.draftImageId === 'string') {
       reads.push(restoreHarnessImage(item, item.draftImageId));
     }

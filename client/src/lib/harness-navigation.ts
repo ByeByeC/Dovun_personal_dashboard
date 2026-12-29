@@ -1,3 +1,4 @@
+import { workspaceKey } from './paired-workspace.js';
 export type HarnessSessionTarget = {
   id: string;
   harness?: string;
@@ -14,7 +15,7 @@ export function harnessSessionsHash(target?: HarnessSessionTarget) {
   return `/runs?${params.toString()}`;
 }
 
-const lastSessionKey = 'dovun-harness-last-session';
+const lastSessionKey = workspaceKey('dovun-harness-last-session');
 
 /** 记住最近打开的 Harness 会话，侧栏入口和 ⌘⇧H 直接回到它。 */
 export function rememberHarnessSession(target: HarnessSessionTarget) {

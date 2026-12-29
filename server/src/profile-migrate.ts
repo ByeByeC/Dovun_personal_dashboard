@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { createReadStream } from 'node:fs';
 import { cp, lstat, mkdir, readdir, readFile, realpath, rename, rm, rmdir, writeFile } from 'node:fs/promises';
-import { basename, dirname, join, relative, resolve, isAbsolute } from 'node:path';
+import { basename, dirname, join, relative, resolve, isAbsolute, posix, win32 } from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
@@ -66,10 +66,16 @@ export async function migrateProfileTree(sourcePath: string, targetPath: string,
 }
 
 export function profileRoots(platform: string, home: string, localAppData?: string) {
-  if (platform === 'darwin') return ['WebKit', 'Application Support'].map(kind => ({ source: join(home, 'Library', kind, 'app.workwithagent.desktop'), target: join(home, 'Library', kind, 'app.dovun.desktop') }));
+  if (platform === 'darwin') return ['WebKit', 'Application Support'].map(kind => ({
+    source: posix.join(home, 'Library', kind, 'app.workwithagent.desktop'),
+    target: posix.join(home, 'Library', kind, 'app.dovun.desktop'),
+  }));
   if (platform === 'win32') {
     if (!localAppData) throw new Error('LOCALAPPDATA is required to restore the Windows browser profile.');
-    return [{ source: join(localAppData, 'app.workwithagent.desktop'), target: join(localAppData, 'app.dovun.desktop') }];
+    return [{
+      source: win32.join(localAppData, 'app.workwithagent.desktop'),
+      target: win32.join(localAppData, 'app.dovun.desktop'),
+    }];
   }
   throw new Error('Native browser profile migration is supported on macOS and Windows only.');
 }

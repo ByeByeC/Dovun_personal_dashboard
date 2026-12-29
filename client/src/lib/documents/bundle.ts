@@ -1,3 +1,4 @@
+import { workspaceFetch } from '../paired-workspace.js';
 import JSZip from 'jszip';
 import { unified } from 'unified';
 import remarkParse from 'remark-parse';
@@ -47,7 +48,7 @@ function readableMarkdown(source: string, references: RelativeReference[], pathF
 
 /** Streaming reader rejects budget overruns before retaining all returned bytes. */
 async function fetchBytes(url: string, limit: number, signal?: AbortSignal) {
-  const response = await fetch(url, { credentials: 'include', headers: authHeaders(), signal: signal ?? AbortSignal.timeout(120_000) });
+  const response = await workspaceFetch(url, { credentials: 'include', headers: authHeaders(), signal: signal ?? AbortSignal.timeout(120_000) });
   if (!response.ok) throw new Error(`BUNDLE_RESOURCE_UNAVAILABLE (${response.status})`);
   if (Number(response.headers.get('content-length')) > limit) { await response.body?.cancel(); throw new Error('BUNDLE_BUDGET_EXCEEDED'); }
   const reader = response.body?.getReader();

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { IDBFactory } from 'fake-indexeddb';
 import { TaskDraftStore } from './task-draft-store.js';
-import { TaskTextSyncCoordinator, type TransportOutcome, type TransportRequest } from './task-text-sync.js';
+import { TaskTextSyncCoordinator, type SyncEvent, type TransportOutcome, type TransportRequest } from './task-text-sync.js';
 import { createWriteQueue } from './todo.js';
 import type { TaskTextDraftV1, TextVersion } from './task-editor-types.js';
 
@@ -104,6 +104,100 @@ async function setup(options: { store?: TaskDraftStore; remoteTasks?: Record<str
 }
 
 describe('TaskTextSyncCoordinator', () => {
+  it('只在本次文字已确认且草稿状态已持久化后通知一次，打开和重新订阅不重播', async () => {
+    const { coordinator, clock, transport, open, edit } = await setup();
+    await open();
+    const confirmations: string[] = [];
+    const states: string[] = [];
+    const listener = (event: SyncEvent) => {
+      states.push(event.status);
+      if (event.saved) confirmations.push(event.status + '/' + event.record?.draft.description);
+    };
+    const stop = coordinator.subscribe('task-1', listener);
+    edit('第一条备注');
+    clock.advance(2000);
+    expect(await until(() => transport.pending.length === 1)).toBe(true);
+    expect(confirmations).toHaveLength(0);
+    transport.succeed(0, { ...base, description: '第一条备注', revision: 2 });
+    expect(await until(() => confirmations.length > 0)).toBe(true);
+    expect(states).toContain('saving');
+    stop();
+    coordinator.subscribe('task-1', listener);
+    await flush();
+    expect(confirmations).toEqual(['clean/第一条备注']);
+    coordinator.dispose();
+  });
+
+  it('回包等待期间又输入，只让最新文字产生已保存提示', async () => {
+    const { coordinator, clock, transport, open, edit } = await setup();
+    await open();
+    const confirmations: string[] = [];
+    coordinator.subscribe('task-1', event => {
+      if (event.saved) confirmations.push(event.record!.draft.description);
+    });
+    edit('第一版');
+    clock.advance(2000);
+    expect(await until(() => transport.pending.length === 1)).toBe(true);
+    edit('第二版');
+    transport.succeed(0, { ...base, description: '第一版', revision: 2 });
+    await flush();
+    expect(confirmations).toEqual([]);
+    clock.advance(2000);
+    expect(await until(() => transport.pending.length === 2)).toBe(true);
+    transport.succeed(1, { ...base, description: '第二版', revision: 3 });
+    expect(await until(() => confirmations.length === 1)).toBe(true);
+    expect(confirmations).toEqual(['第二版']);
+    coordinator.dispose();
+  });
+
+  it('异步清理旧草稿时发生新编辑，迟到的旧确认不会被当作新确认', async () => {
+    const { coordinator, clock, transport, open, edit, store } = await setup();
+    await open();
+    const confirmations: string[] = [];
+    coordinator.subscribe('task-1', event => { if (event.saved) confirmations.push(event.record!.draft.description); });
+    const remove = store.deleteIfResolved.bind(store);
+    let finish: (() => void) | undefined;
+    store.deleteIfResolved = async (...args) => {
+      const deleted = await remove(...args);
+      await new Promise<void>(resolve => { finish = resolve; });
+      return deleted;
+    };
+    edit('已确认的第一版');
+    clock.advance(2000);
+    expect(await until(() => transport.pending.length === 1)).toBe(true);
+    transport.succeed(0, { ...base, description: '已确认的第一版', revision: 2 });
+    expect(await until(() => Boolean(finish))).toBe(true);
+    edit('第二版');
+    edit('已确认的第一版');
+    clock.advance(250);
+    expect(await until(() => coordinator.status('task-1') === 'clean')).toBe(true);
+    finish?.();
+    await flush();
+    expect(confirmations).toEqual([]);
+    coordinator.dispose();
+  });
+
+  it('回包后的草稿写入失败或用户直接撤回修改时都不提示已保存', async () => {
+    const { coordinator, clock, transport, open, edit, store } = await setup();
+    await open();
+    const confirmed: string[] = [];
+    coordinator.subscribe('task-1', event => { if (event.saved) confirmed.push(event.status); });
+    edit('撤销这一句');
+    edit('');
+    clock.advance(2000);
+    await flush();
+    expect(transport.sent).toHaveLength(0);
+    edit('无法落盘');
+    clock.advance(2000);
+    expect(await until(() => transport.pending.length === 1)).toBe(true);
+    store.put = async () => { throw new Error('quota'); };
+    transport.succeed(0, { ...base, description: '无法落盘', revision: 2 });
+    expect(await until(() => coordinator.status('task-1') === 'storage-error')).toBe(true);
+    await flush();
+    expect(confirmed).toEqual([]);
+    coordinator.dispose();
+  });
+
   it('重新订阅时立刻收到内存中的未同步草稿', async () => {
     const { coordinator, open, edit } = await setup();
     await open();

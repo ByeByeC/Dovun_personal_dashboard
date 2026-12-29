@@ -1,7 +1,7 @@
 import type { ComponentType } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useQuery } from '@tanstack/react-query';
-import { Database, FolderKanban, Info, MonitorSmartphone, Server, Sparkles, Zap, type LucideIcon } from 'lucide-react';
+import { Database, FolderKanban, Info, MonitorSmartphone, Server, Smartphone, Sparkles, Zap, type LucideIcon } from 'lucide-react';
 import { api, type Settings, type View } from '@/lib/api.js';
 import { currentLanguage, intlLocale } from '@/i18n/index.js';
 import type { SettingsCategory, SettingsSectionId } from './settings-categories.js';
@@ -20,6 +20,7 @@ import { LanguageSettings } from './LanguageSettings.js';
 import { BackupSettings, snapshotsQueryOptions } from './BackupSettings.js';
 import { SyncConflicts, syncConflictsQueryOptions } from './SyncConflicts.js';
 import { ServerSettings, serverInfoQueryOptions } from './ServerSettings.js';
+import { MobileAccessSettings } from './MobileAccessSettings.js';
 
 export type SettingsSectionProps = { onNavigate: (view: View) => void };
 
@@ -37,6 +38,7 @@ export const SETTINGS_SECTION_COMPONENTS: Record<SettingsSectionId, ComponentTyp
   skills: ({ onNavigate }) => <SkillsSummary onOpenSkills={() => onNavigate('skills')} />,
   projects: ProjectsSettings,
   language: LanguageSettings,
+  'mobile-access': MobileAccessSettings,
   backup: BackupSettings,
   sync: SyncConflicts,
   server: ServerSettings,
@@ -48,6 +50,7 @@ export const SETTINGS_CATEGORY_ICONS: Record<SettingsCategory, LucideIcon> = {
   skills: Zap,
   projects: FolderKanban,
   ui: MonitorSmartphone,
+  'mobile-access': Smartphone,
   data: Database,
   about: Info,
 };
@@ -90,6 +93,7 @@ export function useSettingsCategoryHints(): Record<SettingsCategory, string> {
     ]),
     local: nodes.data ? join([t('layout.hints.online', { count: online }), t('layout.hints.offline', { count: offline })]) : loading,
     skills: skills.data ? t('layout.hints.skills', skillCounts(skills.data)) : loading,
+    'mobile-access': t('mobileAccess.hint'),
     projects: projects.data ? join([t('layout.hints.projectCount', { count: projects.data.length }), t('layout.hints.pendingLocations', { count: pendingLocations })]) : loading,
     ui: join([
       t(`language.options.${currentLanguage()}`),

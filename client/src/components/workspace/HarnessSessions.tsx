@@ -1,3 +1,5 @@
+import { pairedWorkspace, workspaceKey } from '../../lib/paired-workspace.js';
+import { workspaceEvents } from '../../lib/workspace-events.js';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useInfiniteQuery, useQuery, useQueryClient, type UseQueryResult } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
@@ -88,12 +90,12 @@ function firstVisibleTurn(scroll: HTMLElement) {
 }
 
 function load<T>(key: string): T | null {
-  try { return JSON.parse(sessionStorage.getItem(key) ?? 'null') as T; } catch { return null; }
+  try { return JSON.parse(sessionStorage.getItem(workspaceKey(key)) ?? 'null') as T; } catch { return null; }
 }
 function save(key: string, value: unknown) {
   try {
-    if (value == null) sessionStorage.removeItem(key);
-    else sessionStorage.setItem(key, JSON.stringify(value));
+    if (value == null) sessionStorage.removeItem(workspaceKey(key));
+    else sessionStorage.setItem(workspaceKey(key), JSON.stringify(value));
   } catch { /* Keep the live draft when storage is unavailable. */ }
 }
 function message(error: unknown, fallback: string) { return error instanceof Error ? error.message : fallback; }
@@ -110,7 +112,7 @@ function useHarnessStream(id: string, threadId: string | null | undefined, relay
   const [unavailable, setUnavailable] = useState<string | null>(null);
   const [reconnectToken, setReconnectToken] = useState(0);
   const [relayFailed, setRelayFailed] = useState(false);
-  const transport = harnessTransport(relayAvailable, relayFailed);
+  const transport = harnessTransport(relayAvailable, relayFailed || !!pairedWorkspace());
   const current = useRef(snapshot);
   const relayRef = useRef<HarnessRelayClient | null>(null);
   useEffect(() => {
@@ -174,7 +176,7 @@ function useHarnessStream(id: string, threadId: string | null | undefined, relay
       const view = current.current;
       // Cached snapshots from builds that did not request settings need a full refresh.
       const after = !reset && view && (receivedSnapshot || threadId === view.threadId && view.view.settings) ? `&after=${view.epoch}:${view.seq}` : '';
-      const connection = source = new EventSource(`${base}/${encodeURIComponent(id)}/events?timeline=1&settings=1&workspace=1&permissions=1&advancedPermissions=1&modelSelection=1${after}`);
+      const connection = source = workspaceEvents(`${base}/${encodeURIComponent(id)}/events?timeline=1&settings=1&workspace=1&permissions=1&advancedPermissions=1&modelSelection=1${after}`);
       connection.onerror = () => { if (source === connection) { live = false; setReady(false); } };
       connection.onmessage = (event) => {
         if (source !== connection) return;
@@ -881,6 +883,11 @@ function HarnessDetail({ id, summary, harness, detail, phone, contextPanel, back
   const draftKey = `dovun-harness-draft:${id}`;
   const attachmentKey = `dovun-harness-attachments:${id}`;
   const pendingKey = `dovun-harness-pending:${id}`;
+  const uncertainKey = `dovun-harness-unknown:${id}`;
+  const [uncertain, setUncertain] = useState(() => {
+    const saved = load<string>(uncertainKey);
+    return typeof saved === 'string' && /^[a-f0-9-]{36}$/i.test(saved) ? saved : undefined;
+  });
   const outgoingKey = `dovun-harness-outgoing:${id}`;
   const readingKey = `dovun-harness-reading:${id}`;
   const [draft, setDraft] = useState(() => load<string>(draftKey) ?? '');
@@ -965,13 +972,13 @@ function HarnessDetail({ id, summary, harness, detail, phone, contextPanel, back
   const actionsDisabled = !enabled || !!pending || sending;
   const startCommandId = detail.data?.startCommandId;
   const waitingForStart = !snapshot && detail.data?.status === 'creating' && !detail.data.native;
-  const commandId = pending?.command.commandId ?? (waitingForStart ? startCommandId : undefined);
+  const commandId = pending?.command.commandId ?? (waitingForStart ? startCommandId : uncertain);
   const tracked = useQuery({
     queryKey: ['harness-receipt', id, commandId, stream.transport], enabled: !!commandId && stream.transport !== 'wait',
     queryFn: async () => stream.transport === 'socket'
       ? (await stream.queryReceipt(commandId!)).receipt as Receipt
       : api<Receipt>(`${path}/commands/${encodeURIComponent(commandId!)}`),
-    refetchInterval: 2_000, retry: false,
+    refetchInterval: uncertain && !pending ? false : 2_000, retry: false,
   });
 
   useEffect(() => {
@@ -1030,8 +1037,20 @@ function HarnessDetail({ id, summary, harness, detail, phone, contextPanel, back
   function updatePending(value: Pending | null) { pendingRef.current = value; setPending(value); writeHarnessDraft(pendingKey, value); }
   function observe(next: Receipt) {
     const active = pendingRef.current;
-    const expected = active?.command.commandId ?? (waitingForStart ? startCommandId : undefined);
+    const expected = active?.command.commandId ?? (waitingForStart ? startCommandId : uncertain);
     if (next.commandId !== expected) return;
+    // Keep only an identifier after an ambiguous receipt. Reopening the
+    // same tab can query its outcome, never re-create a submission.
+    if (active || next.commandId === uncertain) {
+      setError(null);
+      const unresolved = next.status === 'unknown' ? next.commandId : undefined;
+      setUncertain(unresolved);
+      save(uncertainKey, unresolved);
+      if (!active && !unresolved && !delivering(next)) {
+        updateOutgoing(outgoingRef.current.map(item => item.command.commandId === next.commandId
+          ? { ...item, status: next.status, error: next.error } : item));
+      }
+    }
     const refreshingSettings = confirmedSettings && active?.command.operation === 'configure' && !Object.keys(active.command.changes).length;
     setReceipt((previous) => {
       if (previous?.commandId === next.commandId && delivering(next) && previous.status !== 'queued') return previous;

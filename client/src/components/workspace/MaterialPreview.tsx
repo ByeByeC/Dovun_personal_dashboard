@@ -1,3 +1,4 @@
+import { workspaceFetch } from '../../lib/paired-workspace.js';
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { BodyText } from '@/components/shared/BodyText.js';
@@ -41,7 +42,7 @@ export function MaterialPreview({ materialId, revision, kind, content, fileName,
       setBody(next);
     };
     (async () => {
-      const response = await fetch(`/api/v1/knowledge/materials/${materialId}/versions/${revision}/attachment`, { credentials: 'include', signal: controller.signal });
+      const response = await workspaceFetch(`/api/v1/knowledge/materials/${materialId}/versions/${revision}/attachment`, { credentials: 'include', signal: controller.signal });
       if (!response.ok) throw new Error(String(response.status));
       const bytes = await response.arrayBuffer();
       if (previewKind === 'markdown' || previewKind === 'text' || previewKind === 'html') {

@@ -1,3 +1,4 @@
+import { downloadWorkspaceFile } from '../../lib/workspace-files.js';
 import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Button } from '@/components/ui/button.js';
@@ -49,7 +50,7 @@ export function ResourceReader({ resource }: { resource: ResourceDocument }) {
     void run().catch((failure: unknown) => { if (!abort.signal.aborted) setError(failure instanceof Error && failure.message === 'READER_BUDGET_EXCEEDED' ? t('docsReader.budget') : t('docsReader.failed')); });
     return () => { abort.abort(); extraction.current?.abort(); if (objectUrl) URL.revokeObjectURL(objectUrl); };
   }, [scopeKey, resource.id, resource.revision, mime, extension]);
-  const download = () => { const link = document.createElement('a'); link.href = resourceOriginalUrl(resource); link.download = filename; link.click(); };
+  const download = () => void downloadWorkspaceFile(resourceOriginalUrl(resource), filename);
   const loadExtracted = async () => {
     extraction.current?.abort(); const controller = new AbortController(); extraction.current = controller;
     try { const text = await readExtractedText(resource.id, resource.revision, controller.signal, t('docsReader.excerpt')); if (readerKey === currentReader.current && extraction.current === controller && !controller.signal.aborted) setExtracted(text); }

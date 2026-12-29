@@ -13,11 +13,14 @@
   line-height: 24px;
 }
 [data-task-editor] .document-live-editor .cm-content {
-  flex-grow: 0;
+  /* Let CodeMirror fill the row even before the first character is typed. */
   min-height: 8rem;
   font-size: 14px;
   line-height: 24px;
   caret-color: var(--foreground);
+}
+[data-task-editor] .document-live-editor .cm-placeholder {
+  color: var(--muted-foreground);
 }
 [data-task-editor] .document-live-editor .cm-line {
   padding-inline: 0;

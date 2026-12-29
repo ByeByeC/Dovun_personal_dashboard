@@ -85,13 +85,20 @@ test('macOS fixture binds a passing restart receipt to the exact DMG bytes', asy
   const checked = [];
   await runMacosReleaseGate({
     cwd: root, output: receipt, app, dmg,
-    execute: async input => { checked.push(input); return { syntheticOldDataRead: true, appExecutableSha256: 'a'.repeat(64) }; },
+    execute: async input => {
+      checked.push(input);
+      return { nativeLogin: true, expiredLoginRecovered: true, syntheticOldDataRead: true, appExecutableSha256: 'a'.repeat(64) };
+    },
   });
   assert.deepEqual(checked, [{ app, dmg }]);
   const verified = await verifyMacosReleaseGate({ cwd: root, input: receipt, dmg });
   assert.equal(verified.checks[0].id, macosCheckId);
   await writeFile(dmg, 'different upload bytes');
   await assert.rejects(verifyMacosReleaseGate({ cwd: root, input: receipt, dmg }), /DMG does not match/);
+  await writeFile(dmg, 'synthetic dmg fixture');
+  delete verified.checks[0].evidence.nativeLogin;
+  await writeFile(receipt, JSON.stringify(verified));
+  await assert.rejects(verifyMacosReleaseGate({ cwd: root, input: receipt, dmg }), /native login/);
 });
 
 test('macOS fixture rejects a missing or incomplete packaged smoke receipt', async t => {
@@ -100,10 +107,13 @@ test('macOS fixture rejects a missing or incomplete packaged smoke receipt', asy
   const dmg = resolve(directory, 'Dovun.dmg');
   await mkdir(app); await writeFile(dmg, 'synthetic dmg fixture');
   await assert.rejects(verifyMacosReleaseGate({ cwd: root, input: receipt, dmg }), /unavailable or invalid/);
-  await assert.rejects(runMacosReleaseGate({
-    cwd: root, output: receipt, app, dmg,
-    execute: async () => ({ syntheticOldDataRead: false }),
-  }), /did not prove startup/);
+  const complete = { nativeLogin: true, expiredLoginRecovered: true, syntheticOldDataRead: true, appExecutableSha256: 'a'.repeat(64) };
+  for (const field of Object.keys(complete)) {
+    await assert.rejects(runMacosReleaseGate({
+      cwd: root, output: receipt, app, dmg,
+      execute: async () => ({ ...complete, [field]: false }),
+    }), /did not prove startup/);
+  }
   await assert.rejects(verifyMacosReleaseGate({ cwd: root, input: receipt, dmg }), /not a passing verification/);
 });
 

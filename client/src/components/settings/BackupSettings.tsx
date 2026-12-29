@@ -1,3 +1,4 @@
+import { workspaceFetch } from '../../lib/paired-workspace.js';
 import { Input } from '@/components/ui/input.js';
 import { Surface } from '@/components/ui/surface.js';
 import { useRef, useState } from 'react';
@@ -27,7 +28,7 @@ export function BackupSettings() {
   const snapshotsQuery = useQuery<SnapshotEntry[]>(snapshotsQueryOptions);
 
   async function download() {
-    const response = await fetch('/api/v1/server/snapshot', { credentials: 'include', headers: authHeaders() });
+    const response = await workspaceFetch('/api/v1/server/snapshot', { credentials: 'include', headers: authHeaders() });
     if (!response.ok) throw new Error(t('backup.downloadFailed', { status: response.status }));
     const disposition = response.headers.get('Content-Disposition') ?? '';
     const filename = /filename="([^"]+)"/.exec(disposition)?.[1] ?? `dovun-snapshot-${Date.now()}.zip`;
@@ -43,7 +44,7 @@ export function BackupSettings() {
   const restore = useMutation<void, Error, 'merge' | 'replace'>({
     mutationFn: async (mode) => {
       if (!restoreFile) throw new Error(t('backup.chooseFileFirst'));
-      const response = await fetch(`/api/v1/server/snapshot/import?mode=${mode}`, {
+      const response = await workspaceFetch(`/api/v1/server/snapshot/import?mode=${mode}`, {
         method: 'PUT',
         credentials: 'include',
         headers: { 'Content-Type': 'application/zip', ...authHeaders() },
@@ -61,7 +62,7 @@ export function BackupSettings() {
       // The service exits to apply the restored database; wait for it to come back.
       for (let attempt = 0; attempt < 120; attempt += 1) {
         await new Promise((done) => setTimeout(done, 1_000));
-        const probe = await fetch('/api/v1/server/info').catch(() => null);
+        const probe = await workspaceFetch('/api/v1/server/info').catch(() => null);
         if (probe?.ok) {
           window.location.reload();
           return;

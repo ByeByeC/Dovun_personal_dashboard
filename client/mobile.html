@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="referrer" content="no-referrer" />
+    <meta name="robots" content="noindex,nofollow" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <title>Dovun</title>
+    <script>
+      // Consume the fragment before any imports, even on a slow network. Never
+      // pass an invitation through query parameters, DOM, storage or history state.
+      const takeMobileInvite = (() => {
+        function read() {
+          const url = new URL(location.href);
+          if (!url.hash && !url.search) return undefined;
+          const match = !url.search && /^#invite=([a-f0-9]{64})$/.exec(url.hash);
+          url.hash = '';
+          url.search = '';
+          try { history.replaceState(null, '', url.href); }
+          catch { location.replace(url.href); return null; }
+          return match ? match[1] : null;
+        }
+        let first = read();
+        return () => {
+          const value = location.hash || location.search ? read() : first;
+          first = undefined;
+          return value;
+        };
+      })();
+    </script>
+    <link rel="icon" type="image/svg+xml" href="./src/assets/dovun-mark.svg" />
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="./src/mobile/main.tsx"></script>
+  </body>
+</html>

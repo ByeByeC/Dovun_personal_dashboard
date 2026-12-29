@@ -1,3 +1,4 @@
+import { WorkspaceLink } from '@/components/shared/WorkspaceLink.js';
 import { holdIncompleteFences } from '@/lib/streaming-markdown.js';
 import { revealMarkdownArrival } from '@/lib/markdown-arrivals.js';
 import { useCitations } from '@/components/chat/citation-context.js';
@@ -100,7 +101,7 @@ function markdownComponents(diagrams: boolean | 'chat', responsiveTables: boolea
     h1: ({ children }) => <h1 className="mt-3 mb-1.5 text-base font-semibold">{children}</h1>,
     h2: ({ children }) => <h2 className="mt-3 mb-1.5 text-[15px] font-semibold">{children}</h2>,
     h3: ({ children }) => <h3 className="mt-2.5 mb-1 text-sm font-semibold">{children}</h3>,
-    a: ({ children, href }) => <a href={href} target="_blank" rel="noreferrer" className="text-brand-link underline underline-offset-2">{children}</a>,
+    a: ({ children, href }) => <WorkspaceLink href={href} target="_blank" rel="noreferrer" className="text-brand-link underline underline-offset-2">{children}</WorkspaceLink>,
     blockquote: ({ children }) => <blockquote className="my-2 rounded-xl border border-border px-3 py-2 text-muted-foreground">{children}</blockquote>,
     code: ({ children, className }) => {
       if (diagrams && isMermaidFence(className)) return <MermaidBlock chat={diagrams === 'chat'} source={mermaidSource(fenceText(children))} />;
@@ -153,7 +154,7 @@ export function MarkdownView({ content, components, allowMaterialLinks = false, 
       const source = citations.sources[Number(match[1]) - 1];
       return source ? <Button variant="chip" size="bare" className="assistant-inline-citation" aria-label={tCitation(Number(match[1]), source.title)} onClick={() => citations.onSelect(source)}>{match[1]}</Button> : <span>{children}</span>;
     }
-    return <a href={href} target="_blank" rel="noreferrer" className="text-brand-link underline underline-offset-2">{children}</a>;
+    return <WorkspaceLink href={href} target="_blank" rel="noreferrer" className="text-brand-link underline underline-offset-2">{children}</WorkspaceLink>;
   } } : {};
   const { t } = useTranslation('chat');
   const tCitation = (number: number, title: string) => t('sourceLinks.citation', { number, title });

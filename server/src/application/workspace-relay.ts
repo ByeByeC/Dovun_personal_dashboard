@@ -2,16 +2,17 @@ import { cliSettings } from '../runner/cli-commands.js';
 import { workspaceCachePath as cachePath, cacheAuthorization, cacheIsDenied } from './workspace-cache-access.js';
 import type { Request, Response, NextFunction } from 'express';
 import { WebSocket, type RawData } from 'ws';
-import { createHash, randomUUID } from 'node:crypto';
-import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { randomUUID } from 'node:crypto';
+import { renameSync } from 'node:fs';
+import { readFile, unlink, writeFile } from 'node:fs/promises';
 import { pipeline } from 'node:stream/promises';
 import { DomainError } from '../domain/task.js';
 import { prisma } from '../infrastructure/prisma.js';
 import { syncDevice } from '../routes/sync.js';
 import { connectionConfiguration, requireOwner } from './security.js';
-import { desktopDataDir, isServerMode } from './desktop-paths.js';
-import { activeSyncBinding, syncBoundReplicaNow, workRecordBinding, type SyncBinding } from './sync-replica.js';
+import { isServerMode } from './desktop-paths.js';
+import { activeSyncBinding, readSyncBinding, syncBoundReplicaNow, workRecordBinding, type SyncBinding } from './sync-replica.js';
+import { workspaceEvents } from './workspace-events.js';
 import { isReplicaRequest, markReplicaRequest } from './replica-identity.js';
 import { canonicalSyncRow, isSyncEntityType, syncRowsEqual, type SyncEntityType } from './sync-merge.js';
 import { readLive } from './sync-log.js';
@@ -19,7 +20,21 @@ import { modelSettingsRoutePolicy } from './model-settings-route-policy.js';
 import { assertWorkWorkspace, isLocalWorkHistoryPath, isWorkRecordPath, isWorkRecordRead, workRecordReadDenied, workRecordsReadOnly } from './work-record-authority.js';
 
 const PREFIX = '/api/v1/sync/relay';
-const hash = (text: string) => createHash('sha256').update(text).digest('hex');
+// An explicit disconnect invalidates even in-flight requests to an identically
+// rebound Hub. Refreshing owner trust on the same binding is not a disconnect.
+let hubLifetime = new AbortController();
+workspaceEvents.on('sync-unbound', () => {
+  const previous = hubLifetime;
+  hubLifetime = new AbortController();
+  previous.abort();
+});
+
+const changed = () => new DomainError('WORKSPACE_CHANGED', '工作区身份已变化，本机待同步修改已保留', 409);
+function requireCurrent(binding: SyncBinding, lifetime: AbortSignal, read = activeSyncBinding) {
+  if (lifetime.aborted) throw changed();
+  const current = read();
+  if (!current || binding.url !== current.url || binding.token !== current.token || binding.workspaceId !== current.workspaceId) throw changed();
+}
 const cacheLimit = 24 * 1024 * 1024;
 const previewAcknowledgement = /^\/api\/messages\/[^/%]+\/block-preview$/;
 const ownerFamilies = /^\/api\/(?:conversations(?:\/|$)|agent(?:\/|$)|orchestrations(?:\/|$)|nodes(?:\/|$)|worktrees(?:\/|$)|worktree-cleanups(?:\/|$)|project-bindings(?:\/|$)|projects(?:\/|$)|skills(?:\/|$)|focus-sessions(?:\/|$)|stats(?:\/|$)|usage(?:\/|$)|changes(?:\/|$)|plan(?:\/|$)|settings(?:$|\/(?:html-blocks|image-search|web-search|api-key)(?:\/|$))|v1\/(?:sync\/archive|assistant\/sources|commands|proposals|knowledge|library|learning|handoffs|runs|runners|artifacts|connections|reviews|plan)(?:\/|$))/;
@@ -92,10 +107,12 @@ export async function acceptReplicaRelay(req: Request, res: Response, next: Next
 
 async function relayWorkRecords(req: Request, res: Response, next: NextFunction, path: string) {
   res.setHeader('Cache-Control', 'no-store');
+  const lifetime = hubLifetime.signal;
   try {
     let binding;
     try { binding = await workRecordBinding(); }
     catch (error) { await requireOwner(req); throw error; }
+    if (lifetime.aborted) throw changed();
     if (!binding) { next(); return; }
 
     await requireOwner(req);
@@ -111,8 +128,10 @@ async function relayWorkRecords(req: Request, res: Response, next: NextFunction,
     }
     const disconnected = new AbortController();
     res.once('close', () => disconnected.abort());
-    const signal = AbortSignal.any([disconnected.signal, AbortSignal.timeout(30_000)]);
+    const signal = AbortSignal.any([lifetime, disconnected.signal, AbortSignal.timeout(30_000)]);
+    requireCurrent(binding, lifetime, readSyncBinding);
     const response = await fetch(new URL(PREFIX + req.url, binding.url), { method: req.method, headers, signal, redirect: 'error' });
+    if (lifetime.aborted) throw changed();
     if (response.status === 401 || response.status === 403) {
       throw new DomainError('SYNC_AUTH_FAILED', '服务器未接受工作记录查询，请核对同步凭据和服务版本', 502);
     }
@@ -121,26 +140,30 @@ async function relayWorkRecords(req: Request, res: Response, next: NextFunction,
     res.status(response.status).setHeader('Content-Type', contentType);
     if (req.method === 'HEAD') { res.end(); return; }
     const body = await response.json();
+    if (lifetime.aborted) throw changed();
     if (response.ok && (!body || typeof body !== 'object' || !('data' in body))) throw new Error();
     res.json(body);
   } catch (error) {
-    next(error instanceof DomainError ? error : new DomainError('SYNC_UNAVAILABLE', '共享工作区暂不可用，无法查询工作记录', 502));
+    next(lifetime.aborted ? changed() : error instanceof DomainError ? error : new DomainError('SYNC_UNAVAILABLE', '共享工作区暂不可用，无法查询工作记录', 502));
   }
 }
 
-async function cloudData(binding: SyncBinding, path: string) {
-  const response = await fetch(new URL(PREFIX + path, binding.url), { headers: { authorization: `Bearer ${binding.token}`, ...(binding.workspaceId ? {'x-dovun-workspace-id':binding.workspaceId}:{}), accept: 'application/json' }, signal: AbortSignal.timeout(20_000), redirect: 'error' });
+async function cloudData(binding: SyncBinding, lifetime: AbortSignal, path: string) {
+  requireCurrent(binding, lifetime);
+  const response = await fetch(new URL(PREFIX + path, binding.url), { headers: { authorization: `Bearer ${binding.token}`, ...(binding.workspaceId ? {'x-dovun-workspace-id':binding.workspaceId}:{}), accept: 'application/json' }, signal: AbortSignal.any([lifetime, AbortSignal.timeout(20_000)]), redirect: 'error' });
   const body = await response.json();
+  if (lifetime.aborted) throw changed();
   if (!response.ok || !body || body.data === undefined) throw new DomainError('SYNC_UNAVAILABLE', '共享工作区暂不可用，本机修改已保留', 502);
   return body.data;
 }
 
-async function remapVersions(req: Request, binding: SyncBinding) {
+async function remapVersions(req: Request, binding: SyncBinding, lifetime: AbortSignal) {
+  const read = (path: string) => cloudData(binding, lifetime, path);
   const body = structuredClone(req.body ?? {}), path = new URL(req.url, 'http://local').pathname;
   const mapRevision = async (entity: SyncEntityType, id: string, expected: unknown) => {
     const local = await prisma.$transaction(tx => readLive(tx, entity, id));
     if (expected !== local.revision) throw new DomainError('VERSION_CONFLICT', '记录已发生变化，请刷新', 409);
-    const remote = entity === 'tag' ? (await cloudData(binding, '/api/tags')).find((item: any) => item.id === id) : await cloudData(binding, `/api/${entity === 'task' ? 'tasks' : 'topics'}/${encodeURIComponent(id)}?includeArchived=true`);
+    const remote = entity === 'tag' ? (await read('/api/tags')).find((item: any) => item.id === id) : await read(`/api/${entity === 'task' ? 'tasks' : 'topics'}/${encodeURIComponent(id)}?includeArchived=true`);
     if (!remote || !syncRowsEqual(entity, local.row, canonicalSyncRow(entity, { ...remote, tagIds: remote.tagIds ?? remote.tags?.map((item: any) => item.id) }))) throw new DomainError('VERSION_CONFLICT', '记录已发生变化，请刷新', 409);
     return remote.revision;
   };
@@ -150,7 +173,7 @@ async function remapVersions(req: Request, binding: SyncBinding) {
   }
   if (body.expectedTaskRevision !== undefined) {
     const match = path.match(/^\/api\/v1\/handoffs\/([^/]+)/);
-    const taskId = body.taskId ?? (match ? (await cloudData(binding, `/api/v1/handoffs/${match[1]}`)).taskId : null);
+    const taskId = body.taskId ?? (match ? (await read(`/api/v1/handoffs/${match[1]}`)).taskId : null);
     if (!taskId) throw new DomainError('VERSION_CONFLICT', '记录已发生变化，请刷新', 409);
     body.expectedTaskRevision = await mapRevision('task', taskId, body.expectedTaskRevision);
     for (const [id, revision] of Object.entries(body.expectedChildRevisions ?? {})) body.expectedChildRevisions[id] = await mapRevision('task', id, revision);
@@ -174,6 +197,7 @@ export async function relayBoundWorkspace(req: Request, res: Response, next: Nex
   }
   const binding = activeSyncBinding();
   if (!binding || isReplicaRequest(req)) { next(); return; }
+  const lifetime = hubLifetime.signal;
   const path = new URL(req.url, 'http://local').pathname;
   const bearer = typeof req.headers.authorization === 'string' && req.headers.authorization.startsWith('Bearer ');
   const modelSettings = bearer ? null : modelSettingsRoutePolicy(req.method, path);
@@ -187,6 +211,7 @@ export async function relayBoundWorkspace(req: Request, res: Response, next: Nex
     try {
       await requireOwner(req);
       const record = await prisma.changeRecord.findUnique({where:{id:decodeURIComponent(undo[1])}});
+      requireCurrent(binding, lifetime);
       if (record && localTaskChange(record)) {next();return;}
     } catch(error) {next(error);return;}
   }
@@ -204,6 +229,7 @@ export async function relayBoundWorkspace(req: Request, res: Response, next: Nex
     const requiresTaskSync = writing && !bearer && modelSettings !== 'hub'
       && !harness && !personalFamily.test(path) && !pluginFamily.test(path) && !isIndependentLearningWrite(req.method, path) && !isCloudRunStop(req.method, path) && !usageIngestSkipsTaskSync(req.method, path);
     if (requiresTaskSync) {
+      requireCurrent(binding, lifetime);
       await syncBoundReplicaNow();
       if (await prisma.syncOutbox.count({ where: { state: 'pending' } })) throw new DomainError('SYNC_PENDING', '请等待本机修改同步完成后重试', 409);
     }
@@ -214,72 +240,105 @@ export async function relayBoundWorkspace(req: Request, res: Response, next: Nex
     if (personalFamily.test(path) && typeof personalContract === 'string') headers.set('X-Dovun-Personal-Contract', personalContract);
     const target = new URL((bearer ? '' : PREFIX) + req.url, binding.url);
     const binaryUpload = req.method === 'PUT' && /^\/api\/v1\/library\/uploads\/[^/]+\/content$/.test(path);
-    const payload = sendsBody && !binaryUpload ? bearer || harness || !writing || modelSettings === 'hub' ? req.body : await remapVersions(req, binding) : undefined;
+    const payload = sendsBody && !binaryUpload ? bearer || harness || !writing || modelSettings === 'hub' ? req.body : await remapVersions(req, binding, lifetime) : undefined;
+    requireCurrent(binding, lifetime);
     const disconnected = new AbortController();
     res.once('close', () => disconnected.abort());
     const harnessEvents = harness && /^\/api\/v1\/harness-sessions\/[^/%]+\/events\/?$/i.test(path);
     const handshake = harnessEvents ? setTimeout(() => disconnected.abort(), 30_000) : undefined;
-    const signal = harnessEvents ? disconnected.signal
-      : AbortSignal.any([disconnected.signal, AbortSignal.timeout(path === '/api/chat' ? 10 * 60_000 : 30_000)]);
+    const signal = harnessEvents ? AbortSignal.any([lifetime, disconnected.signal])
+      : AbortSignal.any([lifetime, disconnected.signal, AbortSignal.timeout(path === '/api/chat' ? 10 * 60_000 : 30_000)]);
     const response = await fetch(target, { method: req.method, headers, ...(binaryUpload ? {body:req as unknown as BodyInit,duplex:'half'} : payload !== undefined ? { body: JSON.stringify(payload) } : {}), signal, redirect: 'error' })
       .finally(() => clearTimeout(handshake));
+    if (lifetime.aborted) throw changed();
     // A cloud login failure must not invalidate the desktop's local owner session.
     if (response.status === 401 || response.status === 403) {
-      if (bearer) { res.status(response.status).json(await response.json()); return; }
+      if (bearer) {
+        const body = await response.json();
+        if (lifetime.aborted) throw changed();
+        res.status(response.status).json(body);
+        return;
+      }
       await cacheAuthorization(binding, true).catch(() => {});
       throw new DomainError('SYNC_AUTH_FAILED', '服务器未接受同步凭据，请核对后重试', 502);
     }
     if (!bearer && response.ok) await cacheAuthorization(binding, false);
+    if (lifetime.aborted) throw changed();
     const type = response.headers.get('content-type') ?? 'application/octet-stream';
     const disposition = response.headers.get('content-disposition');
     const securityHeaders: Record<string, string> = {};
     for (const header of ['content-security-policy', 'x-content-type-options', 'x-frame-options', 'content-language', 'x-dovun-mime-type', 'x-dovun-content-format', 'x-dovun-read-only-projection']) {
       const value = response.headers.get(header); if (value) securityHeaders[header] = value;
     }
-    res.status(response.status).setHeader('content-type', type);
-    res.setHeader('Cache-Control', 'no-store');
-    if (disposition) res.setHeader('content-disposition', disposition);
-    for (const [header, value] of Object.entries(securityHeaders)) res.setHeader(header, value);
+    // Apply Hub metadata only when sending the response. An intervening
+    // disconnect must not turn the error into a download with a stale filename.
+    function sendHeaders() {
+      if (res.headersSent) return;
+      res.status(response.status).setHeader('content-type', type);
+      res.setHeader('Cache-Control', 'no-store');
+      if (disposition) res.setHeader('content-disposition', disposition);
+      for (const [header, value] of Object.entries(securityHeaders)) res.setHeader(header, value);
+    }
     if (!bearer && /^\/api\/settings(?:\/api-key)?\/?$/i.test(path) && response.ok && type.includes('application/json')) {
-      const body=await response.json();if(body.data)body.data.cli=await cliSettings();res.json(body);return;
+      const body = await response.json();
+      if (body.data) body.data.cli = await cliSettings();
+      if (lifetime.aborted) throw changed();
+      sendHeaders(); res.json(body); return;
     }
     if (!bearer && /^\/api\/v1\/connections(?:\/[^/]+\/config)?$/.test(path) && response.ok && type.includes('application/json')) {
       const body = await response.json();
+      if (lifetime.aborted) throw changed();
       if (body.data?.configuration) body.data.configuration = connectionConfiguration(body.data.token ?? '<paste the credential returned once at creation>');
       else if (body.data?.command && body.data?.url) body.data = connectionConfiguration('<paste the credential returned once at creation>');
-      res.json(body); return;
+      sendHeaders(); res.json(body); return;
     }
     if (type.includes('text/event-stream')) {
+      sendHeaders();
       if (harnessEvents) {
         res.setHeader('Cache-Control', 'no-store, no-transform');
         res.setHeader('X-Accel-Buffering', 'no');
       }
       res.flushHeaders();
       if (harnessEvents && response.body) {
-        await pipeline(response.body, res);
+        // A normal response close aborts the fetch, not the completed pipeline.
+        await pipeline(response.body, res, { signal: lifetime });
         return;
       }
-      if (response.body) for await (const chunk of response.body) { if (res.destroyed) break; res.write(chunk); }
+      if (response.body) for await (const chunk of response.body) { if (res.destroyed || lifetime.aborted) break; res.write(chunk); }
       res.end(); return;
     }
     const chunks: Buffer[] = []; let bytes = 0, cacheable = !bearer && req.method === 'GET' && response.ok && canCache(path);
     if (response.body) for await (const chunk of response.body) {
+      if (lifetime.aborted) throw changed();
       const buffer = Buffer.from(chunk); bytes += buffer.length;
+      if (!cacheable || bytes > cacheLimit) sendHeaders();
       if (cacheable && bytes > cacheLimit) { for (const kept of chunks) res.write(kept); chunks.length = 0; cacheable = false; }
       if (cacheable) chunks.push(buffer); else res.write(buffer);
     }
+    if (lifetime.aborted) throw changed();
     if (cacheable) {
       const file = await cachePath(binding, req.url + ':' + (req.headers.accept ?? '')), temp = file + `.${randomUUID()}.tmp`;
       const entry: CachedResponse = { status: response.status, type, securityHeaders, ...(disposition ? { disposition } : {}), body: Buffer.concat(chunks).toString('base64') };
-      await writeFile(temp, JSON.stringify(entry), { mode: 0o600 }); await rename(temp, file);
+      try {
+        await writeFile(temp, JSON.stringify(entry), { mode: 0o600, signal: lifetime });
+        // Do not yield between the lifetime check and publishing the cache.
+        requireCurrent(binding, lifetime);
+        renameSync(temp, file);
+      } catch (error) {
+        await unlink(temp).catch(() => {});
+        throw error;
+      }
+      sendHeaders();
       res.setHeader('X-Dovun-Offline-Available', '1'); res.end(Buffer.concat(chunks));
-    } else res.end();
+    } else { sendHeaders(); res.end(); }
     if (requiresTaskSync && response.ok && !path.includes('/preview')) await syncBoundReplicaNow().catch(() => {});
   } catch (error) {
     if (res.headersSent) { if (!res.writableEnded) res.end(); return; }
+    if (lifetime.aborted) { next(changed()); return; }
     if (ownerAuthenticated && !bearer && req.method === 'GET' && canCache(path) && !(error instanceof DomainError && error.code === 'SYNC_AUTH_FAILED') && !await cacheIsDenied(binding)) {
       try {
         const entry = JSON.parse(await readFile(await cachePath(binding, req.url + ':' + (req.headers.accept ?? '')), 'utf8')) as CachedResponse;
+        requireCurrent(binding, lifetime);
         res.status(entry.status).setHeader('content-type', entry.type); res.setHeader('X-Dovun-Offline', '1'); res.setHeader('Cache-Control', 'no-store');
         res.setHeader('X-Dovun-Offline-Available', '1');
         if (entry.disposition) res.setHeader('content-disposition', entry.disposition);
@@ -287,7 +346,7 @@ export async function relayBoundWorkspace(req: Request, res: Response, next: Nex
         res.end(Buffer.from(entry.body, 'base64')); return;
       } catch { /* Unavailable downloads stay unavailable; never return an empty success. */ }
     }
-    next(error instanceof DomainError ? error : new DomainError('SYNC_UNAVAILABLE', '共享工作区暂不可用，本机修改已保留', 502));
+    next(lifetime.aborted ? changed() : error instanceof DomainError ? error : new DomainError('SYNC_UNAVAILABLE', '共享工作区暂不可用，本机修改已保留', 502));
   }
 }
 
@@ -309,17 +368,30 @@ export function harnessRelaySessionId(pathname: string, replica: boolean) {
 export function bridgeReplicaHarnessRelay(sessionId: string, search: string, local: WebSocket) {
   const binding = activeSyncBinding();
   if (!binding) return false;
+  const lifetime = hubLifetime.signal;
   const target = new URL(`/api/v1/sync/relay/api/v1/harness-sessions/${encodeURIComponent(sessionId)}/relay${search}`, binding.url);
   target.protocol = target.protocol === 'https:' ? 'wss:' : 'ws:';
   const upstream = new WebSocket(target, { headers: { authorization: `Bearer ${binding.token}` } });
   const timer = setTimeout(() => upstream.terminate(), 2_000);
   timer.unref?.();
   const waiting: string[] = [];
-  let opened = false;
-  const closeBoth = () => { clearTimeout(timer); upstream.close(); local.close(); };
+  let opened = false, closed = false;
+  function closeBoth() {
+    if (closed) return;
+    closed = true;
+    clearTimeout(timer);
+    waiting.length = 0;
+    lifetime.removeEventListener('abort', closeBoth);
+    // A normal WebSocket close drains pending writes. On disconnect discard
+    // them immediately, including a bridge whose upstream is still opening.
+    if (lifetime.aborted) { upstream.terminate(); local.terminate(); }
+    else { upstream.close(); local.close(); }
+  }
+  lifetime.addEventListener('abort', closeBoth, { once: true });
   // ws delivers text as Buffer and sends a Buffer as a binary frame. Keep the frame text.
   const asText = (data: RawData) => (typeof data === 'string' ? data : Buffer.isBuffer(data) ? data.toString('utf8') : Array.isArray(data) ? Buffer.concat(data).toString('utf8') : Buffer.from(data).toString('utf8'));
   const sendOrQueue = (to: WebSocket, data: RawData) => {
+    if (closed || lifetime.aborted) return;
     const text = asText(data);
     if (to.bufferedAmount > 2_000_000) { closeBoth(); return; }
     if (to.readyState === WebSocket.OPEN) { to.send(text); return; }
@@ -327,6 +399,7 @@ export function bridgeReplicaHarnessRelay(sessionId: string, search: string, loc
     closeBoth();
   };
   upstream.once('open', () => {
+    if (closed || lifetime.aborted) return;
     opened = true;
     clearTimeout(timer);
     for (const text of waiting) {
@@ -336,8 +409,9 @@ export function bridgeReplicaHarnessRelay(sessionId: string, search: string, loc
     waiting.length = 0;
   });
   upstream.once('error', closeBoth);
-  upstream.once('close', () => local.close());
-  local.once('close', () => upstream.close());
+  upstream.once('close', closeBoth);
+  local.once('error', closeBoth);
+  local.once('close', closeBoth);
   const pipe = (from: WebSocket, to: WebSocket) => {
     from.on('message', (data, isBinary) => {
       if (isBinary) { closeBoth(); return; }

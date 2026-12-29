@@ -1,3 +1,4 @@
+import { pairedWorkspace } from './paired-workspace.js';
 /**
  * Bridges to the desktop shell. The shell intercepts these sentinel navigations (they never reach a server),
  * which works for both the bundled local workspace and a remote workspace loaded in the desktop window.
@@ -7,7 +8,7 @@ const NOTIFY_KEY = 'dovun-system-notifications';
 
 export function markDesktopShell() { try { localStorage.setItem(SHELL_KEY, '1'); } catch { /* storage unavailable */ } }
 export function inDesktopShell() {
-  if (typeof window === 'undefined') return false;
+  if (pairedWorkspace() || typeof window === 'undefined') return false;
   if ('__TAURI__' in window) return true;
   try { return localStorage.getItem(SHELL_KEY) === '1'; } catch { return false; }
 }
@@ -30,6 +31,19 @@ export async function requestNotificationPermission() {
 }
 
 type TauriGlobal = { core?: { invoke?: (command: string, args?: Record<string, unknown>) => Promise<unknown> } };
+
+// The launcher query and localStorage marker are presentation hints only.
+// The native command independently checks the window, origin and live child.
+export function nativeDesktopLogin() {
+  if (typeof window === 'undefined' || window !== window.top || window.location.origin !== 'http://127.0.0.1:47317') return null;
+  const invoke = (window as unknown as { __TAURI__?: TauriGlobal }).__TAURI__?.core?.invoke;
+  if (!invoke) return null;
+  return async () => {
+    const ticket = await invoke('desktop_session_ticket');
+    if (typeof ticket !== 'string' || !/^[0-9a-f]{64}$/.test(ticket)) throw Error('DESKTOP_SESSION_UNAVAILABLE');
+    return ticket;
+  };
+}
 
 /** System notification for things that need the user (orchestration awaiting acceptance / paused). Returns whether one was shown. */
 export async function systemNotify(title: string, body: string, tag?: string) {

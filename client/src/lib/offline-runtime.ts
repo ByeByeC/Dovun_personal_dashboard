@@ -1,3 +1,4 @@
+import { pairedWorkspace, workspaceFetch } from './paired-workspace.js';
 import { t } from '../i18n/index.js';
 import { canonicalSyncRow, isCompleteSyncRow, isSyncEntityType, mergeSyncRow, syncRowsEqual, type SyncEntityType, type SyncRow } from '../../../server/src/application/sync-merge.js';
 import { DomainError } from '../../../server/src/domain/task.js';
@@ -11,14 +12,14 @@ const fingerprint = (value: unknown): string => JSON.stringify(value, (_key, ite
 const signalChange = (rowsChanged = true) => { if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('dovun-replica-change', { detail: { rowsChanged } })); };
 const invalid = (): never => { throw new DomainError('SYNC_PROTOCOL_ERROR', t('workspace:offline.errors.protocol'), 502); };
 function fileScope(scope: string | null) {
-  if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return;
+  if (pairedWorkspace() || typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return;
   void navigator.serviceWorker.ready.then(registration => {
     (navigator.serviceWorker.controller ?? registration.active)?.postMessage({ type: 'dovun-offline-scope', scope });
   }).catch(() => {});
 }
 export const announceOfflineFileScope = fileScope;
 export async function offlineFileAvailable(url: string): Promise<boolean> {
-  if (typeof navigator === 'undefined' || !('serviceWorker' in navigator) || !navigator.serviceWorker.controller) return false;
+  if (pairedWorkspace() || typeof navigator === 'undefined' || !('serviceWorker' in navigator) || !navigator.serviceWorker.controller) return false;
   return new Promise(resolve => {
     const channel = new MessageChannel();
     const timer = setTimeout(() => { channel.port1.close(); resolve(false); }, 2000);
@@ -178,7 +179,7 @@ export class BrowserOfflineRuntime {
   private async device(path: string, init?: RequestInit) {
     const state = await this.status();
     if (!state) throw new Error('Missing replica');
-    const response = await fetch(`/api/v1/sync${path}`, { ...init, credentials: 'omit', signal: AbortSignal.timeout(20_000), headers: { 'content-type': 'application/json', authorization: `Bearer ${state.token}`, 'x-dovun-workspace-id': state.workspaceId } });
+    const response = await workspaceFetch(`/api/v1/sync${path}`, { ...init, credentials: 'omit', signal: AbortSignal.timeout(20_000), headers: { 'content-type': 'application/json', authorization: `Bearer ${state.token}`, 'x-dovun-workspace-id': state.workspaceId } });
     if (response.status === 401 || response.status === 403) { this.authenticated = false; throw new DomainError('SYNC_AUTH_FAILED', t('workspace:offline.errors.credential'), 502); }
     const body = await response.json();
     if (!response.ok || !body || body.data === undefined) throw new DomainError('SYNC_FAILED', t('workspace:offline.errors.failed'), 502);
@@ -282,7 +283,7 @@ export class BrowserOfflineRuntime {
 }
 
 export async function enableBrowserReplica(actorId: string, mode: 'local' | 'server', network: NetworkApi) {
-  if (mode !== 'server') { current?.dispose(); current = null; return; }
+  if (pairedWorkspace() || mode !== 'server') { current?.dispose(); current = null; return; }
   const identity = (await network('/api/v1/sync/identity')).data;
   if (typeof identity.workspaceId !== 'string' || typeof identity.schemaVersion !== 'string') invalid();
   const scope = JSON.stringify([location.origin, identity.workspaceId, actorId]);
@@ -324,6 +325,7 @@ export async function enableBrowserReplica(actorId: string, mode: 'local' | 'ser
   localStorage.setItem(MARKER, scope); current = runtime; runtime.start(); fileScope(scope); signalChange();
 }
 export async function restoreOfflineBrowserReplica(network: NetworkApi): Promise<string | null> {
+  if (pairedWorkspace()) return null;
   const scope = localStorage.getItem(MARKER); if (!scope) return null;
   const runtime = new BrowserOfflineRuntime(scope, network), state = await runtime.status();
   if (!state?.ready || Date.now() - state.authenticatedAt > 7 * 86400_000) return null;

@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { SETTINGS_CATEGORIES, SETTINGS_CATEGORY_DEFS, SETTINGS_SECTIONS, parseSettingsCategory, settingsHash } from './settings-categories.js';
+import { SETTINGS_CATEGORIES, SETTINGS_CATEGORY_DEFS, SETTINGS_SECTIONS, parseSettingsCategory, settingsHash, categoriesInGroup } from './settings-categories.js';
 
 const locale = (language: string) => JSON.parse(readFileSync(join(__dirname, '../../i18n/locales', language, 'settings.json'), 'utf8'));
 
@@ -15,6 +15,13 @@ describe('settings categories', () => {
   it('places every section exactly once', () => {
     const placed = SETTINGS_CATEGORY_DEFS.flatMap((item) => item.sections);
     expect(placed.sort()).toEqual([...SETTINGS_SECTIONS].sort());
+  });
+
+  it('keeps phone pairing independent from server and sync settings and hidden on the web', () => {
+    expect(SETTINGS_CATEGORY_DEFS.find(item => item.id === 'mobile-access')).toEqual({
+      id: 'mobile-access', group: 'workspace', sections: ['mobile-access'],
+    });
+    expect(categoriesInGroup('workspace').map(item => item.id)).not.toContain('mobile-access');
   });
 
   it('round-trips categories through the hash', () => {

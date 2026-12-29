@@ -2,28 +2,89 @@
 
 [简体中文](./README.md) | **English**
 
-![CI](https://github.com/trillllllll/work-with-agent/actions/workflows/ci.yml/badge.svg)
+![CI](https://github.com/ByeByeC/Dovun_personal_dashboard/actions/workflows/ci.yml/badge.svg)
 ![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)
 
-Your personal workspace for tasks, materials, plans, and accumulated knowledge, with AI ready to help. AI changes wait for your approval.
+Dovun is a personal workspace for tasks, schedules, notes and AI. Start on your Mac without an account. Pair your phone once, then open [wwa.cby.red](https://wwa.cby.red/) in the same browser to pick up where you left off.
 
-This branch contains the Dovun 0.4.0 candidate. The 0.3 transition remains on a separate branch. Existing public installers still use the previous name; this control styling revision has been installed locally in Dovun; server deployment has not been performed. Read the [identity migration notes](docs/dovun-04-handoff.md) before upgrading. Repository and deployment addresses remain unchanged.
+[Download](#download) · [Try your first task](#quick-start) · [Connect your phone](#phone) · [Features](#features) · [Advanced setup](#advanced)
 
-- **Capture first.** Inbox, Today, lists, tags, subtasks, and manual ordering. Tasks don't need a model.
-- **Then hand it to an AI.** Copy a config from **AI connections**. The host reads tasks, materials, and memories over MCP.
-- **Nothing changes until you approve.** Writes land in the **Review queue** and can be undone. Data lives in local SQLite, and in development the API listens only on `127.0.0.1`.
+## Download
 
-[Quick start](#quick-start) · [Download](#download) · [Current control styles and verification](docs/design/dovun/controls-unification/README.md) · [Inline task cards and verification](docs/design/dovun/task-inline/README.md)
+**[Download v0.6.22 for Mac (Apple silicon)](https://github.com/ByeByeC/Dovun_personal_dashboard/releases/download/mac-v0.6.22/Dovun_0.6.22_aarch64.dmg)** · [View release on GitHub](https://github.com/ByeByeC/Dovun_personal_dashboard/releases/tag/mac-v0.6.22)
 
-<img src="./docs/design/dovun/task-inline/evidence/inbox-en-light-1586.png" width="880" alt="Light materials: compact task list in the real Dovun workspace">
+Choose Apple menu → **About This Mac**. Use the DMG above if **Chip** lists an Apple M-series chip and your Mac runs macOS 12 or later. There is no v0.6.22 installer for Intel Macs or Windows. The ZIP and TAR.GZ archives contain source code.
+
+1. In **Downloads**, double-click `Dovun_0.6.22_aarch64.dmg`.
+2. Drag **Dovun** to **Applications**. Once copying finishes, eject the disk image in Finder.
+3. Open **Dovun** from **Applications**. If macOS simply asks whether to open an app downloaded from the internet, check the source and click **Open**.
+4. Open **Today** to [create your first task](#quick-start). You can work offline and [pair your phone](#phone) when you need it.
+
+**What if macOS cannot verify the developer?** This build uses an ad hoc signature. macOS may say it cannot verify the developer or check the app for malicious software. Only follow [Apple’s instructions](https://support.apple.com/en-us/102445) for Dovun if you downloaded it from the release above, trust it and accept the risk.
+
+- Try opening the app once, then dismiss the alert. Go to **System Settings → Privacy & Security**, scroll down to **Dovun**, click **Open Anyway** and confirm. On [macOS 12](https://support.apple.com/en-us/guide/mac-help/mh40616/12.0/mac/12.0), use **System Preferences → Security & Privacy → General**.
+- **Can’t find Open Anyway?** The button is available [for about an hour after you try to open the app](https://support.apple.com/en-us/guide/mac-help/mh40616/mac). If that time has passed, try opening Dovun from Applications again, then return to settings.
+- Stop if macOS reports damage, warns that the app will harm your computer, detects malware or blocks it under a device management policy. Keep system protections enabled.
+
+<details>
+<summary>Optional · Verify the downloaded file</summary>
+
+If the file is still in Downloads under its original name, run this in Terminal.
+
+```sh
+shasum -a 256 "$HOME/Downloads/Dovun_0.6.22_aarch64.dmg"
+```
+
+Compare the first 64 characters with [SHA256SUMS](https://github.com/ByeByeC/Dovun_personal_dashboard/releases/download/mac-v0.6.22/SHA256SUMS) from this release. If they differ, do not open the file.
+
+</details>
+
+**Upgrading an existing install**　Before upgrading, quit Dovun and [back up your data](./docs/deployment.md#7-备份与恢复), then replace the copy in **Applications**. If you use Work With Agent, check the [migration guide](./docs/dovun-migration.md) first. Both guides are in Chinese.
+
+<a id="quick-start"></a>
+
+## Create a task and find it again
+
+Open Dovun from **Applications**. In a new workspace, open **Today**, choose **Add your first task**, type “Organize reading notes” and click **Add task**. It’s already on today’s schedule. Use step 2 to add a note, then go to step 4.
+
+If you skipped the introduction, start from **Inbox**.
+
+1. Open **Inbox**, type “Organize reading notes” in **What's next?** and press Enter. Check that the task appears in the list.
+2. Click the task title, find **Add details** in **Task details**, type “Copy two examples from chapter three” and wait for the note to save automatically.
+3. Open **Schedule** and choose **All day** → **Today** → **Save schedule**. Close the details. Open **Today** in the sidebar and check the note on that task.
+4. Press **⌘Q** to quit, then reopen Dovun from **Applications**. The red close button only hides the window. Look in **Inbox** or use **Search** to find “reading notes”, even the next day. Click the circle next to the title when you're done.
+
+Dovun signs you in locally. You can use tasks without an access code or an AI provider.
+
+<a id="phone"></a>
+
+## Open your Mac workspace on a phone
+
+1. On your Mac, go to **Settings → Connect phone** and show the QR code.
+2. Scan with your phone camera and open the link in a regular tab of your usual browser.
+3. Compare the six digits and click **Confirm connection** once on your Mac. Only approve your own phone. No code entry or server setup is required.
+
+**Next time, open [wwa.cby.red](https://wwa.cby.red/)** in the same browser and keep its site data. Leave the Mac awake, online and running Dovun. Try completing a task on your phone and check it on the Mac.
+
+Dovun tries a direct connection first. When needed, the public service relays encrypted traffic. During the pilot, new users share a 100 MiB daily relay allowance. New relayed connections may be unavailable when the allowance runs low. Local tasks keep working.
+
+If the phone prompts you to upgrade the connection, verify the device under **Connect phone** on the Mac and click **Enable full workspace** once.
+
+If your computer already uses a [self-hosted server](#self-hosting-and-multi-device-sync), open your usual private web address on your phone and sign in as before. Keep the existing connection.
+
+Read the [pairing, reconnection, revocation and privacy guide (in Chinese)](./docs/goal-workspace/dovun-productization/mobile-access.md).
 
 ## Features
+
+The screenshots below show the Mac interface with example tasks.
+
+<img src="./docs/goal-workspace/dovun-productization/evidence/today-en.png" width="880" alt="An empty Today view with Add your first task and Skip">
 
 | Where | What it does |
 | --- | --- |
 | Inbox, Today, Lists, Search, Tags | Capture tasks, add descriptions, dates, priorities, and subtasks, and drag to reorder |
 | AI connections | Issue a revocable credential to Codex, Claude Code, or Grok, and limit which lists it can see |
-| Review queue | AI writes stop here; data changes only after you accept them |
+| Review queue | Memory proposals appear first. When other changes need approval, choose **View all proposals** to review them. |
 | Work context, Library | Keep materials, sourced memories, and organized candidates |
 | Skills | Write a reusable procedure once. The built-in assistant sees only names and descriptions and loads the body when it needs it. Import SKILL.md, browse versions, and approve skills the assistant drafts. |
 | AI runs | Hand off a task with its goal, constraints, and acceptance criteria, then collect progress and results |
@@ -32,58 +93,35 @@ This branch contains the Dovun 0.4.0 candidate. The 0.3 transition remains on a 
 
 Terminology (in Chinese): [CONTEXT.md](./CONTEXT.md). API and host integration (in Chinese): [docs/stages-2-5-api.md](./docs/stages-2-5-api.md).
 
-<img src="./docs/design/dovun/task-inline/evidence/inbox-en-dark-1586.png" width="880" alt="Ink dark: the real Dovun workspace">
+Press Enter to save each task in **Inbox**. We typed these three examples into an empty workspace.
 
-**Plan** lays out scheduled tasks by day, week, or month. Tasks with a date but no time go in the all-day row at the top. Tasks that crowd the same time slot stack into one card.
+<img src="./docs/goal-workspace/dovun-productization/evidence/inbox-en.png" width="880" alt="Inbox with the quick capture field and Organize reading notes saved in the list">
 
-<img src="./docs/design/dovun/controls-unification/evidence/plan-light-1586.png" width="880" alt="Light materials: Plan with Chinese verification fixtures">
+<a id="advanced"></a>
 
-In **Work context**, confirmed memories group into communities by their relationships and can be shown as 3D terrain. The screenshot shows the real Work context page after this redesign; the existing terrain view remains available.
+## Advanced setup
 
-<img src="./docs/design/dovun/controls-unification/evidence/knowledge-brief-dark-1586.png" width="880" alt="Graphite materials: Work context with Chinese verification fixtures">
+[Development](#run-from-source) · [Build the desktop app](#desktop-app) · [Connect AI tools](#connect-your-ai-tools) · [Self-hosting](#self-hosting-and-multi-device-sync)
 
-## Architecture
-
-The work loop: capture, fill in context, hand off, and bring the results back. (The diagram is in Chinese.)
-
-![Dovun work loop](./architecture.svg)
-
-<a id="download"></a>
-
-## Download
-
-Prebuilt installers are on [GitHub Releases](https://github.com/trillllllll/work-with-agent/releases/latest):
-
-- macOS Apple Silicon: `.dmg`
-- Windows x64: NSIS installer `.exe`
-
-For this branch’s candidate builds, data lives in `~/Library/Application Support/dovun/` on macOS and `%LOCALAPPDATA%\dovun\` on Windows. The app listens on `127.0.0.1:47317`. The macOS bundle is ad-hoc signed (`signingIdentity` is `-` in `desktop/src-tauri/tauri.conf.json`) and not notarized by Apple. The Windows build has no code signing configured.
-
-To build installers from source, see [Desktop app](#desktop-app).
-
-<a id="quick-start"></a>
+These instructions cover the source in this repository. If you have the desktop app, skip the development and build steps.
 
 ## Run from source
 
-CI, `server/Dockerfile`, and the desktop assembler use Node.js 22. `scripts/assemble-desktop.mjs` exits on major versions below 22.
+Use Node.js 22 and Git. Run these commands in a new directory. For an existing development setup, keep your `server/.env` and check the database path first.
 
 ```bash
-git clone https://github.com/trillllllll/work-with-agent.git
+git clone https://github.com/ByeByeC/Dovun_personal_dashboard.git work-with-agent
 cd work-with-agent
-npm install
+npm ci
 cp server/.env.example server/.env
 npm run prisma:generate
 npm run db:migrate
 npm run dev
 ```
 
-On Windows PowerShell, copy the env file with:
+In Windows PowerShell, replace the copy step with `Copy-Item server/.env.example server/.env`.
 
-```powershell
-Copy-Item server/.env.example server/.env
-```
-
-The API log prints `Open workspace:`. Open that link; the `#owner-token=` in it works once, within ten minutes. The web UI is at <http://127.0.0.1:5176> (Vite proxies `/api` to the API) and the API at <http://127.0.0.1:3016>. Tasks don't need a model; for the built-in chat, enter an OpenAI-compatible endpoint, API key, and model name in **Settings**.
+Look for `Development login file:` in the terminal. Open the private temporary file at the path shown and follow the sign-in link inside. The link works once within 10 minutes. Keep the file and link private. If the link expires, restart the development server for a new file. The default development UI runs at <http://127.0.0.1:5176> and the API at <http://127.0.0.1:3016>.
 
 <a id="desktop-app"></a>
 
@@ -115,15 +153,17 @@ The output is in `desktop/src-tauri/target/release/bundle/nsis/`. Data lives in 
 
 ## Connect your AI tools
 
-Build the MCP entry point first and keep the service running:
+Desktop users can copy the configuration directly from **AI connections**. The commands below are for development builds. Build the MCP entry point and leave the service running.
 
 ```bash
 npm run build -w server
 ```
 
-Open **AI connections**, create a Codex, Claude Code, or Grok connection, and select at least the Inbox or one list. The credential is shown only once, when the connection is created. The copy button fills in your local Node path, `server/dist/mcp/index.js`, and the credential. Below is what the same config looks like; replace the path and credential with your own.
+Open **AI connections** and look for the host you want to use. Update its lists and permissions in place. If you are connecting Codex, Claude Code, or Grok for the first time, select at least the Inbox or one list and keep the one-time credential display private.
 
-Codex `config.toml`:
+If your host already has a `work_with_agent` entry, update that entry and keep its name. Replace both instances of `dovun` in the section headers below with `work_with_agent`.
+
+Codex `config.toml`
 
 ```toml
 [mcp_servers.dovun]
@@ -135,35 +175,17 @@ DOVUN_API_URL = "http://127.0.0.1:3016"
 DOVUN_CONNECTION_TOKEN = "credential-shown-when-you-create-the-connection"
 ```
 
-Claude Code:
+For Claude Code and Grok, the setup example may be a command containing the credential. Transfer the required fields into the host’s private configuration. Keep the command out of your terminal and credentials out of logs, screenshots and source control.
 
-```bash
-claude mcp add dovun node "/absolute/path/to/work-with-agent/server/dist/mcp/index.js" --scope user --env DOVUN_API_URL=http://127.0.0.1:3016 DOVUN_CONNECTION_TOKEN=credential-shown-when-you-create-the-connection
-```
-
-Grok:
-
-```bash
-grok mcp add dovun --scope user --transport http http://127.0.0.1:3016/mcp --header "Authorization: Bearer credential-shown-when-you-create-the-connection"
-```
-
-Reload MCP in the host and ask it to call `list_tasks`. Writes that aren't allowed to run directly go to the **Review queue**; at that point, no data has changed yet. `get_task` includes screenshots referenced in the task description, and `get_material_attachment` reads a material file.
+Reload MCP in the host and ask it to call `list_tasks`. Changes outside your direct permissions wait for approval. Open **Review queue** and choose **View all proposals** to inspect them before they take effect. `get_task` includes screenshots referenced in the task description, and `get_material_attachment` reads a material file.
 
 ## Self-hosting and multi-device sync
 
-By default each computer has its own data. To share one dataset between the desktop app and phone browsers, run an always-on instance with `docker-compose.yml` from the repo root. For the full walkthrough, reverse proxy, and snapshot migration, see [Self-hosted deployment](./docs/deployment.md) (in Chinese).
+Skip this section for local use or [QR pairing with a Mac](#open-your-mac-workspace-on-a-phone). To run a separate workspace on your own server, follow the [deployment guide](./docs/deployment.md) (in Chinese) to set up an always-on server with HTTPS.
 
-Two values are required: `DOVUN_OWNER_KEY` (at least 20 characters; `openssl rand -base64 32`) and `DOVUN_PUBLIC_URL` (the address browsers use; cookies and CORS follow it). Export them as environment variables or put them in a `.env` file in the repo root. The compose file's header also mentions putting them in `compose.override.yml`.
-
-```bash
-openssl rand -base64 32
-docker compose up -d --build
-docker compose logs -f
-```
-
-`API listening` in the logs means the process is up. The container maps the host's `127.0.0.1:12716` to port `3016` inside the container and doesn't listen on the public network directly. Data is in `./data` (mounted at `/data` in the container).
-
-In the desktop app, choose **Connect to a server** on the launcher; you can switch back to local mode later from **Server** in the app. On a phone or browser, open `DOVUN_PUBLIC_URL` and sign in with `DOVUN_OWNER_KEY`. Server mode has no one-time startup link.
+- The included Compose setup requires `DOVUN_PUBLIC_URL` and a `DOVUN_OWNER_KEY` of at least 20 characters. Open that URL in your browser and sign in with the server access key.
+- A standalone server with no configured key reads `owner-key` from its data directory. When it generates a key, it saves it only in that file. The current source build keeps the key out of startup logs.
+- To sync a desktop workspace, back up both sides first. In the server's web interface, go to **Settings → Data** and choose **Create sync credential**. In the local app, open **Settings → Data → Align to the server**. Check the server address and follow the prompts. Use the sync credential here and keep the access key for browser sign-in. Existing documents or conversations may require a [history merge and verification](./docs/goal-workspace/dovun-productization/rebind-check.md) first. Preserve the source database and check again if you edited anything after the backup.
 
 ## Configuration
 
@@ -223,13 +245,13 @@ All commands come from the root `package.json`.
 | `npm run desktop:build:windows` | Assemble and build NSIS (`--bundles nsis`) |
 | `npm run desktop:smoke` | Check the assembled desktop runtime |
 
-CI (`.github/workflows/ci.yml`) runs `npm ci`, `npm run prisma:generate`, `npm run i18n:check`, `npm test`, and `npm run build` on Node.js 22.
+CI (`.github/workflows/ci.yml`) runs `npm ci`, `npm run prisma:generate`, `npm run release:preflight`, `npm test`, and `npm run build` on Node.js 22.
 
 ## Data and security
 
 - In development the API listens only on `127.0.0.1` by default. The database is SQLite.
 - The model API key is stored on the server and only ever returned masked. `BRAVE_IMAGE_SEARCH_KEY` is never sent to the client.
-- External AIs use their own credentials. Writes not allowed to run directly go to the **Review queue**.
+- External AIs use their own credentials. Use **Review queue → View all proposals** to review changes that require approval.
 - **Change history** keeps a record of operations, and some of them can be undone.
 
 Details (in Chinese): [Local identity](./docs/stages-2-5-api.md#本机身份).

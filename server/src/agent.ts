@@ -208,10 +208,10 @@ export class ModelAdapter {
   }
 
   /** One confirmed generic account. The key stays in this closure, not on the run row. */
-  preparedStream(config: ModelConfig): ModelStream {
+  preparedStream(config: ModelConfig, options: { requireEnd?: boolean } = {}): ModelStream {
     assertGenericModelTarget(config.baseUrl, config.apiKey);
     const snapshot: ModelConfig = { baseUrl: config.baseUrl, apiKey: config.apiKey, model: config.model, contextWindow: config.contextWindow ?? null };
-    return (messages, signal, includeTools = true, tools, identityId, trace) => this.streamConfig(snapshot, messages, signal, includeTools, tools, identityId, trace);
+    return (messages, signal, includeTools = true, tools, identityId, trace) => this.streamConfig(snapshot, messages, signal, includeTools, tools, identityId, trace, undefined, options.requireEnd);
   }
 
   /** Resume, restart, and later tool rounds. Refuses a changed or deleted account instead of billing another. */
@@ -267,7 +267,7 @@ export class ModelAdapter {
     return { profileId, signal: live, contextWindow: profile.contextWindow, stream };
   }
 
-  private async *streamConfig(config: ModelConfig, messages: ModelMessage[], signal: AbortSignal | undefined, includeTools: boolean, tools?: ModelToolDefinition[], identityId?: string, trace?: ModelCallTrace, subscriptionScope?: string): AsyncGenerator<ModelDelta> {
+  private async *streamConfig(config: ModelConfig, messages: ModelMessage[], signal: AbortSignal | undefined, includeTools: boolean, tools?: ModelToolDefinition[], identityId?: string, trace?: ModelCallTrace, subscriptionScope?: string, requireEnd = false): AsyncGenerator<ModelDelta> {
     // Capture is gated by the same route/model check as sending, so a snapshot
     // can only ever replay reasoning produced for the target that requires it.
     const reasoningRoute = subscriptionScope ?? officialReasoningRoute(config.baseUrl);
@@ -288,7 +288,7 @@ export class ModelAdapter {
         ...(error !== undefined ? { errorName: error instanceof Error ? error.name : undefined, errorCode: errorCodeOf(error) } : {}) });
     };
     try {
-      for await (const delta of this.consumeStream(response, config, identityId === 'personal')) {
+      for await (const delta of this.consumeStream(response, config, requireEnd || identityId === 'personal')) {
         if (delta.text) result.textChars += delta.text.length;
         if (delta.toolCalls) result.toolCalls += delta.toolCalls.length;
         if (typeof delta.usage?.inputTokens === 'number') result.inputTokens = delta.usage.inputTokens;

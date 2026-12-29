@@ -1,3 +1,4 @@
+import { WorkspaceImage } from '@/components/shared/WorkspaceImage.js';
 import { memo, useRef, type ReactNode } from 'react';
 import { DocumentMarkdown } from '@/components/documents/DocumentMarkdown.js';
 import { resourceOriginalUrl } from '@/components/documents/ResourceReader.js';
@@ -69,7 +70,7 @@ function Block({ block }: { block: RichBlock }): ReactNode {
     case 'horizontalRule': return <hr />;
     case 'image':
       if (!block.target) return null;
-      return <figure className="image-embed" style={block.width ? { width: `min(${block.width}px, 100%)` } : undefined}><img src={resourceOriginalUrl({ id: block.target.resourceId, revision: block.target.revision })} alt={block.alt ?? ''} style={{ display: 'block', maxWidth: '100%', height: 'auto', width: block.width ? '100%' : undefined }} /></figure>;
+      return <figure className="image-embed" style={block.width ? { width: `min(${block.width}px, 100%)` } : undefined}><WorkspaceImage src={resourceOriginalUrl({ id: block.target.resourceId, revision: block.target.revision })} alt={block.alt ?? ''} style={{ display: 'block', maxWidth: '100%', height: 'auto', width: block.width ? '100%' : undefined }} /></figure>;
     case 'file': return block.label ? <p>{block.label}</p> : null;
     default: return nested ?? null;
   }

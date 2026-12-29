@@ -1,3 +1,5 @@
+import { pairedWorkspace } from '../lib/paired-workspace.js';
+import { workspaceEvents } from '../lib/workspace-events.js';
 import { runEventOrder, replayAfterSnapshot } from '@/lib/run-event-order.js';
 import { canApplyContextStats, estimateSubmittedContext, sendContextWindow, type ContextUsage } from '@/lib/context-usage.js';
 import { readMessageBlocks } from '@/lib/message-blocks.js';
@@ -70,7 +72,7 @@ export function useChat({ pageContext, selectedTopicId, taskId = '', view, ident
   // The authenticated runtime may arrive one render after the composer. The persisted scope
   // marker lets the first render restore the same workspace's draft instead of dropping it.
   const restoredScope = editorRuntime?.scopeKey
-    ?? (typeof localStorage === 'undefined' ? undefined : localStorage.getItem('dovun.chatScope') ?? undefined);
+    ?? (pairedWorkspace() || typeof localStorage === 'undefined' ? undefined : localStorage.getItem('dovun.chatScope') ?? undefined);
   const [chatStorage]=useState(()=>createChatStorage(restoredScope));
   const [drafts] = useState(() => createChatDrafts(restoredScope, {
     shared: localStorage, tab: sessionStorage, legacy: chatStorage.readComposer,
@@ -555,7 +557,7 @@ export function useChat({ pageContext, selectedTopicId, taskId = '', view, ident
     if (!historyEnabled) return;
     const refresh = () => { if (document.visibilityState === 'visible') void reloadConversation(); };
     const onFocus = () => { void reloadConversation(); };
-    const events = new EventSource('/api/v1/events', { withCredentials: true });
+    const events = workspaceEvents('/api/v1/events', { withCredentials: true });
     // A burst of related changes becomes one window read. Changes to tasks,
     // orchestration, library and other conversations do not re-read history.
     let timer: number | undefined;

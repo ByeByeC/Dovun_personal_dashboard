@@ -1,8 +1,9 @@
+import { workspaceFetch } from '../../../lib/paired-workspace.js';
 import { authHeaders } from '@/lib/api.js';
 
 export const readerByteBudget = 32 * 1024 * 1024;
 export async function readResourceBytes(url: string, signal: AbortSignal, limit = readerByteBudget): Promise<ArrayBuffer> {
-  const response = await fetch(url, { credentials: 'include', headers: authHeaders(), signal });
+  const response = await workspaceFetch(url, { credentials: 'include', headers: authHeaders(), signal });
   if (!response.ok) throw new Error(`FILE_READ_FAILED (${response.status})`);
   if (Number(response.headers.get('content-length')) > limit) { await response.body?.cancel(); throw new Error('READER_BUDGET_EXCEEDED'); }
   const reader = response.body?.getReader();

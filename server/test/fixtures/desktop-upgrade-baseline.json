@@ -1,0 +1,78 @@
+{
+  "empty": {
+    "tasks": 0,
+    "completed": 0,
+    "materials": 0,
+    "versions": 0,
+    "links": 0,
+    "localIdentity": false,
+    "bound": false,
+    "baselineReady": false,
+    "hubSeq": 0,
+    "pending": 0,
+    "imports": 0,
+    "pairingRevision": null,
+    "review": [],
+    "autoMemory": []
+  },
+  "documents": {
+    "tasks": 2,
+    "completed": 1,
+    "materials": 1,
+    "versions": 2,
+    "links": 1,
+    "localIdentity": true,
+    "bound": false,
+    "baselineReady": false,
+    "hubSeq": 0,
+    "pending": 0,
+    "imports": 0,
+    "pairingRevision": null,
+    "review": [
+      true
+    ],
+    "autoMemory": [
+      false
+    ]
+  },
+  "hub": {
+    "tasks": 1,
+    "completed": 0,
+    "materials": 0,
+    "versions": 0,
+    "links": 0,
+    "localIdentity": true,
+    "bound": true,
+    "baselineReady": true,
+    "hubSeq": 1,
+    "pending": 0,
+    "imports": 0,
+    "pairingRevision": null,
+    "review": [
+      false
+    ],
+    "autoMemory": [
+      true
+    ]
+  },
+  "executor": {
+    "tasks": 1,
+    "completed": 0,
+    "materials": 0,
+    "versions": 0,
+    "links": 0,
+    "localIdentity": true,
+    "bound": false,
+    "baselineReady": false,
+    "hubSeq": 0,
+    "pending": 0,
+    "imports": 0,
+    "pairingRevision": 2,
+    "review": [
+      true
+    ],
+    "autoMemory": [
+      true
+    ]
+  }
+}

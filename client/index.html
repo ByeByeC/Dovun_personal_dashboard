@@ -4,6 +4,19 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <title>Dovun</title>
+    <script>
+      // Invite fragments must be gone before the app, worker or router starts.
+      const takeWorkspaceInvite = (() => {
+        let value;
+        if (location.hash.startsWith('#invite=')) {
+          const match = !location.search && /^#invite=([a-f0-9]{64}(?:\.[a-f0-9]{64})?)$/.exec(location.hash);
+          value = match ? match[1] : null;
+          try { history.replaceState(null, '', '/'); }
+          catch { location.replace('/'); value = null; }
+        }
+        return () => { const once = value; value = undefined; return once; };
+      })();
+    </script>
     <link rel="icon" type="image/svg+xml" href="/dovun.svg" />
     <link rel="manifest" href="/manifest.webmanifest" />
     <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
@@ -17,6 +30,6 @@
   </head>
   <body>
     <div id="root"></div>
-    <script type="module" src="/src/main.tsx"></script>
+    <script type="module" src="/src/entry.ts"></script>
   </body>
 </html>

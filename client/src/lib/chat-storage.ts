@@ -1,3 +1,4 @@
+import { pairedWorkspace } from './paired-workspace.js';
 import { chatAttachment, chatContextV2, chatContextV3, type ChatAttachment, type ChatContextV2, type ChatContextV3 } from '../../../server/src/domain/chat-context.js';
 
 export type ChatComposerSnapshot={schemaVersion:1;conversationId:string;input:string;attachments:ChatAttachment[];pinnedContext:ChatContextV3|null;referencedApproval:{id:string;title:string}|null;webSearchEnabled:boolean;webSearchPending:boolean;refusedRequest:{needsModelChoice?:true;message:string;context:ChatContextV2|ChatContextV3;reference:{id:string;title:string}|null}|null};
@@ -44,7 +45,9 @@ const legacyPendingKey = 'dovun.chat.unscopedPending';
 const key = (scope:string,field:string)=>`dovun.chat:${JSON.stringify([scope,field])}`;
 export function createChatStorage(scope:string|undefined,storage:Storage=localStorage){
   const unreadableComposers=new Map<'work'|'study',string>();
-  try { if(scope){
+  // Only the private Web client owns the pre-pairing compatibility mirror.
+  const legacy = !pairedWorkspace();
+  try { if(scope && legacy){
     const previous=storage.getItem(marker);
     if(!previous){
       // An older app did not identify the workspace of unknown sends. Preserve
@@ -65,10 +68,10 @@ export function createChatStorage(scope:string|undefined,storage:Storage=localSt
     set(field:ChatStorageField,value:string){
       if(!scope)throw new Error('Authenticated chat scope unavailable');
       // Preserve compatibility with browser storage failure handling before any send.
-      if(storage.getItem(marker)===scope)storage.setItem(`dovun.${field}`,value);
+      if(legacy&&storage.getItem(marker)===scope)storage.setItem(`dovun.${field}`,value);
       storage.setItem(key(scope,field),value);
     },
-    remove(field:ChatStorageField){if(!scope)return;storage.removeItem(key(scope,field));if(storage.getItem(marker)===scope)storage.removeItem(`dovun.${field}`);},
+    remove(field:ChatStorageField){if(!scope)return;storage.removeItem(key(scope,field));if(legacy&&storage.getItem(marker)===scope)storage.removeItem(`dovun.${field}`);},
     readComposer(identity:'work'|'study'):ComposerRestore{
       if(!scope)return {snapshot:null,incomplete:false,unavailable:true};
       let raw:string|null;try{raw=storage.getItem(key(scope,`composer:${identity}`));}catch{return {snapshot:null,incomplete:false,unavailable:true};}
@@ -86,7 +89,7 @@ export function createChatStorage(scope:string|undefined,storage:Storage=localSt
       if(original!==undefined){storage.setItem(key(scope,`composer:${identity}:recovery`),original);unreadableComposers.delete(identity);}
       storage.setItem(key(scope,`composer:${identity}`),JSON.stringify(value));
     },
-    hasLegacyPending(){try{return storage.getItem(legacyPendingKey)!==null;}catch{return false;}},
+    hasLegacyPending(){try{return legacy&&storage.getItem(legacyPendingKey)!==null;}catch{return false;}},
     // Unknown legacy ownership is never assigned to the first workspace opened.
     legacyPending():string|null{return null;},
   };

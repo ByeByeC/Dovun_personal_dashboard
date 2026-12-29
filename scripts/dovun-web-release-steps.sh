@@ -232,8 +232,10 @@ with open(manifest_path) as source:
     static_manifest = json.load(source)
 
 def public(path):
+    # Compare decoded bytes with the build, while using the same transfer
+    # compression as a browser on a bandwidth-limited public connection.
     response = subprocess.check_output(
-        ["curl", "--fail", "--silent", "--show-error", "--noproxy", "*", "--proto", "=https",
+        ["curl", "--fail", "--silent", "--show-error", "--compressed", "--noproxy", "*", "--proto", "=https",
          "--max-time", "15", "--write-out", "\n%{http_code}", origin + path], timeout=20,
     )
     body, _, status = response.rpartition(b"\n")

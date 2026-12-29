@@ -2,7 +2,7 @@ import { useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type
 import { useTranslation } from 'react-i18next';
 import { Compartment, EditorState, Prec, Transaction } from '@codemirror/state';
 import type { Text } from '@codemirror/state';
-import { drawSelection, EditorView, keymap } from '@codemirror/view';
+import { drawSelection, EditorView, keymap, placeholder as editorPlaceholder } from '@codemirror/view';
 import { defaultKeymap, history, historyKeymap, isolateHistory } from '@codemirror/commands';
 import { ensureSyntaxTree, HighlightStyle, syntaxHighlighting, syntaxTree } from '@codemirror/language';
 import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
@@ -49,6 +49,7 @@ export default function MarkdownLiveEditor({
   session,
   viewKey,
   label,
+  placeholder,
   readOnly,
   onCompositionChange,
   editorRef,
@@ -63,6 +64,7 @@ export default function MarkdownLiveEditor({
   session: MarkdownLiveSession;
   viewKey: string;
   label: string;
+  placeholder?: string;
   readOnly: boolean;
   onCompositionChange: (value: boolean) => void;
   editorRef?: Ref<MarkdownSourceHandle>;
@@ -239,6 +241,7 @@ export default function MarkdownLiveEditor({
           syntaxHighlighting(highlight),
           history(),
           drawSelection(),
+          placeholder ? editorPlaceholder(placeholder) : [],
           EditorView.lineWrapping,
           EditorView.contentAttributes.of({ ...attributesRef.current, 'aria-label': label, spellcheck: 'false' }),
           Prec.high(
@@ -439,7 +442,7 @@ export default function MarkdownLiveEditor({
       view.destroy();
       instance.current = null;
     };
-  }, [session, viewKey, label, initialParseLimit]);
+  }, [session, viewKey, label, placeholder, initialParseLimit]);
 
   useEffect(() => {
     const node = host.current;

@@ -21,5 +21,6 @@ const sourceEntry = resolve(root, 'server/src/desktop-migrate.ts');
 const entry = existsSync(sourceEntry) ? sourceEntry : resolve(root, 'server/dist/desktop-migrate.js');
 if (!existsSync(entry)) throw new Error('找不到数据迁移工具');
 // Reuse the offline backup, full-folder verification and conflict rules from desktop startup.
-const prefix = entry.endsWith('.ts') ? ['--import', resolve(root, 'node_modules/tsx/dist/loader.mjs')] : [];
+// --import needs a module URL. A Windows drive path is interpreted as a URL scheme.
+const prefix = entry.endsWith('.ts') ? ['--import', import.meta.resolve('tsx')] : [];
 execFileSync(process.execPath, [...prefix, entry, source, target], { stdio: 'inherit' });

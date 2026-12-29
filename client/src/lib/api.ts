@@ -1,3 +1,4 @@
+import { pairedWorkspace, pairedWriteObserver, workspaceFetch } from './paired-workspace.js';
 import { readStoredApproval } from '../../../server/src/domain/task-batch-types.js';
 import { parseSseFrame, type Approval, type SseEvent, type ToolResult } from '../chat.js';
 import { currentLanguage, t } from '../i18n/index.js';
@@ -192,14 +193,15 @@ export async function apiMutation<T = any>(path: string, init?: RequestInit): Pr
 export async function networkApiMutation<T = any>(path: string, init?: RequestInit): Promise<ApiEnvelope<T>> {
   const headers = new Headers({ 'Content-Type': 'application/json', ...authHeaders() });
   new Headers(init?.headers).forEach((value, key) => headers.set(key, value));
-  if (/^\/api\/v1\/(?:sync|auth|server\/info)(?:\/|\?|$)/.test(path)) headers.delete('X-Dovun-Workspace-Id');
+  if (/^\/api\/v1\/(?:sync|desktop\/sync|auth|server\/info)(?:\/|\?|$)/.test(path)) headers.delete('X-Dovun-Workspace-Id');
   const method = (init?.method ?? 'GET').toUpperCase();
-  const bindingWrite = ['POST', 'DELETE'].includes(method) && /^\/api\/v1\/sync\/(?:bind|unbind)\/?(?:\?|$)/.test(path);
+  const bindingWrite = ['POST', 'DELETE'].includes(method) && /^\/api\/v1\/(?:sync\/(?:bind|unbind)|desktop\/sync\/unbind)\/?(?:\?|$)/.test(path);
   const finishBindingChange = bindingWrite ? workspaceReadBoundary.beginBindingChange() : undefined;
   const authAtRequest = csrfToken;
   const generation = workspaceReadBoundary.get().generation;
+  const observe = method !== 'GET' ? pairedWriteObserver() : undefined;
   try {
-    const response = await fetch(`${API_URL}${path}`, { ...init, signal: init?.signal ?? AbortSignal.timeout(15_000), credentials: 'include', headers });
+    const response = await workspaceFetch(`${API_URL}${path}`, { ...init, signal: init?.signal ?? AbortSignal.timeout(pairedWorkspace() ? 60_000 : 15_000), credentials: 'include', headers });
     const body = await response.json().catch(() => ({ data: null, error: t('app:api.invalidResponse') }));
     const abandoned = init?.signal?.aborted;
     if (!response.ok) {
@@ -214,6 +216,8 @@ export async function networkApiMutation<T = any>(path: string, init?: RequestIn
     if (!abandoned && method === 'GET' && /^\/api\/v1\/sync\/status\/?(?:\?|$)/.test(path)) {
       workspaceReadBoundary.observeStatus(generation, body.data);
     }
+    // A failed secondary cache write must never retry a successful Mac command.
+    if (observe && !abandoned && body?.data && !body.error) void observe(method, path, body.data).catch(() => {});
     return body;
   } finally {
     finishBindingChange?.();
@@ -251,7 +255,7 @@ export function parseApproval(item: any): Approval {
 export async function streamChat(body: unknown, onEvent: (event: SseEvent) => void, options?: { onAccepted?: () => void; current?: () => boolean }) {
   await browserReplica()?.prepareOnline('/api/chat', { method: 'POST', body: JSON.stringify(body) });
   if (options?.current?.() === false) throw new ApiError(t('app:api.requestFailed'), 'SCOPE_CHANGED', 409);
-  const response = await fetch(`${API_URL}/api/chat`, { method: 'POST', credentials: 'include', headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream', ...authHeaders() }, body: JSON.stringify(body) });
+  const response = await workspaceFetch(`${API_URL}/api/chat`, { method: 'POST', credentials: 'include', headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream', ...authHeaders() }, body: JSON.stringify(body) });
   if (!response.ok) {
     const payload = await response.json().catch(() => null);
     throw new ApiError(typeof payload?.error === 'string' ? payload.error : payload?.error?.message ?? t('app:api.chatRequestFailed'), payload?.code ?? payload?.error?.code, response.status);

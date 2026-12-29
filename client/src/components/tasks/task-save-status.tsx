@@ -23,27 +23,16 @@ export function saveStatusLabel(status: SaveStatus, uploading: boolean): string 
 }
 
 /** 活跃任务的保存状态行：role=status、aria-live=polite；“已保存”1500ms 后隐藏文字但保留高度。 */
-export function SaveStatusRow({ status, taskId }: { status: SaveStatus; taskId: string }) {
+export function SaveStatusRow({ status, taskId, saved }: { status: SaveStatus; taskId: string; saved: boolean }) {
   const { t } = useTranslation('tasks');
-  const [recentlySaved, setRecentlySaved] = useState(false);
   const [uploading, setUploading] = useState(false);
-  const previous = useRef<SaveStatus>(status);
   useEffect(() => {
     const refresh = () => setUploading(listUploads().some((upload) => upload.taskId === taskId && (upload.state === 'compressing' || upload.state === 'uploading')));
     refresh();
     const unsubscribe = subscribeUploads(refresh);
     return () => { unsubscribe(); };
   }, [taskId]);
-  useEffect(() => {
-    if (previous.current === 'saving' && status === 'clean') {
-      setRecentlySaved(true);
-      const timer = window.setTimeout(() => setRecentlySaved(false), 1500);
-      previous.current = status;
-      return () => window.clearTimeout(timer);
-    }
-    previous.current = status;
-  }, [status]);
-  const label = recentlySaved && status === 'clean' ? t('saveStatus.saved') : saveStatusLabel(status, uploading);
+  const label = saved && status === 'clean' && !uploading ? t('saveStatus.saved') : saveStatusLabel(status, uploading);
   const tone = status === 'conflict' || status === 'local-only' || status === 'blocked'
     ? 'task-save-warning'
     : status === 'storage-error' ? 'task-save-error' : 'task-save-muted';

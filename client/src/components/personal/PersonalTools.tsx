@@ -1,3 +1,4 @@
+import { workspaceKey } from '../../lib/paired-workspace.js';
 import { useRef, useState, type RefObject } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
@@ -110,7 +111,7 @@ export function PersonalTools({
   const inFlight = useRef(false);
   const storageKey = 'dovun.personal.operation:' + line + ':' + tool;
   const [pending, setPending] = useState<PendingTool | null>(() =>
-    tool === 'device' ? null : JSON.parse(sessionStorage.getItem(storageKey) ?? 'null'),
+    tool === 'device' ? null : JSON.parse(sessionStorage.getItem(workspaceKey(storageKey)) ?? 'null'),
   );
   const facts = useQuery({
     queryKey: ['personal', line, 'facts', factCursor],
@@ -158,20 +159,20 @@ export function PersonalTools({
   async function submit(route: string, body: Record<string, unknown>) {
     const operation = pending ?? { route, body, requestKey: crypto.randomUUID() };
     if (pending && (route !== pending.route || JSON.stringify(body) !== JSON.stringify(pending.body))) return;
-    if (tool !== 'device') sessionStorage.setItem(storageKey, JSON.stringify(operation));
+    if (tool !== 'device') sessionStorage.setItem(workspaceKey(storageKey), JSON.stringify(operation));
     setPending(operation);
     try {
       await api(
         personalPath('/' + route, line),
         contractPost({ ...body, requestKey: operation.requestKey }),
       );
-      sessionStorage.removeItem(storageKey);
+      sessionStorage.removeItem(workspaceKey(storageKey));
       setPending(null);
       refresh();
       close();
     } catch (e) {
       if (e instanceof ApiError && e.status && e.status < 500) {
-        sessionStorage.removeItem(storageKey);
+        sessionStorage.removeItem(workspaceKey(storageKey));
         setPending(null);
       }
       throw e;

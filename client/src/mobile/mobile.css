@@ -1,0 +1,86 @@
+@import "tailwindcss" source(none);
+@import "../styles/control-tokens.css";
+@import "../styles/control-surfaces.css";
+@import "../styles/workbench.css";
+@source "./";
+@source "../components/ui/panel-header.tsx";
+@source "../components/ui/nav-buttons.tsx";
+@source "../components/ui/textarea.tsx";
+@source "../components/ui/checkbox.tsx";
+@source "../components/ui/input.tsx";
+@source "../components/ui/native-select.tsx";
+@source "../components/ui/surface.tsx";
+@source "../components/ui/button.tsx";
+@source "../components/ui/disclosure.tsx";
+
+body {
+  background: var(--background);
+  color: var(--foreground);
+  font-family: var(--control-font-family);
+  line-height: var(--control-line-height);
+  -webkit-font-smoothing: antialiased;
+}
+
+.mobile-pairing {
+  --inset: clamp(1rem, 5.5vw, 1.75rem);
+  max-width: 31rem;
+  margin-inline: auto;
+  padding: max(1.75rem, env(safe-area-inset-top)) max(var(--inset), env(safe-area-inset-right))
+    max(1.75rem, env(safe-area-inset-bottom)) max(var(--inset), env(safe-area-inset-left));
+}
+.mobile-pairing h1 {
+  margin-top: clamp(2rem, 6svh, 4rem);
+  font-size: clamp(1.6rem, 6vw, 2rem);
+  line-height: 1.22;
+  font-weight: 650;
+  text-wrap: balance;
+}
+.mobile-pairing p { color: var(--muted-foreground); font-size: 0.9375rem; line-height: 1.55; }
+.mobile-pairing:not(.mobile-tasks) p { text-wrap: balance; }
+.mobile-pairing .mobile-status { margin-top: 0.75rem; color: var(--foreground); }
+.mobile-steps, .mobile-code { margin-top: 1.5rem; border-radius: var(--radius); }
+.mobile-code {
+  padding: clamp(1.25rem, 5svh, 2.25rem) 0.25rem;
+  margin-bottom: 1.25rem;
+  text-align: center;
+  color: var(--link);
+  font-size: clamp(2rem, 12vw, 3.5rem);
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  line-height: 1.2;
+  text-indent: 0.12em;
+}
+.mobile-steps { padding-inline: var(--inset); }
+.mobile-steps li { display: flex; align-items: flex-start; gap: 0.875rem; padding-block: 1.25rem; }
+.mobile-steps li + li { border-top: 1px solid var(--glass-divider); }
+.mobile-steps svg { flex: none; margin-top: 0.125rem; color: var(--link); }
+.mobile-steps h2 { font-weight: 600; font-size: 1rem; }
+.mobile-steps p { margin-top: 0.25rem; }
+.mobile-pairing .mobile-reminder, .mobile-help p { font-size: 0.875rem; }
+.mobile-reminder { margin-top: 1.125rem; }
+.mobile-help { margin-top: 0.5rem; }
+.mobile-help summary {
+  min-height: 2.75rem;
+  display: flex;
+  align-items: center;
+  gap: 0.375rem;
+  color: var(--link);
+  font-size: 0.9375rem;
+  font-weight: 550;
+  list-style: none;
+}
+.mobile-help summary::-webkit-details-marker { display: none; }
+.mobile-help[open] summary svg { transform: rotate(180deg); }
+
+.mobile-steps li > span { overflow-wrap: anywhere; min-width: 0; }
+
+.mobile-tasks { overflow-wrap: anywhere; }
+.mobile-tasks h1 { margin-top: 1.25rem; }
+.mobile-tasks .mobile-steps { padding-inline: 1rem; margin-top: 0.5rem; }
+.mobile-tasks .mobile-steps li { gap: 0.625rem; padding-block: 0.875rem; }
+.mobile-tasks .mobile-steps button { margin: -0.625rem -0.125rem auto -0.625rem; }
+.mobile-tasks .mobile-delivery, .mobile-tasks .mobile-meta { font-size: 0.8125rem; }
+.mobile-tasks .mobile-delivery:not([data-state="confirmed"]) { color: var(--link); font-weight: 600; }
+.mobile-tasks li:has(.mobile-question) > div { flex: 1; }
+.mobile-tasks .mobile-question button { margin: 0.5rem 0 0; }

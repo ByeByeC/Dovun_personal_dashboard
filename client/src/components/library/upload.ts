@@ -1,6 +1,7 @@
 import { useSyncExternalStore } from 'react';
 import { toast } from 'sonner';
 import { ApiError, api, authHeaders } from '@/lib/api.js';
+import { pairedWorkspace, workspaceFetch } from '@/lib/paired-workspace.js';
 import { submitCommands, type Command } from '@/lib/platform.js';
 import { t } from '../../i18n/index.js';
 import type { MaterialSummary } from './types.js';
@@ -48,7 +49,7 @@ const listeners = new Set<() => void>();
 const changed = new Set<() => void>();
 const batches = new Map<string, Batch>();
 const settled = new Set<string>();
-const xhrs = new Map<string, XMLHttpRequest>();
+const transfers = new Map<string, Pick<XMLHttpRequest, 'abort'>>();
 
 function emit() {
   records = records.slice();
@@ -142,19 +143,35 @@ export async function filesFromTransfer(transfer: DataTransfer) {
   return groups.flat().sort((left, right) => left.relativePath.localeCompare(right.relativePath));
 }
 
-function putBytes(id: string, file: File, localId: string, onProgress: (value: number | null) => void) {
+async function putBytes(id: string, file: File, localId: string, onProgress: (value: number | null) => void) {
+  const path = `/api/v1/library/uploads/${encodeURIComponent(id)}/content`;
+  if (pairedWorkspace()) {
+    const controller = new AbortController();
+    transfers.set(localId, controller);
+    onProgress(null);
+    try {
+      const response = await workspaceFetch(path, {
+        method: 'PUT', body: file, signal: controller.signal,
+        headers: { ...authHeaders(), 'Content-Type': 'application/octet-stream' },
+      });
+      const body = await response.json().catch(() => null);
+      controller.signal.throwIfAborted();
+      if (!response.ok || !body?.data) throw new Error(typeof body?.error === 'string' ? body.error : body?.error?.message || t('library:upload.failed'));
+      return body.data as ReadyUpload;
+    } finally { transfers.delete(localId); }
+  }
   return new Promise<ReadyUpload>((resolve, reject) => {
     const xhr = new XMLHttpRequest();
-    xhrs.set(localId, xhr);
-    xhr.open('PUT', `/api/v1/library/uploads/${encodeURIComponent(id)}/content`);
+    transfers.set(localId, xhr);
+    xhr.open('PUT', path);
     xhr.withCredentials = true;
     xhr.setRequestHeader('Content-Type', 'application/octet-stream');
     for (const [key, value] of Object.entries(authHeaders())) xhr.setRequestHeader(key, value);
     xhr.upload.onprogress = (event) => onProgress(event.lengthComputable && event.total > 0 ? event.loaded / event.total : null);
-    xhr.onabort = () => { xhrs.delete(localId); reject(new DOMException(t('library:upload.cancelled'), 'AbortError')); };
-    xhr.onerror = () => { xhrs.delete(localId); reject(new Error(t('library:upload.failed'))); };
+    xhr.onabort = () => { transfers.delete(localId); reject(new DOMException(t('library:upload.cancelled'), 'AbortError')); };
+    xhr.onerror = () => { transfers.delete(localId); reject(new Error(t('library:upload.failed'))); };
     xhr.onload = () => {
-      xhrs.delete(localId);
+      transfers.delete(localId);
       let body: { data?: ReadyUpload; error?: string | { message?: string } } = {};
       try { body = JSON.parse(xhr.responseText) as typeof body; } catch { /* The status still decides success. */ }
       if (xhr.status >= 200 && xhr.status < 300 && body.data) resolve(body.data);
@@ -166,7 +183,7 @@ function putBytes(id: string, file: File, localId: string, onProgress: (value: n
 
 async function deleteUpload(id: string) {
   try {
-    await fetch(`/api/v1/library/uploads/${encodeURIComponent(id)}`, { method: 'DELETE', credentials: 'include', headers: authHeaders() });
+    await workspaceFetch(`/api/v1/library/uploads/${encodeURIComponent(id)}`, { method: 'DELETE', credentials: 'include', headers: authHeaders() });
   } catch { /* The queue still leaves the cancelled state. */ }
 }
 
@@ -526,9 +543,9 @@ export function cancelQueued(localId: string) {
   const record = current(localId);
   if (!record || settled.has(localId)) return;
   update(localId, { cancelRequested: true });
-  const xhr = xhrs.get(localId);
-  if (xhr) {
-    xhr.abort();
+  const transfer = transfers.get(localId);
+  if (transfer) {
+    transfer.abort();
     return;
   }
   if (record.status === 'queued') {

@@ -7,6 +7,7 @@ import { Router, type Request, type Response, type NextFunction } from 'express'
 import { z } from 'zod';
 import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
+import type { IncomingMessage } from 'node:http';
 import { prisma } from '../infrastructure/prisma.js';
 import { DomainError } from '../domain/task.js';
 import { DESKTOP_PORT, desktopDataDir, desktopMcpConfiguration, isDesktopPackage, isServerMode, publicWorkspaceUrl } from './desktop-paths.js';
@@ -63,10 +64,16 @@ export function createOwnerBootstrapToken() {
   return value;
 }
 
+// Only the latest native exchange is valid. The desktop pipe, not a loopback
+// address or a client-supplied shell flag, establishes possession.
+let desktopLogin: { digest: string; expires: number } | undefined;
+export function registerDesktopLogin(value: string) {
+  if (!isDesktopPackage() || isServerMode() || !/^[0-9a-f]{64}$/.test(value)) return false;
+  desktopLogin = { digest: hash(value), expires: Date.now() + 20_000 };
+  return true;
+}
+
 // ---- Server mode owner key -------------------------------------------------
-// Local mode logs a fresh one-use bootstrap token at startup. A network-facing
-// deployment needs a persistent credential instead: WWA_OWNER_KEY from the
-// environment, or a generated key file next to the database.
 
 const ownerKeyMinimum = 20;
 let serverOwnerKeyHash: string | null = null;
@@ -85,7 +92,7 @@ function equalTokens(given: string, expected: string) {
   return a.length === b.length && timingSafeEqual(a, b);
 }
 
-/** Resolves the server-mode owner key digest, generating and logging the plaintext exactly once. */
+/** Resolve or create the persistent server key without putting it in diagnostics. */
 export function resolveOwnerKeyHash(): string | null {
   if (!isServerMode()) return null;
   if (serverOwnerKeyHash) return serverOwnerKeyHash;
@@ -105,7 +112,7 @@ export function resolveOwnerKeyHash(): string | null {
   const generated = token();
   mkdirSync(desktopDataDir(), { recursive: true });
   writeFileSync(ownerKeyFile(), `${generated}\n`, { mode: 0o600 });
-  console.log(`Owner access key（仅本次生成时显示，请保存到密码管理器）: ${generated}`);
+  console.log('Server access key saved in the data directory (owner-key).');
   serverOwnerKeyHash = hash(generated);
   return serverOwnerKeyHash;
 }
@@ -227,8 +234,20 @@ export async function connectionTokenActive(credential: string) {
   return true;
 }
 
+// A paired Web request never has a browser cookie, bootstrap secret or MCP
+// credential. Only the in-process, already authenticated desktop transport can
+// mark this exact request object. Check its lifetime again after body parsing.
+const pairedRequests = new WeakMap<IncomingMessage, () => boolean>();
+export function markPairedWorkspaceRequest(request: IncomingMessage, active: () => boolean) {
+  pairedRequests.set(request, active);
+}
 async function authenticate(req: Request): Promise<{ actor: Actor; csrfToken?: string } | null> {
   checkLocalOrigin(req);
+  const paired = pairedRequests.get(req);
+  if (paired) {
+    if (!paired() || !isDesktopPackage() || isServerMode()) throw new DomainError('SCOPE_DENIED', '此操作需要本机用户确认', 403);
+    return { actor: ownerActor };
+  }
   if (isReplicaRequest(req)) return { actor: ownerActor };
   const authorization = req.headers.authorization;
   const sessionToken = cookies(req)[cookieName];
@@ -251,7 +270,7 @@ async function authenticate(req: Request): Promise<{ actor: Actor; csrfToken?: s
 export async function requireOwner(req: Request) {
   const identity = await authenticate(req);
   if (!identity || identity.actor.kind !== 'user') throw new DomainError('AUTH_REQUIRED', '请先登录本机工作区', 401);
-  if (!isReplicaRequest(req) && !['GET', 'HEAD', 'OPTIONS'].includes(req.method)) {
+  if (!isReplicaRequest(req) && !pairedRequests.has(req) && !['GET', 'HEAD', 'OPTIONS'].includes(req.method)) {
     const given = req.headers['x-csrf-token'];
     const expected = identity.csrfToken!;
     if (typeof given !== 'string' || given.length !== expected.length || !timingSafeEqual(Buffer.from(given), Buffer.from(expected))) throw new DomainError('CSRF_REQUIRED', '用户会话校验失败，请重新打开工作区', 403);
@@ -269,7 +288,7 @@ export async function identityMiddleware(req: Request, _res: Response, next: Nex
       const { syncWorkspaceIdentity } = await import('./sync-log.js');
       if ((await syncWorkspaceIdentity()).workspaceId !== expectedWorkspace) throw new DomainError('WORKSPACE_CHANGED', '工作区身份已变化，本机待同步修改已保留', 409);
     }
-    if (identity.actor.kind === 'user' && !isReplicaRequest(req) && !['GET', 'HEAD', 'OPTIONS'].includes(req.method)) {
+    if (identity.actor.kind === 'user' && !isReplicaRequest(req) && !pairedRequests.has(req) && !['GET', 'HEAD', 'OPTIONS'].includes(req.method)) {
       const given = req.headers['x-csrf-token'];
       const expected = identity.csrfToken!;
       if (typeof given !== 'string' || given.length !== expected.length || !timingSafeEqual(Buffer.from(given), Buffer.from(expected))) throw new DomainError('CSRF_REQUIRED', '用户会话校验失败，请重新打开工作区', 403);
@@ -301,6 +320,11 @@ function cookieSecure(req: Request) {
 function grantBootstrapSession(bootstrapToken: string) {
   if (isServerMode()) return false;
   const digest = hash(bootstrapToken);
+  if (isDesktopPackage()) {
+    if (!desktopLogin || desktopLogin.expires <= Date.now() || !equalTokens(digest, desktopLogin.digest)) return false;
+    desktopLogin = undefined;
+    return true;
+  }
   const expires = bootstrapTokens.get(digest);
   if (!expires || expires < Date.now()) return false;
   bootstrapTokens.delete(digest);

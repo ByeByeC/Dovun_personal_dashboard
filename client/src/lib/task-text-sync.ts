@@ -25,6 +25,8 @@ export type TransportOutcome =
 
 export type SyncEvent = {
   taskId: string;
+  /** 本次写入已获确认并完成本地持久化。仅通知在场订阅者，不随草稿重播。 */
+  saved?: true;
   status: SaveStatus;
   record: TaskTextDraftV1 | null;
   unsyncedCount: number;
@@ -145,11 +147,12 @@ export class TaskTextSyncCoordinator {
     };
   }
 
-  private emit(taskId: string) {
+  private emit(taskId: string, saved = false) {
     const record = this.records.get(this.key(taskId)) ?? null;
     // 订阅者拿到必须是独立快照：内部 record 会被原地更新（含 resolveConflictsKeepRemote 直接改 draft 字段），
     // 外发同一引用会让 React 因引用相等跳过重渲染，受控输入就不再逐字回显。
     const event: SyncEvent = { taskId, status: this.status(taskId), record: record ? structuredClone(record) : null, unsyncedCount: this.unsyncedTaskIds().length };
+    if (saved && event.status === 'clean') event.saved = true;
     for (const listener of this.subscribers.get(taskId) ?? []) listener(event);
     this.deps.onEvent?.(event);
   }
@@ -689,6 +692,7 @@ export class TaskTextSyncCoordinator {
     // 检查点已落：仍脏的话从现在重开最长等待窗口，避免之后每次 ACK 都立刻再发。
     if (textEqual(record.draft, record.base)) this.dirtySince.delete(key);
     else this.dirtySince.set(key, this.deps.now());
+    const confirmedVersion = record.recordVersion;
     void this.persist(taskId, record).then(() => {
       const latest = this.records.get(key);
       if (!latest) return;
@@ -701,7 +705,12 @@ export class TaskTextSyncCoordinator {
           recordVersion: latest.recordVersion,
           outboxEmpty: true,
           text: latest.draft,
-        }).then(() => this.emit(taskId));
+        }).then((deleted) => {
+          // ACK 与清理草稿之间仍可能输入或切换分支。旧请求不能确认更新的内容。
+          const saved = deleted && this.records.get(key) === record && record.recordVersion === confirmedVersion &&
+            record.editSeq === pending.sentEditSeq;
+          this.emit(taskId, saved);
+        });
         return;
       }
       if (!textEqual(latest.draft, latest.base)) this.scheduleSave(taskId, this.saveDelay(key));

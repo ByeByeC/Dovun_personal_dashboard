@@ -6,14 +6,14 @@ import { get } from 'node:https';
 import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
 import { pipeline } from 'node:stream/promises';
+import { desktopManifest, nodeVersion, runtimeInstallArgs, verifyDesktopModules, verifyDesktopNode } from './desktop-runtime.mjs';
 
-const nodeVersion = '22.13.0';
 const root = resolve(import.meta.dirname, '..');
 const resources = resolve(root, 'desktop/resources');
 const serverDir = resolve(resources, 'server');
-const runtimePackages = ['@modelcontextprotocol/sdk', '@napi-rs/canvas', '@prisma/client', '@streamparser/json', '@xmldom/xmldom', 'cors', 'dotenv', 'exceljs', 'express', 'fzstd', 'jszip', 'mdast-util-from-markdown', 'pdfjs-dist', 'prisma', 'sharp', 'undici', 'web-push', 'ws', 'zod', 'zod-to-json-schema'];
 const platform = process.platform;
 const arch = process.arch;
+const runtimeTarget = `${platform}-${arch}`;
 const target = platform === 'darwin' && arch === 'arm64'
   ? {
       kind: 'darwin',
@@ -40,14 +40,6 @@ if (Number(process.versions.node.split('.')[0]) < 22) {
   process.exit(1);
 }
 
-function installedVersion(name) {
-  for (const base of [resolve(root, 'server/node_modules', name), resolve(root, 'node_modules', name)]) {
-    try { return JSON.parse(readFileSync(resolve(base, 'package.json'), 'utf8')).version; }
-    catch { /* Look in the other install location. */ }
-  }
-  throw new Error(`找不到已安装的 ${name}。先在仓库根目录执行 npm install`);
-}
-
 function run(command, args, cwd) {
   if (platform === 'win32' && command.endsWith('.cmd')) {
     execFileSync(process.env.ComSpec || 'cmd.exe', ['/d', '/s', '/c', command, ...args], { cwd, stdio: 'inherit', env: process.env });
@@ -62,24 +54,25 @@ run(npmCommand, ['run', 'build'], root);
 await mkdir(resources, { recursive: true });
 await ensureNode();
 
-const dependencies = Object.fromEntries(runtimePackages.map((name) => [name, installedVersion(name)]));
-const manifest = {
-  name: 'dovun-server',
-  version: JSON.parse(readFileSync(resolve(root, 'package.json'), 'utf8')).version,
-  private: true,
-  type: 'module',
-  dependencies,
-};
-const stamp = `${JSON.stringify(manifest)}\n`;
+const manifest = desktopManifest(root);
+const stamp = `${JSON.stringify({ runtimeTarget, manifest })}\n`;
 const stampPath = resolve(serverDir, '.deps-stamp');
 await mkdir(serverDir, { recursive: true });
-const installed = existsSync(stampPath) && readFileSync(stampPath, 'utf8') === stamp && existsSync(resolve(serverDir, 'node_modules/prisma/build/index.js'));
+let installed = existsSync(stampPath) && readFileSync(stampPath, 'utf8') === stamp;
+if (installed) {
+  try {
+    verifyDesktopModules(serverDir, manifest, runtimeTarget);
+  } catch (error) {
+    console.warn('桌面运行依赖缺失或不匹配，将重新安装。', error.message);
+    installed = false;
+  }
+}
+await rm(stampPath, { force: true });
 if (!installed) {
   console.log('安装桌面运行依赖…');
   await rm(resolve(serverDir, 'node_modules'), { recursive: true, force: true });
   writeFileSync(resolve(serverDir, 'package.json'), `${JSON.stringify(manifest, null, 2)}\n`);
-  run(npmCommand, ['install', '--omit=dev', '--no-package-lock'], serverDir);
-  writeFileSync(stampPath, stamp);
+  run(npmCommand, runtimeInstallArgs, serverDir);
 }
 
 await mkdir(resolve(serverDir, 'prisma'), { recursive: true });
@@ -92,6 +85,8 @@ await stageZCodeAccountHost();
 await rm(resolve(resources, 'client'), { recursive: true, force: true });
 await cp(resolve(root, 'client/dist'), resolve(resources, 'client'), { recursive: true });
 run(process.execPath, [resolve(serverDir, 'node_modules/prisma/build/index.js'), 'generate', '--schema', resolve(serverDir, 'prisma/schema.prisma')], serverDir);
+verifyDesktopModules(serverDir, manifest, runtimeTarget);
+writeFileSync(stampPath, stamp);
 console.log(`桌面运行时已组装到 ${resources}`);
 
 async function stageZCodeAccountHost() {
@@ -120,6 +115,7 @@ async function ensureNode() {
   const binary = resolve(resources, 'node.exe');
   if (existsSync(binary)) {
     try {
+      verifyDesktopNode(binary, runtimeTarget);
       const version = execFileSync(binary, ['-p', 'process.version'], { encoding: 'utf8' }).trim();
       if (version === `v${nodeVersion}`) return;
     } catch { /* Replace a damaged or older binary. */ }
@@ -137,6 +133,7 @@ async function ensureNode() {
     await chmod(binary, 0o755);
     try { run('xattr', ['-c', binary], resources); } catch { /* A freshly extracted binary may have no quarantine attribute. */ }
     run('codesign', ['--force', '--sign', '-', binary], resources);
+    verifyDesktopNode(binary, runtimeTarget);
     return;
   }
 
@@ -147,6 +144,7 @@ async function ensureNode() {
     `Expand-Archive -LiteralPath ${powershellQuote(archive)} -DestinationPath ${powershellQuote(extractDir)} -Force`,
   ], tmpdir());
   await cp(resolve(extractDir, target.nodePath), binary);
+  verifyDesktopNode(binary, runtimeTarget);
 }
 
 function powershellQuote(value) {

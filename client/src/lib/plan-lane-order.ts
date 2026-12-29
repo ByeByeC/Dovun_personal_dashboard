@@ -1,4 +1,5 @@
-export const planLaneOrderStorageKey = 'dovun.plan.laneOrder.v1';
+import { workspaceKey } from './paired-workspace.js';
+export const planLaneOrderStorageKey = workspaceKey('dovun.plan.laneOrder.v1');
 export const planLaneOrderLimit = 100;
 
 export type PlanLaneOrders = Record<string, string[]>;

@@ -3,10 +3,12 @@
  * settings block: append its section id to the right category here and map the id to a component
  * in `settings-registry.tsx`. Keep it free of React so the routing helpers stay unit-testable.
  */
-export const SETTINGS_CATEGORIES = ['model', 'local', 'skills', 'projects', 'ui', 'data', 'about'] as const;
+import { inDesktopShell } from '../../lib/desktop-shell.js';
+
+export const SETTINGS_CATEGORIES = ['model', 'local', 'skills', 'projects', 'ui', 'mobile-access', 'data', 'about'] as const;
 export type SettingsCategory = (typeof SETTINGS_CATEGORIES)[number];
 
-export const SETTINGS_SECTIONS = ['model', 'reply-style', 'image-search', 'web-search', 'html-blocks', 'reminders', 'computers', 'worktrees', 'notifications', 'skills', 'projects', 'language', 'backup', 'sync', 'server'] as const;
+export const SETTINGS_SECTIONS = ['model', 'reply-style', 'image-search', 'web-search', 'html-blocks', 'reminders', 'computers', 'worktrees', 'notifications', 'skills', 'projects', 'language', 'mobile-access', 'backup', 'sync', 'server'] as const;
 export type SettingsSectionId = (typeof SETTINGS_SECTIONS)[number];
 
 export type SettingsGroup = 'ai' | 'workspace';
@@ -24,6 +26,7 @@ export const SETTINGS_CATEGORY_DEFS: readonly SettingsCategoryDef[] = [
   { id: 'skills', group: 'ai', sections: ['skills'] },
   { id: 'projects', group: 'workspace', sections: ['projects'] },
   { id: 'ui', group: 'workspace', sections: ['language', 'reminders'] },
+  { id: 'mobile-access', group: 'workspace', sections: ['mobile-access'] },
   { id: 'data', group: 'workspace', sections: ['backup', 'sync'] },
   { id: 'about', group: 'workspace', sections: ['server'] },
 ];
@@ -51,5 +54,5 @@ export function settingsCategoryDef(category: SettingsCategory): SettingsCategor
 }
 
 export function categoriesInGroup(group: SettingsGroup): SettingsCategoryDef[] {
-  return SETTINGS_CATEGORY_DEFS.filter((item) => item.group === group);
+  return SETTINGS_CATEGORY_DEFS.filter(item => item.group === group && (item.id !== 'mobile-access' || inDesktopShell()));
 }

@@ -1,4 +1,28 @@
 {
+  "question": {
+    "title": "Ask about this task",
+    "close": "Close task questions",
+    "scope": "Only this task’s title, note text and your question are sent, including unsaved edits. Images, linked materials, other tasks and chat history stay out. No actions will run.",
+    "preview": "Preview what will be sent · {{title}}",
+    "empty": "No note text to send",
+    "input": "Your question",
+    "placeholder": "For example, turn these notes into a short feedback draft",
+    "model": "Model for this question",
+    "choose": "Select a model for this question",
+    "missing": "Set up a model to send your question, or close this dialog to continue taking notes.",
+    "configure": "Model settings",
+    "configHint": "Your question stays on this device. Saving a generic API profile tests the connection without sending task content. You decide when to send after returning.",
+    "back": "Back to question",
+    "send": "Send question",
+    "sending": "Generating…",
+    "storage": "This device could not save your draft. Copy your question before closing.",
+    "tooLong": "Shorten the title to 2,000 characters and the note text to 24,000 characters or fewer.",
+    "unavailable": "Task questions are unavailable. Check that this local workspace is unbound and the task still exists.",
+    "changed": "The model settings changed. Review them before sending.",
+    "failed": "No reply was generated. Your question is still here. Check your model settings and try again.",
+    "retry": "Check again",
+    "history": "Recent answers on this device"
+  },
   "shared": {
     "inbox": "Inbox",
     "cancel": "Cancel",

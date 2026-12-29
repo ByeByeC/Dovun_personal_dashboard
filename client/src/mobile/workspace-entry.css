@@ -1,0 +1,6 @@
+/* Do not display the previous workspace (including portals) during a new
+   identity check. The app stays mounted so an interruption preserves drafts. */
+body[data-workspace-locked] > :not(#dovun-connection) { display: none !important; }
+body[data-workspace-locked] { pointer-events: auto !important; }
+#dovun-connection { min-height: 100dvh; }
+#dovun-connection:empty { display: none; }

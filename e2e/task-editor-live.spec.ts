@@ -28,6 +28,30 @@ async function openTask(page: Page, request: APIRequestContext, title: string, d
   return { detail, id: task.id };
 }
 
+test('新任务的空白正文可直接点入并保存第一条备注', async ({ page, request }) => {
+  const { detail, id } = await openTask(page, request, '整理读书笔记', '');
+  const editor = detail.getByRole('textbox', { name: '详情', exact: true });
+  const hint = detail.getByText('添加详情', { exact: true });
+  await expect(hint).toBeVisible();
+  const saved = detail.getByRole('status').filter({ hasText: /^已保存$/ });
+  await expect(saved).toHaveCount(0);
+  const scroller = detail.locator('.document-live-editor .cm-scroller');
+  const available = await scroller.evaluate(node => node.clientWidth);
+  expect(available).toBeGreaterThan(0);
+  await expect.poll(() => editor.evaluate(node => node.clientWidth)).toBeGreaterThanOrEqual(available - 1);
+  await editor.click();
+  await expect(editor).toBeFocused();
+  const note = '摘录第三章的两个例子';
+  await page.keyboard.insertText(note);
+  await expect(hint).toHaveCount(0);
+  await expect(saved).toBeVisible();
+  await expect.poll(async () => {
+    const response = await request.get(`${api}/api/tasks/${id}`);
+    return (await response.json()).data.description;
+  }).toBe(note);
+  await expect(saved).toHaveCount(0);
+});
+
 test('生产同面预览用同一组模式，短正文跟资料，深色光标可见', async ({ page, request }) => {
   await page.setViewportSize({ width: 1400, height: 900 });
   const { detail } = await openTask(page, request, '同面短正文', '测\n\n`kept`');

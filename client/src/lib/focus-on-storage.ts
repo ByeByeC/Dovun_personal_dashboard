@@ -1,7 +1,8 @@
+import { workspaceKey } from './paired-workspace.js';
 import { t } from '../i18n/index.js';
 import type { FocusOnItem } from '../components/ui/focus-on.js';
 
-export const focusOnStorageKey = 'dovun.focusOn.v1';
+export const focusOnStorageKey = workspaceKey('dovun.focusOn.v1');
 
 export type FocusOnState = {
   items: FocusOnItem[];

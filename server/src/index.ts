@@ -6,7 +6,9 @@ import { registerDataWriter } from './shared/data-guard.js';
 import { runtimeEnv } from './shared/runtime-env.js';
 import { agent, app, reviewService } from './app.js';
 import { DESKTOP_PORT, isDesktopPackage, isServerMode, publicWorkspaceUrl, desktopDataDir } from './application/desktop-paths.js';
-import { createOwnerBootstrapToken, resolveOwnerKeyHash } from './application/security.js';
+import { resolveOwnerKeyHash } from './application/security.js';
+import { connectDesktopLogin, developmentLoginFile } from './desktop-login.js';
+import { resumeMobileAccess, stopMobileAccess } from './mobile-access/runtime.js';
 import { reconcileLocalRuns } from './application/runs.js';
 import { startReviewScheduler } from './application/reviews.js';
 import { startReminderScheduler } from './application/reminders.js';
@@ -32,8 +34,10 @@ async function start() {
     await maybeSeedSnapshot().catch((error) => console.error('seed 快照导入失败：', error));
     const { migrateDatabase } = await import('./db-migrate.js');
     await migrateDatabase();
+    const { recoverDesktopUnbind } = await import('./application/desktop-unbind.js');
+    await recoverDesktopUnbind();
   }
-  // Fail fast on a malformed configured key; generate and log one only on first boot.
+  // A generated server key is kept in the private data directory.
   if (isServerMode()) resolveOwnerKeyHash();
   const staticDir = runtimeEnv('STATIC_DIR') ?? (process.env.DOVUN_CONTAINER === '1' ? '/app/client-dist' : undefined);
   if (staticDir) mountDesktopStatic(app, staticDir);
@@ -44,7 +48,7 @@ async function start() {
   if (!replica) { await autoMemory.prepareStartup(); await agent.boot(); }
 
   const port = Number(process.env.PORT) || (isDesktopPackage() ? DESKTOP_PORT : 3016);
-  const host = runtimeEnv('BIND_HOST') ?? (isServerMode() ? '0.0.0.0' : '127.0.0.1');
+  const host = isServerMode() ? runtimeEnv('BIND_HOST') ?? '0.0.0.0' : '127.0.0.1';
   process.env.CLIENT_ORIGIN ??= isDesktopPackage()
     ? `http://127.0.0.1:${port}`
     : isServerMode()
@@ -54,11 +58,13 @@ async function start() {
     const displayHost = host === '0.0.0.0' ? '127.0.0.1' : host;
     console.log(`API listening on http://${displayHost}:${port}`);
     console.log(`MCP listening on http://${displayHost}:${port}/mcp`);
-    // Server mode has no launcher to hand out a one-use token; login uses the owner key instead.
-    const workspace = isServerMode()
-      ? publicWorkspaceUrl() || `http://${displayHost}:${port}`
-      : `${process.env.CLIENT_ORIGIN!.split(',')[0].trim()}/#owner-token=${createOwnerBootstrapToken()}`;
-    console.log(`Open workspace: ${workspace}`);
+    if (isDesktopPackage() && !isServerMode()) {
+      connectDesktopLogin(process.stdin, process.stdout);
+      console.log('dovun-local-ready');
+      resumeMobileAccess();
+    } else if (!isServerMode()) {
+      console.log('Development login file:', developmentLoginFile(process.env.CLIENT_ORIGIN!.split(',')[0].trim()));
+    }
     if (!replica) void coordinatorWork(() => reconcileLocalRuns());
   });
   server.on('error', (error: NodeJS.ErrnoException) => {
@@ -68,6 +74,7 @@ async function start() {
   if (isDesktopPackage()) {
     process.stdin.resume();
     process.stdin.on('end', () => {
+      stopMobileAccess();
       server.close(() => process.exit(0));
       setTimeout(() => process.exit(0), 1_500).unref();
     });

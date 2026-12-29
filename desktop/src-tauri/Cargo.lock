@@ -825,6 +825,7 @@ name = "dovun"
 version = "0.5.1"
 dependencies = [
  "block2",
+ "getrandom 0.3.4",
  "libc",
  "objc2",
  "serde",

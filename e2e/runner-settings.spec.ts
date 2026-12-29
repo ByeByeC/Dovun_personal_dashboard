@@ -9,6 +9,9 @@ import { e2eDatabase, resetE2eDatabase } from './database.js';
 const GIB = 1024 ** 3;
 const web = (process.env.E2E_UI_URL ?? 'http://127.0.0.1:5175');
 
+// A generated command and the handoff to the desktop include a one-time
+// credential. Do not retain playback artifacts from these settings tests.
+test.use({ trace: 'off', screenshot: 'off', video: 'off' });
 test.beforeEach(async ({ page }) => {
   await resetE2eDatabase();
   await page.addInitScript(() => { (window as unknown as { __REACT_GRAB_DISABLED__?: boolean }).__REACT_GRAB_DISABLED__ = true; });
@@ -158,7 +161,7 @@ test.describe('桌面', () => {
     await expect(online.getByText('在线', { exact: true })).toBeVisible();
     await expect(online).toContainText('9.9.9-e2e');
     await expect(online).toContainText('/opt/e2e/codex');
-    await expect(online).toContainText('/srv/demo');
+    await expect(online).not.toContainText('/srv/demo');
     await expect(online).toContainText('最多同时跑 2 个');
     await expect(online).toContainText('5.0 GB');
     await expect(online).toContainText('/var/log/wwa/online.log');
@@ -170,7 +173,7 @@ test.describe('桌面', () => {
     await expect(stale).toContainText('以下是上次上报的快照。');
     await expect(stale).toContainText('8.8.8-e2e');
     await expect(stale).toContainText('/opt/e2e/offline-codex');
-    await expect(stale).toContainText('/srv/offline');
+    await expect(stale).not.toContainText('/srv/offline');
     await expect(stale).toContainText('/var/log/wwa/offline.log');
     await expect(stale).toContainText('e2e-offline-error');
   });
@@ -250,7 +253,7 @@ test.describe('桌面', () => {
     await expect(card.getByRole('button', { name: '在这台电脑上修改…' })).toBeVisible();
     await card.getByRole('button', { name: '断开这台电脑' }).click();
     const dialog = page.getByRole('dialog', { name: '断开这台电脑' });
-    await expect(dialog).toContainText('将停止这台电脑上的进程，删除本机配置');
+    await expect(dialog).toContainText('将停止这台电脑上的进程，删除本机配对配置，并吊销令牌。');
     await expect(dialog).toContainText('将取消 1 个进行中的任务');
     await expect(dialog).toContainText('1 个项目位置会失效');
     await expect(dialog).toContainText('/srv/shell-repo');
@@ -267,37 +270,65 @@ test.describe('桌面', () => {
     await expect(result).toContainText('已取消 1 个任务');
   });
 
-  test('本地桌面工作区可管理配对到服务器的执行器共享目录', async ({ page }) => {
+  test('本机用一次配对直接上线，重开后仍认得同一台电脑，不要求共享目录或同步', async ({ page, request }) => {
     await page.addInitScript(() => localStorage.setItem('dovun-desktop-shell', '1'));
-    let roots = ['/work/first'];
-    const edits: string[] = [];
-    await page.route('**/dovun-node-*', async (route) => {
-      const url = new URL(route.request().url());
+    let pairedId: string | null = null;
+    let pairs = 0, rootRequests = 0;
+    await page.route('**/dovun-node-*', async route => {
+      const path = new URL(route.request().url()).pathname;
+      if (path === '/dovun-node-pair') pairs++;
+      if (path === '/dovun-node-roots') rootRequests++;
       await route.fulfill({ status: 204 });
-      if (url.pathname === '/dovun-node-status') {
-        const detail = { type: 'node-status', nodeId: 'remote-pair', server: 'https://dovun.example', running: true, configured: true, sharedRoots: roots };
-        await page.evaluate((value) => window.dispatchEvent(new CustomEvent('dovun-desktop', { detail: value })), detail);
-      } else if (url.pathname === '/dovun-node-roots') {
-        const action = url.searchParams.get('action');
-        const path = url.searchParams.get('path');
-        expect(url.searchParams.get('node')).toBe('remote-pair');
-        edits.push(`${action}:${path ?? ''}`);
-        roots = action === 'add' ? [...roots, '/work/AfterSend'] : roots.filter((root) => root !== path);
-        const detail = { type: 'node-roots', requestId: url.searchParams.get('request'), result: { status: 'saved', roots } };
-        await page.evaluate((value) => window.dispatchEvent(new CustomEvent('dovun-desktop', { detail: value })), detail);
+      if (path === '/dovun-node-status') {
+        await page.evaluate(nodeId => window.dispatchEvent(new CustomEvent('dovun-desktop', {
+          detail: { type: 'node-status', nodeId, server: location.origin, running: !!nodeId,
+            configured: !!nodeId, sharedRoots: ['/legacy/path'] },
+        })), pairedId);
       }
     });
+    const sync = () => request.get(web + '/api/v1/sync/status').then(bodyOf<{ bound: boolean }>);
+    expect((await sync()).bound).toBe(false);
     await page.goto('/#/settings/local');
-    const local = computerCard(page, '本机执行器');
-    await local.getByRole('button', { name: '管理共享目录' }).click();
-    const dialog = page.getByRole('dialog', { name: '管理共享目录' });
-    await expect(dialog.getByText('/work/first', { exact: true })).toBeVisible();
-    await dialog.getByRole('button', { name: '添加共享目录' }).click();
-    await expect(dialog.getByText('/work/AfterSend', { exact: true })).toBeVisible();
-    await dialog.getByRole('button', { name: '移除共享目录 /work/first' }).click();
-    await expect(dialog.getByText('/work/first', { exact: true })).toHaveCount(0);
-    await expect(dialog.getByRole('button', { name: '移除共享目录 /work/AfterSend' })).toBeDisabled();
-    expect(edits).toEqual(['add:', 'remove:/work/first']);
+    const section = page.getByRole('region', { name: '主控与电脑设置' });
+    await expect(section).toContainText('沙箱和审批权限仍由各 Harness 独立管理');
+    await section.getByRole('button', { name: '添加电脑' }).click();
+    const add = page.getByRole('dialog', { name: '添加电脑' });
+    await add.getByRole('textbox', { name: '名称' }).fill('直接配对电脑');
+    const created = page.waitForResponse(r => new URL(r.url()).pathname === '/api/nodes' && r.request().method() === 'POST');
+    await add.getByRole('button', { name: '生成连接命令' }).click();
+    const issued = (await (await created).json()).data;
+    const command = await add.locator('code').innerText();
+    // Compare in memory. A failing assertion must not print the command or ticket.
+    expect(Boolean(issued.token && issued.serverUrl && issued.node.id &&
+      command.endsWith('--server ' + issued.serverUrl + ' --token ' + issued.token) &&
+      !command.includes('--roots'))).toBe(true);
+    await expect(add).toContainText('不需要同步工作区或选择目录');
+    const sent = page.waitForRequest(r => new URL(r.url()).pathname === '/dovun-node-pair');
+    await add.getByRole('button', { name: '在这台电脑上启动' }).click();
+    const params = new URL((await sent).url()).searchParams;
+    expect([...params.keys()].sort()).toEqual(['node', 'server', 'token']);
+    expect(params.get('node') === issued.node.id && params.get('server') === issued.serverUrl &&
+      params.get('token') === issued.token).toBe(true);
+
+    // Only the native window is substituted. The actual server must accept
+    // the handed-off credential from a node reporting no shared roots.
+    const leased = await lease(request, params.get('token')!, capabilities({ allowedRoots: [], managedBy: 'desktop' }));
+    expect(leased.ok()).toBe(true);
+    pairedId = issued.node.id;
+    await page.evaluate(() => window.dispatchEvent(new CustomEvent('dovun-desktop', {
+      detail: { type: 'node-pair', ok: true, message: '' },
+    })));
+    await expect(add.getByRole('status')).toHaveText('已在这台电脑上启动');
+    await add.getByRole('button', { name: 'Close' }).click();
+    await page.reload();
+    const card = computerCard(page, '直接配对电脑');
+    await expect(card.getByText('这台电脑', { exact: true })).toBeVisible();
+    await expect(card.getByText('在线', { exact: true })).toBeVisible();
+    await expect(card).toContainText('/opt/e2e/codex');
+    await expect(section.getByRole('button', { name: /共享目录/ })).toHaveCount(0);
+    await expect(section).not.toContainText('/legacy/path');
+    expect([pairs, rootRequests]).toEqual([1, 0]);
+    expect((await sync()).bound).toBe(false);
   });
 
   test('通知开关在页面底部，并写明只对这台设备生效', async ({ page }) => {

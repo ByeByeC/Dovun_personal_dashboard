@@ -1,3 +1,4 @@
+import { workspaceKey } from './paired-workspace.js';
 import { networkApiMutation, ApiError } from './api.js';
 import { isProductUsageView } from '../../../server/src/application/product-usage-views.js';
 import {
@@ -15,9 +16,9 @@ import {
   type UsageSurface,
 } from './product-usage.js';
 
-const DEVICE_KEY = 'dovun.usage.device';
-const SESSION_KEY = 'dovun.usage.session';
-const DB_NAME = 'dovun-usage-outbox';
+const DEVICE_KEY = workspaceKey('dovun.usage.device');
+const SESSION_KEY = workspaceKey('dovun.usage.session');
+const DB_NAME = workspaceKey('dovun-usage-outbox');
 const STORE = 'events';
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
@@ -109,7 +110,16 @@ async function saveQueue(queue: UsageQueueItem[]) {
   db.close();
 }
 
+// A camera can navigate an already open private tab to the invitation hash.
+// Its old React tree can still receive popstate before the new gate boots.
+// Keep any pending private events in that workspace's outbox for the next visit.
+function leavingWorkspace() {
+  return (typeof location !== 'undefined' && location.hash.startsWith('#invite='))
+    || (typeof document !== 'undefined' && document.visibilityState === 'hidden');
+}
+
 async function currentScope(): Promise<Scope | null> {
+  if (leavingWorkspace()) return null;
   try {
     const body = await networkApiMutation<{ bound: boolean; workspaceId: string | null }>('/api/v1/sync/status');
     const scope = usageScopeKey(body.data);
@@ -122,7 +132,7 @@ async function currentScope(): Promise<Scope | null> {
 }
 
 async function appVersion() {
-  if (canStartUsageSession(versionCache)) return versionCache;
+  if (leavingWorkspace() || canStartUsageSession(versionCache)) return versionCache;
   try {
     const body = await networkApiMutation<{ version: string }>('/api/v1/server/info');
     versionCache = body.data.version ?? '';
@@ -135,6 +145,7 @@ function zone() {
 }
 
 async function postBatch(items: UsageQueueItem[]) {
+  if (leavingWorkspace()) return 'retry' as const;
   const events = items.map((item) => item.name === 'session_started'
     ? { eventId: item.eventId, sessionId: item.sessionId, deviceId: item.deviceId, name: item.name, surface: item.surface, bound: item.bound === true, appVersion: item.appVersion, occurredAt: item.occurredAt }
     : { eventId: item.eventId, sessionId: item.sessionId, deviceId: item.deviceId, name: item.name, surface: item.surface, view: item.view, occurredAt: item.occurredAt });
@@ -167,6 +178,7 @@ function eventBase(session: UsageSessionState, scope: Scope, surface: UsageSurfa
 export function noteProductUsage(input: NoteInput) {
   lastNote = input;
   return lock(async () => {
+    if (leavingWorkspace()) return;
     const now = Date.now();
     const scope = await currentScope();
     const version = await appVersion();

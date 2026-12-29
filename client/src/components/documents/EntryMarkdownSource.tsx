@@ -49,7 +49,7 @@ function LiveEntry(props: Props) {
 }
 
 function MountedLiveEntry({
-  module, value, readOnly = false, label, onChange, onCompositionChange, onPasteFiles,
+  module, value, readOnly = false, label, placeholder, onChange, onCompositionChange, onPasteFiles,
   contentAttributes, imageSource, initialParseLimit, viewKey, ref, sourceToggle = true, onSourceModeChange, onPreviewSuppressed,
 }: Props & { module: typeof import('./MarkdownLiveEditor.js') }) {
   const onEdit = useRef(onChange);
@@ -82,7 +82,7 @@ function MountedLiveEntry({
 
   const Editor = module.default;
   return <div data-entry-markdown-live className={sourceToggle ? 'min-w-0 flex-1' : 'min-w-0'}>
-    <Editor session={adapter.current} viewKey={viewKey} label={label} readOnly={false}
+    <Editor session={adapter.current} viewKey={viewKey} label={label} placeholder={placeholder} readOnly={false}
       editorRef={ref} contentAttributes={contentAttributes} imageSource={imageSource} initialParseLimit={initialParseLimit}
       sourceToggle={sourceToggle} onSourceModeChange={onSourceModeChange} onPreviewSuppressed={onPreviewSuppressed}
       onCompositionChange={active => { composing.current = active; onCompositionChange?.(active); }}

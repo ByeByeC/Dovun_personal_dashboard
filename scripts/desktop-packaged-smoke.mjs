@@ -4,7 +4,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import http from 'node:http';
 import { createServer } from 'node:net';
-import { cp, mkdir, mkdtemp, readFile, rm, stat } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, realpath, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
 import { promisify } from 'node:util';
@@ -80,7 +80,7 @@ export async function waitForPortFree({ probe = probePort, attempts = 200, inter
 async function plist(app) {
   const { stdout } = await execute('plutil', ['-convert', 'json', '-o', '-', resolve(app, 'Contents/Info.plist')]);
   const value = JSON.parse(stdout);
-  if (value.CFBundleIdentifier !== 'app.dovun.desktop' || typeof value.CFBundleExecutable !== 'string' || typeof value.CFBundleShortVersionString !== 'string') {
+  if (value.CFBundleIdentifier !== 'app.dovun.desktop' || value.CFBundleExecutable !== 'dovun' || typeof value.CFBundleShortVersionString !== 'string') {
     throw new Error('Packaged app identity is invalid');
   }
   return value;
@@ -124,6 +124,33 @@ async function waitForLocalApp(child, version) {
   throw new Error('Packaged app startup timed out');
 }
 
+// The independent HTTP probe cannot prove that Tauri can actually sign in.
+// Require a new WebView session before provisioning the probe on each boot.
+async function waitForWindowLogin(child, data) {
+  const { DatabaseSync } = await import('node:sqlite');
+  const database = new DatabaseSync(resolve(data, 'dovun.db'), { readOnly: true });
+  try {
+    database.exec('PRAGMA busy_timeout = 2500');
+    const count = database.prepare('SELECT COUNT(*) AS n FROM LocalSession WHERE expiresAt > ?');
+    for (const end = Date.now() + 30_000; Date.now() < end; await delay(200)) {
+      if (child.exitCode !== null || child.signalCode) break;
+      if (count.get(new Date().toISOString()).n === 1) return;
+    }
+    throw new Error('Packaged desktop window did not sign in automatically');
+  } finally { database.close(); }
+}
+
+async function expireTestSessions(data) {
+  // Only the disposable database created by this smoke run, with the app stopped.
+  const { DatabaseSync } = await import('node:sqlite');
+  const database = new DatabaseSync(resolve(data, 'dovun.db'));
+  try {
+    const result = database.prepare('UPDATE LocalSession SET expiresAt = ? WHERE expiresAt > ?')
+      .run('2000-01-01T00:00:00.000Z', new Date().toISOString());
+    if (result.changes !== 2) throw new Error('Expected a desktop session and a separate HTTP probe');
+  } finally { database.close(); }
+}
+
 async function seedSyntheticSession(data) {
   // The actual WebView owns its one-time bootstrap. Seed the isolated database for
   // the independent HTTP probe, then exercise the shipped owner's session checks.
@@ -153,7 +180,9 @@ export async function runPackagedMacSmoke({ app, dmg }) {
   if (process.platform !== 'darwin') throw new Error('Packaged macOS smoke requires a macOS runner');
   if (!(await stat(app)).isDirectory() || !(await stat(dmg)).isFile()) throw new Error('Release requires the built .app and .dmg');
   const sourceInfo = await plist(app);
-  const work = await mkdtemp(resolve(tmpdir(), 'dovun-packaged-smoke-'));
+  // On macOS /var can point to /private/var. Tauri rejects a launch path
+  // containing a symlink before it can locate the bundled profile helper.
+  const work = await mkdtemp(resolve(await realpath(tmpdir()), 'dovun-packaged-smoke-'));
   const mount = resolve(work, 'dmg');
   const home = resolve(work, 'home');
   const data = resolve(work, 'data');
@@ -171,7 +200,8 @@ export async function runPackagedMacSmoke({ app, dmg }) {
     const appExecutableSha256 = await fileSha256(resolve(app, 'Contents/MacOS', executable));
     if (appExecutableSha256 !== await fileSha256(resolve(mountedApp, 'Contents/MacOS', executable))) throw new Error('DMG app executable differs from the built app');
     const runnable = resolve(work, 'Dovun.app');
-    await cp(mountedApp, runnable, { recursive: true });
+    await execute('/usr/bin/ditto', [mountedApp, runnable]);
+    await execute('/usr/bin/codesign', ['--verify', '--deep', '--strict', runnable]);
     await execute('hdiutil', ['detach', mount]);
     attached = false;
     await assertPortFree();
@@ -187,6 +217,7 @@ export async function runPackagedMacSmoke({ app, dmg }) {
       });
       await once(child, 'spawn');
       await waitForLocalApp(child, sourceInfo.CFBundleShortVersionString);
+      await waitForWindowLogin(child, data);
     };
 
     await launch();
@@ -197,14 +228,19 @@ export async function runPackagedMacSmoke({ app, dmg }) {
     closeClient();
     await stop(child); child = undefined;
     await waitForPortFree();
+    await expireTestSessions(data);
 
     await launch();
-    const tasks = await api(session, '/api/tasks?inbox=true');
+    const denied = await api(session, '/api/tasks?inbox=true');
+    if (denied.status !== 401) throw new Error('An expired session could still read the workspace');
+    const tasks = await api(await seedSyntheticSession(data), '/api/tasks?inbox=true');
     const body = await tasks.json();
     if (!tasks.ok || !body.data?.some(task => task.title === '合成旧数据：重启后读取')) throw new Error('Packaged app could not read synthetic old data after restart');
     closeClient();
     await stop(child); child = undefined;
-    return { bundleIdentifier: sourceInfo.CFBundleIdentifier, version: sourceInfo.CFBundleShortVersionString, appExecutableSha256, syntheticOldDataRead: true };
+    await waitForPortFree();
+    return { bundleIdentifier: sourceInfo.CFBundleIdentifier, version: sourceInfo.CFBundleShortVersionString,
+      appExecutableSha256, nativeLogin: true, expiredLoginRecovered: true, syntheticOldDataRead: true };
   } finally {
     closeClient();
     await stop(child);

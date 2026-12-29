@@ -269,7 +269,12 @@ it('preserves one thread across browsers, receipt loss, an expired target and ex
   let revoked = 0;
   agent = new NodeAgent(config, fetch, { exit: (code) => { revoked = code; } });
   agents.push(agent);
-  await until(agent, async () => (await view()).snapshot.epoch > epoch);
+  // A restarted executor may have advanced the epoch while its first snapshot
+  // is still in flight. readHarnessSession deliberately hides the old one.
+  await until(agent, async () => {
+    const { snapshot } = await view();
+    return snapshot != null && snapshot.epoch > epoch;
+  });
   const recovered = (await view()).snapshot;
   expect(recovered.threadId).toBe('fixture-thread');
   expect(recovered.view.messages.map((message) => message.text)).toContain('from phone');

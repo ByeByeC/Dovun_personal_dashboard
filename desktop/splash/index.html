@@ -2,6 +2,7 @@
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Dovun</title>
   <style>
     :root {
@@ -10,7 +11,7 @@
       --surface: color-mix(in srgb, CanvasText 6%, Canvas);
       --line: color-mix(in srgb, CanvasText 14%, Canvas);
       --text: CanvasText;
-      --muted: color-mix(in srgb, CanvasText 55%, Canvas);
+      --muted: color-mix(in srgb, CanvasText 68%, Canvas);
       --accent: #38BDF8;
       --danger: #FB7185;
     }
@@ -33,33 +34,12 @@
       padding: 28px;
     }
     h1 { margin: 0 0 4px; font-size: 20px; }
-    p.sub { margin: 0 0 20px; color: var(--muted); font-size: 13px; }
     #status { color: var(--muted); font-size: 14px; }
-    .hidden { display: none !important; }
-    .modes { display: grid; gap: 10px; margin: 16px 0; }
-    label.mode {
-      display: flex; gap: 10px; align-items: flex-start;
-      border: 1px solid var(--line);
-      border-radius: 12px;
-      padding: 12px 14px;
-      cursor: pointer;
-    }
-    label.mode:has(input:checked) { border-color: var(--accent); }
-    label.mode input { margin-top: 4px; accent-color: var(--accent); }
-    label.mode strong { display: block; font-size: 14px; }
-    label.mode span { color: var(--muted); font-size: 12px; }
-    input[type="url"], input[type="text"] {
-      width: 100%;
-      margin-top: 8px;
-      padding: 9px 12px;
-      border: 1px solid var(--line);
-      border-radius: 10px;
-      background: var(--bg);
-      color: var(--text);
-      font: inherit;
-    }
+    [hidden] { display: none !important; }
+    .actions { display: flex; gap: 12px; }
+    button:focus-visible { outline: 2px solid var(--text); outline-offset: 3px; }
     button {
-      margin-top: 14px;
+      min-height: 44px;
       width: 100%;
       padding: 10px 14px;
       border: 0;
@@ -85,74 +65,102 @@
       background: color-mix(in srgb, var(--danger) 10%, transparent);
       color: var(--text);
       font-size: 13px;
-      word-break: break-all;
+      overflow-wrap: anywhere;
     }
-    .notice { margin-top: 10px; color: var(--muted); font-size: 12px; word-break: break-all; }
+    @media (max-width: 359px) { .actions { flex-direction: column; } }
   </style>
 </head>
 <body>
   <main class="card">
     <img src="dovun.svg" alt="" width="58" height="58" style="margin:0 auto 16px;display:block"><h1>Dovun</h1>
-    <p id="status" data-i18n="startingLocal">正在启动本机服务…</p>
-
-    <div id="error-card" class="hidden">
-      <p id="error"></p>
-      <button id="retry" type="button" data-i18n="retry">重试</button>
+    <p id="status" role="status">正在启动本机服务…</p>
+    <div id="error-card" hidden>
+      <p id="error" role="alert"></p>
+      <div class="actions">
+        <button id="retry" type="button" aria-describedby="error">重试</button>
+        <button id="quit" class="secondary" type="button">退出 Dovun</button>
+      </div>
     </div>
   </main>
-
   <script>
-    const Tauri = window.__TAURI__;
-    // The launcher follows the system language: English for en-*, Chinese otherwise.
+    // The bundled launcher must work before the Web client or its assets exist.
     const english = (navigator.language || '').toLowerCase().startsWith('en');
-    const messages = {
-      startingLocal: 'Starting the local service…',
-      pickerTitle: 'Choose where your workspace data lives.',
-      localTitle: 'Local mode',
-      localBody: 'Data stays on this computer and is never uploaded.',
-      remoteTitle: 'Connect to a server',
-      remoteBody: 'Share one copy of your data across devices (self-hosted server).',
-      apply: 'Start',
-      remoteNote: 'Once connected, this computer stops using its local data. Switch back any time from Server in the app.',
-      retry: 'Retry',
-      openLauncher: 'Open launcher',
-      firstRun: 'First launch: please choose a mode.',
-      switching: 'Switch workspace mode.',
-      connecting: (url) => `Connecting to ${url}…`,
+    document.documentElement.lang = english ? 'en' : 'zh-CN';
+    const text = english ? {
+      starting: 'Starting the local service…',
       retrying: 'Retrying…',
-    };
-    const zh = {
-      firstRun: '首次使用，请先做一次选择。',
-      switching: '切换工作区模式。',
-      connecting: (url) => `正在连接 ${url}…`,
+      exiting: 'Quitting Dovun…',
+      retry: 'Retry',
+      quit: 'Quit Dovun',
+      portBusy: 'Another program is using port 47317. Close the program that uses this port, then retry.',
+      anotherDovun: 'Another Dovun service is using port 47317. Quit the other copy of Dovun, then retry.',
+      timeout: 'The local service did not start within 60 seconds. Wait a moment and retry. If this happens again, check the available disk space.',
+      dataUnavailable: 'Dovun cannot use the original data folder. Check that the drive is connected, the folder is writable and there is enough disk space. Then retry.',
+      migration: 'Local data could not be restored. Back up the original files and check the previous migration before retrying.',
+      installation: 'The local service could not start. Check that the application package is complete and retry.',
+      serviceExited: 'The local service stopped during startup. Check available disk space and retry.',
+      stopFailed: 'The local service has not stopped yet. Wait a moment and retry, or quit Dovun.',
+      bridge: 'The launcher did not respond. Retry or quit and open Dovun again.',
+    } : {
+      starting: '正在启动本机服务…',
       retrying: '正在重试…',
-      startingLocal: '正在启动本机服务…',
+      exiting: '正在退出 Dovun…',
+      retry: '重试',
+      quit: '退出 Dovun',
+      portBusy: '本机端口 47317 正被其他程序使用。请关闭占用该端口的程序后重试。',
+      anotherDovun: '另一个 Dovun 服务正在使用本机端口 47317。请先退出已打开的 Dovun，再重试。',
+      timeout: '本机服务在 60 秒内未能启动。请稍后重试。如果仍然无法启动，请检查磁盘剩余空间。',
+      dataUnavailable: '无法使用原来的数据目录。请检查磁盘是否已连接、目录是否可写，以及磁盘空间是否充足，再重试。',
+      migration: '本机资料未能恢复。请先备份原文件，核对之前的迁移情况后再重试。',
+      installation: '无法启动本机服务。请检查应用安装包是否完整，再重试。',
+      serviceExited: '本机服务在启动时意外退出。请检查磁盘剩余空间后重试。',
+      stopFailed: '上一次启动的服务还没有结束。请稍后重试，或退出 Dovun。',
+      bridge: '启动器未响应。请重试，或退出后重新打开 Dovun。',
     };
-    const text = (key, ...args) => { const value = english ? messages[key] : zh[key]; return typeof value === 'function' ? value(...args) : value; };
-    if (english) {
-      document.documentElement.lang = 'en';
-      document.querySelectorAll('[data-i18n]').forEach((node) => { node.textContent = messages[node.dataset.i18n]; });
+    const statusText = document.getElementById('status');
+    const card = document.getElementById('error-card');
+    const message = document.getElementById('error');
+    const retry = document.getElementById('retry');
+    const quit = document.getElementById('quit');
+    retry.textContent = text.retry;
+    quit.textContent = text.quit;
+    statusText.textContent = text.starting;
+
+    function failed(problem) {
+      statusText.hidden = true;
+      message.textContent = Object.prototype.hasOwnProperty.call(text, problem) ? text[problem] : text.bridge;
+      card.hidden = false;
+      retry.disabled = quit.disabled = false;
+      retry.focus();
     }
-    const $status = document.getElementById('status');
-    const $error = document.getElementById('error-card');
-    const $errorText = document.getElementById('error');
 
-    document.getElementById('retry').addEventListener('click', async () => {
-      if (!Tauri) return;
-      $error.classList.add('hidden');
-      $status.textContent = text('retrying');
-      try { await Tauri.core.invoke('launcher_retry'); }
-      catch (error) { $errorText.textContent = String(error); $error.classList.remove('hidden'); }
-    });
+    async function statusCheck() {
+      try {
+        const stage = await window.__TAURI__.core.invoke('launcher_status');
+        if (stage.state === 'failed') failed(stage.problem);
+        else if (stage.state === 'starting') setTimeout(statusCheck, 250);
+        else if (stage.state !== 'ready' && stage.state !== 'exiting') failed('bridge');
+      } catch {
+        failed('bridge');
+      }
+    }
 
-
-    window.dovunLaunchError = (message) => {
-      $status.textContent = '';
-      $errorText.textContent = message;
-      $error.classList.remove('hidden');
-    };
-
-
+    async function act(command) {
+      if (retry.disabled || card.hidden) return;
+      retry.disabled = quit.disabled = true;
+      card.hidden = true;
+      statusText.hidden = false;
+      statusText.textContent = command === 'launcher_retry' ? text.retrying : text.exiting;
+      try {
+        await window.__TAURI__.core.invoke(command);
+        if (command === 'launcher_retry') statusCheck();
+      } catch {
+        failed('bridge');
+      }
+    }
+    retry.addEventListener('click', () => act('launcher_retry'));
+    quit.addEventListener('click', () => act('launcher_quit'));
+    statusCheck();
   </script>
 </body>
 </html>

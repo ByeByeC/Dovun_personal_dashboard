@@ -1,4 +1,5 @@
-import { mkdtemp, mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { assertPrivateFile } from '../../test/private-file.mjs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -326,7 +327,7 @@ describe('wwa-node revocation and heartbeat', () => {
       const state = JSON.parse(await readFile(join(dir, 'state.json'), 'utf8')) as { nodeId: string; server: string; updatedAt: string };
       expect(state).toMatchObject({ nodeId: 'node-42', server: SERVER });
       expect(state.updatedAt).toMatch(/^\d{4}-\d{2}-\d{2}T/);
-      expect((await stat(join(dir, 'state.json'))).mode & 0o777).toBe(0o600);
+      assertPrivateFile(join(dir, 'state.json'));
       await expect(readFile(join(dir, 'config.json'), 'utf8')).rejects.toThrow();
     } finally { await rm(dir, { recursive: true, force: true }); }
   });

@@ -1,3 +1,4 @@
+import { workspaceKey } from './paired-workspace.js';
 import { t } from '../i18n/index.js';
 import { localDateTime } from './schedule.js';
 
@@ -40,7 +41,7 @@ export const initialFocusState: FocusState = {
   autoStartBreak: false,
 };
 
-const storageKey = 'dovun.focusTimer';
+const storageKey = workspaceKey('dovun.focusTimer');
 
 function clamp(value: number, min: number, max: number) {
   if (!Number.isFinite(value)) return min;

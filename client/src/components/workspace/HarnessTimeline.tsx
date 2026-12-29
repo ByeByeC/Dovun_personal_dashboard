@@ -1,3 +1,4 @@
+import { WorkspaceLink } from '@/components/shared/WorkspaceLink.js';
 import { memo, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ChevronRight, CircleAlert, FileText, ImageIcon, ListChecks, LoaderCircle, Search, Terminal, Wrench } from 'lucide-react';
@@ -113,7 +114,7 @@ const HarnessMarkdown = memo(function HarnessMarkdown({ message, active, reveal 
         img: ({ alt }) => alt ? <span>{alt}</span> : null,
         a: ({ href, children }) => !href || (/\.svg(?:$|#)/i.test(href) && !/^https?:\/\//i.test(href))
           ? <span title={t('harness.artifact.localFile')}>{children}</span>
-          : <a href={href} target="_blank" rel="noreferrer" className="text-brand-link underline underline-offset-2">{children}</a>,
+          : <WorkspaceLink href={href} target="_blank" rel="noreferrer" className="text-brand-link underline underline-offset-2">{children}</WorkspaceLink>,
       }} />
   </div>;
 });

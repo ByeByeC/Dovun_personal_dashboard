@@ -1,3 +1,4 @@
+import { workspaceFetch } from '../paired-workspace.js';
 import { ApiError, api, authHeaders } from '../api.js';
 import { submitCommands } from '../platform.js';
 import type { DocumentFailure, DocumentReceipt, DocumentTransport, DocumentWrite, ResourceDocument } from './types.js';
@@ -67,7 +68,7 @@ export function documentTransport(isActive: () => boolean): DocumentTransport {
       }
       if (opened.state !== 'ready') {
         assertScope();
-        const response = await fetch(`/api/v1/library/uploads/${encodeURIComponent(opened.id)}/content`, {
+        const response = await workspaceFetch(`/api/v1/library/uploads/${encodeURIComponent(opened.id)}/content`, {
           method: 'PUT', body: file, credentials: 'include', headers: { ...authHeaders(), 'Content-Type': 'application/octet-stream' }, signal: AbortSignal.timeout(120_000),
         });
         const result = await response.json().catch(() => null) as { data?: unknown; error?: { message?: string; code?: string }; code?: string } | null;

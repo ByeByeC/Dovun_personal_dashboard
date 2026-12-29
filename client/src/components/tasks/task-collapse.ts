@@ -1,6 +1,7 @@
+import { workspaceKey } from '../../lib/paired-workspace.js';
 import { useCallback, useState } from 'react';
 
-const STORAGE_KEY = 'dovun.collapsedParents';
+const STORAGE_KEY = workspaceKey('dovun.collapsedParents');
 
 export function readCollapsedParents(storage: Pick<Storage, 'getItem'> = window.localStorage): string[] {
   try {

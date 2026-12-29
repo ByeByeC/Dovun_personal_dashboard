@@ -6,10 +6,12 @@ const apiUrl = process.env.E2E_API_URL ?? 'http://127.0.0.1:3015';
 test.beforeEach(async () => { await resetE2eDatabase(); });
 test.afterAll(async () => { await e2eDatabase.$disconnect(); });
 
+const longNote = Array.from({ length: 60 }, (_, line) => `第 ${line + 1} 行详情`).join('\n');
+
 async function seed(request: APIRequestContext) {
   const ids: string[] = [];
   for (let index = 1; index <= 24; index += 1) {
-    const created = await request.post(`${apiUrl}/api/tasks`, { data: { title: `抽屉任务 ${String(index).padStart(2, '0')}`, description: index === 8 ? Array.from({ length: 60 }, (_, line) => `第 ${line + 1} 行详情`).join('\n') : '' } });
+    const created = await request.post(`${apiUrl}/api/tasks`, { data: { title: `抽屉任务 ${String(index).padStart(2, '0')}`, description: index === 8 ? longNote : '' } });
     expect(created.ok(), await created.text()).toBe(true);
     ids.push((await created.json()).data.id);
   }
@@ -72,13 +74,20 @@ test('手机任务详情先露出 3/4，跟手拉到全屏、收回、关闭，�
   const title = detail.getByLabel('任务标题', { exact: true });
   await title.fill('切档前写的标题');
 
-  // 内容正常上下滚动不带动抽屉。
+  // 仅滚动任务属性也能让 panel.scrollTop 增加，先确认长正文已加载。
   const panel = detail.getByRole('tabpanel');
+  const source = panel.locator('[data-task-source]');
+  await expect(source).toBeVisible();
+  await expect.poll(() => source.evaluate(node => node.scrollHeight)).toBeGreaterThan(height);
   const panelBox = (await panel.boundingBox())!;
-  const cdp = await page.context().newCDPSession(page);
-  await cdp.send('Input.synthesizeScrollGesture', { x: Math.round(panelBox.x + panelBox.width / 2), y: Math.round(panelBox.y + panelBox.height - 20), yDistance: -160, gestureSourceType: 'touch', speed: 800 });
-  await cdp.detach();
-  await expect.poll(() => panel.evaluate((node) => node.scrollTop)).toBeGreaterThan(40);
+  const from = { x: panelBox.x + panelBox.width / 2, y: panelBox.y + panelBox.height - 32 };
+  const swipe = () => touchDrag(page, from, panelBox.y + 32);
+  const onNote = () => source.evaluate((node, point) => node.contains(document.elementFromPoint(point.x, point.y)), from);
+  for (let step = 0; step < 5 && !(await onNote()); step++) await swipe();
+  expect(await onNote(), '手势起点应在长备注正文内').toBe(true);
+  const beforeSwipe = await panel.evaluate(node => node.scrollTop);
+  await swipe();
+  await expect.poll(() => panel.evaluate(node => node.scrollTop)).toBeGreaterThan(beforeSwipe + 40);
   expect(Math.abs(await sheetTop(page) - halfTop)).toBeLessThanOrEqual(1);
   await expect(sheet(page)).toHaveAttribute('data-sheet-snap', 'half');
   const panelScroll = await panel.evaluate((node) => node.scrollTop);
@@ -120,6 +129,9 @@ test('手机任务详情先露出 3/4，跟手拉到全屏、收回、关闭，�
   await expect(sheet(page)).toHaveCount(0);
   expect(await mainScroll(page)).toBe(scrolled);
   await expect(page.getByTestId(`task-row-${ids[7]}`)).toContainText('切档前写的标题');
+  await expect.poll(() => e2eDatabase.task.findUnique({
+    where: { id: ids[7] }, select: { title: true, description: true },
+  })).toEqual({ title: '切档前写的标题', description: longNote });
   // 焦点回到打开详情的那一行。
   await expect(page.getByTestId(`task-row-${ids[7]}`).getByRole('button', { name: '切档前写的标题', exact: true })).toBeFocused();
 });

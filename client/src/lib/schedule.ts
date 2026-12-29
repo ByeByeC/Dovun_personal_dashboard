@@ -1,3 +1,4 @@
+import { addMinutes, occursOn, scheduleLastDate, type Scheduled } from './schedule-days.js';
 import type { Task } from './api.js';
 import { t } from '../i18n/index.js';
 import { localDate } from './todo.js';
@@ -13,9 +14,7 @@ export function parseLocalDateTime(value: string) {
   const [hh, mm] = time.split(':').map(Number);
   return new Date(y, m - 1, d, hh, mm);
 }
-export function addMinutes(value: string, minutes: number) {
-  return new Date(Date.parse(`${value}:00Z`) + minutes * 60000).toISOString().slice(0, 16);
-}
+export { addMinutes, occursOn, scheduleDateKey, scheduleLastDate } from './schedule-days.js';
 /** 一天内的分钟偏移，如 14:30 → 870 */
 export function minutesOf(value: string) {
   const [, time] = value.split('T');
@@ -25,21 +24,8 @@ export function minutesOf(value: string) {
 export function formatTime(value: string) {
   return value.slice(11); // 'HH:mm'
 }
-/** 任务落在哪一天：优先 scheduledStart 的日期，其次 dueDate，null 表示无归属 */
-export function scheduleDateKey(task: Pick<Task, 'scheduledStart' | 'dueDate'>) {
-  return task.scheduledStart ? task.scheduledStart.slice(0, 10) : task.dueDate ?? null;
-}
 export function defaultEndFor(task: Pick<Task, 'estimatedMinutes'>, start: string) {
   return addMinutes(start, task.estimatedMinutes ?? 60);
-}
-type Scheduled = Pick<Task, 'dueDate' | 'scheduledStart' | 'scheduledEnd'>;
-export function scheduleLastDate(task: Scheduled) {
-  return task.scheduledEnd ? addMinutes(task.scheduledEnd, -1).slice(0, 10) : scheduleDateKey(task);
-}
-export function occursOn(task: Scheduled, dateKey: string) {
-  const first = scheduleDateKey(task);
-  const last = scheduleLastDate(task);
-  return Boolean(first && last && first <= dateKey && last >= dateKey);
 }
 export function isOverdue(task: Scheduled, today: string) {
   const last = scheduleLastDate(task);

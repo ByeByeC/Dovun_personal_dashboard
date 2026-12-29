@@ -1,3 +1,4 @@
+import { WorkspaceLink } from '@/components/shared/WorkspaceLink.js';
 import { useEffect, useRef, useState, type ComponentType } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { Editor } from '@tiptap/core';
@@ -82,7 +83,7 @@ export function LinkEditor({ editor, open, onOpenChange, isAllowedUri }: {
       if (event.key === 'Escape') close();
     }} />
     <div className="format-link-actions">
-      {allowed && <a className="format-link-action" href={allowed} target="_blank" rel="noreferrer">{t('open')}</a>}
+      {allowed && <WorkspaceLink className="format-link-action" href={allowed} target="_blank" rel="noreferrer">{t('open')}</WorkspaceLink>}
       <Button variant="row" size="bare" type="button" className="format-link-action" disabled={!allowed} onClick={apply}>{t('apply')}</Button>
       <Button variant="row" size="bare" type="button" className="format-link-action" onClick={remove}>{t('removeLink')}</Button>
       <Button variant="row" size="bare" type="button" className="format-link-action" onClick={close}>{t('cancel')}</Button>

@@ -1,3 +1,4 @@
+import { WorkspaceLink } from '@/components/shared/WorkspaceLink.js';
 import { Input } from '@/components/ui/input.js';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type MutableRefObject } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -174,7 +175,7 @@ export function TaskDescription({ taskId, value, readonly, fill, openDescription
     </div>
     {markdownBuffer(value).readOnly && <p role="status">{t('editor:mixedLineEndings')}</p>}
     <div hidden={reading} className={fill && !reading ? 'task-description-source-fill' : undefined}>
-      <EntryMarkdownSource viewKey={`task:${taskId}`} ref={attachEditor} fieldRef={markTaskSource} className="task-description-source" label={t('descriptionEditor.detailsLabel')} readOnly={readonlySource || reading}
+      <EntryMarkdownSource viewKey={`task:${taskId}`} ref={attachEditor} fieldRef={markTaskSource} className="task-description-source" label={t('descriptionEditor.detailsLabel')} placeholder={readonlySource ? undefined : t('descriptionEditor.addDetails')} readOnly={readonlySource || reading}
         sourceToggle={!live} onSourceModeChange={setSourceVisible} onPreviewSuppressed={setPreviewBlocked} onLiveFallback={reportLiveFallback}
         contentAttributes={{ 'data-task-source': '', 'data-task-editor-prose': '', 'data-task-live-description': taskId }}
         imageSource={path => isTaskImageSrc(taskId, path) ? path : undefined}
@@ -184,7 +185,7 @@ export function TaskDescription({ taskId, value, readonly, fill, openDescription
     {reading && <MarkdownView content={value} editorReading allowMaterialLinks components={{
       a: ({ href, children }) => {
         const id = materialIdFromHref(href ?? '');
-        return id ? <MaterialReference materialId={id} fallback={String(children)} /> : <a href={href} target="_blank" rel="noreferrer">{children}</a>;
+        return id ? <MaterialReference materialId={id} fallback={String(children)} /> : <WorkspaceLink href={href} target="_blank" rel="noreferrer">{children}</WorkspaceLink>;
       },
       img: ({ src, alt, node }) => {
         const embed = imageEmbedProps(node?.properties as Record<string, unknown> | undefined);

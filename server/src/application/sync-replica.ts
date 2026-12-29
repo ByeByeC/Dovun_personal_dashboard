@@ -11,7 +11,7 @@ import { dirname, join } from 'node:path';
 import type { Prisma, PrismaClient } from '@prisma/client';
 import { DomainError } from '../domain/task.js';
 import { prisma } from '../infrastructure/prisma.js';
-import { desktopDataDir, isServerMode } from './desktop-paths.js';
+import { desktopDataDir, isDesktopPackage, isServerMode } from './desktop-paths.js';
 import { canonicalSyncRow, completeLegacySyncRow, isCompleteSyncRow, isLegacySyncRow, isSyncEntityType, mergeSyncRow, syncRowsEqual, type SyncEntityType, type SyncRow } from './sync-merge.js';
 import { appendGroupSyncOps, diffGroupOps, readLive, writeLive } from './sync-log.js';
 import { taskSyncSchemaVersion } from './snapshots.js';
@@ -185,7 +185,8 @@ export async function requestDesktopOwnerTrust(binding: SyncBinding, keys = desk
  *  The key may have been created during the request that just got refused, so never write a stale copy.
  *  Environment-only sync configuration is refused before a request reaches this point; it carries no file to reread. */
 export function resetDesktopOwnerTrust(binding: SyncBinding) {
-  const current = runtimeEnv('SYNC_URL') || runtimeEnv('SYNC_TOKEN') ? binding : readSyncBinding() ?? binding;
+  const current = readSyncBinding();
+  if (!current || current.url !== binding.url || current.token !== binding.token || current.workspaceId !== binding.workspaceId) return;
   writeSyncBinding({ ...current, ownerTrustRequested: false });
 }
 
@@ -196,29 +197,58 @@ export async function ensureDesktopOwnerKey(binding: SyncBinding): Promise<Deskt
   if (!existing) writeSyncBinding({ ...binding, ownerKey: keys });
   if (!binding.ownerTrustRequested) {
     const requested = await requestDesktopOwnerTrust(binding, keys);
+    const current = readSyncBinding();
+    if (!current || current.url !== binding.url || current.token !== binding.token || current.workspaceId !== binding.workspaceId) {
+      throw new DomainError('WORKSPACE_CHANGED', '工作区身份已变化，请核对绑定', 409);
+    }
     writeSyncBinding({ ...binding, ownerKey: requested ?? keys, ownerTrustRequested: true });
     return requested ?? keys;
   }
   return keys;
 }
 
+export function desktopUnbindId(binding: SyncBinding | null) {
+  if (!binding || !isDesktopPackage() || isServerMode() || runtimeEnv('SYNC_URL') || runtimeEnv('SYNC_TOKEN')) return;
+  const stat = lstatSync(syncBindingPath(), { bigint: true, throwIfNoEntry: false });
+  if (!stat?.isFile() || stat.nlink !== 1n) return;
+  // Opaque generation, not an authorization token. Even re-binding the same
+  // origin invalidates a confirmation opened for an earlier file.
+  return createHash('sha256').update(JSON.stringify([binding.url, binding.workspaceId,
+    String(stat.dev), String(stat.ino), String(stat.ctimeNs)])).digest('hex');
+}
+
 export async function syncStatus() {
   const binding = isServerMode() ? null : readSyncBinding();
   const state = await prisma.syncState.findUnique({ where: { id: 'local' } }).catch(() => null);
   const pending = await prisma.syncOutbox.count({ where: { state: 'pending' } });
-  return { mode: isServerMode() ? 'server' as const : 'local' as const, bound: Boolean(binding), url: binding?.url ?? null, workspaceId: binding?.workspaceId ?? null, legacyDraftsImported: Boolean(binding?.legacyDraftsImported) || (isServerMode() && await legacyDraftImportAllowed()), baselineReady: Boolean(state?.baselineReady), appliedHubSeq: state?.appliedHubSeq ?? 0, pending, ...replicaHealth };
+  return { unbindId: state ? desktopUnbindId(binding) : undefined, mode: isServerMode() ? 'server' as const : 'local' as const, bound: Boolean(binding), url: binding?.url ?? null, workspaceId: binding?.workspaceId ?? null, legacyDraftsImported: Boolean(binding?.legacyDraftsImported) || (isServerMode() && await legacyDraftImportAllowed()), baselineReady: Boolean(state?.baselineReady), appliedHubSeq: state?.appliedHubSeq ?? 0, pending, ...replicaHealth };
 }
 
 const replicaHealth = { lastSuccessAt: null as string | null, lastError: null as string | null, syncing: false };
+workspaceEvents.on('sync-unbound', () => {
+  replicaHealth.lastSuccessAt = replicaHealth.lastError = null;
+  replicaHealth.syncing = false;
+});
+
+/** Do not carry a request across a disconnect or resolve it in the wrong workspace. */
+function boundConflict(binding: SyncBinding, path: string, init?: RequestInit) {
+  return withWorkspaceBindingLock(async () => {
+    const current = replicaBinding();
+    if (!current || current.url !== binding.url || current.workspaceId !== binding.workspaceId || current.token !== binding.token) {
+      throw new DomainError('WORKSPACE_CHANGED', '工作区身份已变化，请核对绑定', 409);
+    }
+    return hubData(current, path, init);
+  });
+}
 
 /** Conflict decisions belong to the hub; a local binding must not show an empty local inbox. */
 export async function workspaceSyncConflicts() {
   const binding = isServerMode() ? null : replicaBinding();
-  return binding ? hubData(binding, '/api/v1/sync/conflicts') : listSyncConflicts();
+  return binding ? boundConflict(binding, '/api/v1/sync/conflicts') : listSyncConflicts();
 }
 export async function resolveWorkspaceSyncConflict(id: string, choice: 'mine' | 'theirs', deviceId = 'server') {
   const binding = isServerMode() ? null : replicaBinding();
-  return binding ? hubData(binding, `/api/v1/sync/conflicts/${encodeURIComponent(id)}/resolve`, { method: 'POST', body: JSON.stringify({ choice }) }) : resolveSyncConflict(id, choice, deviceId);
+  return binding ? boundConflict(binding, `/api/v1/sync/conflicts/${encodeURIComponent(id)}/resolve`, { method: 'POST', body: JSON.stringify({ choice }) }) : resolveSyncConflict(id, choice, deviceId);
 }
 
 async function ensureSyncState(db: ReplicaDb) {
@@ -577,8 +607,7 @@ export function httpReplicaTransport(binding = readSyncBinding()): ReplicaTransp
 
 export async function alignBoundReplica() {
   if (isServerMode()) throw new DomainError('VALIDATION_ERROR', '服务器不需要绑定到另一台服务器', 400);
-  if (!readSyncBinding()) throw new DomainError('VALIDATION_ERROR', '同步绑定无效', 400);
-  return alignReplica(prisma, httpReplicaTransport());
+  return withReplicaLock(prisma, () => alignReplicaUnlocked(prisma, httpReplicaTransport()));
 }
 
 /** Authentication and protocol checks happen before the binding file is created. */
@@ -627,9 +656,10 @@ export async function bindReplica(binding: SyncBinding) {
 
 export async function syncBoundReplicaNow() {
   if (isServerMode()) throw new DomainError('VALIDATION_ERROR', '服务器不需要绑定到另一台服务器', 400);
-  const binding = replicaBinding();
-  if (!binding) throw new DomainError('VALIDATION_ERROR', '同步绑定无效', 400);
   return withReplicaLock(prisma, async () => {
+    // A scheduled cycle can be queued behind an owner disconnect.
+    const binding = replicaBinding();
+    if (!binding) throw new DomainError('VALIDATION_ERROR', '同步绑定无效', 400);
     replicaHealth.syncing = true;
     try {
       const transport = httpReplicaTransport(binding);

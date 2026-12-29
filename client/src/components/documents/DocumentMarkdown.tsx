@@ -1,3 +1,4 @@
+import { WorkspaceLink } from '@/components/shared/WorkspaceLink.js';
 import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { imageEmbedProps } from '@/lib/image-embed.js';
@@ -59,7 +60,7 @@ export function DocumentMarkdown({ content, references = [], onResolveMissing, c
       const path = relativeAssetPath(href ?? '');
       if (path) { const ref = mapped.get(path); return ref ? <Button variant="link" size="bare" onClick={() => openDocument({ resourceId: ref.resourceId, revision: ref.revision })}>{children}</Button> : missing(path); }
       const id = materialIdFromHref(href ?? '');
-      return id ? <MaterialReference materialId={id} fallback={String(children)} /> : <a href={href} target="_blank" rel="noreferrer" className="text-brand-link underline underline-offset-2">{children}</a>;
+      return id ? <MaterialReference materialId={id} fallback={String(children)} /> : <WorkspaceLink href={href} target="_blank" rel="noreferrer" className="text-brand-link underline underline-offset-2">{children}</WorkspaceLink>;
     },
   }} /><ImageZoomDialog src={zoomed} onClose={() => setZoomed(null)} /></>;
 }

@@ -1,3 +1,4 @@
+import { mountWorkspaceImage } from '../../lib/workspace-files.js';
 import i18n, { t } from '../../i18n/index.js';
 import { Extension, Node, mergeAttributes } from '@tiptap/core';
 import { Plugin, PluginKey } from '@tiptap/pm/state';
@@ -123,9 +124,11 @@ export function TaskImageNode(taskIdGetter: () => string, handlers: { zoom: (src
         const figure = document.createElement('span');
         figure.className = 'task-image';
         const image = document.createElement('img');
+        let release: (() => void) | undefined;
         let current = props.node;
         const apply = () => {
           const src = typeof current.attrs.src === 'string' ? current.attrs.src : '';
+          release?.();
           if (!src || !isTaskImageSrc(taskIdGetter(), src)) {
             image.removeAttribute('src');
             figure.classList.add('task-image-blocked');
@@ -133,7 +136,7 @@ export function TaskImageNode(taskIdGetter: () => string, handlers: { zoom: (src
             return;
           }
           figure.classList.remove('task-image-blocked');
-          image.src = src;
+          release = mountWorkspaceImage(image, src);
           image.alt = typeof current.attrs.alt === 'string' ? current.attrs.alt : '';
         };
         apply();
@@ -147,7 +150,7 @@ export function TaskImageNode(taskIdGetter: () => string, handlers: { zoom: (src
         });
         const view: NodeView = {
           dom: figure,
-          destroy: () => { i18n.off('languageChanged', apply); },
+          destroy: () => { release?.(); i18n.off('languageChanged', apply); },
           update(updated: PMNode) {
             if (updated.type.name !== 'image') return false;
             current = updated;

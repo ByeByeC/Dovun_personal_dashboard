@@ -3,6 +3,7 @@ import express, { type NextFunction, type Request as ExpressRequest, type Respon
 import { createHash } from 'node:crypto';
 import { copyFile, mkdir, mkdtemp, readdir, realpath, rm, stat, writeFile } from 'node:fs/promises';
 import { readFileSync } from 'node:fs';
+import { assertPrivateFile } from '../test/private-file.mjs';
 import { IncomingMessage, ServerResponse } from 'node:http';
 import { Socket } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -634,7 +635,7 @@ it('combination: persists first pairing and keeps authority through file loss, r
   expect(fetchHub).not.toHaveBeenCalled();
   const pair = () => request(desktop, sync + '/bind', 'POST', owner(desktop), credentials);
   expect((await pair()).json).toEqual({ data: { url: hubUrl }, error: null });
-  expect((await stat(bindingFile)).mode & 0o777).toBe(0o600);
+  assertPrivateFile(bindingFile);
   expect(fetchHub.mock.calls.map(([url]) => new URL(String(url)).pathname)).toEqual([sync + '/pull', sync + '/identity', relay + '/api/v1/work-dispatch-authority/desktop-trust']);
   expect(JSON.stringify((await request(desktop, path)).json)).toContain('hub-scope-shared-request');
   await rm(bindingFile);

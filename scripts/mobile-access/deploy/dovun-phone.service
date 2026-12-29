@@ -1,0 +1,47 @@
+[Unit]
+Description=Dovun phone static site and encrypted relay
+After=network.target
+StartLimitBurst=4
+StartLimitIntervalSec=180
+
+[Service]
+Type=simple
+DynamicUser=yes
+WorkingDirectory=/opt/dovun-phone/current
+StateDirectory=dovun-phone
+StateDirectoryMode=0700
+LoadCredential=registration:/etc/dovun-phone/registration
+Environment=PHONE_PORT=12746
+Environment=PHONE_DAILY_BYTES=104857600
+Environment=PHONE_RELAY_GUARD=1
+EnvironmentFile=/etc/dovun-phone/endpoint
+# systemd may mount credentials as root:service 0440. Keep the service's
+# owner-only file check and stage a private copy in its transient tmpfs.
+RuntimeDirectory=dovun-phone
+RuntimeDirectoryMode=0700
+ExecStartPre=/usr/bin/install -m 0400 %d/registration %t/dovun-phone/registration
+ExecStart=/usr/bin/env CREDENTIALS_DIRECTORY=%t/dovun-phone /usr/bin/node --max-old-space-size=64 scripts/mobile-access/phone-service.mjs
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+RestrictAddressFamilies=AF_UNIX AF_INET
+IPAddressDeny=any
+IPAddressAllow=localhost
+MemoryMax=144M
+CPUQuota=35%
+TasksMax=24
+LimitNOFILE=256
+LimitCORE=0
+UMask=0077
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=10
+
+[Install]
+WantedBy=multi-user.target

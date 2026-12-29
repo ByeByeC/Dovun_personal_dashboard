@@ -1,0 +1,2 @@
+# The learning assistant is compared byte for byte with this prompt on every OS.
+server/test/fixtures/learning-system-prompt.txt text eol=lf

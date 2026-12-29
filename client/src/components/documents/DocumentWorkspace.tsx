@@ -1,3 +1,4 @@
+import { downloadWorkspaceFile } from '../../lib/workspace-files.js';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
@@ -243,7 +244,7 @@ function DocumentSurface({ scopeKey, target, viewId, resource, session, snapshot
   };
   // Insertion happens at the editor's cursor; reading mode has no cursor, so nothing is inserted there, dropped files included.
   const insert = (files: File[], bookmark?: { blockId: string }) => { if (!session || bodyReadOnly || mode === 'read' || format !== 'richdoc-v1') return; const current = session.getSnapshot().content; if (typeof current === 'string') return; for (const entry of files) void session.addUpload(entry, { kind: entry.type.startsWith('image/') ? 'image' : 'file', bookmark: bookmark?.blockId }).catch((error) => toast.error(String(error))); };
-  const downloadDraft = () => { if (resourceId && revision && (!snapshot || snapshot.status === 'saved' || snapshot.status === 'read-only')) { const link = document.createElement('a'); link.href = resourceOriginalUrl({ id: resourceId, revision }); link.download = resource?.attachment?.fileName || title; link.click(); return; } const blob = new Blob([typeof value === 'string' ? value : JSON.stringify(value, null, 2)], { type: typeof value === 'string' ? 'text/plain' : 'application/json' }); const href = URL.createObjectURL(blob); const link = document.createElement('a'); link.href = href; link.download = `${title || t('document.untitled')}.${typeof value === 'string' ? format === 'markdown' ? 'md' : 'txt' : 'json'}`; link.click(); setTimeout(() => URL.revokeObjectURL(href), 1000); };
+  const downloadDraft = () => { if (resourceId && revision && (!snapshot || snapshot.status === 'saved' || snapshot.status === 'read-only')) { void downloadWorkspaceFile(resourceOriginalUrl({ id: resourceId, revision }), resource?.attachment?.fileName || title); return; } const blob = new Blob([typeof value === 'string' ? value : JSON.stringify(value, null, 2)], { type: typeof value === 'string' ? 'text/plain' : 'application/json' }); const href = URL.createObjectURL(blob); const link = document.createElement('a'); link.href = href; link.download = `${title || t('document.untitled')}.${typeof value === 'string' ? format === 'markdown' ? 'md' : 'txt' : 'json'}`; link.click(); setTimeout(() => URL.revokeObjectURL(href), 1000); };
   const restoreVersion = async () => {
     if (!resource || target.revision == null || restoring) return;
     setRestoring(true);
@@ -320,7 +321,7 @@ function DocumentSurface({ scopeKey, target, viewId, resource, session, snapshot
           <ActionMenuItem disabled={exporting} onSelect={downloadDraft}>{t(snapshot?.status === 'saved' || readOnly ? 'document.download' : 'document.draftDownload')}</ActionMenuItem>
           {session && <ActionMenuItem disabled={exporting} onSelect={() => { void exportRecovery(); }}>{t('document.recoveryExport')}</ActionMenuItem>}
           {resourceId && revision > 0 && <ActionMenuItem disabled={exporting || snapshot != null && snapshot.status !== 'saved' && snapshot.status !== 'read-only'} onSelect={() => { void exportBundle(); }}>{t('document.bundleExport')}</ActionMenuItem>}
-          {resource?.hasSourceOriginal && <ActionMenuItem onSelect={() => { const link = document.createElement('a'); link.href = `/api/v1/library/resources/${encodeURIComponent(resource.id)}/versions/${resource.revision}/source-original`; link.download = resource.attachment?.fileName || resource.title; link.click(); }}>{t('document.sourceOriginal')}</ActionMenuItem>}
+          {resource?.hasSourceOriginal && <ActionMenuItem onSelect={() => { void downloadWorkspaceFile(`/api/v1/library/resources/${encodeURIComponent(resource.id)}/versions/${resource.revision}/source-original`, resource.attachment?.fileName || resource.title); }}>{t('document.sourceOriginal')}</ActionMenuItem>}
         </ActionMenu>
       </div>
       {saveAs.dialog}

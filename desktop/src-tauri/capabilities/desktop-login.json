@@ -1,0 +1,10 @@
+{
+  "identifier": "desktop-login",
+  "description": "The workspace is served over loopback, a remote origin to Tauri.",
+  "windows": ["main"],
+  "local": false,
+  "remote": {
+    "urls": ["http://127.0.0.1:47317/*"]
+  },
+  "permissions": ["allow-desktop-login"]
+}

@@ -1,3 +1,5 @@
+import { downloadWorkspaceFile } from '../../lib/workspace-files.js';
+import { pairedWorkspace, workspaceFetch } from '../../lib/paired-workspace.js';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Bold, Italic, Link2, List, ListOrdered, ListTodo, Plus, Quote, Redo2, SquareCode, Strikethrough, Table2, Type, Undo2 } from 'lucide-react';
@@ -151,13 +153,22 @@ function resourceNode(kind: 'image' | 'file' | 'upload') {
           const load = () => {
           controller = new AbortController(); const signal = controller.signal;
           const path = `/api/v1/library/resources/${encodeURIComponent(resourceId)}/versions/${revision}/original`;
-          void fetch(`/api/v1/library/resources/${encodeURIComponent(resourceId)}?revision=${revision}`, { headers: authHeaders(), credentials: 'include', signal }).then(async (response) => {
+          void workspaceFetch(`/api/v1/library/resources/${encodeURIComponent(resourceId)}?revision=${revision}`, { headers: authHeaders(), credentials: 'include', signal }).then(async (response) => {
             if (!response.ok) throw new Error('RESOURCE_UNAVAILABLE');
             const result = await response.json() as { data?: { attachment?: { mimeType?: string } } };
             const mime = result.data?.attachment?.mimeType || '';
             if (signal.aborted) return;
             if (kind === 'file') {
-              host.replaceChildren(); link = document.createElement('a'); link.href = path; host.append(link); decorate(); return;
+              host.replaceChildren();
+              link = document.createElement('a');
+              if (pairedWorkspace()) {
+                link.href = '#';
+                link.onclick = event => {
+                  event.preventDefault();
+                  if (!signal.aborted && link) void downloadWorkspaceFile(path, link.download);
+                };
+              } else link.href = path;
+              host.append(link); decorate(); return;
             }
             if (kind === 'image' && !/^image\/(png|jpeg|gif|webp|avif|bmp)(;|$)/i.test(mime)) throw new Error('UNSUPPORTED_IMAGE');
             const bytes = await readResourceBytes(path, signal); if (signal.aborted) return;

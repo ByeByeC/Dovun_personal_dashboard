@@ -15,8 +15,8 @@ export type MarkdownSourceHandle = {
   setSourceMode?: (source: boolean) => boolean;
 };
 
-export function MarkdownSource({ value, onChange, readOnly = false, label, onCompositionChange, onPasteFiles, fieldRef, ref, className }: {
-  value: string; onChange: (value: string) => void; readOnly?: boolean; label: string;
+export function MarkdownSource({ value, onChange, readOnly = false, label, placeholder, onCompositionChange, onPasteFiles, fieldRef, ref, className }: {
+  value: string; onChange: (value: string) => void; readOnly?: boolean; label: string; placeholder?: string;
   onCompositionChange?: (active: boolean) => void; onPasteFiles?: (files: File[]) => void;
   fieldRef?: (field: HTMLTextAreaElement | null) => void; ref?: Ref<MarkdownSourceHandle>; className?: string;
 }) {
@@ -80,7 +80,7 @@ export function MarkdownSource({ value, onChange, readOnly = false, label, onCom
     return () => fieldRef?.(null);
   }, [fieldRef]);
 
-  return <Textarea ref={field} className={className} aria-label={label} value={buffer.text} data-value={buffer.text}
+  return <Textarea ref={field} className={className} aria-label={label} placeholder={placeholder} value={buffer.text} data-value={buffer.text}
     readOnly={readOnly || buffer.readOnly} spellCheck={false}
     onSelect={(event) => { selection.current = { from: event.currentTarget.selectionStart, to: event.currentTarget.selectionEnd }; }}
     onChange={(event) => {

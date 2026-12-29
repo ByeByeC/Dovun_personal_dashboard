@@ -1,7 +1,8 @@
+import { workspaceKey } from '../../lib/paired-workspace.js';
 import { useSyncExternalStore } from 'react';
 import type { LibraryFilters, LibraryPreviewTarget, LibraryViewName, MaterialKind } from './types.js';
 
-const storageKey = 'wwa.library';
+const storageKey = workspaceKey('wwa.library');
 export const libraryPageSize = 40;
 
 export type LibrarySnapshot = {

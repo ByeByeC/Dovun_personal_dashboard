@@ -634,12 +634,30 @@ export async function markHarnessResume(nodeId: string, ids: string[]) {
   notifyHarnessNode(nodeId);
 }
 
+// Only this namespace requires a paired-device grant. Without the local
+// authority (including on restart) these commands must not reach a node.
+export const MOBILE_HARNESS_PREFIX = 'mh1-';
+type DeliveryCheck = () => boolean;
+type MobileDispatch = (tx: Prisma.TransactionClient, session: HarnessSession, node: AgentNode,
+  command: HarnessCommand) => Promise<DeliveryCheck | null>;
+let mobileDispatch: MobileDispatch | undefined;
+export function setMobileHarnessDispatch(check: MobileDispatch | undefined) { mobileDispatch = check; }
+
+function filterMobileDispatch(lease: HarnessLease, checks: Map<string, DeliveryCheck>) {
+  if (checks.size) lease.commands = lease.commands.filter(({ command }) => {
+    const valid = checks.get(command.commandId);
+    return !valid || valid();
+  });
+}
+
 export async function leaseHarness(nodeId: string, tokenHash: string): Promise<HarnessLease | undefined> {
   const session = await prisma.harnessSession.findFirst({ where: { activeNodeId: nodeId, library: false }, orderBy: { createdAt: 'asc' } });
   if (!session) return;
-  const assignment = await dispatchHarness(session.id, nodeId, tokenHash, false, leaseCommandBytes);
+  const checks = new Map<string, DeliveryCheck>();
+  const assignment = await dispatchHarness(session.id, nodeId, tokenHash, false, leaseCommandBytes, checks);
   if (!assignment) return;
   const { library: _library, nativeCwd: _cwd, harness: _harness, ...lease } = assignment.lease;
+  filterMobileDispatch(lease, checks);
   return lease;
 }
 
@@ -660,13 +678,16 @@ export async function leaseHarnessLibrary(nodeId: string, tokenHash: string): Pr
     }));
   }
   const leases: HarnessLibraryLease[] = [];
+  const checks = new Map<string, DeliveryCheck>();
   let remainingBytes = leaseCommandBytes;
   for (const row of rows) {
-    const assignment = await dispatchHarness(row.id, nodeId, tokenHash, true, remainingBytes);
+    const assignment = await dispatchHarness(row.id, nodeId, tokenHash, true, remainingBytes, checks);
     if (!assignment) continue;
     remainingBytes -= assignment.bytes;
     leases.push(assignment.lease);
   }
+  // A device may have been revoked while preparing another session's batch.
+  for (const lease of leases) filterMobileDispatch(lease, checks);
   return leases;
 }
 
@@ -808,7 +829,8 @@ function parseAuthorization(raw: string): { desktopOwner?: { trustId: string; tr
   } catch { return null; }
 }
 
-async function dispatchHarness(id: string, nodeId: string, tokenHash: string, library: boolean, byteBudget: number):
+async function dispatchHarness(id: string, nodeId: string, tokenHash: string, library: boolean, byteBudget: number,
+  checks: Map<string, DeliveryCheck>):
   Promise<{ lease: HarnessLibraryLease; bytes: number } | undefined> {
   await expireQueued(id);
   return prisma.$transaction(async (tx) => {
@@ -865,8 +887,27 @@ async function dispatchHarness(id: string, nodeId: string, tokenHash: string, li
     const commands = ids.length ? await tx.harnessCommand.findMany({
       where: { sessionId: row.id, commandId: { in: ids } },
       orderBy: [{ createdAt: 'asc' }, { commandId: 'asc' }],
-      select: { sessionId: true, expiresAt: true, payload: true },
+      select: { sessionId: true, commandId: true, status: true, expiresAt: true, payload: true },
     }) : [];
+    const deliveries: HarnessDelivery[] = [];
+    for (const item of commands) {
+      const command = JSON.parse(item.payload) as HarnessDelivery['command'];
+      if (item.commandId.startsWith(MOBILE_HARNESS_PREFIX)) {
+        const check = command.commandId === item.commandId && command.operation !== 'start'
+          ? await mobileDispatch?.(tx, row, node, command) : null;
+        if (!check || !check()) {
+          // Once dispatched the executor may already have started. Do not
+          // claim cancellation; its original receipt may still settle unknown.
+          await tx.harnessCommand.updateMany({
+            where: { sessionId: id, commandId: item.commandId, status: item.status },
+            data: { status: item.status === 'queued' ? 'rejected' : 'unknown' },
+          });
+          continue;
+        }
+        checks.set(item.commandId, check);
+      }
+      deliveries.push({ sessionId: item.sessionId, expiresAt: item.expiresAt, command });
+    }
     if (ids.length) await tx.harnessCommand.updateMany({
       where: { sessionId: row.id, commandId: { in: ids }, status: 'queued' },
       data: { status: 'dispatched', dispatchedAt: dispatchTime },
@@ -874,7 +915,7 @@ async function dispatchHarness(id: string, nodeId: string, tokenHash: string, li
     return { bytes, lease: {
       sessionId: row.id, threadId: row.threadId, epoch: row.epoch,
       snapshotRequested: row.status === 'unavailable' || refresh.has(row.id) || resumeNeeded.has(row.id) || !cache.has(row.id),
-      commands: commands.map(({ sessionId, expiresAt, payload }) => ({ sessionId, expiresAt, command: JSON.parse(payload) as HarnessDelivery['command'] })),
+      commands: deliveries,
       library: row.library,
       ...(row.harness === 'codex' ? {} : { harness: harnessKind.parse(row.harness) }),
       ...(row.epoch === 0 && row.threadId && row.cwd && row.nativeTitle !== null ? { nativeCwd: row.cwd } : {}),

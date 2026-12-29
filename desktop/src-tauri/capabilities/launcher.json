@@ -1,0 +1,7 @@
+{
+  "identifier": "launcher",
+  "description": "Local app commands for the bundled startup page only.",
+  "windows": ["main"],
+  "local": true,
+  "permissions": ["allow-bundled-launcher"]
+}

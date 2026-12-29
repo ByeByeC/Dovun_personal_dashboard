@@ -1,3 +1,4 @@
+import { workspaceKey } from '../paired-workspace.js';
 import { isEditorRuntimeActive } from '../task-editor-runtime.js';
 import { DocumentDraftStore } from './draft-store.js';
 import { documentTransport } from './api.js';
@@ -8,8 +9,8 @@ let deviceId: string | null = null;
 function documentDeviceId() {
   if (deviceId) return deviceId;
   try {
-    deviceId = localStorage.getItem('dovun.documents.device');
-    if (!deviceId) { deviceId = crypto.randomUUID(); localStorage.setItem('dovun.documents.device', deviceId); }
+    deviceId = localStorage.getItem(workspaceKey('dovun.documents.device'));
+    if (!deviceId) { deviceId = crypto.randomUUID(); localStorage.setItem(workspaceKey('dovun.documents.device'), deviceId); }
   } catch {
     // Device identity is not an authorization grant. Missing persistence is exposed by the draft store itself.
     // IndexedDB itself is isolated per browser profile/device. A stable fallback preserves recovery if

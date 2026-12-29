@@ -1,5 +1,8 @@
 #[macro_use]
 mod i18n;
+mod desktop_login;
+mod startup;
+use startup::{Phase, Problem, Startup};
 
 use std::fs::{self, OpenOptions};
 use std::io::{BufRead, BufReader, Read, Write};
@@ -8,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -250,13 +253,23 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
         .manage(ServerProcess(Mutex::new(None)))
+        .manage(Startup::default())
+        .manage(desktop_login::DesktopLogin::default())
         .manage(NodeProcess(Mutex::new(None)))
-        .invoke_handler(tauri::generate_handler![launcher_config_get, launcher_config_set, launcher_retry, desktop_notify])
+        .invoke_handler(tauri::generate_handler![launcher_config_get, launcher_config_set, launcher_status, launcher_retry, launcher_quit, desktop_notify, desktop_login::desktop_session_ticket])
         .setup(|app| {
             // No WebView exists yet: restore storage before its first origin is opened.
-            if let Err(message) = prepare_browser_profile(app.handle()) {
+            if prepare_browser_profile(app.handle()).is_err() {
                 let handle = app.handle().clone();
-                app.dialog().message(&message).title("Dovun · Restore local state").show(move |_| handle.exit(1));
+                let message = if obsolete_data_override(std::env::var_os("DOVUN_DATA_DIR"), std::env::var_os("WWA_DATA_DIR")).is_err() {
+                    tr!("检测到旧版数据目录设置。请先备份原目录，确认 DOVUN_DATA_DIR 指向正确位置后重试。", "An old data folder setting was found. Back up the original folder and check DOVUN_DATA_DIR before retrying.")
+                } else {
+                    tr!("无法准备本机浏览器资料。请退出旧版应用，检查目录权限和备份后重试。", "Could not prepare local browser data. Quit the previous app and check folder permissions and backups before retrying.")
+                };
+                app.dialog().message(message).title("Dovun")
+                    .buttons(tauri_plugin_dialog::MessageDialogButtons::OkCancelCustom(
+                        tr!("重试", "Retry"), tr!("退出 Dovun", "Quit Dovun")))
+                    .show(move |retry| if retry { handle.request_restart(); } else { handle.exit(1); });
                 return Ok(());
             }
             // Its exit hook writes state even without windows; register only after restoration.
@@ -273,24 +286,22 @@ pub fn run() {
                 install_main_window_shortcuts(&window)?;
                 let _ = window.set_min_size(Some(LogicalSize::new(578.0, 640.0)));
                 let _ = window.show();
-                let _ = SPLASH_URL.set(window.url().unwrap_or_else(|_| "index.html".parse().expect("splash url")));
+                if let Ok(url) = window.url() {
+                    if startup::is_splash(window.label(), &url) { let _ = SPLASH_URL.set(url); }
+                }
                 let window_for_close = window.clone();
                 window.on_window_event(move |event| {
                     if let WindowEvent::CloseRequested { api, .. } = event {
                         api.prevent_close();
-                        let _ = window_for_close.hide();
+                        if window_for_close.url().is_ok_and(|url| startup::is_splash(window_for_close.label(), &url)) {
+                            window_for_close.app_handle().exit(0);
+                        } else {
+                            let _ = window_for_close.hide();
+                        }
                     }
                 });
             }
-            let handle = app.handle().clone();
-            thread::spawn(move || {
-                if let Err(message) = launch(&handle) {
-                    show_message(&handle, message);
-                    return;
-                }
-                // Independent of the workspace mode: a paired executor always comes up with the app.
-                start_node_agent(&handle);
-            });
+            start_launch(app.handle());
             Ok(())
         })
         .build(tauri::generate_context!())
@@ -298,15 +309,16 @@ pub fn run() {
         .run(|app, event| match event {
             RunEvent::ExitRequested { api, code, .. } => {
                 let on_splash = app.get_webview_window("main").and_then(|window| window.url().ok())
-                    .is_some_and(|url| SPLASH_URL.get() == Some(&url));
+                    .is_some_and(|url| startup::is_splash("main", &url));
                 if !on_splash && !EXIT_READY.load(Ordering::SeqCst) && !matches!(code, Some(code) if code != 0) {
                     api.prevent_exit();
                     request_editor_flush(app);
                 }
             }
             RunEvent::Exit => {
+                app.state::<Startup>().transition(Phase::Exiting);
                 stop_node_agent(app);
-                stop_server(app);
+                let _ = startup::stop(&app.state::<ServerProcess>());
             }
             #[cfg(target_os = "macos")]
             RunEvent::Reopen { .. } => {
@@ -320,21 +332,46 @@ pub fn run() {
         });
 }
 
-fn launch(app: &AppHandle) -> Result<(), String> {
-    prepare_data(app)?;
-    let data = data_dir()?;
-    prepare_origin_state(app, &data)?;
-    // Every launch uses the durable local replica. Cloud pairing lives in Sync settings.
-    launch_local(app, &data)
+fn start_launch(app: &AppHandle) {
+    let app = app.clone();
+    thread::spawn(move || {
+        let startup = app.state::<Startup>();
+        match launch(&app) {
+            Ok(pid) => {
+                if startup.transition(Phase::Ready) {
+                    watch_restart_codes(&app, pid);
+                    start_node_agent(&app);
+                }
+            }
+            Err(problem) => {
+                // Only publish a retryable failure after our own child is gone.
+                if startup.fail(&app.state::<ServerProcess>(), problem) {
+                    if let Some(window) = app.get_webview_window("main") {
+                        if !window.url().is_ok_and(|url| startup::is_splash(window.label(), &url)) {
+                            if let Some(url) = SPLASH_URL.get() { let _ = window.navigate(url.clone()); }
+                        }
+                        let _ = window.show();
+                    }
+                }
+            }
+        }
+    });
 }
 
-fn launch_local(app: &AppHandle, data: &Path) -> Result<(), String> {
-    if let Some(message) = port_busy_message(probe_port(DESKTOP_PORT), DESKTOP_PORT) {
-        return Err(message);
-    }
-    let (node, server, client) = bundled_paths(app)?;
+fn launch(app: &AppHandle) -> Result<u32, Problem> {
+    let data = data_dir().map_err(|_| Problem::DataUnavailable)?;
+    let startup = app.state::<Startup>();
+    let server_process = app.state::<ServerProcess>();
+    startup::stop(&server_process)?;
+    startup.preflight(&data, DESKTOP_PORT)?;
+    let (node, server, client) = bundled_paths(app).map_err(|_| Problem::Installation)?;
+    prepare_data(app).map_err(|_| Problem::DataUnavailable)?;
+    // Migration may have just restored a database. Keep retries on that target.
+    startup.check_database(&data)?;
+    prepare_origin_state(app, &data).map_err(|_| Problem::Migration)?;
+    let database = database_file(&data).map_err(|_| Problem::Migration)?;
     for directory in ["knowledge-blobs", "runner", "workspace", "logs", "bin"] {
-        fs::create_dir_all(data.join(directory)).map_err(|error| tr!("无法创建数据目录：{error}", "Could not create the data folder: {error}"))?;
+        fs::create_dir_all(data.join(directory)).map_err(|_| Problem::DataUnavailable)?;
     }
     let log = data.join("logs/server.log");
     let mut command = Command::new(&node);
@@ -345,10 +382,12 @@ fn launch_local(app: &AppHandle, data: &Path) -> Result<(), String> {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .env("DOVUN_PACKAGED", "1")
+        .env("DOVUN_SERVER_MODE", "0")
+        .env("DOVUN_CONTAINER", "0")
         .env("PORT", DESKTOP_PORT.to_string())
         .env("CLIENT_ORIGIN", format!("http://127.0.0.1:{DESKTOP_PORT}"))
-        .env("DOVUN_DATA_DIR", data)
-        .env("DATABASE_URL", format!("file:{}", database_file(data)?.display()))
+        .env("DOVUN_DATA_DIR", &data)
+        .env("DATABASE_URL", format!("file:{}", database.display()))
         .env("KNOWLEDGE_STORAGE_ROOT", data.join("knowledge-blobs"))
         .env("DOVUN_RUNNER_DIR", data.join("runner"))
         .env("AGENT_WORKSPACE_ROOT", data.join("workspace"))
@@ -356,52 +395,23 @@ fn launch_local(app: &AppHandle, data: &Path) -> Result<(), String> {
         .env_remove("NODE_OPTIONS");
     #[cfg(windows)]
     command.creation_flags(CREATE_NO_WINDOW);
-    let mut child = command.spawn().map_err(|error| tr!("无法启动本机服务：{error}", "Could not start the local service: {error}"))?;
-    let stdout = child.stdout.take().ok_or_else(|| tr!("无法读取服务输出", "Could not read the service output"))?;
-    let stderr = child.stderr.take().ok_or_else(|| tr!("无法读取服务错误输出", "Could not read the service error output"))?;
-    app.state::<ServerProcess>().0.lock().expect("server lock").replace(child);
-    watch_restart_codes(app);
-    let recent = Arc::new(Mutex::new(String::new()));
-    let logged = recent.clone();
-    let error_log = log.clone();
-    thread::spawn(move || {
-        for line in BufReader::new(stderr).lines() {
-            let Ok(line) = line else { break };
-            *logged.lock().expect("stderr lock") = line.clone();
-            append_log(&error_log, &line);
-        }
-    });
-    let (sender, receiver) = mpsc::channel();
-    let output_log = log.clone();
-    thread::spawn(move || {
-        for line in BufReader::new(stdout).lines() {
-            let Ok(line) = line else { break };
-            if line.contains("Open workspace:") {
-                let _ = sender.send(line);
-            } else {
-                append_log(&output_log, &line);
-            }
-        }
-    });
-    let line = receiver.recv_timeout(Duration::from_secs(60)).map_err(|_| {
-        let detail = recent.lock().expect("stderr lock").clone();
-        let status = app.state::<ServerProcess>().0.lock().expect("server lock").as_mut().and_then(|child| child.try_wait().ok().flatten());
-        match status {
-            Some(status) => tr!("本机服务已退出（{status}）。{detail}", "The local service exited ({status}). {detail}"),
-            None => tr!("本机服务没有在 60 秒内完成启动。{detail}", "The local service did not finish starting within 60 seconds. {detail}"),
-        }
+    let handle = app.clone();
+    let pid = startup::start_service(&startup, &server_process, &mut command, log, Duration::from_secs(60), move |sequence| {
+        handle.state::<desktop_login::DesktopLogin>().acknowledge(sequence);
     })?;
-    println!("{line}");
-    let url = line.trim().trim_start_matches("Open workspace: ").trim().to_string();
-    open_workspace(app, url);
-    Ok(())
+    // Mark the launch ready only after the WebView accepted navigation. A
+    // rejected navigation must leave the splash with a retryable failure.
+    if startup.phase() != Phase::Starting { return Err(Problem::ServiceExited); }
+    open_workspace(app, format!("http://127.0.0.1:{DESKTOP_PORT}/?launcher=1"))
+        .map_err(|_| Problem::Installation)?;
+    Ok(pid)
 }
 
 fn launch_remote(app: &AppHandle, remote_url: &str) -> Result<(), String> {
     let url = remote_url.trim_end_matches('/');
     probe_remote(url)?;
     LAUNCH_CONFIRMED.store(false, Ordering::SeqCst);
-    open_workspace(app, format!("{url}/?launcher=1"));
+    open_workspace(app, format!("{url}/?launcher=1"))?;
     // The remote page confirms itself by redirecting to /dovun-launcher-done, which
     // on_navigation cancels. If nothing confirms in time, the address probably is
     // not a Dovun server.
@@ -464,24 +474,39 @@ fn launcher_config_set(app: AppHandle, mode: String, remote_url: String) -> Resu
     write_launcher_config(&data_dir()?, &config)
 }
 
+fn require_splash(window: &tauri::WebviewWindow) -> Result<(), ()> {
+    let url = window.url().map_err(|_| ())?;
+    if !startup::is_splash(window.label(), &url) { return Err(()); }
+    let _ = SPLASH_URL.set(url);
+    Ok(())
+}
+
 #[tauri::command]
-fn launcher_retry(app: AppHandle) -> Result<(), String> {
-    stop_server(&app);
-    let handle = app.clone();
-    thread::spawn(move || {
-        if let Err(message) = launch(&handle) {
-            show_message(&handle, message);
-            return;
-        }
-        start_node_agent(&handle);
-    });
+async fn launcher_status(window: tauri::WebviewWindow) -> Result<Phase, ()> {
+    require_splash(&window)?;
+    Ok(window.state::<Startup>().phase())
+}
+
+#[tauri::command]
+async fn launcher_retry(window: tauri::WebviewWindow) -> Result<(), ()> {
+    require_splash(&window)?;
+    if !window.state::<Startup>().retry() { return Err(()); }
+    start_launch(window.app_handle());
+    Ok(())
+}
+
+#[tauri::command]
+async fn launcher_quit(window: tauri::WebviewWindow) -> Result<(), ()> {
+    require_splash(&window)?;
+    window.state::<Startup>().transition(Phase::Exiting);
+    window.app_handle().exit(0);
     Ok(())
 }
 
 /// Returns the window to the bundled splash page with the mode picker open.
 fn open_launcher(app: &AppHandle) {
     let Some(window) = app.get_webview_window("main") else { return };
-    let mut target = SPLASH_URL.get().cloned().unwrap_or_else(|| "index.html".parse().expect("splash url"));
+    let Some(mut target) = SPLASH_URL.get().cloned() else { return };
     target.set_query(Some("switch=1"));
     let _ = window.navigate(target);
     let _ = window.show();
@@ -489,28 +514,18 @@ fn open_launcher(app: &AppHandle) {
 
 /// A snapshot import restarts the server with exit code 75; bring it straight
 /// back up so the workspace reconnects without an app restart.
-fn watch_restart_codes(app: &AppHandle) {
+fn watch_restart_codes(app: &AppHandle, pid: u32) {
     let handle = app.clone();
     thread::spawn(move || loop {
         thread::sleep(Duration::from_millis(500));
         let Some(state) = handle.try_state::<ServerProcess>() else { return };
-        let status = {
-            let mut guard = state.0.lock().expect("server lock");
-            match guard.as_mut() {
-                Some(child) => child.try_wait().ok().flatten(),
-                None => return,
-            }
-        };
-        let Some(status) = status else { continue };
-        if status.code() != Some(75) { return; }
-        handle.state::<ServerProcess>().0.lock().expect("server lock").take();
-        match data_dir() {
-            Ok(data) => {
-                if let Err(message) = launch_local(&handle, &data) {
-                    show_message(&handle, message);
-                }
-            }
-            Err(message) => show_message(&handle, message),
+        let mut guard = state.0.lock().expect("server lock");
+        let Some(child) = guard.as_mut().filter(|child| child.id() == pid) else { return };
+        let Ok(Some(status)) = child.try_wait() else { continue };
+        guard.take();
+        drop(guard);
+        if status.code() == Some(75) && handle.state::<Startup>().restart() {
+            start_launch(&handle);
         }
         return;
     });
@@ -612,16 +627,31 @@ fn prepare_origin_state(app: &AppHandle, data: &Path) -> Result<(), String> {
     let (node, server, _) = bundled_paths(app)?;
     let mut command = Command::new(node);
     command.arg(server.join("dist/profile-origin-migrate.js")).arg(data)
-        .stdout(Stdio::piped()).stderr(Stdio::piped());
+        .stdout(Stdio::piped()).stderr(Stdio::null());
     #[cfg(windows)]
     command.creation_flags(CREATE_NO_WINDOW);
     let mut child = command.spawn().map_err(|error| error.to_string())?;
-    let stdout = child.stdout.take().ok_or("Cannot read migration output")?;
+    let navigation = child.stdout.take().ok_or_else(|| "Cannot read migration output".to_string())
+        .and_then(|stdout| navigate_origin_state(app, stdout));
+    if navigation.is_err() {
+        // The migration helper also holds the local port. Do not leave it
+        // behind on an invalid response, a failed navigation or a timeout.
+        let _ = child.kill();
+    }
+    let status = child.wait().map_err(|error| error.to_string())?;
+    navigation?;
+    if !status.success() { return Err("Browser migration failed".into()); }
+    Ok(())
+}
+
+fn navigate_origin_state(app: &AppHandle, stdout: impl Read) -> Result<(), String> {
     let mut first = String::new();
     BufReader::new(stdout).read_line(&mut first).map_err(|error| error.to_string())?;
     if !first.trim().is_empty() {
         let url = Url::parse(first.trim()).map_err(|_| "Invalid browser migration address")?;
-        if url.host_str() != Some("127.0.0.1") || url.port() != Some(47316) { let _ = child.kill(); return Err("Invalid browser migration origin".into()); }
+        if url.scheme() != "http" || url.host_str() != Some("127.0.0.1") || url.port() != Some(47316) {
+            return Err("Invalid browser migration origin".into());
+        }
         let handle = app.clone();
         let (sender, receiver) = mpsc::channel();
         app.run_on_main_thread(move || {
@@ -629,10 +659,8 @@ fn prepare_origin_state(app: &AppHandle, data: &Path) -> Result<(), String> {
                 .and_then(|window| window.navigate(url).map_err(|error| error.to_string()));
             let _ = sender.send(result);
         }).map_err(|error| error.to_string())?;
-        if let Err(error) = receiver.recv_timeout(Duration::from_secs(15)).map_err(|error| error.to_string())? { let _ = child.kill(); return Err(error); }
+        receiver.recv_timeout(Duration::from_secs(15)).map_err(|error| error.to_string())??;
     }
-    let output = child.wait_with_output().map_err(|error| error.to_string())?;
-    if !output.status.success() { return Err(String::from_utf8_lossy(&output.stderr).trim().to_string()); }
     Ok(())
 }
 
@@ -686,27 +714,10 @@ fn shell_quote(path: &Path) -> String {
     format!("'{}'", path.display().to_string().replace('\'', "'\\''"))
 }
 
-fn open_workspace(app: &AppHandle, url: String) {
-    let handle = app.clone();
-    let _ = app.run_on_main_thread(move || {
-        if let Some(window) = handle.get_webview_window("main") {
-            let _ = window.set_min_size(Some(LogicalSize::new(578.0, 640.0)));
-            let Ok(parsed) = url.parse::<tauri::Url>() else { return };
-            let _ = window.navigate(parsed);
-        }
-    });
-}
-
-fn show_message(app: &AppHandle, message: String) {
-    show_launch_error(app, message.clone());
-    let handle = app.clone();
-    let _ = app.run_on_main_thread(move || {
-        if let Some(window) = handle.get_webview_window("main") {
-            let text = serde_json::to_string(&message).unwrap_or_else(|_| format!("{:?}", tr!("启动失败", "Launch failed")));
-            let _ = window.eval(&format!("const status = document.getElementById('status'); if (status) status.textContent = {text};"));
-        }
-        handle.dialog().message(&message).title("Dovun").blocking_show();
-    });
+fn open_workspace(app: &AppHandle, url: String) -> Result<(), String> {
+    let window = app.get_webview_window("main").ok_or("Missing main window")?;
+    let parsed = Url::parse(&url).map_err(|_| "Invalid workspace address")?;
+    window.navigate(parsed).map_err(|_| "Failed to open workspace".into())
 }
 
 /// Renders the error with recovery buttons when the splash page is on screen.
@@ -720,25 +731,6 @@ fn show_launch_error(app: &AppHandle, message: String) {
     });
 }
 
-fn stop_server(app: &AppHandle) {
-    let Some(state) = app.try_state::<ServerProcess>() else { return };
-    let Some(mut child) = state.0.lock().expect("server lock").take() else { return };
-    drop(child.stdin.take());
-    let started = Instant::now();
-    loop {
-        match child.try_wait() {
-            Ok(Some(_)) => return,
-            Ok(None) if started.elapsed() > Duration::from_secs(2) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return;
-            }
-            Ok(None) => thread::sleep(Duration::from_millis(50)),
-            Err(_) => return,
-        }
-    }
-}
-
 enum PortUser {
     Free,
     Wwa,
@@ -748,18 +740,22 @@ enum PortUser {
 /// Distinguish our own loopback server from an unrelated program so the busy message can point at the right fix.
 fn probe_port(port: u16) -> PortUser {
     let address = format!("127.0.0.1:{port}");
+    if std::net::TcpListener::bind(&address).is_ok() { return PortUser::Free; }
     let Ok(mut stream) = TcpStream::connect_timeout(&address.parse().expect("loopback address"), Duration::from_millis(300)) else {
-        return PortUser::Free;
+        return PortUser::Foreign;
     };
     // The session route answers without a login and its JSON only comes from this server.
     let request = format!("GET /api/v1/auth/session HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n");
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
     if stream.write_all(request.as_bytes()).is_err() {
         return PortUser::Foreign;
     }
     let mut response = String::new();
     let mut buffer = [0_u8; 2048];
+    let deadline = Instant::now() + Duration::from_secs(2);
     loop {
+        let Some(remaining) = deadline.checked_duration_since(Instant::now()) else { break };
+        if stream.set_read_timeout(Some(remaining)).is_err() { break; }
         match stream.read(&mut buffer) {
             Ok(0) => break,
             Ok(size) => {
@@ -1220,7 +1216,12 @@ fn stop_node_agent(app: &AppHandle) {
 }
 
 fn append_log(path: &Path, line: &str) {
-    if line.contains("owner-token") { return; }
+    let lower = line.to_ascii_lowercase();
+    if ["owner-token", "ownerkey", "owner_key", "owner access key", "bootstraptoken",
+        "dovun-login ", "dovun_session", "authorization:", "bearer ", "csrftoken",
+        "x-csrf-token", "password="].iter().any(|key| lower.contains(key))
+        || lower.split(|c: char| !c.is_ascii_hexdigit()).any(|part| part.len() == 64)
+    { return; }
     if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(path) {
         let _ = writeln!(file, "{line}");
     }
@@ -1229,6 +1230,18 @@ fn append_log(path: &Path, line: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn diagnostic_log_drops_credentials() {
+        let path = std::env::temp_dir().join(format!("dovun-log-test-{}", std::process::id()));
+        for line in ["owner-token=hidden", "dovun-login 7 secret", "Authorization: Bearer secret",
+            "bootstrapToken: hidden", "Owner access key: hidden", &"f".repeat(64)] {
+            append_log(&path, line);
+        }
+        append_log(&path, "ready");
+        assert_eq!(fs::read_to_string(&path).unwrap().trim(), "ready");
+        fs::remove_file(path).unwrap();
+    }
 
     #[test]
     fn failed_preparation_retries_and_only_success_is_cached() {

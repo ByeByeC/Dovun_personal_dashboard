@@ -114,8 +114,9 @@ def fake_docker(root, args):
             tree = root / "candidate"
             shutil.copytree(root / "base", tree, symlinks=True)
             instructions = (Path(context) / "Dockerfile").read_text().splitlines()
-            assert instructions[:3] == [f"FROM {BASE_TAG}", "ARG DOVUN_REVISION", "ENV DOVUN_REVISION=${DOVUN_REVISION}"], instructions
-            for line in instructions[3:]:
+            revision = label.split("=", 1)[1]
+            assert instructions[:2] == [f"FROM {BASE_TAG}", f"ENV DOVUN_REVISION={revision}"], instructions
+            for line in instructions[2:]:
                 if line.startswith("RUN "):
                     rm, flags, end, *paths = json.loads(line[4:])
                     assert [rm, flags, end] == ["rm", "-rf", "--"]
@@ -199,6 +200,7 @@ def fake_docker(root, args):
 
 def fake_curl(root, args):
     assert args[-1].startswith(PUBLIC_ORIGIN + "/") and "--noproxy" in args
+    assert "--compressed" in args
     assert (root / "active").read_text() == "running"
     assert not (root / "releases" / "rc" / "receipt.json").exists()
     path = args[-1].removeprefix(PUBLIC_ORIGIN)

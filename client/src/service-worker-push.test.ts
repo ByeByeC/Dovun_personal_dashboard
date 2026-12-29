@@ -9,7 +9,7 @@ const origin = 'https://app.example.test';
 
 type Client = { url: string; focus: () => Promise<void>; postMessage: (message: unknown) => void };
 
-function loadWorker(clients: Client[]) {
+function loadWorker(clients: Client[], fetch = vi.fn(), caches = {}) {
   const handlers = new Map<string, (event: any) => void>();
   const shown: Array<{ title: string; options: any }> = [];
   const opened: string[] = [];
@@ -22,9 +22,55 @@ function loadWorker(clients: Client[]) {
       openWindow: async (url: string) => { opened.push(url); return null; },
     },
   };
-  vm.runInContext(source, vm.createContext({ self, URL, URLSearchParams, TextEncoder, Response, Headers, crypto, caches: {}, console, fetch: vi.fn(), Promise }));
+  vm.runInContext(source, vm.createContext({ self, URL, URLSearchParams, TextEncoder, Response, Headers, crypto, caches, console, fetch, Promise, SHELL: 'private', ASSETS: [] }));
   return { handlers, shown, opened };
 }
+
+describe('workspace navigation before the mobile worker takes control', () => {
+  function navigate(path: string, fetch: ReturnType<typeof vi.fn>, open = vi.fn()) {
+    const worker = loadWorker([], fetch, { open });
+    const request = { url: origin + path, mode: 'navigate', method: 'GET' };
+    const respondWith = vi.fn();
+    worker.handlers.get('fetch')!({ request, respondWith, waitUntil: vi.fn() });
+    expect(respondWith).toHaveBeenCalledTimes(1);
+    expect(fetch).toHaveBeenCalledWith(request);
+    return respondWith.mock.calls[0][0] as Promise<Response>;
+  }
+
+  it.each(['/phone/mobile.html', '/mobile.html', '/preview/mobile.html?from=bookmark'])(
+    'never serves a private cached document at %s', async path => {
+      const open = vi.fn();
+      const offline = await navigate(path, vi.fn().mockRejectedValue(Error('offline')), open);
+      expect(open).not.toHaveBeenCalled();
+      expect(offline.status).toBe(503);
+      expect(offline.headers.get('cache-control')).toBe('no-store');
+      expect(offline.headers.get('content-type')).toMatch(/^text\/plain/);
+      expect(await offline.text()).toMatch(/联网后重新打开.*reopen/is);
+    });
+
+  it('preserves the online phone response and the offline private home', async () => {
+    const mobile = new Response('mobile');
+    expect(await navigate('/phone/mobile.html', vi.fn().mockResolvedValue(mobile))).toBe(mobile);
+    const home = new Response('private');
+    const match = vi.fn().mockResolvedValue(home);
+    const open = vi.fn().mockResolvedValue({ match });
+    expect(await navigate('/', vi.fn().mockRejectedValue(Error('offline')), open)).toBe(home);
+    expect(match).toHaveBeenCalledWith('/index.html');
+  });
+
+  it.each(['evicted', 'unreadable'])('explains how to reopen an %s private shell without leaking either workspace', async mode => {
+    const open = mode === 'evicted' ? vi.fn().mockResolvedValue({ match: async () => undefined })
+      : vi.fn().mockRejectedValue(Error('unavailable'));
+    const result = await navigate('/', vi.fn().mockRejectedValue(Error('offline')), open);
+    expect(result.status).toBe(503);
+    expect(result.headers.get('cache-control')).toBe('no-store');
+    expect(result.headers.get('content-type')).toMatch(/^text\/plain/);
+    expect(result.headers.get('content-security-policy')).toBe("default-src 'none'");
+    const text = await result.text();
+    expect(text).toMatch(/工作区.*联网后刷新.*不要清除站点数据.*refresh/is);
+    expect(text).not.toMatch(/手机|<script/);
+  });
+});
 
 async function dispatch(handlers: Map<string, (event: any) => void>, name: string, event: any) {
   let waiting: Promise<unknown> | undefined;

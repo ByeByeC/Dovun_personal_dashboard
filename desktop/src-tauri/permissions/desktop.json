@@ -1,0 +1,27 @@
+{
+  "permission": [
+    {
+      "identifier": "allow-desktop-login",
+      "description": "Ask the desktop's own running child for a one-time local session.",
+      "commands": {
+        "allow": [
+          "desktop_session_ticket"
+        ]
+      }
+    },
+    {
+      "identifier": "allow-bundled-launcher",
+      "description": "Keep the existing local app commands available to the bundled launcher.",
+      "commands": {
+        "allow": [
+          "launcher_status",
+          "launcher_retry",
+          "launcher_quit",
+          "launcher_config_get",
+          "launcher_config_set",
+          "desktop_notify"
+        ]
+      }
+    }
+  ]
+}

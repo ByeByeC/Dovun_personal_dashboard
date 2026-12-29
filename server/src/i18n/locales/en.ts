@@ -2,6 +2,9 @@
 // (template literals use positional {0} placeholders); see scripts/server-messages.mjs.
 // Keep this object JSON-compatible: `npm run i18n:check` parses it and checks it against the sources.
 export const en: Record<string, string> = {
+  "此功能仅供未绑定服务器的本机工作区使用": "This feature is available only in a local workspace without a server connection",
+  "模型配置已变化，请确认后再发送": "The model settings changed. Review them before sending",
+  "生成失败，请检查模型配置后重试": "Could not generate a reply. Check your model settings and try again",
   "目标参数格式无效。请核对电脑、完整路径和 Harness，只使用用户明确选择的电脑和位置编号，不要用名称或路径代替编号。": "Invalid target arguments. Check the computer, full path, and Harness. Use only computer and location IDs selected by the user. Names and paths cannot replace IDs.",
   "请在当前消息明确交代要交给哪个 Harness 执行什么工作。引用、讨论或仅回复确认不会生成方案。": "Say what you want the Harness to do in this message. Quotes, discussion, or a confirmation alone will not create a plan.",
   "工具参数与原消息不一致。请核对候选的电脑、路径和 Harness，确认无误后用该项的选择前缀接上工作内容重新发送。": "The tool arguments conflict with the original message. Check the computer, path, and Harness, then send the selected prefix followed by the work to do.",
@@ -384,6 +387,9 @@ export const en: Record<string, string> = {
   "同步协议版本不一致，请先升级到同一版本": "Sync protocol versions differ. Upgrade both sides to the same version first",
   "同步地址只接受 https 或本机 http": "Sync address must be https, or http on this computer",
   "同步设备凭据无效": "Sync device credential is invalid",
+  "当前绑定已变化或无法从本机解除，请刷新后核对": "The connection changed or cannot be removed here. Refresh and check the current server.",
+  "仍有修改没有同步到服务器，请先同步再解除绑定": "Sync pending changes before disconnecting this computer.",
+  "仍有任务正在执行，请等任务结束后再解除绑定": "Wait for running jobs to finish before disconnecting.",
   "同步操作无效": "Sync operation is invalid",
   "同步绑定无效": "Sync binding is invalid",
   "服务器未接受同步凭据，请核对后重试": "The server rejected the sync credential. Check it and try again.",

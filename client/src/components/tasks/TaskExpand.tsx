@@ -28,6 +28,7 @@ import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover
 import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectTrigger, SelectValue } from '@/components/ui/select.js';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog.js';
 import { TaskActivityDialog } from './TaskActivityDialog.js';
+import { TaskQuestion } from './TaskQuestion.js';
 import { TaskMenu, type TaskActionProps } from './TaskActionsMenu.js';
 import { OrchestrationButton } from '@/components/orchestration/OrchestrationPanel.js';
 import { AiHistoryDialog } from '@/components/orchestration/AiHistoryDialog.js';
@@ -75,6 +76,7 @@ type EditContext = {
   onComposeStart: () => void;
   onComposeEnd: () => void;
   textStatus: SaveStatus;
+  textSaved: boolean;
   textRecord: TaskTextDraftV1 | null;
   /** 已按可信文字或本地草稿建立记录；为 false 时标题/正文不接受输入。 */
   textReady: boolean;
@@ -132,6 +134,12 @@ export const TaskExpand = forwardRef<TaskDetailHandle, Props>(function TaskExpan
   const [acknowledgeConflict, setAcknowledgeConflict] = useState(false);
   const [textRecord, setTextRecord] = useState<TaskTextDraftV1 | null>(null);
   const [textStatus, setTextStatus] = useState<SaveStatus>('clean');
+  const [confirmedText, setConfirmedText] = useState<{ taskId: string; version: number } | null>(null);
+  useEffect(() => {
+    if (!confirmedText) return;
+    const timer = window.setTimeout(() => setConfirmedText(null), 1500);
+    return () => window.clearTimeout(timer);
+  }, [confirmedText]);
   const [staleBranches, setStaleBranches] = useState<TaskTextDraftV1[]>([]);
   const seeded = useRef(false);
   const openDescription = useRef<() => void>(() => {});
@@ -178,6 +186,8 @@ export const TaskExpand = forwardRef<TaskDetailHandle, Props>(function TaskExpan
     const unsubscribe = coordinator.subscribe(id, (event) => {
       setTextRecord(event.record);
       setTextStatus(event.status);
+      if (event.saved && event.record) setConfirmedText({ taskId: id, version: event.record.recordVersion });
+      else if (event.status !== 'clean') setConfirmedText(null);
       textDirtyRef.current = event.status !== 'clean';
     });
     return unsubscribe;
@@ -421,6 +431,7 @@ export const TaskExpand = forwardRef<TaskDetailHandle, Props>(function TaskExpan
     task: taskRef.current,
     openDescription,
     textStatus, textRecord,
+    textSaved: confirmedText?.taskId === id && confirmedText.version === textRecord?.recordVersion,
     textReady,
     resolveKeepMine: () => coordinator?.resolveConflictsKeepMine(id),
     resolveKeepRemote: () => coordinator?.resolveConflictsKeepRemote(id),
@@ -616,7 +627,7 @@ export function TaskExpandBody({ fill = false, section = 'details' }: { fill?: b
       <StartFocusButton />
     </div>
     <div hidden={section !== 'details'} className="dovun-detail-writing">{edit.textReady && <TaskDescription key={edit.taskId} taskId={edit.taskId} value={edit.draft.description} readonly={edit.readonly} fill={fill} openDescription={edit.openDescription} onEdit={(description) => edit.updateText({ description })} onComposeStart={edit.onComposeStart} onComposeEnd={edit.onComposeEnd} onOpenLinkedTask={(taskId) => { void edit.openLinkedTask(taskId); }} />}
-    <SaveStatusRow status={edit.textStatus} taskId={edit.taskId} /></div>
+    <SaveStatusRow status={edit.textStatus} taskId={edit.taskId} saved={edit.textSaved} /></div>
     <div hidden={section === 'context'}><TaskMaterials taskId={edit.taskId} topicId={edit.task?.topicId ?? null} description={edit.draft.description} readonly={edit.readonly} saveText={edit.saveText} onOpenLinkedTask={edit.openLinkedTask} /></div>
     <div hidden={section !== 'details'} className="mt-3 shrink-0"><SubtasksSection /></div>
 
@@ -819,11 +830,18 @@ function DetailFrame({ presentation, panelSlot, children }: { presentation: 'pan
   </>;
 }
 
+function AskAboutThisTask() {
+  const edit = useEdit();
+  if (!edit.textReady || edit.readonly) return null;
+  return <TaskQuestion taskId={edit.taskId} title={edit.draft.title} description={edit.draft.description} />;
+}
+
 function TaskAssistantActions({ showAssistant = true, menu }: { showAssistant?: boolean; menu: TaskDetailMenu }) {
   const { t } = useTranslation('tasks');
   const edit = useEdit();
   const [history, setHistory] = useState(false);
   return <div className="flex flex-wrap gap-2 pb-2">
+    {showAssistant && <AskAboutThisTask />}
     {showAssistant && <Button size="sm" variant="ghost" onClick={() => askAssistant()}>{t('taskExpand.assistant')}</Button>}
     <Button size="sm" variant="ghost" onMouseDown={(event) => event.preventDefault()} onClick={() => askAssistant({ kind: 'draft', title: edit.draft.title || t('taskExpand.currentDraft'), text: `${edit.draft.title}\n\n${edit.draft.description}`, taskId: edit.taskId, unsaved: true })}>{t('taskExpand.withDraft')}</Button>
     <Button size="sm" variant="ghost" data-testid="task-ai-history" onClick={() => setHistory(true)}>{t('taskExpand.aiHistory')}</Button>
@@ -887,7 +905,7 @@ export const TaskDetailPane = forwardRef<TaskDetailHandle, Omit<Props, 'children
           <div data-testid="task-detail-title-row" className="flex min-w-0 items-start gap-2">{showClose && <CloseDetailButton />}<TaskStatusCheckbox /><TaskTitleSlot /><ActivityButton onOpen={() => setActivity(true)} /></div>
         </header>
         <div ref={panel} role="tabpanel" id={`detail-panel-${props.id}`} aria-labelledby={`detail-tab-${props.id}-${section}`} className="min-h-0 flex-1 overflow-y-auto px-5 pb-5"><TaskExpandBody fill section={section} /></div>
-        {presentation === 'panel' && <footer className="dovun-task-assistant-footer"><Button onClick={() => askAssistant()}>{t('workRail.askAssistant')}</Button></footer>}
+        {presentation === 'panel' && <footer className="dovun-task-assistant-footer gap-2"><AskAboutThisTask /><Button onClick={() => askAssistant()}>{t('workRail.askAssistant')}</Button></footer>}
       </div>
     </DetailFrame>
     <TaskActivityDialog taskId={props.id} open={activity} onOpenChange={setActivity} />

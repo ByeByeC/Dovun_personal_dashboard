@@ -2,7 +2,7 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import supertest from 'supertest';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { app } from './app.js';
 import { createOwnerBootstrapToken, mcpLoopbackHeaders, resetLoginRateLimiter, resetOwnerKeyCache, resolveOwnerKeyHash } from './application/security.js';
 
@@ -169,14 +169,17 @@ describe('server mode owner key resolution', () => {
     process.env.DOVUN_SERVER_MODE = '1';
     process.env.DOVUN_DATA_DIR = dataDirectory;
     delete process.env.DOVUN_OWNER_KEY;
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
     try {
       const first = resolveOwnerKeyHash();
       expect(typeof first).toBe('string');
       const stored = (await readFile(join(dataDirectory, 'owner-key'), 'utf8')).trim();
       expect(stored.length).toBeGreaterThanOrEqual(20);
+      expect(JSON.stringify(log.mock.calls).includes(stored)).toBe(false);
       resetOwnerKeyCache();
       expect(resolveOwnerKeyHash()).toBe(first);
     } finally {
+      log.mockRestore();
       await rm(dataDirectory, { recursive: true, force: true });
     }
   });

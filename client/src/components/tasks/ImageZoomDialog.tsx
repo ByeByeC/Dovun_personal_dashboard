@@ -1,3 +1,4 @@
+import { WorkspaceImage } from '@/components/shared/WorkspaceImage.js';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog.js';
@@ -161,7 +162,7 @@ function ZoomFrame({ src }: { src: string }) {
       onPointerCancel={() => { dragRef.current = null; setDragging(false); }}
       onContextMenu={(event) => event.preventDefault()}
     >
-      <img
+      <WorkspaceImage
         src={src}
         alt=""
         draggable={false}

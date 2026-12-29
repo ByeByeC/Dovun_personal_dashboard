@@ -260,9 +260,12 @@ def difference(base, target):
     }
 
 
-def build_context(context, base_ref, base, target, files, delta):
+def build_context(context, base_ref, base, target, files, delta, revision):
     context.mkdir()
-    instructions = [f"FROM {base_ref}", "ARG DOVUN_REVISION", "ENV DOVUN_REVISION=${DOVUN_REVISION}"]
+    # The base image already defines DOVUN_REVISION. It takes precedence over
+    # an ARG of the same name on subsequent incremental builds.
+    require(re.fullmatch(REVISION, revision), "Invalid runtime revision")
+    instructions = [f"FROM {base_ref}", f"ENV DOVUN_REVISION={revision}"]
     # Remove old entries first, including file/directory type changes.
     remove = set(delta["deleted"]) | {
         name for name in delta["changed"] if (base[name] is None) != (target[name] is None)
@@ -341,7 +344,7 @@ def publish(args, work):
     require(probe and Path(probe).is_file(), "A synthetic business probe is required")
     base_layers = image_layers(base_id)
     context = work / "context"
-    build_context(context, args.base, base, target, files, delta)
+    build_context(context, args.base, base, target, files, delta, args.revision)
     if args.client_dist is not None:
         verify("Supplied", scan("node", root=args.client_dist.absolute()), static_target, "client-dist")
         shutil.copytree(args.client_dist, context / "client-dist", symlinks=True)
@@ -364,7 +367,6 @@ def publish(args, work):
     require(container_identity(args.container) == original and image_id(args.base) == base_id,
             "Serving container or base tag changed during preparation")
     command("docker", "build", "--pull=false", "--network=none", "--memory=512m",
-            "--build-arg", f"DOVUN_REVISION={args.revision}",
             "--label", f"org.opencontainers.image.revision={args.revision}", "--tag", args.image,
             context, timeout=180, env=dict(os.environ, DOCKER_BUILDKIT="0"))
     candidate = image_id(args.image)

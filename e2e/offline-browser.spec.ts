@@ -1,3 +1,5 @@
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import { test, expect } from './fixtures.js';
 import { e2eDatabase, resetE2eDatabase } from './database.js';
 
@@ -35,7 +37,11 @@ test('offline create, completion and reload survive and converge without duplica
   await row.getByRole('checkbox', { name: '完成任务：离线新增并完成', exact: true }).click();
   await expect(page.getByText('已完成 · 1', { exact: true })).toBeVisible();
   await page.reload();
-  await expect(page.getByRole('heading', { name: '收集箱', exact: true })).toBeVisible();
+  // A network failure on WebKit can leave the initial session probe open
+  // until the API client's 15s timeout. The replica must open after that.
+  await expect(page.getByRole('heading', { name: '收集箱', exact: true })).toBeVisible({
+    timeout: simulateRadioOffline ? 5000 : 20_000,
+  });
   await page.getByText('已完成 · 1', { exact: true }).click();
   await expect(page.getByTestId(`task-row-${id}`).getByRole('checkbox', { name: '重开任务：离线新增并完成', exact: true })).toBeChecked();
   if (simulateRadioOffline) await context.setOffline(false); else await fault(false);
@@ -78,6 +84,8 @@ test('downloaded attachments stay available offline and never cross workspace sc
   // JPEG signature is validated by this endpoint; file bytes are deliberately tiny fixture data.
   const image=(await (await request.post(`${api}/api/tasks/${task.id}/images`,{data:{attachmentBase64:Buffer.from([255,216,255,217]).toString('base64'),mimeType:'image/jpeg'}})).json()).data;
   await page.goto('/#/inbox');
+  // Wait for login to finish publishing its workspace before switching it.
+  await expect(page.getByTestId('task-row-' + task.id)).toBeVisible();
   await page.evaluate(async()=>{await navigator.serviceWorker.ready;if(!navigator.serviceWorker.controller) await new Promise<void>(r=>navigator.serviceWorker.addEventListener('controllerchange',()=>r(),{once:true}));});
   const read=(url:string)=>page.evaluate(async url=>{const r=await fetch(url);return {status:r.status,offline:r.headers.get('X-Dovun-Offline'),cached:r.headers.get('X-Dovun-Offline-Available'),bytes:Array.from(new Uint8Array(await r.arrayBuffer()))};},url);
   await expect.poll(async()=>(await read(image.url)).cached).toBe('1');
@@ -87,4 +95,21 @@ test('downloaded attachments stay available offline and never cross workspace sc
   await page.evaluate(()=>navigator.serviceWorker.controller!.postMessage({type:'dovun-offline-scope',scope:'another-workspace-and-actor'}));
   await expect.poll(async()=>(await read(image.url)).status).toBe(503);
   await fault(false);
+});
+
+test('paired mobile page reopens offline and replays a creation and its completion once', async ({}, info) => {
+  // The child process owns the browser and an isolated desktop database.
+  // Pass the project through explicitly so a WebKit run cannot test Chromium.
+  const target = info.project.name === 'webkit' ? ['--webkit'] :
+    info.project.name === 'mobile' ? ['--pixel'] : [];
+  test.setTimeout(150_000);
+  const { stdout } = await promisify(execFile)(process.execPath, [
+    '--import', 'tsx', 'scripts/mobile-access/pairing-check.mjs', '--offline',
+    ...target,
+  ], { timeout: 135_000 });
+  expect(stdout).toContain('Mobile web ' + (info.project.name === 'webkit' ? 'WebKit' :
+    info.project.name === 'mobile' ? 'Pixel 7' : 'Chromium'));
+  expect(stdout).toContain('站点不可达和电脑退出时新增、连续完成并刷新，电脑尚无记录');
+  expect(stdout).toContain('原设备重验、依赖补交、三种冲突、回执与未注册同步设备通过');
+  expect(stdout).toContain('离线撤权后未提交、未泄漏缓存，未交输入隔离保留');
 });

@@ -4,7 +4,9 @@
 
 ## 本机身份
 
-API 默认监听 `127.0.0.1:3016`，开发界面为 `http://127.0.0.1:5176`。`npm run dev` 的 API 日志输出一次性启动链接；打开它建立 HttpOnly、SameSite=Strict 会话，浏览器随后清除地址中的凭据。凭据十分钟内仅可消费一次，会话有效七天。
+当前源码版的本机桌面应用由桌面壳自动建立会话。普通浏览器仍需登录。
+
+从源码用 `npm run dev` 启动时，API 默认监听 `127.0.0.1:3016`，开发界面为 `http://127.0.0.1:5176`。终端在 `Development login file:` 后显示私有临时文件的路径。打开文件里的链接建立 HttpOnly、SameSite=Strict 会话，浏览器随后清除地址中的凭据。链接在十分钟内仅可使用一次，会话有效七天。不要分享文件或链接。
 
 `POST /api/v1/auth/session {bootstrapToken}` 建立会话；`GET /api/v1/auth/session` 恢复会话及 CSRF。所有浏览器写请求携带 `X-CSRF-Token`，非允许来源被拒绝。旧 `/api/tasks` 等接口也必须认证，且仅供本机用户使用。AI 使用独立 Bearer 凭据，不能通过旧接口提升权限。
 
@@ -67,7 +69,7 @@ API 默认监听 `127.0.0.1:3016`，开发界面为 `http://127.0.0.1:5176`。`n
 
 ## Codex 与 Claude Code 配置
 
-先运行 `npm run build`。以下路径替换为项目绝对路径，凭据替换为各自独立连接；不要把实际凭据提交进 Git。宿主读取环境中的 `WWA_API_URL`、`WWA_CONNECTION_TOKEN`。服务必须正在运行。
+先运行 `npm run build`，保持服务运行。宿主从私有环境读取 `DOVUN_API_URL` 和 `DOVUN_CONNECTION_TOKEN`。示例复用已有的 `work_with_agent` 名称。若原名是 `dovun`，请保留该名称。应用和宿主都在原连接上更新，首次接入才创建。把示例路径换为项目绝对路径，按宿主分别授权，凭据不要提交进 Git。
 
 Codex 的本机 `config.toml` 示例（官方配置定义见 [MCP](https://learn.chatgpt.com/docs/extend/mcp)）：
 
@@ -75,7 +77,7 @@ Codex 的本机 `config.toml` 示例（官方配置定义见 [MCP](https://learn
 [mcp_servers.work_with_agent]
 command = "node"
 args = ["D:/WorkSpace/ClaudeCodeProjects/WorkWithAgent/server/dist/mcp/index.js"]
-env_vars = ["WWA_API_URL", "WWA_CONNECTION_TOKEN"]
+env_vars = ["DOVUN_API_URL", "DOVUN_CONNECTION_TOKEN"]
 ```
 
 Claude Code 的 MCP JSON 配置（参见 [官方 MCP 文档](https://code.claude.com/docs/en/mcp)）：
@@ -91,7 +93,7 @@ Claude Code 的 MCP JSON 配置（参见 [官方 MCP 文档](https://code.claude
 }
 ```
 
-两个进程均需继承环境变量；默认 API 地址是 `http://127.0.0.1:3016`。使用宿主的 MCP 状态检查，随后让它调用 `list_tasks`、`get_task` 和 `submit_commands`。宿主自身工具授权与应用的业务审批是两层独立权限。自动验收只在临时配置中允许三个测试工具，不修改用户全局配置。
+两个进程均需继承环境变量；默认 API 地址是 `http://127.0.0.1:3016`。使用宿主的 MCP 状态检查，先让它调用 `list_tasks`、`get_task` 验证只读范围。需要验证写入时，在隔离样本中调用 `submit_commands`。宿主自身工具授权与应用的业务审批是两层独立权限。自动验收只在临时配置中允许三个测试工具，不修改用户全局配置。
 
 ## 材料、记忆与整理
 

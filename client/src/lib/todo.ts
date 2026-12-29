@@ -1,3 +1,4 @@
+import { pairedWorkspace, workspaceKey } from './paired-workspace.js';
 import type { Task } from './api.js';
 
 export const queryKeys = {
@@ -36,7 +37,7 @@ export function localDate(date = new Date()) {
 }
 export type CaptureDraftScope = 'inbox' | 'today' | 'list';
 export function captureDraftKey(scope: CaptureDraftScope, topicId: string | null, parentId: string | null) {
-  return `todo.capture.${scope}.${topicId ?? 'inbox'}.${parentId ?? 'root'}`;
+  return workspaceKey(`todo.capture.${scope}.${topicId ?? 'inbox'}.${parentId ?? 'root'}`);
 }
 
 export function readCaptureDraft(storage: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>, scope: CaptureDraftScope, topicId: string | null, parentId: string | null) {
@@ -44,7 +45,7 @@ export function readCaptureDraft(storage: Pick<Storage, 'getItem' | 'setItem' | 
   const saved = storage.getItem(key);
   if (saved !== null) return saved;
   // The old root key was shared by inbox and Today. Keep it in inbox to avoid assigning a date.
-  if (scope === 'today' || (scope === 'list' && !topicId && !parentId)) return '';
+  if (pairedWorkspace() || scope === 'today' || (scope === 'list' && !topicId && !parentId)) return '';
   const legacyKey = `todo.capture.${topicId ?? 'inbox'}.${parentId ?? 'root'}`;
   const legacy = storage.getItem(legacyKey) ?? '';
   if (legacy) {

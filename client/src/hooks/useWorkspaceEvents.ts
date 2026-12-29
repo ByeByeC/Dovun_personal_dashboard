@@ -1,3 +1,4 @@
+import { workspaceEvents } from '../lib/workspace-events.js';
 import { receiptScopeIsCurrent, scopedDispatchRead } from '@/lib/harness-dispatch-receipt.js';
 import { useEditorRuntime } from '@/lib/task-editor-runtime.js';
 import { useEffect, useRef } from 'react';
@@ -33,7 +34,7 @@ export function useWorkspaceEvents() {
   useEffect(() => {
     const refresh = () => { if (document.visibilityState === 'visible') void client.invalidateQueries({ predicate: excludesStatsInsight }); };
     const replicaRefresh = (event: Event) => { if ((event as CustomEvent).detail?.rowsChanged !== false) refresh(); };
-    const events = new EventSource('/api/v1/events', { withCredentials: true });
+    const events = workspaceEvents('/api/v1/events', { withCredentials: true });
     const notified = new Set<string>();
     const lifetime = new AbortController();
     // A wake-up contains identifiers only. Re-read the current owner projection before showing any notice.

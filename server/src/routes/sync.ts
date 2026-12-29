@@ -6,6 +6,8 @@ import { checkLocalOrigin, requireOwner } from '../application/security.js';
 import { publishWorkspaceChange } from '../application/commands.js';
 import { assertSchema, syncWorkspaceIdentity, readSyncSnapshot, currentSyncSeq, findSyncDevice, listBaselineIds, listBaselineRows, offerBaselineRows, pairSyncDevice, pullSyncOps, pushBodySchema, pushSyncOps } from '../application/sync-log.js';
 import { alignBoundReplica, bindReplica, syncBoundReplicaNow, workspaceSyncConflicts, resolveWorkspaceSyncConflict, syncStatus } from '../application/sync-replica.js';
+import { isReplicaRequest } from '../application/replica-identity.js';
+import { unbindDesktop } from '../application/desktop-unbind.js';
 import { verifyWorkWorkspace } from '../application/work-record-authority.js';
 
 export async function syncDevice(req: Request, { readOnlyWorkspace = false } = {}) {
@@ -18,6 +20,15 @@ export async function syncDevice(req: Request, { readOnlyWorkspace = false } = {
   if (readOnlyWorkspace) await verifyWorkWorkspace(expected);
   else if (typeof expected === 'string' && (await syncWorkspaceIdentity()).workspaceId !== expected) throw new DomainError('WORKSPACE_CHANGED', '工作区身份已变化，本机待同步修改已保留', 409);
   return device;
+}
+
+export async function disconnectWorkspace(req: Request, res: import('express').Response, next: import('express').NextFunction) {
+  try {
+    if (isReplicaRequest(req)) throw new DomainError('SCOPE_DENIED', '同步凭据不能访问这个入口', 403);
+    const { unbindId } = z.object({ unbindId: z.string().regex(/^[a-f0-9]{64}$/), confirm: z.literal(true) }).strict().parse(req.body);
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ data: await unbindDesktop(unbindId), error: null });
+  } catch (error) { next(error); }
 }
 
 export function createSyncRouter() {

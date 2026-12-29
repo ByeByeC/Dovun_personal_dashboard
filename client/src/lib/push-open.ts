@@ -1,7 +1,8 @@
+import { pairedWorkspace, workspaceKey } from './paired-workspace.js';
 import { api } from './api.js';
 
 /** Session hand-off used by the task detail when it mounts after a push tap. */
-export const ORCHESTRATION_OPEN_PENDING = 'dovun-open-orchestration';
+export const ORCHESTRATION_OPEN_PENDING = workspaceKey('dovun-open-orchestration');
 /** Session hand-off for a worker message that arrives before the app can navigate. */
 export const PUSH_OPEN_PENDING = 'dovun-push-open-pending';
 /** Service-worker message and in-app event with `{ url }`. */
@@ -69,6 +70,7 @@ export function stripPushOpenParam(raw: string, origin = originOf()): string | n
 
 /** Cold start: the notification URL itself still carries the round. Existing window: sessionStorage. */
 export function consumePendingPushOpen(origin = originOf()): string | null {
+  if (pairedWorkspace()) return null;
   let pending: string | null = null;
   try {
     pending = sessionStorage.getItem(PUSH_OPEN_PENDING);
@@ -110,6 +112,7 @@ export async function openOrchestrationFromPush(raw: unknown, deps: Partial<Push
 
 /** Called from the service-worker message bridge: remember the target until the app can open it. */
 export function rememberPushOpen(raw: unknown, origin = originOf()): boolean {
+  if (pairedWorkspace()) return false;
   if (!parsePushOpenTarget(raw, origin)) return false;
   try { sessionStorage.setItem(PUSH_OPEN_PENDING, String(raw)); } catch { /* storage unavailable */ }
   window.dispatchEvent(new CustomEvent(PUSH_OPEN_MESSAGE, { detail: { url: raw } }));

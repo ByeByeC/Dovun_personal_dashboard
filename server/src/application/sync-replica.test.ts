@@ -1,6 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import { createRequire } from 'node:module';
-import { mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { assertPrivateFile } from '../../test/private-file.mjs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -93,7 +94,7 @@ describe('replica alignment', () => {
     try {
       writeSyncBinding({ url: 'https://wwa.example.com', token: 'a'.repeat(32) });
       expect(readSyncBinding()?.url).toBe('https://wwa.example.com');
-      expect(statSync(join(directory, 'sync-device.json')).mode & 0o777).toBe(0o600);
+      assertPrivateFile(join(directory, 'sync-device.json'));
       expect(readSyncBinding()?.token).toBe('a'.repeat(32));
     } finally {
       if (previous === undefined) delete process.env.DOVUN_DATA_DIR;

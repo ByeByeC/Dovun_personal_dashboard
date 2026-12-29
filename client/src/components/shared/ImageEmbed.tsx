@@ -1,3 +1,4 @@
+import { WorkspaceImage } from '@/components/shared/WorkspaceImage.js';
 import { useTranslation } from 'react-i18next';
 import { Button } from '@/components/ui/button.js';
 
@@ -7,7 +8,7 @@ export function ImageEmbed({ src, alt, width, block, onZoom }: {
 }) {
   const { t } = useTranslation('tasks');
   const frame = width ? { width: `min(${width}px, 100%)` } : undefined;
-  const image = <img src={src} alt={alt ?? ''} draggable={false} style={{ display: 'block', maxWidth: '100%', height: 'auto', width: width ? '100%' : undefined }} />;
+  const image = <WorkspaceImage src={src} alt={alt ?? ''} draggable={false} style={{ display: 'block', maxWidth: '100%', height: 'auto', width: width ? '100%' : undefined }} />;
   const className = block ? 'task-image image-embed' : 'task-image image-embed-inline';
   if (!onZoom) return <span className={className} style={frame}>{image}</span>;
   return <span className={className} style={frame} onContextMenu={(event) => { event.preventDefault(); onZoom(); }}>

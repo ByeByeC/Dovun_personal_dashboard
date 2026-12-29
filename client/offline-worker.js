@@ -89,12 +89,78 @@ async function fileResponse(event) {
     return new Response('此附件尚未下载，需要联网 / This attachment has not been downloaded.', { status: 503, headers: { 'content-type': 'text/plain;charset=utf-8' } });
   }
 }
+function offlineNotice(message) {
+  return new Response(message, { status: 503, headers: {
+    'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store',
+    'Content-Security-Policy': "default-src 'none'", 'Referrer-Policy': 'no-referrer',
+    'X-Content-Type-Options': 'nosniff',
+  } });
+}
+
+let repairing;
+function restorePrivateShell() {
+  if (repairing) return repairing;
+  repairing = (async () => {
+    const cache = await caches.open(SHELL);
+    if (await cache.match('/index.html')) return;
+    // Never copy a signed-in navigation response or fill a gap from another
+    // release. Fetch explicitly so the browser respects the referrer policy.
+    const present = new Set((await cache.keys()).map(key => key.url));
+    const signal = AbortSignal.timeout(30_000);
+    const load = async index => {
+      const href = new URL(ASSETS[index], self.location.origin).href;
+      const response = await fetch(href, {
+        mode: 'same-origin', credentials: 'omit', redirect: 'error', referrerPolicy: 'no-referrer',
+        integrity: INTEGRITY[index], signal,
+      });
+      if (response.status !== 200 || response.url !== href) throw Error('Workspace asset unavailable');
+      return response;
+    };
+    // The build puts /index.html first. Check its version before downloading
+    // other missing files and store it last so an interruption is retryable.
+    const home = await load(0);
+    const missing = [];
+    for (let i = 1; i < ASSETS.length; i++) {
+      if (!present.has(new URL(ASSETS[i], self.location.origin).href)) missing.push(i);
+    }
+    for (let offset = 0; offset < missing.length; offset += 6) {
+      await Promise.all(missing.slice(offset, offset + 6).map(async index => {
+        await cache.put(ASSETS[index], await load(index));
+      }));
+    }
+    await cache.put('/index.html', home);
+  })().finally(() => { repairing = undefined; });
+  return repairing;
+}
+
 self.addEventListener('fetch', event => {
   const url = new URL(event.request.url);
   if (event.request.method === 'GET' && url.origin === self.location.origin && isFile(url.pathname) && !event.request.headers.has('authorization')) { event.respondWith(fileResponse(event)); return; }
   if (event.request.method !== 'GET' || url.origin !== self.location.origin || url.pathname.startsWith('/api/') || url.pathname === '/mcp') return;
   if (event.request.mode === 'navigate') {
-    event.respondWith(fetch(event.request).catch(async () => (await caches.open(SHELL)).match('/index.html')));
+    const online = fetch(event.request);
+    if ((url.pathname === '/' || url.pathname === '/index.html') && !url.search) {
+      event.waitUntil(online.then(response => {
+        if (response.status === 200 && !response.redirected && response.headers.get('content-type')?.startsWith('text/html')) {
+          return restorePrivateShell();
+        }
+      }).catch(() => {}));
+    }
+    event.respondWith(online.catch(async () => {
+      // This root worker can still control the first visit to a sibling phone
+      // entry. Only that entry's own worker may serve an offline copy of it.
+      if (url.pathname.endsWith('/mobile.html')) {
+        return offlineNotice(
+          '手机网页暂时无法离线打开。请联网后重新打开手机固定地址。\n\n' +
+          'The phone page is unavailable offline. Reconnect and reopen the bookmarked phone page.',
+        );
+      }
+      const saved = await caches.open(SHELL).then(cache => cache.match('/index.html')).catch(() => null);
+      return saved || offlineNotice(
+        '工作区暂时无法离线打开。请联网后刷新此页。不要清除站点数据，以免丢失未同步的修改。\n\n' +
+        'The workspace is unavailable offline. Reconnect and refresh. Keep site data to protect unsynced changes.',
+      );
+    }));
     return;
   }
   if (ASSETS.includes(url.pathname)) event.respondWith(caches.open(SHELL).then(async cache => (await cache.match(url.pathname)) || fetch(event.request)));

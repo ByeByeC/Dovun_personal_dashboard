@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import { execFileSync, spawn } from 'node:child_process';
 import { access, mkdtemp, readFile, rm } from 'node:fs/promises';
 import { createServer } from 'node:net';
@@ -20,9 +21,22 @@ let child;
 let proxy;
 try {
   // Exercise the assembled dependency graph, which may differ from the workspace's node_modules.
+  const channel = await readFile(resolve(root, 'scripts/mobile-access/packaging-channel.mjs'), 'utf8');
+  // Read as stdin so ESM resolves from the packaged server, not scripts/ in the checkout.
+  const probe = execFileSync(nodeBinary, ['--input-type=module'], {
+    cwd: serverDir, input: channel, encoding: 'utf8', timeout: 30000, env: { ...process.env, NODE_PATH: '', NODE_OPTIONS: '' },
+  });
+  const result = JSON.parse(probe);
+  if (result.loopback !== 'received' || result.peers !== 'closed') throw new Error('包内 WebRTC 回环收发未完成');
+  console.log(`包内 WebRTC 回环通过，Node ${result.node}，连接已关闭`);
   const sanitizerUrl = pathToFileURL(resolve(serverDir, 'dist/agent/svg-sanitize.js')).href;
   execFileSync(nodeBinary, ['--input-type=module', '-e', `
     import { sanitizeSvg } from ${JSON.stringify(sanitizerUrl)};
+    import './dist/mobile-access/desktop-transport.js';
+    import { createCanvas } from '@napi-rs/canvas';
+    import sharp from 'sharp';
+    const image = await sharp(createCanvas(2, 3).toBuffer('image/png')).metadata();
+    if (image.width !== 2 || image.height !== 3) throw new Error('桌面图片模块读写失败');
     if (!sanitizeSvg('<svg><text>桌面 SVG</text></svg>').includes('桌面 SVG')) process.exit(1);
     let rejected = false;
     try { sanitizeSvg('<svg><g></svg>'); } catch { rejected = true; }
@@ -111,7 +125,7 @@ try {
     DOVUN_OWNER_KEY: ownerKey,
   });
   const banner = await waitLine(child, 'API listening');
-  if (/owner-token=/.test(banner)) throw new Error('服务器模式不应在日志里打印一次性启动凭据');
+  if (/owner-token=/.test(banner) || banner.includes(ownerKey)) throw new Error('服务器模式不应在日志里打印一次性启动凭据');
   const info = await (await fetch(`${remoteOrigin}/api/v1/server/info`)).json();
   if (info.data?.mode !== 'server' || info.data?.version !== expectedVersion) throw new Error(`服务器模式探测失败：${JSON.stringify(info)}`);
   const bootstrap = await login({ bootstrapToken: 'anything' }, remoteOrigin).then(() => 'ok', (error) => error.message);
@@ -185,28 +199,22 @@ function waitLine(process, pattern) {
         resolvePromise(buffer);
       }
     };
-    process.once('exit', (code) => { clearTimeout(timer); reject(new Error(`服务在 ${pattern} 前退出（${code}）\n${buffer}`)); });
+    process.once('exit', (code) => { clearTimeout(timer); reject(new Error(`服务在 ${pattern} 前退出（${code}）`)); });
     process.stderr.on('data', (chunk) => { buffer += chunk.toString(); check(); });
     process.stdout.on('data', (chunk) => { buffer += chunk.toString(); check(); });
   });
 }
 
-function readyToken(process) {
-  return new Promise((resolvePromise, reject) => {
-    let buffer = '';
-    const timer = setTimeout(() => reject(new Error('等待桌面服务启动超时')), 60_000);
-    const fail = (error) => { clearTimeout(timer); reject(error); };
-    process.once('exit', (code) => fail(new Error(`桌面服务在登录链接出现前退出（${code}）\n${buffer}`)));
-    process.stderr.on('data', (chunk) => { buffer += chunk.toString(); });
-    process.stdout.on('data', (chunk) => {
-      buffer += chunk.toString();
-      const match = buffer.match(/Open workspace: (\S+)/);
-      if (!match) return;
-      clearTimeout(timer);
-      process.removeAllListeners('exit');
-      resolvePromise(new URL(match[1]).hash.replace(/^#owner-token=/, ''));
-    });
-  });
+async function readyToken(child) {
+  const banner = await waitLine(child, 'dovun-local-ready');
+  const ticket = randomBytes(32).toString('hex');
+  const ready = waitLine(child, 'dovun-login-ready 1');
+  child.stdin.write('dovun-login 1 ' + ticket + '\n');
+  const output = banner + await ready;
+  if (/owner-token=|bootstrapToken|Development login file:/.test(output) || output.includes(ticket)) {
+    throw new Error('桌面服务不应输出登录信息');
+  }
+  return ticket;
 }
 
 async function login(credential, at = origin) {

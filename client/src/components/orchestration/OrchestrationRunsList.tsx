@@ -1,3 +1,4 @@
+import { ORCHESTRATION_OPEN_PENDING } from '../../lib/push-open.js';
 import { GroupedFilterMenu } from '@/components/ui/filter-menu.js';
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -45,7 +46,7 @@ export function OrchestrationRunsList({ filterTarget }: { filterTarget?: HTMLEle
   });
   const items = feed.data?.pages.flatMap((page) => page.items) ?? [];
   const openRound = (item: FeedItem) => {
-    sessionStorage.setItem('dovun-open-orchestration', JSON.stringify({ taskId: item.taskId, orchestrationId: item.id }));
+    sessionStorage.setItem(ORCHESTRATION_OPEN_PENDING, JSON.stringify({ taskId: item.taskId, orchestrationId: item.id }));
     window.dispatchEvent(new CustomEvent('dovun-open-task', { detail: { taskId: item.taskId } }));
   };
   return <div className="workspace-sheet workspace-run-list space-y-3 p-4">

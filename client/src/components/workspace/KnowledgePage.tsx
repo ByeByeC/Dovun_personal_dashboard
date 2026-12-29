@@ -1,3 +1,6 @@
+import { WorkspaceLink } from '@/components/shared/WorkspaceLink.js';
+import { pairedWorkspace } from '../../lib/paired-workspace.js';
+import { downloadWorkspaceFile } from '../../lib/workspace-files.js';
 import { GroupedFilterMenu } from '@/components/ui/filter-menu.js';
 import { NativeSelect } from '@/components/ui/native-select.js';
 import { Disclosure, DisclosureTrigger } from '@/components/ui/disclosure.js';
@@ -264,7 +267,9 @@ export function KnowledgePage({
     <DropdownMenuSeparator />
     <DropdownMenuItem onSelect={() => locate('extractions')}>{t('page.extractionHistory')}</DropdownMenuItem>
     <DropdownMenuItem disabled={missing} onSelect={() => setOrganizing(true)}>{t('page.wc.organize')}</DropdownMenuItem>
-    <DropdownMenuItem asChild><a href={`/api/v1/knowledge/export?${scope}`}>{t('page.exportScope')}</a></DropdownMenuItem>
+    {pairedWorkspace()
+      ? <DropdownMenuItem onSelect={() => void downloadWorkspaceFile(`/api/v1/knowledge/export?${scope}`, 'project-knowledge.json')}>{t('page.exportScope')}</DropdownMenuItem>
+      : <DropdownMenuItem asChild><a href={`/api/v1/knowledge/export?${scope}`}>{t('page.exportScope')}</a></DropdownMenuItem>}
   </>;
   const materialBrowser = <MaterialBrowser filterTarget={filterTarget} menuActions={moreActions} topicId={topicId || null} taskId={taskId} onCreate={() => openNewDocument('richdoc-v1', { topicId: topicId || null })} onEdit={(item) => openDocument({ resourceId: item.id, title: item.title })} />;
   const materials = embedded ? materialBrowser : <div className="min-w-0">
@@ -605,7 +610,7 @@ function MemoryReading({ item, resource, openEditor, showTitle = false }: { item
   return <>
     {showTitle && <h2 className="ctx-detail-title">{resource.title}</h2>}
     <BodyText text={resource.content ?? ''} className="ctx-body" />
-    {resource.uri && <a className="ctx-body underline" href={resource.uri} target="_blank" rel="noreferrer">{t('page.memory.viewSource')}</a>}
+    {resource.uri && <WorkspaceLink className="ctx-body underline" href={resource.uri} target="_blank" rel="noreferrer">{t('page.memory.viewSource')}</WorkspaceLink>}
     <div className="ctx-actions mt-3">
       <Button variant="outline" type="button" className="ctx-btn" onClick={() => openEditor(resource)}>{t('page.memory.edit')}</Button>
       {item.status === 'active' && <RetireButton item={item} />}

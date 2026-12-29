@@ -115,18 +115,17 @@ describe('desktop runtime manifest', () => {
     // here but missing there only fails outside the build tree, where Node can no longer fall
     // back to the repository's node_modules.
     const { dependencies } = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8')) as { dependencies: Record<string, string> };
-    const assembler = await readFile(new URL('../../scripts/assemble-desktop.mjs', import.meta.url), 'utf8');
-    const allowlist = /^const runtimePackages = (\[[^\]]*\]);$/m.exec(assembler)?.[1];
-    if (!allowlist) throw new Error('runtimePackages moved in scripts/assemble-desktop.mjs; update this check to follow it');
-    const bundled = [...allowlist.matchAll(/'([^']+)'/g)].map(([, name]) => name);
-    expect(Object.keys(dependencies).filter((name) => !bundled.includes(name))).toEqual([]);
+    const { desktopManifest } = await import(new URL('../../scripts/desktop-runtime.mjs', import.meta.url).href);
+    const bundled = desktopManifest(fileURLToPath(new URL('../../', import.meta.url))).dependencies;
+    expect(Object.keys(bundled).sort()).toEqual([...Object.keys(dependencies), 'prisma'].sort());
+    expect(bundled.prisma).toBe(bundled['@prisma/client']);
   });
 });
 
 describe('desktop data import', () => {
   it('imports a full verified workspace, repeats safely and refuses conflicting new data', async () => {
-    const source = await mkdtemp(join(tmpdir(), 'wwa-import-src-'));
-    const destination = await mkdtemp(join(tmpdir(), 'wwa-import-dst-'));
+    const source = await mkdtemp(join(tmpdir(), 'Dovun 原资料-'));
+    const destination = await mkdtemp(join(tmpdir(), 'Dovun 目标目录-'));
     const db = new DatabaseSync(join(source, 'agent-studio.db')); db.exec('CREATE TABLE tasks (id TEXT PRIMARY KEY)'); db.close();
     const before = await readFile(join(source, 'agent-studio.db'));
     await mkdir(join(source, 'knowledge-blobs'));
@@ -140,6 +139,8 @@ describe('desktop data import', () => {
       expect(run()).toContain('already-migrated');
       await writeFile(join(source, 'changed.txt'), 'changed after migration');
       expect(() => run()).toThrow(/Both old and new data exist/);
+      expect(await readFile(join(destination, 'dovun.db'))).toEqual(before);
+      expect(await readFile(join(destination, 'knowledge-blobs/blob'), 'utf8')).toBe('blob');
     } finally {
       await rm(source, { recursive: true, force: true });
       await rm(destination, { recursive: true, force: true });

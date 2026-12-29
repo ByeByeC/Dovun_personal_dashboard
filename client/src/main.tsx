@@ -15,7 +15,7 @@ import { App } from './App.js';
 import { SessionGate } from './components/workspace/SessionGate.js';
 import { CommandPreviewProvider } from './components/dialogs/CommandPreviewProvider.js';
 import { rememberPushOpen } from './lib/push-open.js';
-import './index.css';
+import { pairedWorkspace } from './lib/paired-workspace.js';
 import { installDesktopEditorFlush, registerLocalEditorFlush } from './lib/editor-flush.js';
 import { EditorRuntime } from './lib/task-editor-runtime.js';
 import { flushDocumentDrafts } from './lib/documents/runtime.js';
@@ -26,7 +26,7 @@ installDesktopEditorFlush();
 
 async function start() {
   if (preferenceMigrationError) throw preferenceMigrationError;
-  await migrateBrowserDrafts(indexedDB, localStorage);
+  if (!pairedWorkspace()) await migrateBrowserDrafts(indexedDB, localStorage);
   if (import.meta.env.PROD && 'serviceWorker' in navigator) void navigator.serviceWorker.register('/offline-worker.js').catch(() => {});
   // The worker cannot open a round itself. It posts here when a tab is already open; the
   // app is either mounted (handles it now) or still locked (keeps the target for later).

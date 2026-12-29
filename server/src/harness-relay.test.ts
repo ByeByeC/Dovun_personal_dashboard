@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import type { AddressInfo } from 'node:net';
 import type { Server } from 'node:http';
 import { fileURLToPath } from 'node:url';
-import { afterAll, beforeAll, expect, it } from 'vitest';
+import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import supertest from 'supertest';
 import { WebSocket } from 'ws';
 import { app } from './app.js';
@@ -29,10 +29,11 @@ const savedEnv = { DOVUN_SYNC_URL: process.env.DOVUN_SYNC_URL, DOVUN_SYNC_TOKEN:
 
 beforeAll(async () => {
   folder = await mkdtemp(join(tmpdir(), 'dovun-harness-relay-'));
-  process.env.CODEX_HOME = join(folder, 'codex-home');
-  process.env.DOVUN_CODEX_BIN = fileURLToPath(new URL('../test/stub-harness-codex.mjs', import.meta.url));
-  process.env.HARNESS_TEST_CALLS = join(folder, 'calls');
-  process.env.HARNESS_TEST_HISTORY = join(folder, 'history.json');
+  vi.stubEnv('CODEX_HOME', join(folder, 'codex-home'));
+  vi.stubEnv('DOVUN_CODEX_BIN', fileURLToPath(new URL('../test/stub-harness-codex.mjs', import.meta.url)));
+  // Capability negotiation must never probe an installed provider.
+  for (const key of ['DOVUN_CLAUDE_BIN', 'DOVUN_GH_BIN', 'DOVUN_ZCODE_BIN', 'DOVUN_GROK_BIN',
+    'DOVUN_KIMI_BIN', 'DOVUN_DSH_BIN', 'OPENCODE_BIN']) vi.stubEnv(key, join(folder, 'disabled'));
   server = app.listen(0, '127.0.0.1');
   await new Promise<void>((resolve) => server.once('listening', resolve));
   const address = server.address() as AddressInfo;
@@ -54,6 +55,7 @@ afterAll(async () => {
     else process.env[key] = savedEnv[key];
   }
   if (folder) await rm(folder, { recursive: true, force: true });
+  vi.unstubAllEnvs();
 });
 
 function data<T = any>(result: { status: number; body: { data: T; error: unknown } }) {
@@ -201,7 +203,22 @@ it('asks for a fresh snapshot across a sequence hole and keeps a thread conflict
   await onceOpen(page.socket);
   await onceOpen(nodeSocket.socket);
   page.socket.send(JSON.stringify({ v: 1, sessionId, kind: 'resume', body: { epoch: 1, seq: 0 } }));
-  await new Promise((resolve) => setTimeout(resolve, 80));
+  // Consecutive frames on a page are processed in order. This response proves
+  // the resume handler has subscribed before the executor publishes anything.
+  page.socket.send(JSON.stringify({ v: 1, sessionId, kind: 'receipt-query', body: { commandId: 'missing' } }));
+  expect((await frame(page.frames, 'receipt-query')).body.error.code).toBe('HARNESS_COMMAND_NOT_FOUND');
+  await frame(nodeSocket.frames, 'lease', body => body.snapshotRequested);
+  expect(page.frames.filter(item => item.kind === 'stream')).toEqual([]);
+
+  // A gap in the executor's batch invalidates the whole batch. Do not expose
+  // even the contiguous prefix or advance the cursor until a snapshot arrives.
+  const delta = (seq: number, text: string) => ({ seq, event: { kind: 'delta', turnId: 't1', id: 'm1', delta: text } });
+  nodeSocket.socket.send(JSON.stringify({
+    v: 1, sessionId, kind: 'sync',
+    body: { type: 'events', epoch: 1, events: [delta(6, 'partial'), delta(8, 'after gap')] },
+  }));
+  await frame(nodeSocket.frames, 'sync', body => body.snapshotRequested);
+  expect(data(await owner.get(`${base}/${sessionId}?timeline=1`)).snapshot).toMatchObject({ epoch: 1, seq: 5, view });
   expect(page.frames.filter((item) => item.kind === 'stream' && item.body?.type === 'event')).toEqual([]);
   nodeSocket.socket.send(JSON.stringify({
     v: 1, sessionId, kind: 'sync',
@@ -211,6 +228,22 @@ it('asks for a fresh snapshot across a sequence hole and keeps a thread conflict
   expect(snapshot.body.seq).toBe(1);
   expect(page.frames.filter((item) => item.kind === 'stream' && item.body?.type === 'event')).toEqual([]);
 
+  // A late frame from the old epoch, even with a higher seq, cannot replace
+  // the new snapshot. Repeated frames in the current epoch apply only once.
+  for (const body of [
+    { type: 'events', epoch: 1, events: [delta(9, 'late')] },
+    { type: 'unavailable', epoch: 1, error: 'old connection closed' },
+    { type: 'events', epoch: 2, events: [delta(2, 'current')] },
+    { type: 'events', epoch: 2, events: [delta(2, 'duplicate'), delta(3, ' result')] },
+  ]) nodeSocket.socket.send(JSON.stringify({ v: 1, sessionId, kind: 'sync', body }));
+  await frame(page.frames, 'stream', body => body.type === 'event' && body.seq === 3);
+  expect(page.frames.filter(item => item.kind === 'stream').map(item => item.body)).toMatchObject([
+    { type: 'snapshot', epoch: 2, seq: 1 }, { type: 'event', epoch: 2, ...delta(2, 'current') },
+    { type: 'event', epoch: 2, ...delta(3, ' result') },
+  ]);
+  expect(data(await owner.get(`${base}/${sessionId}?timeline=1`)).snapshot).toMatchObject({
+    threadId: 'thread-a', epoch: 2, seq: 3, view: { messages: [{ id: 'm1', turnId: 't1', text: 'current result' }] },
+  });
   nodeSocket.socket.send(JSON.stringify({
     v: 1, sessionId, kind: 'sync',
     body: { type: 'snapshot', threadId: 'thread-b', epoch: 3, seq: 1, view },
@@ -290,6 +323,8 @@ it('closes the local page socket when the replica bridge cannot reach the hub', 
 });
 
 it('keeps an old executor on /lease when the server offered the socket and the client ignored it', async () => {
+  vi.stubEnv('HARNESS_TEST_CALLS', join(folder, 'http-calls'));
+  vi.stubEnv('HARNESS_TEST_HISTORY', join(folder, 'http-history.json'));
   const owner = ownerRequest(app);
   const created = data(await owner.post('/api/nodes').send({ name: 'HTTP computer' }));
   nodeIds.push(created.node.id);
@@ -331,12 +366,15 @@ it('keeps an old executor on /lease when the server offered the socket and the c
     expect(seen.at(-1)?.accepts).not.toContain(HARNESS_RELAY_FEATURE);
     expect(leased(seen.at(-1)).some((item) => item.sessionId === started.sessionId)).toBe(true);
   } finally {
+    await agent.shutdown('signal');
     await prisma.projectLocation.deleteMany({ where: { projectId: project.id } });
     await prisma.project.delete({ where: { id: project.id } }).catch(() => undefined);
   }
 }, 40_000);
 
 it('delivers a socket command once, rejects an unsupported permission, and resumes with a snapshot request', async () => {
+  vi.stubEnv('HARNESS_TEST_CALLS', join(folder, 'socket-calls'));
+  vi.stubEnv('HARNESS_TEST_HISTORY', join(folder, 'socket-history.json'));
   const owner = ownerRequest(app);
   const created = data(await owner.post('/api/nodes').send({ name: 'Socket computer' }));
   nodeIds.push(created.node.id);
@@ -349,13 +387,17 @@ it('delivers a socket command once, rejects an unsupported permission, and resum
   } });
   await writeFile(process.env.HARNESS_TEST_CALLS!, '');
   let drop = true;
+  const sendReceipts: string[] = [];
   let snapshots = 0;
-  const dropSync = (_sessionId: string, body: unknown) => {
+  const dropSync = (sessionId: string, body: unknown) => {
     const payload = body as { type?: string; commandId?: string } | null;
     if (payload?.type === 'snapshot') snapshots += 1;
-    if (payload?.type === 'receipt' && payload.commandId === 'socket-send' && drop) {
-      drop = false;
-      return true;
+    if (payload?.type === 'receipt' && payload.commandId === 'socket-send') {
+      sendReceipts.push(sessionId);
+      if (drop) {
+        drop = false;
+        return true;
+      }
     }
     return false;
   };
@@ -379,9 +421,25 @@ it('delivers a socket command once, rejects an unsupported permission, and resum
     const detail = async () => data(await owner.get(`${url}?timeline=1`));
     await poll(agent, async () => (await receipt('socket-start')).status === 'accepted' && Boolean((await detail()).snapshot));
     const before = (await readFile(process.env.HARNESS_TEST_CALLS!, 'utf8')).match(/^turn\/start$/gm)?.length ?? 0;
-    const epoch = (await detail()).snapshot.epoch;
+    const { epoch, seq, threadId } = (await detail()).snapshot;
     data(await owner.post(`${url}/commands`).send({ operation: 'send', commandId: 'socket-send', expectedEpoch: epoch, text: 'once' }));
     await poll(agent, async () => (await receipt('socket-send')).status === 'accepted');
+    expect(sendReceipts.length).toBeGreaterThanOrEqual(2);
+    expect(new Set(sendReceipts)).toEqual(new Set([started.sessionId]));
+    // The original HTTP command was accepted, but a reconnected page only
+    // knows its commandId and cursor. Reconcile over the socket without sending.
+    const auth = await ownerSession(app);
+    const page = openSocket(`${url}/relay?timeline=1`, { Cookie: auth.cookie });
+    await onceOpen(page.socket);
+    const resume = { v: 1, sessionId: started.sessionId, kind: 'resume', body: { epoch, seq } };
+    const query = { v: 1, sessionId: started.sessionId, kind: 'receipt-query', body: { commandId: 'socket-send' } };
+    page.socket.send(JSON.stringify(resume));
+    page.socket.send(JSON.stringify(query));
+    const reconciled = await frame(page.frames, 'receipt-query');
+    expect(reconciled.sessionId).toBe(started.sessionId);
+    expect(reconciled.body.receipt).toEqual(await receipt('socket-send'));
+    expect(reconciled.body.receipt).toMatchObject({ commandId: 'socket-send', status: 'accepted' });
+    expect((await detail()).snapshot.threadId).toBe(threadId);
     const after = (await readFile(process.env.HARNESS_TEST_CALLS!, 'utf8')).match(/^turn\/start$/gm)?.length ?? 0;
     expect(after - before).toBe(1);
 
@@ -400,6 +458,13 @@ it('delivers a socket command once, rejects an unsupported permission, and resum
     agent = new NodeAgent(config, fetch, { dropSync });
     agents.push(agent);
     await poll(agent, async () => snapshots > marked);
+    const restored = await frame(page.frames, 'stream', body => body.type === 'snapshot' && body.epoch > epoch);
+    expect(restored.body.threadId).toBe(threadId);
+    expect(restored.body.view.messages.filter((item: { role: string }) => item.role === 'user')).toMatchObject([
+      { text: 'once', clientCommandId: 'socket-send' },
+    ]);
+    expect((await readFile(process.env.HARNESS_TEST_CALLS!, 'utf8')).match(/^turn\/start$/gm)).toHaveLength(before + 1);
+    expect(await prisma.harnessCommand.count({ where: { sessionId: started.sessionId, commandId: 'socket-send' } })).toBe(1);
   } finally {
     await prisma.projectLocation.deleteMany({ where: { projectId: project.id } });
     await prisma.project.delete({ where: { id: project.id } }).catch(() => undefined);

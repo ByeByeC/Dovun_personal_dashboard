@@ -1,10 +1,13 @@
 import { defineConfig, devices } from '@playwright/test';
 import { resolve } from 'node:path';
 import { createHash } from 'node:crypto';
+import { offlineOwnerKey } from './e2e/offline-fixture.js';
 
 const root = process.cwd(), port = process.env.E2E_API_PORT ?? '3217';
 const origin = `http://127.0.0.1:${port}`;
-const databaseFile = 'dovun-offline-browser.db';
+const databaseFile = process.env.E2E_DATABASE_FILE ?? 'dovun-offline-browser.db';
+if (!/^[\w.-]+\.db$/.test(databaseFile)) throw Error('Expected isolated offline fixture database filename');
+const runtime = process.env.E2E_DATABASE_FILE ? databaseFile.slice(0, -3) : 'offline-browser';
 const databaseUrl = `file:${resolve(root, 'e2e/.data', databaseFile)}`;
 process.env.E2E_API_URL = origin; process.env.E2E_UI_URL = origin; process.env.E2E_DATABASE_URL = databaseUrl;
 export default defineConfig({
@@ -21,6 +24,6 @@ export default defineConfig({
   ],
   webServer: {
     command: 'node e2e/prepare-db.mjs && node e2e/offline-test-server.mjs', url: `${origin}/api/v1/auth/session`, reuseExistingServer: false, timeout: 120_000,
-    env: { PORT: port, DOVUN_SYNC_URL: '', DOVUN_SYNC_TOKEN: '', DATABASE_URL: databaseUrl, E2E_DATABASE_FILE: databaseFile, DOVUN_SERVER_MODE: '1', DOVUN_OWNER_KEY: 'offline-integration-fixture-owner-key', DOVUN_PUBLIC_URL: origin, DOVUN_STATIC_DIR: resolve(root, 'client/dist'), DOVUN_DATA_DIR: resolve(root, 'e2e/.data/offline-browser-runtime'), AGENT_WORKSPACE_ROOT: root, KNOWLEDGE_STORAGE_ROOT: resolve(root, 'e2e/.data/offline-browser-blobs'), DOVUN_RUNNER_DIR: resolve(root, 'e2e/.data/offline-browser-runner') },
+    env: { PORT: port, DOVUN_SYNC_URL: '', DOVUN_SYNC_TOKEN: '', DATABASE_URL: databaseUrl, E2E_DATABASE_FILE: databaseFile, DOVUN_SERVER_MODE: '1', DOVUN_OWNER_KEY: offlineOwnerKey, DOVUN_PUBLIC_URL: origin, DOVUN_STATIC_DIR: resolve(root, process.env.E2E_STATIC_DIR ?? 'client/dist'), DOVUN_DATA_DIR: resolve(root, 'e2e/.data', runtime + '-runtime'), AGENT_WORKSPACE_ROOT: root, KNOWLEDGE_STORAGE_ROOT: resolve(root, 'e2e/.data', runtime + '-blobs'), DOVUN_RUNNER_DIR: resolve(root, 'e2e/.data', runtime + '-runner') },
   },
 });

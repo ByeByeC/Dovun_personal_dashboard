@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { mkdtemp, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
-import { join, win32 } from 'node:path';
+import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { migrateProfileTree, profileRoots, prepareNativeProfiles } from './profile-migrate.js';
 async function fixture(run: (source: string, target: string) => Promise<void>) {
@@ -38,9 +38,14 @@ describe('new application identity profile handoff', () => {
     expect((await migrateProfileTree(source, target)).status).toBe('migrated');
   }));
   it('selects established native profile roots on both supported platforms', () => {
-    expect(profileRoots('darwin', '/Users/test')[0]).toEqual({ source: '/Users/test/Library/WebKit/app.workwithagent.desktop', target: '/Users/test/Library/WebKit/app.dovun.desktop' });
-    expect(profileRoots('win32', 'ignored', 'C:/Users/test user/AppData/Local')[0].target.replace(/\\/g,'/')).toContain('app.dovun.desktop');
-    expect(win32.basename('C:\\Users\\test user\\AppData\\Local\\app.dovun.desktop')).toBe('app.dovun.desktop');
+    expect(profileRoots('darwin', '/Users/test')).toEqual([
+      { source: '/Users/test/Library/WebKit/app.workwithagent.desktop', target: '/Users/test/Library/WebKit/app.dovun.desktop' },
+      { source: '/Users/test/Library/Application Support/app.workwithagent.desktop', target: '/Users/test/Library/Application Support/app.dovun.desktop' },
+    ]);
+    expect(profileRoots('win32', 'ignored', 'D:/Users/测试 user/AppData/Local')).toEqual([{
+      source: 'D:\\Users\\测试 user\\AppData\\Local\\app.workwithagent.desktop',
+      target: 'D:\\Users\\测试 user\\AppData\\Local\\app.dovun.desktop',
+    }]);
     expect(() => profileRoots('win32', 'ignored')).toThrow('LOCALAPPDATA');
   });
 });
