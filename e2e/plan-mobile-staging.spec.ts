@@ -215,7 +215,7 @@ test.describe('actual mobile route and native touch', () => {
     await expect.poll(() => visibleIds(page)).toEqual(ids.slice(0, 3));
     await expect.poll(() => snapshot(page)).toEqual(dateBefore);
     await expect.poll(height).toBe(collapsedHeight);
-    await page.getByRole('button', { name: '今天', exact: true }).tap();
+    await page.getByTestId('plan-toolbar').getByRole('button', { name: '今天', exact: true }).tap();
     await expect(block(page, 'staging-existing')).toBeVisible();
     await position(page);
     const base = await snapshot(page);

@@ -617,7 +617,7 @@ test('mobile full-page navigation preserves the task editor draft', async ({ pag
 test('desktop touch swipes leave navigation unchanged', async ({ page, isMobile }) => {
   test.skip(isMobile, '桌面不启用手机手势');
   await page.goto('/#/inbox');
-  await expect(page.locator('.app-sidebar')).toBeVisible();
+  await expect(page.getByTestId('workspace-mast')).toBeVisible();
   const { session, swipe } = await mobileSwipeSession(page);
   try {
     await swipe(500, 360);

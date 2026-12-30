@@ -1,3 +1,4 @@
+import { waitingWork } from '../application/work-attention.js';
 import { personalDelegation } from '../application/personal-delegation.js';
 import { deliveryInbox, readDelivery, respondToDelivery } from '../application/assistant-deliveries.js';
 import { Router } from 'express';
@@ -18,6 +19,7 @@ workRequestsRouter.get('/work-requests/personal/:seq', route(req => personalDele
 // Personal delivery writes are open to a direct owner session on the Hub. A relayed write from a
 // bound desktop never reaches this router: hubPersonalDeliveries proves its owner session first.
 workRequestsRouter.post('/work-requests/personal/:seq/authorize', route(req => personalDelegation(getActor(req), Number(req.params.seq), req.body, true)));
+workRequestsRouter.get('/work-requests/inbox/attention', route(req => waitingWork(getActor(req), req.query)));
 workRequestsRouter.get('/work-requests/inbox/deliveries', route(req => deliveryInbox(getActor(req), req.query)));
 workRequestsRouter.get('/work-requests/:id/delivery', route(req => readDelivery(getActor(req), String(req.params.id))));
 workRequestsRouter.post('/work-requests/:id/respond', route(req => respondToDelivery(getActor(req), String(req.params.id), req.body)));

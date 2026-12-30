@@ -16,10 +16,11 @@ type Props = {
   titleDetail?: ReactNode;
   onNewTask?: () => void;
   more?: ReactNode;
+  leading?:ReactNode;
   children?: ReactNode;
 };
 
-export function TaskPageHeader({ title, className, testId, compactTitle, wrap, navigation, eyebrow, titleDetail, onNewTask, more, children }: Props) {
+export function TaskPageHeader({ leading,title, className, testId, compactTitle, wrap, navigation, eyebrow, titleDetail, onNewTask, more, children }: Props) {
   const { t } = useTranslation('tasks');
   return <header className={cn('dovun-page-header mb-5', compactTitle && 'dovun-compact-page-title', className)} data-testid={testId}>
     <div className={cn('flex items-start justify-between gap-3', wrap && 'flex-wrap')}>
@@ -31,7 +32,8 @@ export function TaskPageHeader({ title, className, testId, compactTitle, wrap, n
         {titleDetail}
       </div>
       <div className="ml-auto flex shrink-0 items-center gap-1">
-        {onNewTask && <Button onClick={onNewTask}><Plus />{t('listPageHeader.newTask')}</Button>}
+        {leading}
+        {onNewTask && <Button aria-label={t('listPageHeader.newTask')} className="por-create" onClick={onNewTask}><Plus /><span>{t('listPageHeader.newTask')}</span></Button>}
         {more}
       </div>
     </div>

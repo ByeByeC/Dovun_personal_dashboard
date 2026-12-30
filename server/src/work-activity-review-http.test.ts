@@ -9,6 +9,7 @@ import { createWorkActivity } from './application/work-activities.js';
 import { workActivityCoreEvidence } from './application/work-activity-core-evidence.js';
 import { recordWorkActivityReview } from './application/work-activity-review.js';
 import { dropHarnessCacheForTest, syncHarness } from './application/harness-sessions.js';
+import { waitingWork } from './application/work-attention.js';
 import { identityMiddleware, ownerActor } from './application/security.js';
 import { prisma } from './infrastructure/prisma.js';
 import { HARNESS_FEATURE } from './node-agent/harness-protocol.js';
@@ -180,12 +181,15 @@ describe('work activity owner review over the ordinary Express entry', () => {
   it('requires CSRF, writes only the decision by default, and rejects a different owner', async () => {
     const f = await fixture();
     const body = { ...review(f.attempt.id, f.resultId!), activityId: f.activity.id };
+    const pending = async () => (await waitingWork(ownerActor, {})).items.filter(item => item.target.id === f.activity.id);
+    expect(await pending()).toMatchObject([{ reason: 'review', target: { kind: 'activity', id: f.activity.id } }]);
     expect(await call({ cookie }, { path: `/api/v1/work-activities/${f.activity.id}/reviews`, body }))
       .toMatchObject({ status: 403, body: { code: 'CSRF_REQUIRED' } });
     const accepted = await call({ cookie, 'x-csrf-token': csrf }, { path: `/api/v1/work-activities/${f.activity.id}/reviews`, body });
     expect(accepted).toMatchObject({ status: 200, body: { data: { review: { resultId: f.resultId, decision: 'accept' } } } });
     expect(await prisma.task.findUniqueOrThrow({ where: { id: taskId } })).toMatchObject({ status: 'todo', revision });
     expect(await prisma.workActivityReview.count({ where: { attemptId: f.attempt.id } })).toBe(1);
+    expect(await pending()).toEqual([]);
 
     const other = { ...ownerActor, id: randomUUID() };
     const adapter = workActivityCoreEvidence(other, workspaceId, f.activity.id);

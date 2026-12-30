@@ -23,6 +23,8 @@ import { assistantIdentityIds } from './agent/identities.js';
 import { pluginRouter } from './plugins/routes.js';
 import { mountMcp } from './mcp/http.js';
 import { commandsRouter } from './application/commands.js';
+import { workspaceSearch } from './application/workspace-search.js';
+import { workspaceAttention } from './application/workspace-attention.js';
 import { legacyMutationMiddleware, workspaceQueryRouter } from './application/workspace-api.js';
 import { taskActivity } from './application/task-activity.js';
 import { addTaskImage, readTaskImage, taskImageResponseHeaders } from './application/task-images.js';
@@ -448,6 +450,13 @@ app.post('/api/chat', schema(chatBody), async (req, res) => {
   }
 });
 
+// Owner UI only. Placed after the existing identity and owner middleware.
+app.get('/api/v1/assistant/workspace-search', async (req, res, next) => {
+  try { res.set('Cache-Control','no-store'); send(res, await workspaceSearch(getActor(req), req.query)); } catch (error) { next(error); }
+});
+app.get('/api/v1/assistant/attention', async (req, res, next) => {
+  try { res.set('Cache-Control','no-store'); send(res, await workspaceAttention(getActor(req), req.query)); } catch (error) { next(error); }
+});
 app.get('/api/v1/assistant/sources/:kind/:id', async (req, res, next) => { try { send(res, await resolveAssistantSource(String(req.params.kind), String(req.params.id), req.query.revision === undefined ? undefined : Number(req.query.revision))); } catch (error) { next(error); } });
 app.get('/api/v1/learning/maps', async (_req, res, next) => { try { send(res, await learningRead({ action: 'list' })); } catch (error) { next(error); } });
 app.get('/api/v1/learning/maps/:id/briefing', async (req, res, next) => { try { const { learningBriefing } = await import('./application/learning-briefing.js'); send(res, await learningBriefing(String(req.params.id))); } catch (error) { next(error); } });

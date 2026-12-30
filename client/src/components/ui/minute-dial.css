@@ -1,0 +1,92 @@
+.minute-dial {
+  --rim-light: var(--glass-highlight);
+  --rim-shade: color-mix(in srgb, var(--preview-brass, var(--background)) 19%, transparent);
+  --rim-ink: color-mix(in srgb, var(--preview-ink, var(--background)) 18%, transparent);
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: var(--dial-size, 150px);
+  aspect-ratio: 1;
+  flex: none;
+  border-radius: 50%;
+  background: linear-gradient(139deg, var(--card) 12%, var(--muted) 56%, var(--border));
+  box-shadow:
+    inset 1px 1px 1px var(--rim-light),
+    inset -1px -1px 1px var(--rim-shade),
+    0 0 0 1px var(--rim-shade),
+    0 2px 4px -1px var(--rim-shade),
+    4px 8px 14px -5px var(--rim-ink);
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-tap-highlight-color: transparent;
+}
+.dark .minute-dial {
+  --rim-ink: color-mix(in srgb, black 58%, transparent);
+  --rim-shade: color-mix(in srgb, black 36%, transparent);
+}
+.minute-dial[role='slider'] {
+  touch-action: none;
+  cursor: grab;
+  outline-offset: 5px;
+}
+.minute-dial[role='slider']:focus-visible {
+  outline: 2px solid var(--ring);
+}
+.minute-dial[role='slider']:active {
+  cursor: grabbing;
+}
+.minute-dial > * {
+  pointer-events: none;
+  grid-area: 1/1;
+  border-radius: 50%;
+  position: absolute;
+}
+.minute-track {
+  inset: 4%;
+  background: linear-gradient(140deg, var(--muted) 3%, var(--card) 73%);
+  box-shadow:
+    inset 1px 2px 5px var(--rim-shade),
+    0 1px 0 var(--rim-light);
+}
+.minute-track svg {
+  width: 100%;
+  height: 100%;
+}
+.minute-cap {
+  inset: 17%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  background: linear-gradient(145deg, var(--card) 26%, var(--surface-panel) 72%, var(--muted));
+  box-shadow:
+    inset 1px 1px 1px var(--rim-light),
+    inset -1px -1px 1px var(--rim-shade),
+    0 0 0 1px var(--rim-shade),
+    1px 1px 3px var(--rim-shade),
+    3px 5px 8px var(--rim-shade);
+  transition: transform var(--control-duration) cubic-bezier(0.23, 1, 0.32, 1);
+  color: var(--preview-blue, var(--link));
+  font-family: var(--preview-serif, Georgia, serif);
+  font-size: calc(var(--dial-size, 150px) * 0.23);
+  line-height: 1;
+  letter-spacing: -0.025em;
+  font-variant-numeric: lining-nums tabular-nums;
+}
+.minute-cap small {
+  font-family: var(--control-font-family);
+  font-weight: 450;
+  line-height: 1.2;
+  letter-spacing: 0.1em;
+  font-size: clamp(10px, calc(var(--dial-size, 150px) * 0.078), 14px);
+  margin-top: 0.22em;
+  color: var(--muted-foreground);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .minute-dial[role='slider']:active .minute-cap {
+    transform: scale(var(--dial-press-scale, 0.97));
+  }
+  .minute-dial[role='slider']:not(:active) .minute-track g {
+    transition: transform 200ms cubic-bezier(0.23, 1, 0.32, 1);
+  }
+}

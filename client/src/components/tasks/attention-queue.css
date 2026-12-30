@@ -1,0 +1,155 @@
+/* 等你处理：与任务行同族的单行行，左侧用来源图标代替完成圆圈。行材质、分隔线与悬停沿用 task-row 在任务页里的规则。 */
+.attention-heading {
+  margin-bottom: 12px;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.attention-row {
+  list-style: none;
+  cursor: pointer;
+}
+
+.attention-row::-webkit-details-marker {
+  display: none;
+}
+
+.attention-item:last-child > .attention-row {
+  border-bottom-color: transparent;
+}
+
+/* An open row keeps the hover feedback of a task row on every device: the soft fill and the accent divider. */
+.attention-item[open] > .attention-row {
+  background: var(--workspace-hover);
+  border-bottom-color: var(--ring);
+}
+
+/* Same box as .task-inline-check, so the title starts where a task title starts. */
+.attention-kind {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 40px;
+  flex: none;
+  color: var(--muted-foreground);
+}
+
+.attention-kind svg {
+  width: 18px;
+  height: 18px;
+}
+
+.attention-item[open] .attention-kind {
+  color: var(--foreground);
+}
+
+.attention-title {
+  flex: 1;
+  min-width: 0;
+}
+
+.attention-chevron {
+  width: 14px;
+  height: 14px;
+  flex: none;
+  color: var(--muted-foreground);
+  transition: transform 160ms ease;
+}
+
+.attention-item[open] .attention-chevron {
+  transform: rotate(90deg);
+}
+
+/* The panel starts under the title: row padding + kind box + row gap. The open row's own divider
+   separates it from the panel, so the panel draws no line of its own. */
+.attention-panel {
+  padding: 0 12px 14px 40px;
+}
+
+.attention-panel-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 6px;
+  margin: 10px 0 0;
+  color: var(--muted-foreground);
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.attention-detail {
+  margin-top: 8px;
+  font-size: 13px;
+  line-height: 20px;
+  overflow-wrap: anywhere;
+}
+
+.attention-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.attention-actions-end {
+  justify-content: flex-end;
+}
+
+.attention-back {
+  margin-left: auto;
+}
+
+.attention-return {
+  margin-top: 12px;
+}
+
+.attention-return .attention-actions {
+  margin-top: 8px;
+}
+
+.attention-options {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
+  margin-top: 12px;
+}
+
+.attention-option {
+  justify-content: flex-start;
+  height: auto;
+  min-height: 36px;
+  white-space: normal;
+  text-align: left;
+}
+
+.attention-error {
+  margin: 8px 0 0;
+  color: var(--destructive);
+  font-size: 12px;
+}
+
+@media (max-width: 600px) {
+  /* The sheet and its chips keep the meta visible by default; on a phone it moves into the panel. */
+  .attention-rows .attention-row .attention-meta {
+    display: none;
+  }
+
+  .attention-panel {
+    padding-left: 38px;
+    padding-right: 8px;
+  }
+}
+
+/* Touch targets on the panel actions, same as the task row controls. */
+@media (pointer: coarse) {
+  .attention-panel :is([data-slot='button'], textarea) {
+    min-height: 44px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .attention-chevron {
+    transition: none;
+  }
+}

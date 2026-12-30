@@ -22,7 +22,12 @@ test('清单颜色留在方块上，探索只多一枚标签', async ({ page, re
   const topic = (await data(await request.get(`${apiUrl}/api/topics`))).find((item: { name: string }) => item.name === '颜色样本');
   expect(topic.color).toBe('blue');
   const desktop = (page.viewportSize()?.width ?? 0) >= 1024;
-  if (desktop) await expect(page.locator('.sidebar-list-mark[data-color="blue"]')).toBeVisible();
+  const lists = page.getByTestId('workspace-mast').getByRole('button', { name:'清单', exact:true });
+  if (desktop) {
+    await lists.click();
+    await expect(page.locator('.por-lists .sidebar-list-mark[data-color="blue"]')).toBeVisible();
+    await page.keyboard.press('Escape');
+  }
   await page.goto('/#/topics');
   await expect(page.locator('.list-color-dot[data-color="blue"]')).toBeVisible();
 
@@ -35,8 +40,10 @@ test('清单颜色留在方块上，探索只多一枚标签', async ({ page, re
   await expect(edit).toBeHidden();
 
   if (desktop) {
-    await expect(page.locator('.sidebar-list-mark[data-color="blue"]')).toBeVisible();
+    await lists.click();
+    await expect(page.locator('.por-lists .sidebar-list-mark[data-color="blue"]')).toBeVisible();
     await expect(page.locator('[aria-label="清单"] .sidebar-explore-tag')).toHaveText('探索');
+    await page.keyboard.press('Escape');
   }
   await page.goto('/#/topics');
   await expect(page.locator('.list-color-dot[data-color="blue"]')).toBeVisible();

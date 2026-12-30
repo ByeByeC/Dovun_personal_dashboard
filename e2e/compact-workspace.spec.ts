@@ -10,7 +10,7 @@ test.beforeEach(async ({ page }) => {
 });
 test.afterAll(() => e2eDatabase.$disconnect());
 
-test('桌面移除全局横栏，左侧入口在原页面打开助手并释放内容空间', async ({ page }, testInfo) => {
+test('顶栏入口在原页面打开助手，内容区与助手齐平', async ({ page }, testInfo) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto('/#/plan');
   await expect(page.getByRole('button', { name: /^选择日期/ })).toBeVisible();
@@ -24,7 +24,7 @@ test('桌面移除全局横栏，左侧入口在原页面打开助手并释放�
   await expect(page).toHaveURL(/#\/plan$/);
   await expect(page.getByTestId('ai-assistant')).toBeVisible();
   await expect(page.locator('.assistant-compact-nav')).toHaveCount(0);
-  await expect(page.locator('.app-sidebar').getByRole('button', { name: '打开 AI 助手', exact: true })).toHaveAttribute('aria-expanded', 'true');
+  await expect(page.getByTestId('workspace-mast').getByRole('button', { name: '打开 AI 助手', exact: true })).toHaveAttribute('aria-expanded', 'true');
   const rail = await page.locator('.dovun-work-rail').boundingBox();
   expect(rail!.y).toBe(main!.y);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);

@@ -5,7 +5,10 @@ import { WorkRailResizeHandle } from './components/layout/WorkRailResizeHandle.j
 import { SheetGrip } from './components/layout/SheetGrip.js';
 import { Surface } from '@/components/ui/surface.js';
 import { createPortal, flushSync } from 'react-dom';
-import { Ellipsis, Sparkles, X } from 'lucide-react';
+import { TodayAgenda } from './components/tasks/TodayAgenda.js';
+import { TodayPriority } from './components/tasks/TodayPriority.js';
+import { NavIconButton as AgendaButton } from './components/ui/nav-buttons.js';
+import { Ellipsis, CalendarRange, X } from 'lucide-react';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from './components/ui/dropdown-menu.js';
 import { ListBoard } from './components/board/ListBoard.js';
 import { buildChatContext } from './lib/chat-context.js';
@@ -61,7 +64,9 @@ import { ChatPanel } from './components/chat/ChatPanel.js';
 import type { ChatPositionHandle } from './components/chat/MessageList.js';
 import { chatEntryMatches, chatReturnAt, hasChatHistoryState, isPlanView, ownsChatReturn, pushChatHistory, readChatHistory, replaceChatHistory, routePosition, type ChatReturn, type ChatReturnOwner, type JourneyTaskPanel, type PlanView } from './lib/chat-return.js';
 import { readChatTab } from './lib/chat-drafts.js';
-import { chatSourceEvent, type ChatSourceRequest, type ChatSourceResult } from './lib/chat-source-navigation.js';
+import { WorkspaceDiscovery, useDiscoveryShortcut, SearchButton, WaitingButton } from './components/layout/WorkspaceDiscovery.js';
+import type { DiscoveryHit } from './components/layout/discovery-data.js';
+import { requestChatSource, chatSourceEvent, type ChatSourceRequest, type ChatSourceResult } from './lib/chat-source-navigation.js';
 import { SettingsView } from './components/settings/SettingsView.js';
 import type { SettingsCategory } from './components/settings/settings-categories.js';
 import { TrashPage } from './components/trash/TrashPage.js';
@@ -79,6 +84,8 @@ import { withSortOrder } from './components/tasks/task-order.js';
 import { TagManager } from './components/tasks/TagManager.js';
 import { MorePage } from './components/layout/MorePage.js';
 import { PageNavButton, ShellNavProvider } from './components/layout/page-nav.js';
+import { WorkspaceMast, WorkspaceDock } from './components/layout/WorkspaceNav.js';
+import './styles/porcelain-workspace.css';
 import { Sidebar } from './components/layout/Sidebar.js';
 import { PlanPage, readPlanMode } from './components/plan/PlanPage.js';
 import { FocusPage } from './components/focus/FocusPage.js';
@@ -168,6 +175,7 @@ export function App(){
   return <ScopedApp key={runtime?.scopeKey??'unavailable'} scope={runtime?.scopeKey}/>;
 }
 function ScopedApp({scope}:{scope:string|undefined}) {
+  const discovery = useDiscoveryShortcut();
   const [temporaryPersonalScope]=useState(()=>crypto.randomUUID());
   const [chatStorage]=useState(()=>createChatStorage(scope));
   const [focusOnState, setFocusOnState] = useState(loadFocusOnState);
@@ -183,10 +191,9 @@ function ScopedApp({scope}:{scope:string|undefined}) {
   }, []);
   const routeGuard = useRef<HashGuard>(() => undefined);
   const approvedRoute = useRef(false);
-  const { route, locationHash, chatEntry, query: routeQuery, setQuery, knowledgeSection: liveKnowledgeSection, knowledgeTopicId: liveKnowledgeTopicId, knowledgeTopicExplicit: liveKnowledgeTopicExplicit, settingsCategory: liveSettingsCategory, navigate, openHarnessSessions, openKnowledge, openSettings } = useHashRoute(routeGuard);
+  const { route, locationHash, chatEntry, query: routeQuery, setQuery, knowledgeSection: liveKnowledgeSection, knowledgeTopicId: liveKnowledgeTopicId, knowledgeTopicExplicit: liveKnowledgeTopicExplicit, settingsCategory: liveSettingsCategory, navigate, openHarnessSessions, openWorkItem, openKnowledge, openSettings } = useHashRoute(routeGuard);
   const isDesktop = useMediaQuery('(min-width: 1024px)');
   const mobileHarnessDetail = !isDesktop && route === 'runs' && routeQuery.tab === 'sessions' && Boolean(routeQuery.sessionId);
-  const wide = useMediaQuery('(min-width: 1280px)');
   const librarySnapshot = useLibrarySnapshot();
   const pageContexts = usePageContexts();
   const [assistantHost] = useState(() => { const host = document.createElement('div'); host.className = 'h-full min-h-0'; return host; });
@@ -284,6 +291,10 @@ function ScopedApp({scope}:{scope:string|undefined}) {
   const queryClient = useQueryClient();
   const reorderEpoch = useRef(0);
   const today = useLocalDate();
+  const [showAgenda,setShowAgenda]=useState(true);
+  const [agendaDialog,setAgendaDialog]=useState(false);
+  const [fromAgenda,planFromAgenda]=useState<{day:string;create:boolean}>();
+  useEffect(()=>{if(route==='plan')planFromAgenda(undefined);if(route!=='today'||isDesktop)setAgendaDialog(false)},[route,isDesktop]);
   const inboxSections = useInboxSections(today);
   const topicsQuery =useQuery<Topic[]>({ queryKey: queryKeys.topics, queryFn: () => api('/api/topics') });
   const archivedQuery = useQuery<Topic[]>({ queryKey: ['topics', 'archived'], queryFn: () => api('/api/topics?archived=true') });
@@ -853,7 +864,7 @@ function ScopedApp({scope}:{scope:string|undefined}) {
   const siblings = rawSiblings && siblingGroup ? { group: siblingGroup, index: siblingGroup.findIndex((task) => task.id === taskId) } : null;
   const subsetGroup = groupedRoot && Boolean(rawSiblings && siblingGroup && siblingGroup.length < rawSiblings.group.length);
   const reorderSiblings = (moved: Task[], parentId: string | null) => reorder((subsetGroup && parentId === null ? completeSubsetReorder : completeReorder)(sortTasks(tasks), moved, parentId), parentId);
-  const detailMenu: TaskDetailMenu = { ...rowMenu, onReorder: siblings && !archived ? reorderSiblings : undefined, group: siblings?.group ?? [], index: siblings?.index ?? 0 };
+  const detailMenu: TaskDetailMenu = { ...rowMenu, reorderSteps: archived ? undefined : reorder, onReorder: siblings && !archived ? reorderSiblings : undefined, group: siblings?.group ?? [], index: siblings?.index ?? 0 };
   // Expanding the assistant from Plan leaves that visit in place.
   const planVisible = page === 'plan' && !workspaceView && (!isAssistantPage || assistantOrigin?.route === 'plan') && !sourceView;
   const restoredPlan = validEntry && (validEntry.phase === 'source' ? validEntry.record.sourcePlan : validEntry.record.destinationPlan);
@@ -903,7 +914,11 @@ function ScopedApp({scope}:{scope:string|undefined}) {
   };
   const listBoard = listBoardView && (tasksQuery.error ? <p role="alert" className="text-destructive">{tasksQuery.error.message}</p> : <ListBoard key={selectedTopicId} tasks={tasks} today={today} loading={tasksQuery.isLoading} filtered={hasFilters} statusFilter={filters.status} selectedTaskId={taskId} flashId={boardFlashId} onFlashed={clearBoardFlash} onClearFilters={() => { clearFilters(); taskMenuTrigger.current?.focus(); }} run={run} topics={topics} tags={tags} readonly={archived} busy={actions.pending} onOpen={openTask} onToggle={toggleTask} onMove={moveTask} onDelete={(item) => run(deleteTask(item))} onSave={patchTask} onCreate={createTask} />);
   const taskContent = <div className={`dovun-task-content dovun-task-page-frame mx-auto max-w-5xl p-4 pb-10 sm:p-6${page === 'today' ? ' is-today' : ''}${page === 'inbox' ? ' dovun-inbox' : ''}${mobileQuadrant ? ' is-mobile-quadrant' : ''}${listBoardView ? ' is-list-board' : ''}`}>
-    <ListPageHeader page={page} title={title} archived={archived} today={today} detail={detail} briefNotes={briefNotes} filterSummary={filterSummary} onClearFilters={() => { clearFilters(); taskMenuTrigger.current?.focus(); }} onOpenKnowledge={() => navigateSafely('knowledge')} onNewTask={() => { if (page === 'today' || listBoardView) setCaptureDialogOpen(true); else captureRef.current?.focus(); }} filterBar={filterBar} inbox={inboxFocusData} />
+    <ListPageHeader leading={page === 'today' && <>
+      {!isDesktop && <SearchButton open={discovery.search} />}
+      <WaitingButton open={discovery.waiting} />
+      {(!isDesktop || !showAgenda || taskId || chatOpen || focusOpen) && <AgendaButton label={t('porcelain.schedule')} icon={<CalendarRange />} onClick={() => isDesktop && !taskId && !chatOpen && !focusOpen ? setShowAgenda(true) : setAgendaDialog(true)} />}
+    </>} page={page} title={title} archived={archived} today={today} detail={detail} briefNotes={briefNotes} filterSummary={filterSummary} onClearFilters={() => { clearFilters(); taskMenuTrigger.current?.focus(); }} onOpenKnowledge={() => navigateSafely('knowledge')} onNewTask={() => { if (page === 'today' || listBoardView) setCaptureDialogOpen(true); else captureRef.current?.focus(); }} filterBar={filterBar} inbox={inboxFocusData} />
     {page === 'today' && <FocusOn
       className="mb-5"
       title={t('focusOn.title')}
@@ -942,10 +957,12 @@ function ScopedApp({scope}:{scope:string|undefined}) {
       {!listLayout && showHint && <p className="mb-3 text-xs text-muted-foreground">{hintText}</p>}
       {listBoardView && !archived && <TaskCaptureDialog open={captureDialogOpen} onOpenChange={setCaptureDialogOpen} title={t('tasks:listPageHeader.newTask')} description={t('tasks:listPageHeader.newTaskHint', { name: detail?.name ?? '' })} draftScope={captureScope} topicId={selectedTopicId} onCreate={createBoardTask} />}
       {page === 'board' && !archived && !listBoardView && <QuickCapture ref={captureRef} key={`${page}.${selectedTopicId}`} draftScope={captureScope} variant="row" topicId={selectedTopicId} onCreate={createTask} />}
-      {listBoardView ? listBoard : listLayout && inboxGrouped ? <section className="inbox-groups" data-testid="inbox-groups">{showHint && <p className="px-2 pb-1 pt-1 text-xs text-muted-foreground">{hintText}</p>}{tasksQuery.isLoading ? <p className="py-12 text-center text-muted-foreground">{t('shell.loadingTasks')}</p> : tasksQuery.error ? <p role="alert" className="text-destructive">{tasksQuery.error.message}</p> : taskList}</section> : listLayout ?<Surface as="section" tone="sheet" className={cn("list-surface rounded-2xl p-1.5 sm:p-2", page === "inbox" && "inbox-task-surface")}>{scoped && !archived && page !== 'inbox' && <QuickCapture ref={captureRef} key={`${page}.${selectedTopicId}`} draftScope={captureScope} topicId={selectedTopicId} inbox={false} onCreate={captureTask} />}{showHint && <p className="px-2 pb-1 pt-1 text-xs text-muted-foreground">{hintText}</p>}{tasksQuery.isLoading ? <p className="py-12 text-center text-muted-foreground">{t('shell.loadingTasks')}</p> : tasksQuery.error ? <p role="alert" className="text-destructive">{tasksQuery.error.message}</p> : taskList}</Surface> : tasksQuery.isLoading ? <p className="py-12 text-center text-muted-foreground">{t('shell.loadingTasks')}</p> : tasksQuery.error ? <p role="alert" className="text-destructive">{tasksQuery.error.message}</p> : page === 'today' ? (todayGroups.length ? <div className="space-y-6">{todayGroups.map((group) => <section key={group.name}><h2 className="mb-3 text-sm font-semibold">{group.name} · {group.items.length}</h2><TaskList {...listProps} tasks={group.items} /></section>)}</div> : <TodayEmpty scope={!hasFilters && filters.topic === 'all' && tasksQuery.isSuccess ? scope : undefined} onCreate={() => setCaptureDialogOpen(true)} />) : quadrantView ? <QuadrantBoard tasks={tasks} showCompleted={showCompleted} onShowCompleted={setShowCompleted} showCompletedToggle={false} onMoveQuadrant={moveQuadrant} topics={topics} tags={tags} selectedTaskId={taskId} readonly={archived} busy={actions.pending} onOpen={openTask} onToggle={toggleTask} onMove={moveTask} onDelete={(item) => run(deleteTask(item))} onSave={patchTask} onCreate={createTask} /> : scoped && layout === 'board' ? <div className="mt-5 flex gap-3 overflow-x-auto pb-4 snap-x snap-mandatory md:grid md:grid-cols-2 md:overflow-visible xl:grid-cols-4">{statuses.map(({ value, label }) => <BoardColumn key={value} label={label} count={tasks.filter((task) => task.status === value).length}>{tasks.filter((task) => task.status === value).map((task) => <TaskCard key={task.id} task={task} topics={topics} tags={tags} selected={taskId === task.id} readonly={archived} busy={actions.pending} onOpen={openTask} onToggle={toggleTask} onMove={moveTask} onDelete={(item) => run(deleteTask(item))} onSave={patchTask} onCreate={createTask} onUpdateStatus={(id, status: Status) => { const item = tasks.find((candidate) => candidate.id === id); if (item) run(patchTask(item, { status })); }} />)}</BoardColumn>)}</div> : page === 'tags' ? (selectedTag ? <div className="space-y-6">{taggedSections.map((section) => <section key={section.id} aria-label={section.name}><h2 className="mb-3 text-sm font-semibold">{section.name} · {section.items.length}</h2><TaskList {...listProps} tasks={section.items} /></section>)}{!taggedSections.length && <p className="py-12 text-center text-sm text-muted-foreground">{t('shell.noTasks')}</p>}</div> : <p className="py-12 text-center text-sm text-muted-foreground">{t('shell.selectTagHint')}</p>) : taskList}
+      {listBoardView ? listBoard : listLayout && inboxGrouped ? <section className="inbox-groups" data-testid="inbox-groups">{showHint && <p className="px-2 pb-1 pt-1 text-xs text-muted-foreground">{hintText}</p>}{tasksQuery.isLoading ? <p className="py-12 text-center text-muted-foreground">{t('shell.loadingTasks')}</p> : tasksQuery.error ? <p role="alert" className="text-destructive">{tasksQuery.error.message}</p> : taskList}</section> : listLayout ?<Surface as="section" tone="sheet" className={cn("list-surface rounded-2xl p-1.5 sm:p-2", page === "inbox" && "inbox-task-surface")}>{scoped && !archived && page !== 'inbox' && <QuickCapture ref={captureRef} key={`${page}.${selectedTopicId}`} draftScope={captureScope} topicId={selectedTopicId} inbox={false} onCreate={captureTask} />}{showHint && <p className="px-2 pb-1 pt-1 text-xs text-muted-foreground">{hintText}</p>}{tasksQuery.isLoading ? <p className="py-12 text-center text-muted-foreground">{t('shell.loadingTasks')}</p> : tasksQuery.error ? <p role="alert" className="text-destructive">{tasksQuery.error.message}</p> : taskList}</Surface> : tasksQuery.isLoading ? <p className="py-12 text-center text-muted-foreground">{t('shell.loadingTasks')}</p> : tasksQuery.error ? <p role="alert" className="text-destructive">{tasksQuery.error.message}</p> : page === 'today' ? (todayGroups.length ? <TodayPriority key={today} groups={todayGroups} today={today} actions={listProps} onFocus={openFocus}/> : <TodayEmpty scope={!hasFilters && filters.topic === 'all' && tasksQuery.isSuccess ? scope : undefined} onCreate={() => setCaptureDialogOpen(true)}>
+      {!hasFilters && filters.topic === 'all' && !captureDialogOpen && <QuickCapture topicId={null} draftScope="today" onCreate={captureTask} />}
+    </TodayEmpty>) : quadrantView ? <QuadrantBoard tasks={tasks} showCompleted={showCompleted} onShowCompleted={setShowCompleted} showCompletedToggle={false} onMoveQuadrant={moveQuadrant} topics={topics} tags={tags} selectedTaskId={taskId} readonly={archived} busy={actions.pending} onOpen={openTask} onToggle={toggleTask} onMove={moveTask} onDelete={(item) => run(deleteTask(item))} onSave={patchTask} onCreate={createTask} /> : scoped && layout === 'board' ? <div className="mt-5 flex gap-3 overflow-x-auto pb-4 snap-x snap-mandatory md:grid md:grid-cols-2 md:overflow-visible xl:grid-cols-4">{statuses.map(({ value, label }) => <BoardColumn key={value} label={label} count={tasks.filter((task) => task.status === value).length}>{tasks.filter((task) => task.status === value).map((task) => <TaskCard key={task.id} task={task} topics={topics} tags={tags} selected={taskId === task.id} readonly={archived} busy={actions.pending} onOpen={openTask} onToggle={toggleTask} onMove={moveTask} onDelete={(item) => run(deleteTask(item))} onSave={patchTask} onCreate={createTask} onUpdateStatus={(id, status: Status) => { const item = tasks.find((candidate) => candidate.id === id); if (item) run(patchTask(item, { status })); }} />)}</BoardColumn>)}</div> : page === 'tags' ? (selectedTag ? <div className="space-y-6">{taggedSections.map((section) => <section key={section.id} aria-label={section.name}><h2 className="mb-3 text-sm font-semibold">{section.name} · {section.items.length}</h2><TaskList {...listProps} tasks={section.items} /></section>)}{!taggedSections.length && <p className="py-12 text-center text-sm text-muted-foreground">{t('shell.noTasks')}</p>}</div> : <p className="py-12 text-center text-sm text-muted-foreground">{t('shell.selectTagHint')}</p>) : taskList}
     </>}
   </div>;
-  const content = route === 'personal' ? <PersonalPage scope={scope??temporaryPersonalScope} mobile={!isDesktop} openNavigation={openNavigation}/> : page === 'plan' ? <PlanPage {...planProps} /> : page === 'focus' ? <FocusPage presentation={focusOrigin ? 'expanded' : 'direct'} onExpand={expandFocus} onShrink={shrinkFocus} onClose={() => setFocusOpen(false)} /> : page === 'stats' ? <StatsPage onOpenTopic={selectTopic} /> : page === 'reading' ? <DocumentReadingPage scope={scope} mapId={routeQuery.map ?? ''} resourceId={routeQuery.resource ?? ''} onQuery={setQuery} onAskAssistant={askLearningAssistant} onDiscussingChange={setReadingDiscussing} onCloseChat={() => setChatOpen(false)} bridgeRef={readingBridge} /> : page === 'learning' ? <LearningMapPage onAskAssistant={askLearningAssistant} /> : page === 'connections' ? <ConnectionsPage topics={topics} archivedTopics={archivedQuery.data ?? []} /> : page === 'proposals' ? <ProposalsPage /> : page === 'knowledge' ? <KnowledgePage topics={topics} archivedTopics={archivedQuery.data ?? []} topicId={knowledgeTopicExplicit ? (knowledgeTopicId ?? '') : selectedTopicId} topicExplicit={knowledgeTopicExplicit} topicsReady={topicsQuery.isSuccess && archivedQuery.isSuccess} section={knowledgeSection ?? 'brief'} onLocate={openKnowledge} onOpenSettings={() => openSettings('model')} /> : page === 'skills' ? <SkillsPage /> : page === 'library' ? <LibraryPage topics={topics} selectedTopicId={selectedTopicId} onOpenTask={openLinkedTask} /> : page === 'runs' ? <RunsPage mobileDrawer={mobileDrawer} onOpenTask={openActivityTask} /> : page === 'worktrees' ? <WorktreesPage /> : page === 'reviews' ? <ReviewsPage topics={topics} /> : taskPage ? taskContent : page === 'topics' ? <TopicListPage topics={topics} topicsLoading={topicsQuery.isLoading} selectedTopicId={selectedTopicId} onSelectTopic={selectTopic} onNewTopic={newTopic} onEditTopic={setTopicForm} onOpenSettings={() => navigateSafely('settings')} onOpenInbox={() => navigateSafely('inbox')} /> : page === 'archived' ? <div className="workspace-page p-5 sm:p-7"><header className="dovun-page-header"><div className="flex items-center gap-2"><PageNavButton /><h1 className="min-w-0 flex-1 truncate">{t('nav.archived')}</h1></div></header><div className="workspace-sheet workspace-rows">{!(archivedQuery.data ?? []).length && <p className="workspace-empty">{t('shell.noArchivedLists')}</p>}{(archivedQuery.data ?? []).map((topic) => <Surface as="article" tone="row" key={topic.id} className="flex flex-wrap items-center gap-3 rounded-xl p-4"><Button variant="row" size="bare" className="flex-1 text-left font-medium" onClick={() => selectTopic(topic.id)}>{topic.name}</Button><Button variant="outline" onClick={() => run(actions.write(`/api/topics/${topic.id}/restore`, 'POST', undefined, [topic.id], t('shell.listRestored')))}>{t('shell.restoreList')}</Button><DropdownMenu modal={false}><DropdownMenuTrigger asChild><Button variant="ghost" size="icon" aria-label={t('shell.archivedListActions', { name: topic.name })} title={t('shell.archivedListActions', { name: topic.name })}><Ellipsis /></Button></DropdownMenuTrigger><DropdownMenuContent align="end"><DropdownMenuItem onSelect={() => run((async () => { if (await confirm({ title: t('confirm.moveTasksOut'), description: t('confirm.moveTasksDescription', { name: topic.name }), confirm: t('confirm.moveTasks') })) await actions.write(`/api/topics/${topic.id}/move-tasks-to-inbox`, 'POST', undefined, [topic.id], t('shell.tasksMovedToInbox')); })())}>{t('shell.moveTasksToInbox')}</DropdownMenuItem></DropdownMenuContent></DropdownMenu></Surface>)}</div></div> : <MorePage route={route} onNavigate={navigateSafely} onOpenHarness={openHarnessSafely} />;
+  const content = route === 'personal' ? <PersonalPage scope={scope??temporaryPersonalScope} mobile={!isDesktop} openNavigation={openNavigation}/> : page === 'plan' ? <PlanPage {...planProps} fromAgenda={fromAgenda} /> : page === 'focus' ? <FocusPage presentation={focusOrigin ? 'expanded' : 'direct'} onExpand={expandFocus} onShrink={shrinkFocus} onClose={() => setFocusOpen(false)} /> : page === 'stats' ? <StatsPage onOpenTopic={selectTopic} /> : page === 'reading' ? <DocumentReadingPage scope={scope} mapId={routeQuery.map ?? ''} resourceId={routeQuery.resource ?? ''} onQuery={setQuery} onAskAssistant={askLearningAssistant} onDiscussingChange={setReadingDiscussing} onCloseChat={() => setChatOpen(false)} bridgeRef={readingBridge} /> : page === 'learning' ? <LearningMapPage onAskAssistant={askLearningAssistant} /> : page === 'connections' ? <ConnectionsPage topics={topics} archivedTopics={archivedQuery.data ?? []} /> : page === 'proposals' ? <ProposalsPage /> : page === 'knowledge' ? <KnowledgePage topics={topics} archivedTopics={archivedQuery.data ?? []} topicId={knowledgeTopicExplicit ? (knowledgeTopicId ?? '') : selectedTopicId} topicExplicit={knowledgeTopicExplicit} topicsReady={topicsQuery.isSuccess && archivedQuery.isSuccess} section={knowledgeSection ?? 'brief'} onLocate={openKnowledge} onOpenSettings={() => openSettings('model')} /> : page === 'skills' ? <SkillsPage /> : page === 'library' ? <LibraryPage topics={topics} selectedTopicId={selectedTopicId} onOpenTask={openLinkedTask} /> : page === 'runs' ? <RunsPage mobileDrawer={mobileDrawer} onOpenTask={openActivityTask} /> : page === 'worktrees' ? <WorktreesPage /> : page === 'reviews' ? <ReviewsPage topics={topics} /> : taskPage ? taskContent : page === 'topics' ? <TopicListPage topics={topics} topicsLoading={topicsQuery.isLoading} selectedTopicId={selectedTopicId} onSelectTopic={selectTopic} onNewTopic={newTopic} onEditTopic={setTopicForm} onOpenSettings={() => navigateSafely('settings')} onOpenInbox={() => navigateSafely('inbox')} /> : page === 'archived' ? <div className="workspace-page p-5 sm:p-7"><header className="dovun-page-header"><div className="flex items-center gap-2"><PageNavButton /><h1 className="min-w-0 flex-1 truncate">{t('nav.archived')}</h1></div></header><div className="workspace-sheet workspace-rows">{!(archivedQuery.data ?? []).length && <p className="workspace-empty">{t('shell.noArchivedLists')}</p>}{(archivedQuery.data ?? []).map((topic) => <Surface as="article" tone="row" key={topic.id} className="flex flex-wrap items-center gap-3 rounded-xl p-4"><Button variant="row" size="bare" className="flex-1 text-left font-medium" onClick={() => selectTopic(topic.id)}>{topic.name}</Button><Button variant="outline" onClick={() => run(actions.write(`/api/topics/${topic.id}/restore`, 'POST', undefined, [topic.id], t('shell.listRestored')))}>{t('shell.restoreList')}</Button><DropdownMenu modal={false}><DropdownMenuTrigger asChild><Button variant="ghost" size="icon" aria-label={t('shell.archivedListActions', { name: topic.name })} title={t('shell.archivedListActions', { name: topic.name })}><Ellipsis /></Button></DropdownMenuTrigger><DropdownMenuContent align="end"><DropdownMenuItem onSelect={() => run((async () => { if (await confirm({ title: t('confirm.moveTasksOut'), description: t('confirm.moveTasksDescription', { name: topic.name }), confirm: t('confirm.moveTasks') })) await actions.write(`/api/topics/${topic.id}/move-tasks-to-inbox`, 'POST', undefined, [topic.id], t('shell.tasksMovedToInbox')); })())}>{t('shell.moveTasksToInbox')}</DropdownMenuItem></DropdownMenuContent></DropdownMenu></Surface>)}</div></div> : <MorePage discovery={discovery} route={route} onNavigate={navigateSafely} onOpenHarness={openHarnessSafely} />;
 
   const showChat = route !== 'personal' && (chatOpen || route === 'chat');
   const focusSide = route !== 'personal' && focusOpen && isDesktop && !isFocusPage && !isAssistantPage;
@@ -1234,15 +1251,58 @@ function ScopedApp({scope}:{scope:string|undefined}) {
   }, [mobileSheetActive, taskId, sheetMotion]);
   const sourcePanel = validEntry?.phase === 'source' ? validEntry.record.sourceTaskPanel : undefined;
   const detailPane = taskId ? <TaskDetailPane key={taskId} ref={detailRef} journeyRef={taskPanelJourney} restoredPanel={sourcePanel && validEntry ? { ...sourcePanel, key: validEntry.record.id } : undefined} id={taskId} fallback={tasks.find((task) => task.id === taskId)} tags={tags} topics={topics} readonly={archived} showClose={!taskRail} presentation={isDesktop || taskRail ? 'panel' : showChat ? 'retained' : 'modal'} panelSlot={detailSlot} onSave={patchTask} onClose={taskReturn ? () => leaveTaskRail(taskId) : closeTaskSession(taskId)} onDirtyChange={detailDirty.set} onToggleTask={toggleTask} onCreateTask={createTask} onOpenTask={openTask} menu={detailMenu} /> : null;
+  const agendaSide=isDesktop&&route==='today'&&showAgenda&&!showChat&&!focusSide&&!taskRail&&!sourceView
   const hasAccessory = !isAssistantPage && (showChat || focusSide || taskRail);
+  const openDiscoveryHit = ({ title, target }: DiscoveryHit) => {
+    const { id } = target;
+    switch (target.kind) {
+      case 'task':
+        if (route === 'personal') transitionFromDetail(() => { navigate('today'); showTask(id); });
+        else openTaskLink.current(id, isAssistantPage);
+        return;
+      case 'harness': openHarnessSafely(target); return;
+      case 'conversation': {
+        if (!scope) return;
+        void requestChatSource({ scope, conversationId: id, messageId: target.messageId }).then(result => {
+          if (!isEditorRuntimeActive(scope)) return;
+          if (result === 'opened' && target.approvalId) window.dispatchEvent(new CustomEvent('dovun-locate-approval', { detail: { approvalId: target.approvalId } }));
+          if (result !== 'opened') toast.error(t(result === 'cancelled' ? 'discovery.busy' : 'discovery.unavailable'));
+        });
+        return;
+      }
+    }
+    transitionFromDetail(() => {
+      setAssistantOrigin(null);
+      setSourceView(null);
+      setTaskId('');
+      setChatOpen(false);
+      setFocusOpen(false);
+      if (target.kind === 'topic') {
+        setSelectedTopicId(id);
+        navigate('board');
+      } else if (target.kind === 'material') {
+        openDocument({ resourceId: id, revision: target.revision, chunkId: target.chunkId, title });
+      } else if (target.kind === 'proposal' || target.kind === 'delivery' || target.kind === 'activity') {
+        openWorkItem(target.kind, id);
+      }
+    });
+  };
+  const agendaProps={today,open:(id:string)=>{setAgendaDialog(false);openTask(id)},plan:(day:string,create:boolean)=>{
+    setAgendaDialog(false)
+    transitionFromDetail(()=>{planFromAgenda({day,create});navigate('plan')})
+  }};
 
   return <ShellNavProvider openNavigation={!isDesktop ? openNavigation : null}><TaskDetailDirtyContext value={detailDirty}><FocusProvider>
-    <div data-assistant-open={showChat || mobileHarnessDetail || undefined} className="app-backdrop h-dvh overflow-hidden bg-background p-0">
-      <div className={cn('app-frame dovun-workspace relative h-full overflow-hidden', isDesktop ? 'grid' : 'flex flex-col')} data-work-rail-resize={resizableWorkRail || undefined} data-plan-task-resize={planRailResize || undefined} style={isDesktop ? { gridTemplateColumns: hasAccessory ? 'var(--dovun-nav-width) minmax(0, 1fr) var(--dovun-task-rail-width, var(--dovun-work-width))' : 'var(--dovun-nav-width) minmax(0, 1fr)', gridTemplateRows: 'minmax(0, 1fr)' } : undefined}>
-        {isDesktop ? <Sidebar compact={!wide} key="sidebar" route={route} page={isAssistantPage ? 'chat' : page} topics={topics} topicsLoading={topicsQuery.isLoading} selectedTopicId={selectedTopicId} onNavigate={navigateSafely} onOpenHarness={openHarnessSafely} harnessActive={route === 'runs' && routeQuery.tab === 'sessions'} onOpenAssistant={openContextAssistant} assistantOpen={showChat} onSelectTopic={selectTopic} onEditTopic={setTopicForm} onNewTopic={newTopic} /> : <div key="sidebar" className="hidden" />}
-        {!isDesktop && route !== 'personal' && !isAssistantPage && !showChat && !taskRail && !workspaceView && !mobileHarnessDetail && !(page === 'learning' && routeQuery.session) && <Button variant="ghost" size="icon" className="mobile-global-assistant" onClick={openContextAssistant} aria-label={t('shell.openAssistant')}><Sparkles className="size-4" /></Button>}
+    <div data-assistant-open={showChat || mobileHarnessDetail || undefined} className="app-backdrop porcelain-app h-dvh overflow-hidden bg-background p-0">
+      {discovery.mode && <WorkspaceDiscovery mode={discovery.mode} close={discovery.close} open={openDiscoveryHit} advanced={() => navigateSafely('search')} />}
+      {isDesktop && <WorkspaceMast onSearch={discovery.search} key="sidebar" route={route} page={isAssistantPage ? 'chat' : page} topics={topics} topicsLoading={topicsQuery.isLoading} selectedTopicId={selectedTopicId} onNavigate={navigateSafely} onOpenHarness={openHarnessSafely} harnessActive={route === 'runs' && routeQuery.tab === 'sessions'} onOpenAssistant={openContextAssistant} assistantOpen={showChat} onSelectTopic={selectTopic} onEditTopic={setTopicForm} onNewTopic={newTopic} onPair={()=>transitionFromDetail(()=>openSettings('mobile-access'))} />}
+      <div className={cn('app-frame dovun-workspace relative h-full overflow-hidden', isDesktop ? 'grid' : 'flex flex-col')} data-work-rail-resize={resizableWorkRail || undefined} data-plan-task-resize={planRailResize || undefined} style={isDesktop ? { gridTemplateColumns: agendaSide?'0 minmax(0,1fr) clamp(308px,27vw,390px)':hasAccessory ? 'var(--dovun-nav-width) minmax(0, 1fr) var(--dovun-task-rail-width, var(--dovun-work-width))' : 'var(--dovun-nav-width) minmax(0, 1fr)', gridTemplateRows: 'minmax(0, 1fr)' } : undefined}>
+
+
         <main ref={mainRef} key="main" data-page={page} inert={(mobileSheetActive && sheetSnap === 'full') || undefined} data-under-sheet={mobileSheetActive || undefined} className={cn('app-main dovun-main glass-scrollbar min-h-0 min-w-0 flex-1 overflow-y-auto bg-[var(--glass-bg-strong)]', (sourceView || isAssistantPage) && 'hidden')} style={isDesktop ? { gridColumn: 2, gridRow: 1 } : undefined}>{content}</main>
         {sourceView && <section data-source-view className={cn('source-view min-h-0 overflow-auto p-5', (isAssistantPage || (!isDesktop && showChat)) && 'hidden')} style={isDesktop ? { gridColumn: 2, gridRow: 1 } : undefined} aria-label={t('shell.sourceText')}><header className="source-view-banner"><BackButton label={t('shell.backToPage')} onClick={() => setSourceView(null)} /><PageNavButton /><h2 className="min-w-0 flex-1 truncate text-lg font-semibold">{sourceView.title}</h2></header><BodyText text={sourceView.content} /></section>}
+        {agendaSide&&<TodayAgenda key={today} {...agendaProps} mobile={false} close={()=>setShowAgenda(false)}/>}
+        {agendaDialog&&route==='today'&&<TodayAgenda {...agendaProps} mobile close={()=>setAgendaDialog(false)}/>}
         <aside id="dovun-work-rail" ref={railRef} className={cn('dovun-work-rail', !isDesktop && (taskRail ? 'dovun-mobile-task-rail dovun-mobile-sheet' : chatAccessory ? 'dovun-mobile-sheet' : 'contents'), isDesktop && !hasAccessory && 'hidden')} data-sheet-snap={mobileSheetActive ? sheetSnap : undefined} data-tabbed={taskRail || undefined} data-chat={chatAccessory || undefined} data-task={Boolean(taskId) || undefined} data-entrance={mobileSheetActive && (taskRail || sheetEntrance) ? '' : undefined} aria-label={t('shell.workspace')} style={isDesktop ? { gridColumn: 3, gridRow: 1 } : undefined}>
           {resizableWorkRail && <WorkRailResizeHandle railId="dovun-work-rail" kind={resizableTaskRail ? 'task' : 'assistant'} />}
           {/* 手柄归外层抽屉所有：任务页签、AI 页签和独立助手抽屉全程同一个手柄，页签栏只负责切页签并可拖动。 */}
@@ -1254,6 +1314,7 @@ function ScopedApp({scope}:{scope:string|undefined}) {
         </aside>
         <div ref={setAssistantPageSlot} data-testid="assistant-page" className={cn('min-h-0 min-w-0 flex-1 overflow-hidden', !isAssistantPage && 'hidden')} style={isDesktop ? { gridColumn: '2 / -1', gridRow: 1 } : undefined} />
       </div>
+      {!isDesktop && route !== 'personal' && !isAssistantPage && !showChat && !taskRail && !workspaceView && !mobileHarnessDetail && !sourceView && !(page === 'learning' && routeQuery.session) && <WorkspaceDock route={route} onNavigate={navigateSafely} onOpenAssistant={openContextAssistant} assistantOpen={showChat}/>}
     </div>
     {createPortal(<VerifiedHarnessNavigation.Provider value={openVerifiedHarness}>{chatPanel}</VerifiedHarnessNavigation.Provider>, assistantHost)}
     {drawerSide === 'left' && !isDesktop && <MobileNavigationDrawer title={t('shell.mainNav')} motion={navigationMotion}><Button variant="ghost" size="icon-sm" className="assistant-navigation-close" aria-label={t('shell.backToPage')} onClick={closeNavigation}><X /></Button><Sidebar mobile route={route} page={page} topics={topics} topicsLoading={topicsQuery.isLoading} selectedTopicId={selectedTopicId} onNavigate={view => { closeNavigation(); navigateSafely(view); }} onOpenHarness={target => { closeNavigation(); openHarnessSafely(target); }} harnessActive={route === 'runs' && routeQuery.tab === 'sessions'} onOpenAssistant={() => { closeNavigation(); openContextAssistant(); }} assistantOpen onSelectTopic={id => { closeNavigation(); selectTopic(id); }} onEditTopic={topic => { closeNavigation(); setTopicForm(topic); }} onNewTopic={() => { closeNavigation(); newTopic(); }} /></MobileNavigationDrawer>}

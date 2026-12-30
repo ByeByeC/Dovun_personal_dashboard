@@ -18,13 +18,11 @@ test('new installation starts Today, captures its first task without a hidden li
   if (!isMobile) {
     await expect(page.getByRole('button', { name: '打开 AI 助手', exact: true })).toBeVisible();
     const library = page.getByRole('button', { name: '资料库', exact: true });
-    await expect(library).toBeHidden();
-    await page.locator('.dovun-nav-disclosure').filter({ hasText: '积累' }).locator('summary').click();
-    await expect(library).toBeVisible();
+    await expect(library).toBeInViewport();
   }
   const created = page.waitForResponse(response => response.url().endsWith('/api/tasks') && response.request().method() === 'POST');
-  // Today has no always-visible capture row; 「新建任务」 opens the same capture form in a dialog.
-  await expect(page.getByRole('textbox', { name: '任务名称', exact: true })).toHaveCount(0);
+  // Empty Today exposes a capture row. The same task form is still available through New.
+  await expect(page.getByRole('textbox', { name: '任务名称', exact: true })).toBeVisible();
   await page.getByRole('button', { name: '新建任务', exact: true }).click();
   const capture = page.getByRole('dialog', { name: '新建今天的任务' }).getByRole('textbox', { name: '任务名称', exact: true });
   await expect(capture).toBeFocused();

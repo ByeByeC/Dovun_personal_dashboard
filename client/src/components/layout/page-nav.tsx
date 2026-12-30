@@ -1,6 +1,6 @@
 import { createContext, useContext, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
-import { PanelLeft } from 'lucide-react';
+import { Menu } from 'lucide-react';
 import { NavIconButton } from '@/components/ui/nav-buttons.js';
 import { cn } from '@/lib/utils.js';
 
@@ -16,5 +16,5 @@ export function PageNavButton({ className }: { className?: string }) {
   const openNavigation = useContext(ShellNavContext);
   const { t } = useTranslation('app');
   if (!openNavigation) return null;
-  return <NavIconButton className={cn('self-center', className)} icon={<PanelLeft className="size-4" />} label={t('shell.mainNav')} onClick={openNavigation} />;
+  return <NavIconButton className={cn('self-center', className)} icon={<Menu className="size-4" />} label={t('shell.mainNav')} onClick={openNavigation} />;
 }

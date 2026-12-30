@@ -3,7 +3,7 @@ import { workspaceEvents } from '../../lib/workspace-events.js';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useInfiniteQuery, useQuery, useQueryClient, type UseQueryResult } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
-import { Archive, ChevronDown, CircleAlert, Ellipsis, GitBranch, List as ListIcon, FolderOpen, LoaderCircle, PanelLeft, ChevronRight, Pin, WifiOff } from 'lucide-react';
+import { Terminal, Archive, ChevronDown, CircleAlert, Ellipsis, GitBranch, List as ListIcon, FolderOpen, LoaderCircle, PanelLeft, ChevronRight, Pin, WifiOff } from 'lucide-react';
 import { ApiError, api } from '@/lib/api.js';
 import { connectHarnessRelay, harnessTransport, HarnessRelayError, type HarnessRelayClient } from '@/lib/harness-relay.js';
 import { json } from '@/lib/platform.js';
@@ -862,7 +862,12 @@ export function HarnessSessions({ id, harness, project: routeProject, navigation
           chooseProject={() => setPicker('chat')} openSession={open} />
           : <div className="harness-detail-empty" data-testid="harness-detail-empty">
             {split && listCollapsed && <NavIconButton className="harness-detail-empty-expand" label={t('harness.expandList')} icon={<PanelLeft />} onClick={expandList} />}
-            <span>{t('harness.chooseSession')}</span>
+            <div className="por-session-welcome">
+              <Terminal aria-hidden />
+              <h2>{t(visibleSessions.length || archived ? 'harness.chooseSession' : 'app:porcelain.situation', { name: selected.name })}</h2>
+              <p>{t(visibleSessions.length || archived ? 'app:porcelain.browseSessions' : 'app:porcelain.situationInfo')}</p>
+              {canCreate && !archived && <Button onClick={() => { if (listCollapsed) expandList(); changeCreateOpen(true); }}>{t('app:porcelain.startSession')}</Button>}
+            </div>
           </div>}
       </div>
     </div>

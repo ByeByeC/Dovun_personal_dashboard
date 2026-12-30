@@ -55,6 +55,28 @@ test('paired shell boots without creating an HTTP login or issuing an owner cred
     .set('X-CSRF-Token', 'paired-workspace').set('X-Dovun-Workspace', 'paired-workspace').expect(401);
 });
 
+test('paired discovery reads the current Mac and stops when the pairing is revoked', async () => {
+  const timestamp = new Date().toISOString();
+  const task = await prisma.task.create({ data: { title: '山海核对', createdAt: timestamp, updatedAt: timestamp } });
+  const proposal = await prisma.proposal.create({ data: {
+    actorId: 'local-owner', commands: JSON.stringify([{ kind: 'memory.create', input: { title: '山海确认' } }]),
+    preview: '[]', preconditions: '{}', createdAt: timestamp, updatedAt: timestamp,
+  } });
+  const paths = ['/api/v1/assistant/workspace-search?q=' + encodeURIComponent('山海'),
+    '/api/v1/assistant/attention', '/api/v1/work-requests/inbox/attention', '/api/v1/library/search?q=test'];
+  try {
+    expect((await data(await call(paths[0]))).task.items).toMatchObject([{ target: { kind: 'task', id: task.id } }]);
+    expect(await data(await call(paths[1]))).toMatchObject({ total: 1, items: [{ target: { id: proposal.id } }] });
+    expect(await data(await call(paths[2] + '?summary=1'))).toMatchObject({ total: 0, items: [] });
+    expect(await data(await call(paths[3]))).toHaveProperty('items');
+    for (const path of paths) expect((await call(path, {}, () => false)).status).toBe(403);
+    expect((await prisma.proposal.findUniqueOrThrow({ where: { id: proposal.id } })).status).toBe('pending');
+  } finally {
+    await prisma.task.delete({ where: { id: task.id } });
+    await prisma.proposal.delete({ where: { id: proposal.id } });
+  }
+});
+
 test('connection settings expose health only and never issue a credential', async () => {
   const at = new Date().toISOString();
   const connection = await prisma.connection.create({ data: {

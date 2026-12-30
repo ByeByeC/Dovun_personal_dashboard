@@ -98,6 +98,10 @@ export function useHashRoute(guard?: RefObject<HashGuard>) {
   const openKnowledge = useCallback((section: KnowledgeSection, topicId: string, mode: 'push' | 'replace' = 'push') => {
     applyHash(knowledgeHash(section, topicId), mode);
   }, []);
+  const openWorkItem = useCallback((kind: 'proposal' | 'delivery' | 'activity', id: string) => {
+    const params = new URLSearchParams(kind === 'proposal' ? { id } : { tab: 'activities', [kind === 'activity' ? 'activityId' : 'delivery']: id });
+    applyHash((kind === 'proposal' ? '/proposals?' : '/runs?') + params, 'push');
+  }, []);
   const openHarnessSessions = useCallback((target?: HarnessSessionTarget) => {
     applyHash(harnessSessionsHash(target), 'push');
   }, []);
@@ -127,6 +131,7 @@ export function useHashRoute(guard?: RefObject<HashGuard>) {
     knowledgeTopicExplicit: state.knowledgeTopicExplicit,
     navigate,
     openHarnessSessions,
+    openWorkItem,
     openKnowledge,
   };
 }

@@ -86,15 +86,15 @@ test.beforeEach(async ({ page }, testInfo) => {
 });
 test.afterAll(async () => { await e2eDatabase.$disconnect(); });
 
-test('desktop sidebar footer resumes the last Harness session and reuses the real start dialog', async ({ page }, testInfo) => {
+test('desktop masthead resumes the last Harness session and reuses the real start dialog', async ({ page }, testInfo) => {
   await mockHarness(page);
   await page.setViewportSize({ width: 1280, height: 900 });
   await page.goto('/#/today');
-  // 固定在侧栏底部，与 AI 助手并排；不需要先展开「AI 协作」。
-  const entry = page.locator('.sidebar-footer').getByTestId('sidebar-harness-sessions');
+  // 固定在顶栏，与工作助手并排；不需要先展开「AI 协作」。
+  const entry = page.getByTestId('workspace-mast').getByTestId('sidebar-harness-sessions');
   await expect(entry).toBeVisible();
   await page.getByTestId('sidebar-harness-recent').click();
-  await expect(page.getByRole('menu')).toHaveAttribute('data-side', 'right');
+  await expect(page.getByRole('menu')).toHaveAttribute('data-side', 'bottom');
   await expect(page.getByRole('menuitem', { name: /最近的 Claude 会话/ })).toBeVisible();
   await page.keyboard.press('Escape');
   await expect(page.getByTestId('sidebar-harness-sessions')).toHaveCount(1);
@@ -121,9 +121,7 @@ test('desktop sidebar footer resumes the last Harness session and reuses the rea
   // 并排时列表已在旁边：保留打开的会话，列表滚到当前行。
   await expect(page).toHaveURL(/sessionId=session-claude/);
   await expect(page.locator('[data-session-id="session-claude"] .harness-session-row-open')).toBeInViewport();
-  const collaboration = page.locator('.sidebar-nav details').filter({ has: page.locator('summary').filter({ hasText: 'AI 协作' }) });
-  await expect(collaboration).not.toHaveAttribute('open');
-  await collaboration.locator('summary').click();
+  await page.getByTestId('workspace-mast').getByRole('button',{name:'全部',exact:true}).click();
   await expect(page.getByRole('button', { name: 'AI 执行', exact: true })).not.toHaveAttribute('aria-current', 'page');
   await page.goto('/#/runs?tab=sessions');
   await page.getByRole('combobox', { name: 'Harness', exact: true }).selectOption('claude');

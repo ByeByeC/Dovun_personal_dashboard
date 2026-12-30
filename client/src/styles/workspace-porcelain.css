@@ -77,7 +77,7 @@
   font-variant-numeric: tabular-nums;
 }
 
-:root .dovun-task-content :is(.list-surface, [data-testid='task-list']) {
+:root .dovun-task-content :is(.list-surface, [data-testid='task-list'], .attention-rows) {
   border: 1px solid var(--workspace-divider);
   border-radius: var(--surface-card-radius);
 }
@@ -89,7 +89,7 @@
   box-shadow: none;
 }
 
-:root:not(.dark) .dovun-task-content.is-today [data-testid='task-list'] {
+:root:not(.dark) .dovun-task-content.is-today :is([data-testid='task-list'], .attention-rows) {
   background: rgb(255 253 248 / 0.69);
   box-shadow: none;
 }

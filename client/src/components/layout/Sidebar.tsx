@@ -16,7 +16,7 @@ import { ThemeToggle } from '@/components/layout/ThemeToggle.js';
 import { SidebarScroll } from '@/components/layout/SidebarScroll.js';
 import { CompactNavScroll } from '@/components/layout/CompactNavScroll.js';
 
-type SidebarProps = {
+export type SidebarProps = {
   mobile?: boolean; compact?: boolean; route: View; page: View; topics: Topic[]; topicsLoading: boolean;
   selectedTopicId: string; onNavigate: (view: View) => void; onOpenHarness: (target?: HarnessSessionTarget) => void; harnessActive: boolean; onOpenAssistant: () => void; assistantOpen: boolean;
   onSelectTopic: (id: string) => void; onEditTopic: (topic: Topic) => void; onNewTopic: () => void;
@@ -24,7 +24,6 @@ type SidebarProps = {
 
 export function Sidebar({ mobile, compact, route, page, topics, topicsLoading, selectedTopicId, onNavigate, onOpenHarness, harnessActive, onOpenAssistant, assistantOpen, onSelectTopic, onEditTopic, onNewTopic }: SidebarProps) {
   const { t } = useTranslation(['settings', 'app', 'workspace']);
-  const recent = useRecentHarnessSessions();
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const pending = usePendingMemoryProposalCount().data?.pending;
   const link = (view: View) => {
@@ -38,20 +37,7 @@ export function Sidebar({ mobile, compact, route, page, topics, topicsLoading, s
     </Button>;
   };
   // Harness 和 AI 助手一样是固定入口：放在底部，不受分组折叠影响；手机先选 Harness，桌面回到上次打开的会话。
-  const HarnessIcon = harnessItem.icon;
-  const attention = recent.sessions.filter(session => harnessSessionStatus(session, t)?.tone === 'warning').length;
-  const harnessLink = <div className="sidebar-harness-row" key="harness">
-    <Button variant="row" size="bare" type="button" title={harnessItem.label} aria-label={harnessItem.label} aria-current={harnessActive ? 'page' : undefined} data-active={harnessActive || undefined}
-      className="sidebar-link min-w-0 flex-1" data-testid="sidebar-harness-sessions" onClick={() => onOpenHarness(mobile ? undefined : resumeHarnessTarget(recent.sessions))}>
-      <HarnessIcon aria-hidden className="size-4" strokeWidth={1.75} />
-      {!compact && <span className="min-w-0 flex-1 truncate">{harnessItem.label}</span>}
-      {attention > 0 && <span className={compact ? 'dovun-rail-badge' : 'sidebar-harness-dot'} role="status" aria-label={t('workspace:harness.waitingApproval') + ' ' + attention} />}
-    </Button>
-    {!compact && <HarnessSessionMenu sessions={recent.sessions} onOpen={id => onOpenHarness(recent.sessions.find(session => session.id === id)?.target ?? { id })}
-      onOpenList={() => onOpenHarness()} side={mobile ? 'top' : 'right'} align="end" collisionPadding={mobile ? 12 : undefined}>
-      <Button variant="ghost" size="icon-sm" className="sidebar-harness-more" aria-label={t('workspace:harness.recent.menu')} data-testid="sidebar-harness-recent"><ChevronsUpDown /></Button>
-    </HarnessSessionMenu>}
-  </div>;
+  const harnessLink = <HarnessEntry mobile={mobile} compact={compact} harnessActive={harnessActive} onOpenHarness={onOpenHarness} />;
   const sectionTitle = (id: string) => <div className="sidebar-section">{id === 'lists' ? <Button variant="plain" size="bare" onClick={() => onNavigate('topics')}>{t('app:groups.lists')}</Button> : <span>{t(`app:groups.${id}`)}</span>}
     {id === 'lists' && <Button variant="row" size="bare" type="button" className="sidebar-add" aria-label={t('sidebar.newList')} onClick={onNewTopic}><Plus className="size-3.5" aria-hidden /></Button>}
   </div>;
@@ -83,4 +69,23 @@ export function Sidebar({ mobile, compact, route, page, topics, topicsLoading, s
     </Scroll>
     <footer className="sidebar-footer"><nav aria-label={t('sidebar.aiAssistant')} className="sidebar-nav">{link('chat')}{link('personal')}{harnessLink}</nav><nav aria-label={t('sidebar.tools')} className="sidebar-nav sidebar-nav-follow">{['changes', 'trash', 'settings'].map(view => link(view as View))}</nav>{compact && <ThemeToggle />}</footer>
   </aside>;
+}
+
+export function HarnessEntry({mobile,compact,harnessActive,onOpenHarness,mast}:Pick<SidebarProps,'mobile'|'compact'|'harnessActive'|'onOpenHarness'>&{mast?:boolean}){
+ const {t}=useTranslation('workspace');
+ const recent=useRecentHarnessSessions();
+  const HarnessIcon = harnessItem.icon;
+  const attention = recent.sessions.filter(session => harnessSessionStatus(session, t)?.tone === 'warning').length;
+  return <div className="sidebar-harness-row" key="harness">
+    <Button variant="row" size="bare" type="button" title={harnessItem.label} aria-label={harnessItem.label} aria-current={harnessActive ? 'page' : undefined} data-active={harnessActive || undefined}
+      className="sidebar-link min-w-0 flex-1" data-testid="sidebar-harness-sessions" onClick={() => onOpenHarness(mobile ? undefined : resumeHarnessTarget(recent.sessions))}>
+      <HarnessIcon aria-hidden className="size-4" strokeWidth={1.75} />
+      {!compact && <span className="min-w-0 flex-1 truncate">{mast?'Harness':harnessItem.label}</span>}
+      {attention > 0 && <span className={compact ? 'dovun-rail-badge' : 'sidebar-harness-dot'} role="status" aria-label={t('workspace:harness.waitingApproval') + ' ' + attention} />}
+    </Button>
+    {!compact && <HarnessSessionMenu sessions={recent.sessions} onOpen={id => onOpenHarness(recent.sessions.find(session => session.id === id)?.target ?? { id })}
+      onOpenList={() => onOpenHarness()} side={mobile ? 'top' : 'bottom'} align="end" collisionPadding={mobile ? 12 : undefined}>
+      <Button variant="ghost" size="icon-sm" className="sidebar-harness-more" aria-label={t('workspace:harness.recent.menu')} data-testid="sidebar-harness-recent"><ChevronsUpDown /></Button>
+    </HarnessSessionMenu>}
+  </div>;
 }

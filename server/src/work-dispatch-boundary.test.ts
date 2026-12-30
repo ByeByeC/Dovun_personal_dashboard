@@ -85,7 +85,11 @@ it.runIf(isolatedFixture)('confirms and recovers one dispatch over HTTP, withhol
     const leased: string[] = [];
     agent = new NodeAgent({ server: origin, token, roots: [root], dataDir: join(root, 'agent') }, async (url, init) => {
       if (new URL(String(url)).origin !== origin) throw new Error('Unexpected fixture origin');
-      const response = await fetch(url, init);
+      // This fixture simulates a lost HTTP lease. A negotiated relay would deliver
+      // the command over the socket before this interceptor could drop the response.
+      const headers = new Headers(init?.headers);
+      headers.delete('X-Dovun-Harness-Relay');
+      const response = await fetch(url, { ...init, headers });
       if (!String(url).endsWith('/lease') || !response.ok) return response;
       type Assignment = { commands: Array<{ command: { commandId: string } }> };
       const { data } = await response.clone().json() as { data: { harness?: Assignment; harnesses?: Assignment[] } };

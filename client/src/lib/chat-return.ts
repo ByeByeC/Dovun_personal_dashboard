@@ -7,7 +7,7 @@ export const planScrollRegions = ['timeline-scroll', 'calendar-horizontal-scroll
 export type PlanScrollRegion = typeof planScrollRegions[number];
 export type PlanView = {
   anchor: string; mode: 'day' | 'week' | 'month';
-  completed?: boolean; trayOpen?: boolean; mobileTrayOpen?: boolean; dockHidden?: boolean;
+  list?: boolean; completed?: boolean; trayOpen?: boolean; mobileTrayOpen?: boolean; dockHidden?: boolean;
   trayFilter?: string; stagedIds?: string[];
   scroll?: Partial<Record<PlanScrollRegion, { top: number; left: number }>>;
 };
@@ -44,7 +44,7 @@ const isTaskPanel = (value: unknown, taskId: unknown): value is JourneyTaskPanel
 export const isPlanView = (value: unknown): value is PlanView => object(value)
   && typeof value.anchor === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value.anchor)
   && (value.mode === 'day' || value.mode === 'week' || value.mode === 'month')
-  && ['completed', 'trayOpen', 'mobileTrayOpen', 'dockHidden'].every(field => value[field] === undefined || typeof value[field] === 'boolean')
+  && ['list', 'completed', 'trayOpen', 'mobileTrayOpen', 'dockHidden'].every(field => value[field] === undefined || typeof value[field] === 'boolean')
   && (value.trayFilter === undefined || ['all', 'unplanned', 'planned'].includes(String(value.trayFilter)))
   && (value.stagedIds === undefined || (Array.isArray(value.stagedIds) && value.stagedIds.length <= 30 && value.stagedIds.every(id => typeof id === 'string')))
   && (value.scroll === undefined || (object(value.scroll) && Object.entries(value.scroll).every(([region, point]) =>

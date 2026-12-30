@@ -8,6 +8,7 @@ import * as harnessSessions from './application/harness-sessions.js';
 import { discoverPersonalHarnessProjects, personalDelegation } from './application/personal-delegation.js';
 import { activateHubDispatch, processWorkDispatch } from './application/work-dispatch.js';
 import { deliveryQuestion } from './application/delivery-question.js';
+import { waitingWork } from './application/work-attention.js';
 import { deliveryInbox, readDelivery, respondToDelivery } from './application/assistant-deliveries.js';
 import { desktopOwnerKeyPair, signDesktopOwnerProof } from './application/desktop-owner-proof.js';
 import { desktopDispatchConfirmScope } from './application/desktop-dispatch-trust.js';
@@ -280,6 +281,8 @@ describe('owner deliveries', () => {
     dropHarnessCacheForTest();
     const { dispatchId, revision, question, phase } = await read();
     expect(phase).toBe('decision');
+    const waiting = async () => (await waitingWork(owner, {})).items.filter(item => item.target.id === id);
+    expect(await waiting()).toMatchObject([{ reason: 'question', title: '保留哪一列？', target: { kind: 'delivery', id } }]);
     expect(question?.options).toEqual(['日期', '地点']);
     const answer = (text: string) => respondToDelivery(owner, id, { dispatchId, revision, action: 'answer', text });
     await expect(answer('地点')).rejects.toMatchObject({ code: 'DELIVERY_CHANGED' });
@@ -295,7 +298,9 @@ describe('owner deliveries', () => {
     const result = await read();
     expect(result).toMatchObject({ phase: 'result', result: { text: '清单含 7 行', messageId: 'a3' }, attempt: 2 });
     expect((await deliveryInbox(owner, {})).items[0].id).toBe(id);
+    expect(await waiting()).toMatchObject([{ reason: 'delivery', target: { kind: 'delivery', id } }]);
     await respondToDelivery(owner, id, { dispatchId: result.dispatchId, revision: result.revision, action: 'followup', text: '按日期复核' });
+    expect(await waiting()).toEqual([]);
     await finish(4, '复核完成');
     const { history } = await read();
     expect(history.map(row => row.text)).toEqual(['日期', '按日期复核']);

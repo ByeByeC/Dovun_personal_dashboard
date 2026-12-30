@@ -663,6 +663,9 @@ it('indexes ZCode by project and resumes the native session without sending a du
       data(await supertest(app).post(`/api/v1/node/harness-sessions/${id}/sync`)
         .set('Authorization', 'Node ' + token).send({ ...final.snapshot, seq: final.snapshot.seq + 1,
           view: { ...final.snapshot.view, approvals: [approval] } }));
+      const pending = data(await owner.get('/api/v1/assistant/attention'));
+      expect(pending.items).toContainEqual(expect.objectContaining({ reason: 'permission', target: expect.objectContaining({ kind: 'harness', id }) }));
+      expect(JSON.stringify(pending)).not.toContain('printf approval');
       const choose = { operation: 'choosePermission', expectedEpoch, commandId: 'native-approval', requestId: approval.id, optionId: 'allowOnce' };
       expect((await owner.post(url + '/commands').send(choose)).status).toBe(409);
       const known = await prisma.agentNode.findUniqueOrThrow({ where: { id: node.id } });

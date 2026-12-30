@@ -23,25 +23,29 @@ type Props = {
   onNewTask: () => void;
   /** The page "···" filter menu. Always the last control of the title row, as on Today. */
   filterBar?: ReactNode;
+  leading?:ReactNode;
   /** Clears the menu filters from the visible summary line. */
   onClearFilters?: () => void;
   /** Inbox v2 focus counts from real tasks (lib/inbox-focus). Omitted while filters are active. */
   inbox?: InboxFocus;
 };
 
-export function ListPageHeader({ page, title, archived, today, detail, briefNotes, filterSummary, onOpenKnowledge, onNewTask, filterBar, onClearFilters, inbox }: Props) {
+export function ListPageHeader({ leading,page, title, archived, today, detail, briefNotes, filterSummary, onOpenKnowledge, onNewTask, filterBar, onClearFilters, inbox }: Props) {
   const { t } = useTranslation('tasks');
   const taskHome = page === 'today' || page === 'inbox' || page === 'board';
   const canCreate = !archived && taskHome && (page !== 'board' || Boolean(detail));
   const summary = filterSummary && onClearFilters ? <TaskFilterSummary summary={filterSummary} onClear={onClearFilters} /> : filterSummary ? <p className="text-xs text-muted-foreground">{filterSummary}</p> : null;
   return (
     <TaskPageHeader
-      title={title}
+      leading={leading} title={title}
       className={page === 'today' ? 'dovun-today-header' : undefined}
       testId={page === 'inbox' ? 'inbox-focus' : undefined}
       compactTitle={page === 'inbox'}
       wrap={!taskHome}
-      eyebrow={page === 'today' && <p className="dovun-page-date">{new Intl.DateTimeFormat(intlLocale(), { month: 'long', day: 'numeric', weekday: 'long' }).format(new Date(`${today}T12:00:00`))}</p>}
+      eyebrow={page === 'today' && <p className="dovun-page-date">
+        <span className="por-date-full">{new Intl.DateTimeFormat(intlLocale(), { month: 'long', day: 'numeric', weekday: 'long' }).format(new Date(`${today}T12:00:00`))}</span>
+        <span className="por-date-short">{new Intl.DateTimeFormat(intlLocale(), { month: 'short', day: 'numeric' }).format(new Date(`${today}T12:00:00`))}</span>
+      </p>}
       titleDetail={!taskHome && summary}
       onNewTask={canCreate ? onNewTask : undefined}
       more={(page !== 'board' || detail) && filterBar}>

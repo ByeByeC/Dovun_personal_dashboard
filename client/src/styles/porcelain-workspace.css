@@ -1,0 +1,1384 @@
+/* The chrome participates in layout. Dialogs and the mobile sheet keep the viewport. */
+.porcelain-app.app-backdrop {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  isolation: isolate;
+  --por-paper: var(--card);
+  --por-ink: var(--foreground);
+  --por-wash: color-mix(in srgb, var(--card) 60%, var(--background));
+  --por-hair: 1px solid var(--workspace-divider);
+  --por-radius: calc(var(--surface-card-radius) * 1.5);
+  --por-brass: var(--preview-brass, var(--plan-now-ink));
+  --por-quiet: var(--preview-secondary, var(--muted-foreground));
+}
+.porcelain-app > .app-frame.dovun-workspace {
+  --dovun-nav-width: 0px;
+  flex: 1;
+  min-height: 0;
+  height: auto;
+}
+.por-mast,
+.por-mast nav,
+.por-tools,
+.por-mast .por-all,
+.por-mast .sidebar-harness-row,
+.por-dock,
+.por-link,
+.por-lists > div:first-child,
+.por-lists footer {
+  display: flex;
+  align-items: center;
+}
+.por-mast,
+.por-dock {
+  flex: none;
+  background: linear-gradient(118deg, var(--por-paper), var(--por-wash));
+  color: var(--por-ink);
+}
+.por-mast {
+  min-height: 62px;
+  border-bottom: var(--por-hair);
+  padding: 0 clamp(16px, 2.6vw, 54px);
+  display: grid;
+  grid-template-columns: minmax(min-content, 1fr) max-content minmax(min-content, 1fr);
+  column-gap: 12px;
+}
+.por-mast .dovun-brand {
+  display: flex;
+  gap: 9px;
+  align-items: center;
+}
+.por-mast .dovun-brand strong {
+  font: 620 24px var(--porcelain-heading);
+  letter-spacing: 0.018em;
+}
+.por-mast .dovun-brand img {
+  width: 27px;
+  height: 27px;
+}
+.por-mast nav {
+  gap: 4px;
+}
+.por-mast nav .por-link,
+.por-mast .sidebar-harness-row .sidebar-link {
+  min-height: 35px;
+  padding-inline: 13px;
+  align-items: center;
+  display: inline-flex;
+  gap: 7px;
+  border-radius: var(--surface-pill-radius, 2rem);
+  background: transparent;
+  box-shadow: none;
+  border: 0;
+  font-size: 14px;
+  font-weight: 490;
+  color: var(--por-quiet);
+  white-space: nowrap;
+  width: auto;
+}
+.por-mast nav :is(.por-link, .sidebar-link):is([aria-current='page'], [aria-expanded='true']) {
+  color: var(--link);
+  font-weight: 580;
+  background: var(--surface-button-paint);
+  box-shadow: var(--surface-button-shadow);
+}
+.por-mast .por-tools {
+  justify-content: end;
+  gap: 4px;
+}
+.por-mast .por-tools button {
+  width: 34px;
+  height: 36px;
+  color: var(--por-quiet);
+  box-shadow: none;
+}
+.por-mast .por-tools svg,
+.por-mast nav svg {
+  width: 17px;
+  height: 17px;
+}
+.por-mast .sidebar-harness-row {
+  gap: 0;
+  flex: none;
+}
+.por-mast .sidebar-harness-row .sidebar-link {
+  padding-right: 6px;
+}
+.por-mast .sidebar-harness-row .sidebar-harness-more {
+  width: 25px;
+  height: 34px;
+  opacity: 1;
+  box-shadow: none;
+  color: var(--muted-foreground);
+}
+.por-mast .sidebar-harness-more svg {
+  width: 14px;
+}
+.por-lists[data-slot='popover-content'] {
+  max-height: min(70dvh, var(--radix-popover-content-available-height));
+  overflow-y: auto;
+  width: 300px;
+  padding: 10px 12px;
+  overscroll-behavior: contain;
+}
+.por-lists > div:first-child,
+.por-lists footer {
+  justify-content: space-between;
+  padding: 3px 9px;
+  color: var(--link);
+  font-size: 14px;
+}
+.por-lists button {
+  min-height: 36px;
+}
+.por-lists footer {
+  border-top: 1px solid var(--workspace-divider);
+  margin-top: 6px;
+}
+.por-lists .sidebar-edit {
+  opacity: 1;
+}
+.por-dock {
+  border-top: var(--por-hair);
+  padding: 3px max(5px, env(safe-area-inset-left)) calc(env(safe-area-inset-bottom) + 4px);
+  justify-content: space-around;
+}
+.por-dock .por-link {
+  flex: 1;
+  flex-direction: column;
+  gap: 4px;
+  justify-content: center;
+  min-height: 51px;
+  min-width: 0;
+  font-size: 11px;
+  line-height: 1.2;
+  color: var(--por-quiet);
+}
+.por-dock .por-link svg {
+  width: 20px;
+  height: 20px;
+  stroke-width: 1.7;
+}
+.por-dock .por-link[aria-current] {
+  color: var(--link);
+  font-weight: 600;
+}
+.por-dock .por-link[aria-current] svg {
+  stroke-width: 2;
+}
+.porcelain-app:has(.por-dock) {
+  --dovun-float-clearance: calc(76px + env(safe-area-inset-bottom));
+}
+.por-directory .por-lookup {
+  margin-bottom: 20px;
+  min-height: 44px;
+}
+.por-directory nav > section [data-slot='surface'] {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  padding: 8px;
+  border-radius: var(--surface-card-radius);
+}
+.por-directory nav > section [data-slot='surface'] button {
+  min-width: 0;
+  padding-inline: 10px;
+  border: none;
+  gap: 8px;
+  white-space: normal;
+}
+.por-directory nav > section [data-slot='surface'] button > svg:first-child {
+  color: var(--link);
+  width: 17px;
+}
+.por-directory nav > section [data-slot='surface'] button > svg:last-child {
+  display: none;
+}
+.por-directory nav > section [data-slot='surface'] button > span {
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+@media (max-width: 1219px) {
+  .por-mast {
+    padding-inline: 15px;
+    column-gap: 6px;
+  }
+  .por-mast nav {
+    gap: 0;
+  }
+  .por-mast nav .por-link,
+  .por-mast .sidebar-harness-row .sidebar-link {
+    padding-inline: 9px;
+    font-size: 13px;
+  }
+  .por-mast .dovun-brand strong {
+    font-size: 21px;
+  }
+}
+@media (hover: hover) {
+  .por-mast nav :is(.por-link, .sidebar-link):hover,
+  .por-mast .por-tools button:hover,
+  .por-lists button:hover {
+    color: var(--link);
+    background: var(--workspace-hover);
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .por-link {
+    transition:
+      color 0.16s ease,
+      background 0.16s ease,
+      box-shadow 0.16s ease;
+  }
+  .por-dock .por-link:active svg {
+    transform: scale(0.91);
+  }
+}
+
+:root .app-backdrop.porcelain-app:has(> .dovun-workspace) {
+  padding: 0;
+  background: var(--background);
+}
+:root .app-backdrop.porcelain-app > .dovun-workspace.app-frame {
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+}
+.porcelain-app .dovun-workspace > .dovun-main {
+  border: 0;
+  box-shadow: none;
+  border-radius: 0;
+  margin: 0;
+}
+.porcelain-app .dovun-workspace .dovun-task-content.is-today {
+  max-width: 1100px;
+  padding-inline: clamp(25px, 4vw, 70px);
+  padding-top: clamp(25px, 4vh, 48px);
+}
+.porcelain-app .dovun-today-header > div:first-child {
+  align-items: center;
+}
+.porcelain-app .dovun-today-header > div:first-child > div:has(h1) {
+  display: flex;
+  align-items: baseline;
+  gap: 16px;
+}
+.porcelain-app .dovun-today-header h1 {
+  order: -1;
+}
+.porcelain-app .dovun-today-header .dovun-page-date {
+  margin: 0;
+  font: 480 15px var(--font-sans);
+  letter-spacing: 0.025em;
+}
+.porcelain-app .is-today .focus-on:not([open]) {
+  border: none;
+  box-shadow: none;
+  background: none;
+  margin-bottom: 12px;
+}
+.porcelain-app .is-today .focus-on:not([open]) .focus-on-trigger {
+  justify-content: flex-start;
+  gap: 12px;
+  padding-inline: 0;
+}
+.porcelain-app .is-today .focus-on-brand {
+  font: italic 16px var(--porcelain-heading);
+  color: var(--por-brass);
+}
+.porcelain-app .is-today .focus-on-active {
+  flex: none;
+  max-width: calc(100% - 123px);
+  font-size: 15px;
+  color: var(--por-quiet);
+}
+.porcelain-app .is-today .focus-on-expand-label {
+  display: none;
+}
+.por-spot,
+.por-first {
+  position: relative;
+  border: 1px solid color-mix(in srgb, var(--por-brass) 25%, var(--workspace-divider));
+  border-radius: var(--por-radius);
+  background: linear-gradient(117deg, var(--card) 30%, color-mix(in srgb, var(--por-brass) 6%, var(--card)));
+  box-shadow:
+    var(--surface-card-shadow),
+    inset 0 1px 1px var(--glass-highlight);
+}
+.por-first h2 {
+  font: 620 23px var(--porcelain-heading);
+  margin-bottom: 18px;
+}
+.por-spot .por-hero[data-slot='surface'] {
+  background: none;
+  border: 0;
+  box-shadow: none;
+  padding: 0;
+}
+.por-stage {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 20px;
+  position: relative;
+  padding: 27px 5% 27px 4%;
+  --dial-size: clamp(140px, 13.2vw, 200px);
+  container-type: normal;
+}
+.por-rings {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  border-radius: var(--por-radius);
+  pointer-events: none;
+  --relief-pigment: color-mix(in srgb, var(--por-brass) 22%, transparent);
+  --relief-shine: var(--glass-highlight);
+}
+.por-rings svg {
+  width: calc(var(--dial-size) * 2.97);
+  max-width: none;
+  position: absolute;
+  top: 50%;
+  right: calc(5% + var(--dial-size) / 2);
+  transform: translate(50%, -50%);
+  opacity: 0.73;
+}
+.dark .por-rings svg {
+  opacity: 0.31;
+}
+.por-copy {
+  display: flex;
+  flex-direction: column;
+  position: relative;
+  align-items: stretch;
+  min-width: 0;
+  gap: 9px;
+  max-width: calc(100% - var(--dial-size) - 18px);
+}
+.por-copy .por-byline,
+.por-copy .por-title,
+.por-copy .por-start,
+.por-copy .por-next,
+.por-steps > div,
+.por-spot .por-complete,
+.por-meter,
+.por-spot button {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+}
+.por-copy .por-byline {
+  font-size: 12px;
+  color: var(--por-quiet);
+  gap: 8px;
+}
+.por-copy .por-byline button:first-child {
+  font-size: 13px;
+  color: var(--por-brass);
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  white-space: nowrap;
+  gap: 6px;
+  flex: none;
+}
+.por-byline > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.por-byline > span:before {
+  content: '·';
+  margin-right: 8px;
+}
+.por-copy .por-title {
+  gap: 12px;
+}
+.por-copy .por-title button {
+  display: block;
+  font: 640 clamp(23px, 2.1vw, 31px) / 1.45 var(--porcelain-heading);
+  text-align: left;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-wrap: balance;
+  letter-spacing: 0.02em;
+}
+.por-spot .por-complete {
+  cursor: pointer;
+  flex: none;
+}
+.por-title .por-complete .task-checkbox {
+  width: 21px;
+  height: 21px;
+}
+.por-copy > small,
+.por-next span {
+  color: var(--por-quiet);
+  font-size: 13px;
+  flex: none;
+}
+.por-copy > small[data-overdue],
+.por-section h3 {
+  color: var(--destructive);
+}
+.por-copy .por-next {
+  min-height: 30px;
+  justify-content: start;
+  font-size: 14px;
+  color: var(--por-quiet);
+}
+.por-next strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+}
+.por-next[aria-expanded='true'] svg {
+  transform: rotate(180deg);
+}
+.por-copy .por-start {
+  gap: 19px;
+  margin-top: 8px;
+}
+.por-start > button:last-child:not(:first-child) {
+  font-weight: 500;
+  color: var(--por-quiet);
+  font-size: 13px;
+  min-height: 36px;
+  white-space: nowrap;
+}
+.por-meter {
+  gap: 3px;
+  max-width: 110px;
+}
+.por-meter i {
+  height: 5px;
+  width: 15px;
+  border-radius: 6px;
+  background: var(--muted);
+  box-shadow: inset 0 1px 1px var(--workspace-divider);
+}
+.por-meter i[data-done] {
+  background: var(--link);
+}
+.por-steps {
+  border-top: var(--por-hair);
+  padding: 8px 4% 12px;
+}
+.por-steps > div {
+  min-height: 42px;
+}
+.por-steps button {
+  flex: 1;
+  text-align: left;
+  justify-content: start;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  font-size: 14px;
+}
+.por-steps button[data-done] {
+  color: var(--muted-foreground);
+  text-decoration: line-through;
+}
+.por-watch {
+  flex: none;
+}
+.por-watch .minute-cap {
+  font: 660 calc(var(--dial-size) * 0.245) / 1.15 var(--porcelain-heading);
+  color: var(--link);
+}
+.por-watch .minute-cap small {
+  font-size: calc(var(--dial-size) * 0.097);
+  letter-spacing: 0.07em;
+  font-weight: 540;
+}
+.por-watch .minute-cap strong {
+  font-size: calc(var(--dial-size) * 0.14);
+  font-variant-numeric: tabular-nums;
+}
+.por-others {
+  margin-top: 27px;
+}
+.por-others > h2 {
+  font: 620 18px/1.55 var(--porcelain-heading);
+  margin: 0 0 14px;
+}
+.por-others h2 small {
+  font: 500 13px var(--font-sans);
+  color: var(--muted-foreground);
+  margin-left: 4px;
+}
+.por-others .task-sections {
+  padding: 3px 16px;
+  border-radius: var(--por-radius);
+}
+.por-others .por-section h3 {
+  font-size: 12px;
+  margin: 10px 5px 4px;
+}
+.por-others .por-section > .task-rows {
+  border: 0;
+  box-shadow: none;
+}
+.por-others .por-pin {
+  min-width: 28px;
+  min-height: 36px;
+  color: var(--muted-foreground);
+  display: inline-grid;
+  place-items: center;
+  opacity: 0.62;
+}
+.por-others .por-pin:is(:hover, :focus-visible, [aria-pressed='true']) {
+  color: var(--por-brass);
+  opacity: 1;
+}
+.por-agenda-side {
+  grid-column: 3;
+  grid-row: 1;
+  overflow-y: auto;
+  min-height: 0;
+  background: linear-gradient(96deg, var(--por-wash), var(--card));
+  scrollbar-width: thin;
+}
+.por-agenda,
+.por-agenda-sheet {
+  --por-quiet: var(--preview-secondary, var(--muted-foreground));
+  --por-hair: 1px solid var(--workspace-divider);
+}
+.por-agenda {
+  min-height: 100%;
+  display: flex;
+  flex-direction: column;
+  padding: 30px clamp(18px, 2vw, 31px);
+}
+.por-agenda h2 {
+  font: 620 19px/1.4 var(--porcelain-heading);
+}
+.por-agenda [data-slot='panel-header'] button {
+  width: 34px;
+  padding: 0;
+  box-shadow: none;
+  color: var(--por-quiet);
+}
+.por-agenda [data-slot='panel-header'] .por-reset {
+  font-size: 12px;
+  width: auto;
+  padding-inline: 5px;
+}
+.por-month {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  padding: 17px 0 26px;
+  border-bottom: var(--por-hair);
+  margin-bottom: 24px;
+}
+.por-month > span,
+.por-month button {
+  position: relative;
+  display: grid;
+  place-items: center;
+  height: 40px;
+  font-size: 14px;
+  font-weight: 480;
+  text-align: center;
+  line-height: 1.15;
+  min-width: 0;
+}
+.por-month > span {
+  font-size: 12px;
+  color: var(--muted-foreground);
+}
+.por-month button span {
+  width: 31px;
+  height: 31px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+}
+.por-month button[data-outside] {
+  opacity: 0.46;
+}
+.por-month button[aria-current] {
+  color: var(--link);
+  font-weight: 600;
+}
+.por-month button[aria-pressed='true'] span {
+  background: var(--surface-primary-paint);
+  color: var(--surface-primary-text);
+  box-shadow: var(--surface-button-shadow);
+}
+.por-month button i {
+  position: absolute;
+  bottom: 0;
+  width: 4px;
+  height: 4px;
+  border-radius: 100%;
+  background: var(--link);
+}
+.por-agenda .por-line,
+.por-agenda .por-event,
+.por-agenda .por-plan,
+.por-agenda .por-fold,
+.por-agenda .por-all-day {
+  display: flex;
+  width: 100%;
+  gap: 9px;
+  align-items: center;
+  min-width: 0;
+}
+.por-agenda .por-line {
+  justify-content: space-between;
+  margin-bottom: 16px;
+}
+.por-agenda .por-event {
+  position: relative;
+  align-items: start;
+  text-align: left;
+  justify-content: start;
+  white-space: normal;
+  padding: 4px 5px 22px;
+  font-size: 15px;
+  gap: 13px;
+}
+.por-event > i {
+  flex: none;
+  display: grid;
+  place-items: center;
+  margin-top: 5px;
+  width: 11px;
+  height: 11px;
+  color: var(--card);
+  border-radius: 50%;
+  background: var(--link);
+}
+.por-event > span {
+  min-width: 0;
+  display: grid;
+  gap: 6px;
+  overflow-wrap: anywhere;
+}
+.por-event time,
+.por-agenda p {
+  color: var(--por-quiet);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+.por-event strong {
+  font-weight: 510;
+}
+.por-event small {
+  margin-left: auto;
+  flex: none;
+  color: var(--link);
+  font-size: 12px;
+  padding: 2px 6px;
+  background: var(--selected);
+  border-radius: var(--surface-button-radius);
+}
+.por-event[data-done] strong {
+  text-decoration: line-through;
+  color: var(--muted-foreground);
+}
+.por-event[data-done] > i {
+  background: var(--muted-foreground);
+}
+.por-event:has(+ .por-event)::before {
+  content: '';
+  position: absolute;
+  left: 10px;
+  top: 24px;
+  bottom: -4px;
+  width: 1px;
+  background: var(--workspace-divider);
+}
+.por-agenda .por-plan,
+.por-agenda .por-all-day,
+.por-agenda .por-fold {
+  min-height: 41px;
+  font-size: 13px;
+  color: var(--link);
+  justify-content: start;
+}
+.por-agenda .por-all-day,
+.por-agenda .por-fold {
+  color: var(--por-quiet);
+  justify-content: space-between;
+}
+.por-agenda .por-fold {
+  justify-content: end;
+  margin-top: auto;
+}
+.por-agenda-sheet[data-slot='dialog-content'] {
+  max-height: 90dvh;
+  overflow: auto;
+  padding: 0;
+}
+@media (hover: hover) {
+  .por-event:hover,
+  .por-month button:not([aria-pressed='true']):hover span,
+  .por-steps button:hover {
+    background: var(--workspace-hover);
+  }
+}
+@container dovun-main (max-width:720px) {
+  .por-stage {
+    --dial-size: clamp(84px, 29cqw, 135px);
+    gap: 9px;
+    padding: 16px 5% 20px;
+  }
+  .por-copy {
+    gap: 4px;
+    max-width: calc(100% - var(--dial-size) - 9px);
+  }
+  .por-copy .por-title {
+    gap: 8px;
+  }
+  .por-copy .por-title button {
+    font-size: clamp(17px, 5cqw, 23px);
+  }
+  .por-title .por-complete .task-checkbox {
+    width: 18px;
+    height: 18px;
+  }
+  .por-copy .por-start {
+    gap: 10px;
+    margin-top: 2px;
+  }
+  .por-copy .por-start button {
+    font-size: 13px;
+    min-height: 44px;
+  }
+  .por-copy .por-start > button:first-child {
+    padding: 0 13px;
+  }
+  .por-copy .por-next {
+    min-height: 44px;
+    font-size: 13px;
+    gap: 3px;
+  }
+  .por-next span:has(+ strong) {
+    display: none;
+  }
+  .por-meter {
+    max-width: 44px;
+  }
+  .por-copy .por-byline {
+    gap: 5px;
+  }
+  .por-copy .por-byline button:first-child {
+    font-size: 12px;
+  }
+  .por-byline span {
+    font-size: 11px;
+  }
+  .por-others > h2 {
+    font-size: 16px;
+    margin-bottom: 10px;
+  }
+  .por-others .task-sections {
+    padding: 3px 9px;
+  }
+  .por-others .por-pin {
+    min-height: 44px;
+    min-width: 40px;
+  }
+}
+@container dovun-main (max-width:374px) {
+  .por-meter {
+    display: none;
+  }
+  .por-copy .por-byline > span {
+    display: none;
+  }
+  .por-start button:first-child {
+    font-size: 12px;
+  }
+}
+@media (max-width: 1023px) {
+  .porcelain-app .dovun-workspace .dovun-task-content.is-today {
+    padding-inline: clamp(14px, 4.6vw, 32px);
+    padding-top: 16px;
+  }
+  .porcelain-app .dovun-today-header > div:first-child > div:has(h1) {
+    flex-direction: column;
+    gap: 0;
+  }
+  .porcelain-app .dovun-today-header h1 {
+    order: 0;
+  }
+  .porcelain-app .dovun-today-header .dovun-page-date {
+    font-size: 12px;
+  }
+  .porcelain-app .dovun-page-header .por-create {
+    width: 44px;
+    min-width: 44px;
+    height: 44px;
+    padding: 0;
+  }
+  .porcelain-app .dovun-page-header .por-create span {
+    display: none;
+  }
+  .porcelain-app .dovun-page-header > div:first-child {
+    gap: 5px;
+  }
+  .por-agenda {
+    padding: 18px;
+  }
+  .por-month button,
+  .por-agenda button,
+  .por-agenda [data-slot='panel-header'] button,
+  .por-copy .por-byline button,
+  .por-steps button {
+    min-height: 44px;
+    min-width: 44px;
+  }
+  .por-agenda-sheet {
+    --por-quiet: var(--muted-foreground);
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .por-watch .minute-inlay {
+    transition: stroke-dasharray 0.22s ease-out;
+  }
+  .por-next svg {
+    transition: transform 0.18s ease-out;
+  }
+}
+
+/* Keep the writing surface and checklist in the first reading pass. */
+.dovun-task-detail .por-detail-pair:not([hidden]) {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+  gap: 7px;
+  margin-bottom: 9px;
+}
+.por-detail-pair .task-info-row {
+  background: var(--surface-button-paint);
+  border: 1px solid var(--workspace-divider);
+  min-height: 36px;
+  gap: 5px;
+  min-width: 0;
+  justify-content: start;
+  box-shadow: none;
+  font-size: 12px;
+  border-radius: 10px;
+}
+.por-detail-pair .task-info-row:hover {
+  background: var(--glass-hover);
+}
+.por-detail-pair .task-info-row > .w-20,
+.por-detail-pair .task-info-row > svg:last-child,
+.por-detail-pair .task-place-chip:before {
+  display: none;
+}
+.por-detail-pair .task-info-row > span:last-of-type {
+  justify-content: start;
+  text-align: left;
+}
+.por-detail-pair .task-place-chip {
+  background: none;
+  padding: 0;
+  font-weight: 500;
+}
+.por-detail-pair .task-info-row > svg {
+  height: 15px;
+  width: 15px;
+  color: var(--link);
+}
+.dovun-task-detail .task-detail-header {
+  padding-block: 10px 12px;
+}
+.dovun-task-detail [data-testid='task-detail-title-row'] textarea {
+  font: 640 21px/1.42 var(--porcelain-heading);
+  letter-spacing: 0.01em;
+}
+.dovun-task-detail [data-description-tools] {
+  gap: 3px;
+  margin-block: 1px 6px;
+  border-bottom: 1px solid var(--workspace-divider);
+  padding-bottom: 5px;
+}
+.dovun-task-detail [data-description-tools] button {
+  font-size: 12px;
+  padding-inline: 7px;
+  gap: 5px;
+}
+.dovun-task-detail .por-export-label {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+/* CodeMirror and the plain source field grow with the text. Keep two lines
+   of useful space before the checklist even in the phone's partial sheet. */
+.dovun-task-detail [data-task-editor] .document-live-editor .cm-content,
+.dovun-task-detail .task-description-source[data-slot='textarea'],
+.dovun-task-detail .task-description-grow {
+  min-height: 3.75rem;
+}
+.dovun-task-detail [data-task-editor] > div[hidden] {
+  display: none;
+}
+.por-subtasks {
+  margin: 1px 0 6px;
+}
+.por-properties {
+  margin: 13px 0 6px;
+}
+.por-subtasks header {
+  gap: 9px;
+  padding: 0 0 8px;
+}
+.por-subtasks header span:first-child,
+.por-properties h3 {
+  font: 640 16px/1.5 var(--porcelain-heading);
+  color: var(--foreground);
+}
+.por-properties h3 {
+  margin-bottom: 9px;
+}
+.por-subtasks .task-subtask-progress {
+  height: 4px;
+  border-radius: 5px;
+  margin-left: 6px;
+}
+.por-subtasks > div {
+  min-height: 37px;
+  border-bottom: 1px solid var(--workspace-divider);
+}
+.por-subtasks > div > button:not(.task-checkbox) {
+  line-height: 1.65;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.dovun-task-detail .dovun-task-assistant-footer {
+  padding-block: 10px;
+}
+.porcelain-app .por-others > h2 {
+  font: 640 18px/1.55 var(--porcelain-heading);
+  color: var(--foreground);
+}
+.porcelain-app .por-others > .task-sections {
+  border: 0;
+  box-shadow: none;
+  padding-inline: 0;
+  background: none;
+}
+.porcelain-app .por-others .task-row {
+  padding-inline: 4px;
+}
+@media (max-width: 700px) {
+  .por-others .task-row {
+    height: auto;
+    min-height: 60px;
+    gap: 4px;
+  }
+  .por-others .task-inline-content {
+    flex-wrap: wrap;
+    gap: 0 6px;
+    padding-block: 5px;
+  }
+  .por-others .task-inline-content .task-inline-open {
+    flex-basis: 100%;
+    padding: 2px 0 3px;
+  }
+  .por-others .task-inline-content .task-inline-tags {
+    min-height: 21px;
+  }
+  .por-others .task-inline-content .task-place-chip {
+    max-width: min(27vw, 108px);
+  }
+  .por-others .task-inline-content .task-inline-info {
+    font-size: 12px;
+  }
+  .por-others .task-inline-title {
+    font-size: 15px;
+  }
+  .por-others .task-row .por-pin {
+    min-width: 32px;
+    min-height: 44px;
+  }
+  .dovun-task-detail .task-detail-header {
+    padding-block: 7px;
+  }
+  .dovun-task-detail .por-detail-pair .task-info-row {
+    min-height: 41px;
+  }
+  .dovun-task-detail [data-description-tools] button {
+    min-height: 38px;
+  }
+  .por-subtasks > div {
+    min-height: 43px;
+  }
+}
+
+/* Planning keeps a single time scale in all density and drag modes. */
+:root:not(.dark) .porcelain-app.app-backdrop:has(main[data-page='plan']) {
+  padding: 0;
+  background: var(--background);
+}
+:root .porcelain-app > .dovun-workspace.app-frame:has(main[data-page='plan']):not(:has(.assistant-compact-nav)) {
+  --dovun-nav-width: 0px;
+}
+html:root .porcelain-app .dovun-main .plan-page.plan-v2 {
+  max-width: 1700px;
+}
+.porcelain-app .plan-page.plan-v2 .plan-toolbar {
+  border-bottom: var(--por-hair);
+  padding-bottom: 13px;
+}
+.por-plan-list {
+  display: grid;
+  gap: 20px;
+  padding: 10px 2px 26px;
+}
+.por-plan-list > section > button {
+  font: 610 18px/1.6 var(--porcelain-heading);
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding-block: 6px;
+  margin-bottom: 6px;
+}
+.por-plan-list > section > button[aria-current] {
+  color: var(--link);
+}
+.por-plan-list .plan-agenda-empty {
+  padding-block: 12px;
+  text-align: left;
+  padding-inline: 16px;
+}
+.por-plan-list .plan-agenda-row {
+  min-height: 52px;
+}
+.por-tray-filters {
+  display: flex;
+  align-items: center;
+  margin-block: 10px 16px;
+  padding: 3px;
+}
+.por-tray-filters > button {
+  flex: 1;
+  min-height: 31px;
+  font-size: 13px;
+  color: var(--muted-foreground);
+}
+.por-tray-filters > button[aria-pressed='true'] {
+  background: var(--card);
+  box-shadow: var(--surface-card-shadow);
+  color: var(--foreground);
+  border-radius: 7px;
+}
+.por-tray-meta {
+  display: block;
+  color: var(--muted-foreground);
+  font-size: 12px;
+  margin-top: 5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.por-tray-meta:before {
+  content: '';
+  display: inline-block;
+  background: var(--link);
+  border-radius: 50%;
+  width: 5px;
+  height: 5px;
+  margin: 0 6px 2px 0;
+}
+.porcelain-app .plan-task-tray [data-testid='tray-item'] {
+  padding: 13px 5px;
+  border-radius: 0;
+  border-bottom: var(--por-hair);
+}
+.porcelain-app .plan-task-tray [data-testid='tray-item'] > span:first-child {
+  font-weight: 560;
+}
+.porcelain-app .plan-task-tray [data-testid='tray-item']:hover {
+  background: var(--glass-hover);
+  border-radius: 8px;
+}
+.porcelain-app .plan-v2 .plan-task-tray {
+  border: none;
+  background: var(--por-wash);
+  box-shadow: none;
+  padding-block: 8px;
+}
+.porcelain-app .plan-day-number {
+  font-family: var(--porcelain-heading);
+  font-weight: 680;
+}
+@media (min-width: 1024px) {
+  .por-directory > .dovun-page-header > button:last-child {
+    display: none;
+  }
+  html:root .porcelain-app .plan-page.plan-v2 {
+    padding: 30px clamp(24px, 3vw, 48px) 28px;
+  }
+  html:root .porcelain-app .plan-page.plan-v2 .plan-layout[data-tray-open] {
+    grid-template-columns: minmax(0, 1fr) minmax(258px, 23%);
+    gap: 24px;
+  }
+  .porcelain-app .dovun-workspace[data-plan-task-resize] .plan-page.plan-v2 .plan-layout[data-tray-open] {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+@media (max-width: 540px) {
+  .porcelain-app .plan-page .plan-view-switch button {
+    font-size: 13px;
+    padding: 3px 7px;
+  }
+  .porcelain-app .plan-page .plan-view-switch button:last-child {
+    min-width: 45px;
+  }
+  .porcelain-app .plan-page .plan-toolbar {
+    row-gap: 5px;
+  }
+}
+
+.por-lists[data-slot='popover-content'] {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.por-lists .sidebar-rail {
+  min-height: 0;
+  flex: 0 1 auto;
+  display: flex;
+  flex-direction: column;
+}
+.por-lists .sidebar-scroll {
+  min-height: 0;
+  flex: 0 1 auto;
+  padding-inline: 1px 9px;
+}
+.por-lists > div:first-child,
+.por-lists footer {
+  flex: none;
+}
+.por-session-welcome {
+  max-width: 440px;
+  line-height: 1.7;
+  padding: 30px;
+}
+.por-session-welcome > svg {
+  width: 46px;
+  height: 46px;
+  padding: 10px;
+  color: var(--link);
+  background: var(--surface-button-paint);
+  border-radius: 14px;
+  box-shadow: var(--surface-button-shadow);
+}
+.por-session-welcome h2 {
+  font: 650 clamp(21px, 2vw, 28px) / 1.4 var(--porcelain-heading);
+  color: var(--foreground);
+  margin: 22px 0 8px;
+}
+.por-session-welcome button {
+  margin-top: 23px;
+}
+.porcelain-app .harness-list-pane {
+  background: linear-gradient(150deg, var(--por-wash), transparent);
+}
+.porcelain-app .harness-list-pane .harness-list-header {
+  padding-block: 8px;
+}
+.porcelain-app .harness-session-row-open[aria-current='page'] {
+  color: var(--link);
+}
+.porcelain-app .harness-list-pane .harness-session-row {
+  border-radius: 12px;
+}
+.porcelain-app .harness-thread .harness-watch {
+  border-radius: 13px;
+}
+:root .dovun-assistant.assistant-glass .assistant-header {
+  border-radius: 0;
+  inset-block-start: 0;
+  inset-inline: 0;
+  min-height: calc(var(--conversation-header-top) + var(--conversation-header-size));
+  padding-inline: clamp(10px, 1.45vw, 25px);
+  border-bottom: 1px solid var(--workspace-divider);
+  background: color-mix(in srgb, var(--card) 92%, transparent);
+  box-shadow: none;
+}
+:root .dovun-assistant .assistant-header .assistant-v2-title {
+  font-family: var(--porcelain-heading);
+  font-weight: 640;
+  letter-spacing: 0.012em;
+  font-size: 18px;
+}
+:root .dovun-assistant .assistant-header .assistant-v2-meta {
+  font-size: 12px;
+}
+:root .dovun-assistant .assistant-composer .assistant-input-box {
+  border-radius: 17px;
+  box-shadow:
+    var(--surface-card-shadow),
+    inset 0 2px 5px #5041260a;
+  border: 1px solid var(--workspace-divider);
+}
+:root .dovun-assistant .assistant-input-box:focus-within {
+  border-color: color-mix(in srgb, var(--link) 65%, var(--workspace-divider));
+}
+:root .dovun-assistant .assistant-user-message {
+  border-radius: 16px 16px 5px 16px;
+  background: color-mix(in srgb, var(--link) 9%, var(--card));
+  color: var(--foreground);
+}
+:root .dovun-assistant .dovun-assistant-welcome {
+  padding-inline: 4px;
+}
+:root .dovun-assistant .dovun-assistant-welcome h3 {
+  font: 620 clamp(23px, 2.35vw, 32px) / 1.4 var(--porcelain-heading);
+}
+:root .dovun-assistant .dovun-assistant-suggestions {
+  overflow: hidden;
+  border-radius: 16px;
+}
+:root .dovun-assistant .dovun-assistant-suggestions button {
+  min-height: 52px;
+  gap: 9px;
+  justify-content: space-between;
+}
+:root .dovun-assistant .dovun-assistant-suggestions button:after {
+  content: '↗';
+  color: var(--link);
+  font-size: 15px;
+}
+@container conversation (max-width: 570px) {
+  :root .dovun-assistant.assistant-glass .assistant-header {
+    padding-inline: 5px;
+  }
+  :root .dovun-assistant .assistant-header .assistant-v2-title {
+    font-size: 16px;
+  }
+}
+@media (min-width: 1024px) and (max-width: 1160px) {
+  .por-mast nav .por-link,
+  .por-mast .sidebar-harness-row .sidebar-link {
+    padding-inline: 7px;
+    gap: 5px;
+  }
+  .por-mast .dovun-brand strong {
+    display: none;
+  }
+}
+
+/* Splitter and header are adjacent fixed controls. Keep their horizontal hit areas disjoint. */
+:root .porcelain-app .dovun-work-rail:has(.dovun-work-rail-resize) .dovun-assistant.assistant-glass .assistant-header {
+  inset-inline-start: 12px;
+  padding-inline-start: 4px;
+}
+.porcelain-app .dovun-main[data-page='plan'] {
+  overflow-anchor: none;
+}
+.por-hero {
+  cursor: pointer;
+}
+.por-watch {
+  cursor: default;
+}
+.por-detail-pair .task-info-row:first-child {
+  padding-inline: 7px;
+}
+.por-lists .sidebar-scroll {
+  padding-inline-end: 15px;
+}
+.por-lists .sidebar-row {
+  min-height: 40px;
+}
+
+.por-due-heading {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--destructive);
+  margin-bottom: 9px;
+}
+
+.por-overlap {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 11px 13px;
+  margin-bottom: 12px;
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+.por-overlap > span {
+  flex: 1 1 15rem;
+}
+
+.por-task-result {
+  margin-top: 12px;
+  padding: 14px 16px;
+  background: var(--por-wash);
+  border: 1px solid var(--workspace-divider);
+  border-radius: 12px;
+  overflow-wrap: anywhere;
+}
+.por-task-result h3 {
+  font: 630 16px var(--porcelain-heading);
+  margin-bottom: 8px;
+}
+.dovun-task-detail .por-detail-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.dovun-task-detail .por-detail-actions button {
+  min-height: 38px;
+  padding-inline: 11px;
+}
+.por-detail-actions .por-detail-focus {
+  margin-left: auto;
+}
+.por-subtasks button[aria-haspopup='menu'] {
+  flex: none;
+  min-height: 35px;
+  min-width: 35px;
+  color: var(--muted-foreground);
+}
+@media (max-width: 500px) {
+  .dovun-task-detail .por-detail-actions button {
+    min-height: 44px;
+    font-size: 13px;
+    padding-inline: 8px;
+  }
+  .por-subtasks button[aria-haspopup='menu'] {
+    min-width: 42px;
+    min-height: 40px;
+  }
+}
+
+.por-first {
+  max-width: 730px;
+  padding: clamp(20px, 4vw, 42px);
+  margin: 12px auto 0;
+}
+.por-first > p {
+  margin-bottom: 12px;
+  max-width: 40em;
+}
+.por-onboarding h2 {
+  margin-bottom: 8px;
+}
+.por-onboarding > p {
+  margin-bottom: 22px;
+}
+.porcelain-app .harness-list-top > [role='tablist'] {
+  flex-wrap: wrap;
+  gap: 3px 6px;
+  border-bottom: var(--por-hair);
+  padding-block: 0 8px;
+}
+.porcelain-app .harness-list-top > [role='tablist'] > button {
+  font-size: 13px;
+  min-height: 35px;
+  padding-inline: 9px;
+}

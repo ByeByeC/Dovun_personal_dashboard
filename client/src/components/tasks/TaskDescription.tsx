@@ -167,7 +167,7 @@ export function TaskDescription({ taskId, value, readonly, fill, openDescription
       {live ? <div role="group" aria-label={t('editor:descriptionModes')} className="inline-flex flex-wrap gap-1">
         {(['live', 'source', 'read'] as const).map((item) => <Button key={item} type="button" variant={mode === item ? 'secondary' : 'ghost'} size="sm" aria-pressed={mode === item} disabled={composing || (item === 'live' && previewBlocked)} onClick={() => chooseMode(item)}>{t(`editor:descriptionMode.${item}`)}</Button>)}
       </div> : <Button variant="ghost" size="sm" disabled={composing} onClick={() => setReading(!reading)}>{reading ? <Pencil /> : <BookOpen />}{t(reading ? 'editor:source' : 'editor:reading')}</Button>}
-      <Button variant="ghost" size="sm" onClick={() => downloadMarkdown(value, 'task.md')}><Download />{t('editor:exportSource')}</Button>
+      <Button variant="ghost" size="sm" title={t('editor:exportSource')} onClick={() => downloadMarkdown(value, 'task.md')}><Download /><span className="por-export-label">{t('editor:exportSource')}</span></Button>
       {!readonlySource && !reading && <>
         <Button type="button" variant="ghost" size="sm" disabled={uploading || composing} onMouseDown={(event) => event.preventDefault()} onClick={() => fileRef.current?.click()}><ImagePlus />{t('taskDescription.image')}</Button>
         <Input variant="inline" ref={fileRef} type="file" accept="image/png,image/jpeg,image/webp,image/gif" className="sr-only" aria-label={t('taskDescription.chooseImage')} onChange={(event) => { const files = [...(event.target.files ?? [])]; event.target.value = ''; void addImages(files); }} />

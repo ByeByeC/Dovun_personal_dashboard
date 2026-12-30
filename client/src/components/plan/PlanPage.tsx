@@ -1,3 +1,4 @@
+import { planOverlap } from '@/lib/plan-overlap.js';
 import { planScrollRegions, type PlanView } from '@/lib/chat-return.js';
 import { FilterMenu, GroupedFilterMenu } from '@/components/ui/filter-menu.js';
 import { Surface } from '@/components/ui/surface.js';
@@ -88,6 +89,7 @@ type Props = {
   visible: boolean;
   detailOpen: boolean;
   onReturnToChat?: () => void;
+  fromAgenda?:{day:string;create:boolean};
   restoredView?: PlanView & { key: string };
   onViewChange?: (view: PlanView) => void;
   journeyRef?: Ref<() => PlanView>;
@@ -344,7 +346,7 @@ function CreateScheduledTask({ initial, topics, onClose, onCreate }: { initial: 
  * v2 phone day view (page-visual-hierarchy-v2 PlanAgenda): a list of the day's real tasks.
  * Rows open the task; moving and resizing stay in the time grid this list switches to.
  */
-function PlanAgendaList({ tasks, day, today, now, focus, label, onOpen, onShowGrid }: { tasks: Task[]; day: string; today: string; now: string; focus: FocusMarks; label: string; onOpen: (id: string) => void; onShowGrid: () => void }) {
+function PlanAgendaList({ tasks, day, today, now, focus, label, onOpen, onShowGrid }: { tasks: Task[]; day: string; today: string; now: string; focus: FocusMarks; label: string; onOpen: (id: string) => void; onShowGrid?: () => void }) {
   const { t } = useTranslation('plan');
   const agenda = planAgenda(tasks, day);
   const marks = day === today ? focus : null;
@@ -375,20 +377,22 @@ function PlanAgendaList({ tasks, day, today, now, focus, label, onOpen, onShowGr
         </div>;
       })}
     </Surface>
-    <Button type="button" variant="ghost" size="sm" className="plan-agenda-grid text-muted-foreground" onClick={onShowGrid}>{t('plan.openDayGrid')}<ChevronRight /></Button>
+    {onShowGrid && <Button type="button" variant="ghost" size="sm" className="plan-agenda-grid text-muted-foreground" onClick={onShowGrid}>{t('plan.openDayGrid')}<ChevronRight /></Button>}
   </>;
 }
 
-export function PlanPage({ topics, onOpen, onToggle, onSave, onCreate, busy, visible, detailOpen, onReturnToChat, restoredView, onViewChange, journeyRef }: Props) {
+export function PlanPage({ fromAgenda,topics, onOpen, onToggle, onSave, onCreate, busy, visible, detailOpen, onReturnToChat, restoredView, onViewChange, journeyRef }: Props) {
   const { t } = useTranslation('plan');
   const today = useLocalDate();
   const timeBands = usePlanTimeBands();
-  const [mode, setMode] = useState<Mode>(() => restoredView?.mode ?? readPlanMode());
-  const [anchor, setAnchor] = useState(() => restoredView?.anchor ?? today);
+  const [mode, setMode] = useState<Mode>(() => restoredView?.mode ?? (fromAgenda?'week':readPlanMode()));
+  const [anchor, setAnchor] = useState(() => restoredView?.anchor ?? fromAgenda?.day ?? today);
+  const [list, setList] = useState(restoredView?.list ?? false);
   const view = useRef<PlanView>({ anchor, mode });
-  view.current = { anchor, mode };
+  view.current = { anchor, mode, list };
   const resetMainScroll = () => { planRoot.current?.closest("main")?.scrollTo({ top: 0 }); };
   const chooseMode = (next: Mode) => {
+    setList(false);
     if (next === view.current.mode) return;
     resetMainScroll();
     view.current = { ...view.current, mode: next };
@@ -405,13 +409,14 @@ export function PlanPage({ topics, onOpen, onToggle, onSave, onCreate, busy, vis
     if (restoredView) {
       setAnchor(restoredView.anchor);
       setMode(restoredView.mode);
+      setList(Boolean(restoredView.list));
     } else if (visible && !wasVisible.current) setAnchor(localDate());
     wasVisible.current = visible;
   }, [visible, restoredView?.key]);
   useEffect(() => { localStorage.removeItem('dovun.plan.anchor'); }, []);
   const [showCompleted, setShowCompleted] = useState(() => localStorage.getItem('dovun.plan.showCompleted') === 'true');
   const [showBands, setShowBands] = useState(() => localStorage.getItem('dovun.plan.showBands') !== 'false');
-  const [trayOpen, setTrayOpen] = useState(false); // Desktop tray retains its existing behavior.
+  const [trayOpen, setTrayOpen] = useState(() => window.matchMedia('(min-width: 1360px)').matches && !detailOpen);
   const [mobileTrayOpen, setMobileTrayOpen] = useState(false);
   const [stagedIds, setStagedIds] = useState<string[]>([]);
   const [dockHidden, setDockHidden] = useState(false);
@@ -439,7 +444,7 @@ export function PlanPage({ topics, onOpen, onToggle, onSave, onCreate, busy, vis
   const [manualOrders, setManualOrders] = useState<PlanLaneOrders>(loadPlanLaneOrders);
   const [laneDrop, setLaneDrop] = useState<PlanLaneDrop | null>(null);
   const [preview, setPreview] = useState<{ task: Task; patch: SchedulePatch } | null>(null);
-  const [creating, setCreating] = useState<ScheduleValue | null>(null);
+  const [creating, setCreating] = useState<ScheduleValue | null>(()=>fromAgenda?.create&&!restoredView?newSchedule(anchor):null);
   const readJourney = (): PlanView => {
     const scroll: PlanView['scroll'] = {};
     for (const region of planScrollRegions) {
@@ -476,7 +481,7 @@ export function PlanPage({ topics, onOpen, onToggle, onSave, onCreate, busy, vis
   }, [anchor, mode, restoredView?.key, visible]);
   useLayoutEffect(() => {
     if (visible && !restoringJourney.current) onViewChange?.(readJourney());
-  }, [anchor, mode, showCompleted, trayOpen, mobileTrayOpen, dockHidden, trayFilter, stagedIds]);
+  }, [anchor, mode, list, showCompleted, trayOpen, mobileTrayOpen, dockHidden, trayFilter, stagedIds]);
   const journeyScrollTimer = useRef<number | undefined>(undefined);
   const publishJourney = useRef(() => {});
   publishJourney.current = () => { if (visible && !restoringJourney.current) onViewChange?.(readJourney()); };
@@ -527,15 +532,16 @@ export function PlanPage({ topics, onOpen, onToggle, onSave, onCreate, busy, vis
   const headerTitle = mode === 'day' ? formatPlanDay(anchor, intlLocale())
     : mode === 'week' ? t('plan.weekRange', { from: dateLabel(range[0], { month: 'short', day: 'numeric' }), to: dateLabel(range[1], range[0].slice(0, 7) === range[1].slice(0, 7) ? { day: 'numeric' } : { month: 'short', day: 'numeric' }) })
     : dateLabel(anchor, { year: 'numeric', month: 'long' });
-  const addAtAnchor = () => {
-    const start = `${anchor}T${localDateTime().split('T')[1]}`;
-    setCreating({ dueDate: anchor, scheduledStart: start, scheduledEnd: addMinutes(start, 60) });
-  };
-  usePageContext('plan', { label: t('plan.contextLabel', { span, from: range[0], to: range[1] }), taskFilter: { status: showCompleted ? 'all' : 'open', scheduledFrom: range[0], scheduledTo: range[1] }, pageState: { layout: mode, dateFrom: range[0], dateTo: range[1], anchor, showCompleted } });
+  function newSchedule(day:string){
+    const start=day+'T'+formatTime(localDateTime())
+    return {dueDate:day,scheduledStart:start,scheduledEnd:addMinutes(start,60)}
+  }
+  const addAtAnchor=()=>setCreating(newSchedule(anchor));
+  usePageContext('plan', { label: t('plan.contextLabel', { span, from: range[0], to: range[1] }), taskFilter: { status: showCompleted ? 'all' : 'open', scheduledFrom: range[0], scheduledTo: range[1] }, pageState: { layout: list ? 'list' : mode, dateFrom: range[0], dateTo: range[1], anchor, showCompleted } });
   const planned = useTasks({ status: showCompleted ? 'all' : 'open', scheduledFrom: range[0], scheduledTo: range[1] });
   const trayQuery = useTasks({ status: 'open', sort: 'date' });
   const tasks = (planned.data ?? []).map((task) => preview?.task.id === task.id ? { ...task, ...preview.patch } : task);
-  const tray = useMemo(() => (trayQuery.data ?? []).filter((task) => (trayFilter === 'all' || (trayFilter === 'unplanned' ? !scheduleDateKey(task) : Boolean(scheduleDateKey(task)))) && task.title.toLocaleLowerCase().includes(search.toLocaleLowerCase())).sort((a, b) => Number(isOverdue(b, today)) - Number(isOverdue(a, today)) || (scheduleDateKey(a) ?? '').localeCompare(scheduleDateKey(b) ?? '') || a.id.localeCompare(b.id)), [trayQuery.data, trayFilter, search, today]);
+  const tray = useMemo(() => (trayQuery.data ?? []).filter((task) => (trayFilter === 'all' || (trayFilter === 'unplanned' ? !scheduleDateKey(task) : Boolean(scheduleDateKey(task)))) && [task.title,task.topic?.name].some(label=>label?.toLocaleLowerCase().includes(search.trim().toLocaleLowerCase()))).sort((a, b) => Number(isOverdue(b, today)) - Number(isOverdue(a, today)) || (scheduleDateKey(a) ?? '').localeCompare(scheduleDateKey(b) ?? '') || a.id.localeCompare(b.id)), [trayQuery.data, trayFilter, search, today]);
   // v2 focus line and notice: derived from the open tasks the tray already loads, so no extra request.
   const now = useLocalNow();
   const focus = useMemo(() => planFocus(trayQuery.data ?? [], now), [trayQuery.data, now]);
@@ -581,10 +587,18 @@ export function PlanPage({ topics, onOpen, onToggle, onSave, onCreate, busy, vis
     setDragging(null); setActiveTaskId(null); setLaneDrop(null); setPreview(null); previewRef.current = null; candidateRef.current = null; dragData.current = null; dragSession.current = createPlanDragSession();
     if (savedTouchAction.current !== null) { document.body.style.touchAction = savedTouchAction.current; savedTouchAction.current = null; }
   };
+  const [lastMove,setLastMove] = useState<Task>();
+  const movedTask=lastMove && planned.data?.find(item => item.id===lastMove.id && item.revision===lastMove.revision);
+  const overlap=movedTask && !dragging && planOverlap(movedTask,trayQuery.data??[]);
+  useEffect(()=>setLastMove(undefined), [anchor,mode,list]);
   const save = async (task: Task, patch: SchedulePatch) => {
     if (saveLock.current) return;
     saveLock.current = true; setSaving(true);
-    try { return await onSave(task, patch); } catch { /* Shared writer displays errors and refreshes version conflicts. */ return undefined; }
+    try {
+      const result=await onSave(task,patch);
+      if(result) setLastMove(result.scheduledStart && result.scheduledEnd ? result : undefined);
+      return result;
+    } catch { /* Shared writer displays errors and refreshes version conflicts. */ return undefined; }
     finally { saveLock.current = false; setSaving(false); }
   };
   const onDragStart = (event: DragStartEvent) => {
@@ -687,14 +701,29 @@ export function PlanPage({ topics, onOpen, onToggle, onSave, onCreate, busy, vis
             {overdue && <span className="plan-notice-overdue" title={overdue.task.title}><Badge variant="outline" className="text-destructive">{t('plan.overdueDays', { count: overdue.days })}</Badge><span className="truncate">{overdue.task.title}</span></span>}
           </div>}
           <Surface tone="input" role="group" aria-label={t('plan.viewMode')} className="plan-view-switch">
-            {(['day', 'week', 'month'] as const).map(item => <Button variant="tab" size="bare" key={item} type="button" data-plan-mode={item} aria-pressed={mode === item} onClick={() => { clearDrag(); chooseMode(item); }}>{t(item === 'day' ? 'plan.spanDay' : item === 'week' ? 'plan.spanWeek' : 'plan.spanMonth')}</Button>)}
+            {(['day', 'week', 'month'] as const).map(item => <Button variant="tab" size="bare" key={item} type="button" data-plan-mode={item} aria-pressed={!list && mode === item} onClick={() => { clearDrag(); chooseMode(item); }}>{t(item === 'day' ? 'plan.spanDay' : item === 'week' ? 'plan.spanWeek' : 'plan.spanMonth')}</Button>)}
+            <Button variant="tab" size="bare" type="button" data-plan-mode="list" aria-pressed={list} onClick={() => {
+              clearDrag(); chooseMode('week'); setList(true); resetMainScroll();
+            }}>{t('app:porcelain.listView')}</Button>
           </Surface>
         </div>
       </section>
+      {movedTask && overlap && <Surface as="div" tone="subtle" className="por-overlap" role="status">
+        <span>{t('app:porcelain.overlap',{task:movedTask.title,other:overlap.conflict.title})}</span>
+        {overlap.move && <Button size="sm" disabled={disabled} onClick={()=>{if (overlap.move) void save(movedTask,overlap.move)}}>{t('app:porcelain.tryLater',{time:formatTime(overlap.move.scheduledStart)})}</Button>}
+        <Button size="sm" variant="ghost" onClick={()=>setLastMove(undefined)}>{t('app:porcelain.keepBoth')}</Button>
+      </Surface>}
       {error ? <p role="alert" className="text-destructive">{error.message}</p> : planned.isLoading || trayQuery.isLoading ? <p className="py-12 text-center text-muted-foreground">{t('shared.loadingTasks')}</p> : <div className="plan-layout" data-tray-open={!narrow && trayOpen || undefined}>
         <div className="min-w-0">
           <TimeBandLoadError />
-          {phoneDay && !dayGrid ? <PlanAgendaList tasks={tasks} day={anchor} today={today} now={now} focus={focusMarks} label={headerTitle} onOpen={onOpen} onShowGrid={() => chooseDayGrid(true)} /> : mode !== 'month' ? <Timeline key={`${mode}:${days[0]}`} days={days} tasks={tasks} baseTasks={planned.data ?? []} today={today} now={now} anchor={anchor} onEditBands={openBands} busy={disabled} bands={showBands ? timeBands.data?.bands ?? [] : []} allDayOpen={allDayOpen} onAllDayOpen={(open) => { setAllDayOpen(open); localStorage.setItem('dovun.plan.allDayOpen', String(open)); }} onOpen={onOpen} onToggle={onToggle} onCreate={setCreating} detailOpen={detailOpen || (narrow && mobileTrayOpen)} focus={focusMarks} activeTaskId={activeTaskId} skipClick={skipClick} manualOrders={manualOrders} laneDrop={laneDrop} /> : <div data-testid="month-horizontal-scroll" className="plan-month-scroll overflow-x-auto max-sm:overflow-visible"><div className="min-w-[560px] max-sm:min-w-0">
+          {list ? <div className="por-plan-list">
+            {days.map(day => <section key={day}>
+              <Button variant="plain" size="bare" aria-current={day === today ? 'date' : undefined} onClick={() => { chooseAnchor(day); chooseMode('day'); }}>
+                {dateLabel(day, {weekday:'long',month:'short',day:'numeric'})}<ChevronRight size={15}/>
+              </Button>
+              <PlanAgendaList tasks={tasks} day={day} today={today} now={now} focus={focusMarks} label={day} onOpen={onOpen}/>
+            </section>)}
+          </div> : phoneDay && !dayGrid ? <PlanAgendaList tasks={tasks} day={anchor} today={today} now={now} focus={focusMarks} label={headerTitle} onOpen={onOpen} onShowGrid={() => chooseDayGrid(true)} /> : mode !== 'month' ? <Timeline key={`${mode}:${days[0]}`} days={days} tasks={tasks} baseTasks={planned.data ?? []} today={today} now={now} anchor={anchor} onEditBands={openBands} busy={disabled} bands={showBands ? timeBands.data?.bands ?? [] : []} allDayOpen={allDayOpen} onAllDayOpen={(open) => { setAllDayOpen(open); localStorage.setItem('dovun.plan.allDayOpen', String(open)); }} onOpen={onOpen} onToggle={onToggle} onCreate={setCreating} detailOpen={detailOpen || (narrow && mobileTrayOpen)} focus={focusMarks} activeTaskId={activeTaskId} skipClick={skipClick} manualOrders={manualOrders} laneDrop={laneDrop} /> : <div data-testid="month-horizontal-scroll" className="plan-month-scroll overflow-x-auto max-sm:overflow-visible"><div className="min-w-[560px] max-sm:min-w-0">
             <div className="plan-month-weekdays grid grid-cols-7">{weekdayIds.map((day) => <div key={day}>{t(`weekday.${day}.narrow`)}</div>)}</div>
             <div className="grid grid-cols-7">{days.map((day) => {
               const items = tasks.filter((task) => occursOn(task, day)).sort((a, b) => (a.scheduledStart ?? '').localeCompare(b.scheduledStart ?? '') || a.id.localeCompare(b.id));
@@ -728,9 +757,12 @@ export function PlanPage({ topics, onOpen, onToggle, onSave, onCreate, busy, vis
               </div>
             </div>;
           })()}
-          <Input type="search" aria-label={t('plan.searchLabel')} placeholder={t('plan.searchPlaceholder')} value={search} onChange={(event) => setSearch(event.target.value)} />
-          <DropTarget id="unschedule" className="mb-2 rounded-lg border border-dashed p-3 text-center text-xs text-muted-foreground">{t('plan.dropUnschedule')}</DropTarget>
-          <div className="plan-tray-items space-y-1">{!tray.length && <p className="py-6 text-center text-sm text-muted-foreground">{t('plan.noMatches')}</p>}{tray.map((task) => <DragTask key={task.id} task={task} instance="tray" busy={disabled}><Button variant="row" size="bare" type="button" data-testid="tray-item" className="block w-full cursor-grab rounded-lg px-2 py-2 text-left" onClick={() => { if (!skipClick.current) onOpen(task.id); }}><span className="block truncate text-sm">{task.title}</span><span className={cn('block truncate text-[10px] text-muted-foreground', isOverdue(task, today) && 'text-destructive')}>{isOverdue(task, today) ? t('plan.overdue', { label: scheduleLabel(task) }) : scheduleLabel(task)}</span></Button></DragTask>)}</div>
+          <Input type="search" aria-label={t('plan.searchLabel')} placeholder={t('app:porcelain.searchTray')} value={search} onChange={(event) => setSearch(event.target.value)} />
+          <Surface tone="input" role="group" aria-label={t('plan.filterLabel')} className="por-tray-filters">
+            {(['unplanned','planned','all'] as const).map(item => <Button key={item} size="bare" variant="tab" aria-pressed={trayFilter===item} onClick={()=>setTrayFilter(item)}>{t(item==='all'?'plan.all':item==='planned'?'plan.scheduled':'schedule.unscheduled')}</Button>)}
+          </Surface>
+          {!list && <DropTarget id="unschedule" className="mb-2 rounded-lg border border-dashed p-3 text-center text-xs text-muted-foreground">{t('plan.dropUnschedule')}</DropTarget>}
+          <div className="plan-tray-items space-y-1">{!tray.length && <p className="py-6 text-center text-sm text-muted-foreground">{t('plan.noMatches')}</p>}{tray.map((task) => <DragTask key={task.id} task={task} instance="tray" busy={disabled}><Button variant="row" size="bare" type="button" data-testid="tray-item" className="block w-full cursor-grab rounded-lg px-2 py-2 text-left" onClick={() => { if (!skipClick.current) onOpen(task.id); }}><span className="block truncate text-sm">{task.title}</span><span className="por-tray-meta">{task.topic?.name ?? topics.find(topic=>topic.id===task.topicId)?.name ?? t('tasks:shared.inbox')}{!!task.estimatedMinutes && ' · '+t('app:porcelain.duration',{n:task.estimatedMinutes})}</span><span className={cn('block truncate text-[10px] text-muted-foreground', isOverdue(task, today) && 'text-destructive')}>{isOverdue(task, today) ? t('plan.overdue', { label: scheduleLabel(task) }) : scheduleLabel(task)}</span></Button></DragTask>)}</div>
         </aside>}
       </div>}
     </div>

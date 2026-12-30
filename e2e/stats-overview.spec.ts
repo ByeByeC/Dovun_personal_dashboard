@@ -145,11 +145,12 @@ test.afterAll(async () => {
   await e2eDatabase.$disconnect();
 });
 
-test('桌面侧栏在专注下面出现统计，首屏只请求一次总览', async ({ page }, testInfo) => {
+test('桌面功能目录里专注之后是统计，首屏只请求一次总览', async ({ page }, testInfo) => {
   desktopOnly(testInfo);
   await page.goto('/#/inbox');
   await expect(page.getByRole('heading', { name: '收集箱', exact: true })).toBeVisible();
-  const nav = page.getByRole('navigation', { name: '主导航' });
+  await page.getByTestId('workspace-mast').getByRole('button',{name:'全部',exact:true}).click();
+  const nav = page.locator('main .por-directory nav');
   const names = await nav.getByRole('button').evaluateAll((nodes) => nodes.map((node) => node.getAttribute('aria-label') || node.textContent || ''));
   const focusAt = names.indexOf('专注');
   expect(focusAt, names.join(',')).toBeGreaterThanOrEqual(0);

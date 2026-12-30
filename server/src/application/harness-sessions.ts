@@ -418,6 +418,18 @@ export async function readHarnessWorkspaceFiles(id: string, raw: unknown) {
   const node = await prisma.agentNode.findUnique({ where: { id: row.nodeId } });
   return requestHarnessRead(node, 'files', { cwd, ...query });
 }
+/** Same freshness, node and epoch checks as the session menu. The live cache is
+ * bounded. Never read a tool payload, mark a thread read, or subscribe on behalf of the bell. */
+export async function waitingHarnessSessions() {
+  const ids = [...cache.entries()].filter(([, row]) => !row.stale && row.snapshot.view.approvals.length).map(([id]) => id);
+  if (!ids.length) return [];
+  const rows = await prisma.harnessSession.findMany({ where: { id: { in: ids }, archivedAt: null } });
+  const nodes = await prisma.agentNode.findMany({ where: { id: { in: rows.map(r => r.nodeId) }, deletedAt: null, status: 'active' } });
+  const prompts = await firstPrompts(rows);
+  return rows.map(row => sessionDto(row, nodes.find(node => node.id === row.nodeId) ?? null, prompts.get(row.id)))
+    .filter(session => session.online && session.status === 'ready' && session.activity === 'approval');
+}
+
 export async function listHarnessSessions(raw: unknown = {}) {
   const { cursor, locationId, archived, harness, order } = listQuery.parse(raw);
   const nodes = await prisma.agentNode.findMany({ where: { deletedAt: null, status: 'active' } });

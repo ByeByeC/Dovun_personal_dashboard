@@ -5,7 +5,7 @@ const apiUrl = process.env.E2E_API_URL ?? 'http://127.0.0.1:3015';
 
 test.afterAll(async () => { await e2eDatabase.$disconnect(); });
 
-test('侧栏滚动条浮出且不占宽，边缘按剩余内容渐隐', async ({ page, request }, testInfo) => {
+test('清单选择器滚动条浮出且不占宽，边缘按剩余内容渐隐', async ({ page, request }, testInfo) => {
   test.skip(testInfo.project.name !== 'chromium', '桌面侧栏');
   await resetE2eDatabase();
   for (let index = 0; index < 18; index += 1) {
@@ -14,8 +14,9 @@ test('侧栏滚动条浮出且不占宽，边缘按剩余内容渐隐', async ({
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto('/#/plan');
   await expect(page.getByRole('button', { name: /^选择日期/ })).toBeVisible();
-  const scroller = page.locator('.app-sidebar .sidebar-scroll');
-  const rail = page.locator('.app-sidebar .sidebar-rail');
+  await page.getByTestId('workspace-mast').getByRole('button',{name:'清单',exact:true}).click();
+  const scroller = page.locator('.por-lists .sidebar-scroll');
+  const rail = page.locator('.por-lists .sidebar-rail');
   await expect(page.getByRole('button', { name: '滚动清单0', exact: true })).toBeVisible();
   await expect.poll(() => scroller.evaluate((node) => node.scrollHeight > node.clientHeight + 8)).toBe(true);
 
@@ -32,7 +33,7 @@ test('侧栏滚动条浮出且不占宽，边缘按剩余内容渐隐', async ({
   expect(rested.className).toContain('fade-b');
   expect(rested.className).not.toMatch(/fade-t|fade-tb|is-on/);
   await expect(page.locator('.sidebar-scroll .sidebar-header')).toHaveCount(0);
-  await expect(page.locator('.sidebar-footer')).toBeVisible();
+  await expect(page.locator('.por-lists footer')).toBeVisible();
 
   const lightThumb = await rail.locator('.sidebar-scroll-thumb').evaluate((node) => getComputedStyle(node).backgroundColor);
   const darkThumb = await rail.locator('.sidebar-scroll-thumb').evaluate((node) => {
@@ -64,14 +65,11 @@ test('侧栏滚动条浮出且不占宽，边缘按剩余内容渐隐', async ({
   const mainScrollbar = await page.locator('.app-main').evaluate((node) => getComputedStyle(node).scrollbarWidth);
   expect(mainScrollbar).toBe('thin');
 
+  await page.keyboard.press("Escape");
   await page.setViewportSize({ width: 1100, height: 800 });
   await page.getByRole('button', { name: '打开 AI 助手', exact: true }).click();
-  // 窄图标栏改用上下箭头（见 compact-nav-arrows.spec.ts）：不再有浮动滑块和渐隐。
-  const compact = page.locator('.assistant-compact-nav .sidebar-scroll');
-  await expect(compact).toBeVisible();
-  await expect(page.locator('.assistant-compact-nav .sidebar-scroll-thumb')).toHaveCount(0);
-  await expect.poll(() => compact.evaluate((node) => {
-    const rail = node.parentElement as HTMLElement;
-    return { rail: rail.classList.contains('compact-nav-rail'), fade: /fade-/.test(rail.className), scrollbar: getComputedStyle(node).scrollbarWidth };
-  })).toEqual({ rail: true, fade: false, scrollbar: 'none' });
+  await expect(page.getByTestId('workspace-mast')).toBeInViewport();
+  await page.getByTestId('workspace-mast').getByRole('button',{name:'清单',exact:true}).click();
+  await expect(page.locator('.por-lists .sidebar-scroll-thumb')).toHaveCount(1);
+  await expect(page.locator('.por-lists .sidebar-scroll')).toHaveCSS('scrollbar-width','none');
 });

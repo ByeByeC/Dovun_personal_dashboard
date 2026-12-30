@@ -143,6 +143,10 @@ test('desktop Planning rail resizes, clamps to its container and remembers only 
   await expectNoHorizontalPageScroll(page);
   const calendar = page.getByTestId('calendar-horizontal-scroll');
   const trayToggle = page.locator('button[aria-controls="plan-task-tray"]');
+  if (await trayToggle.getAttribute('aria-expanded') === 'true') {
+    await trayToggle.click();
+    await expect(page.locator('#plan-task-tray')).toBeHidden();
+  }
   await trayToggle.click();
   await expect(page.locator('#plan-task-tray')).toBeVisible();
   expect(await calendar.evaluate(node => node.clientWidth)).toBeGreaterThan(240);

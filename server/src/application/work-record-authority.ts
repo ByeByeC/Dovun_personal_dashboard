@@ -4,7 +4,7 @@ import { prisma } from '../infrastructure/prisma.js';
 
 const workFamily = /^\/api\/v1\/work-(?:requests|activities)(?:\/|$)/i;
 // Delivery reads (personal preview, inbox, delivery state) follow the workspace authority like every other work record.
-const workReads = /^\/api\/v1\/(?:work-requests(?:\/(?:personal\/\d+|inbox\/deliveries|[\w.~\-]+(?:\/(?:receipt|delivery))?))?|work-activities\/plans\/[\w.~\-]+|work-activities(?:\/([\w.~\-]+)(?:\/attempts\/[\w.~\-]+\/artifacts\/[^/]+)?)?)\/?$/i;
+const workReads = /^\/api\/v1\/(?:work-requests(?:\/(?:personal\/\d+|inbox\/(?:deliveries|attention)|[\w.~\-]+(?:\/(?:receipt|delivery))?))?|work-activities\/plans\/[\w.~\-]+|work-activities(?:\/([\w.~\-]+)(?:\/attempts\/[\w.~\-]+\/artifacts\/[^/]+)?)?)\/?$/i;
 
 export function isWorkRecordPath(path: string) { return workFamily.test(path); }
 

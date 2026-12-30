@@ -601,7 +601,7 @@ function TaskBrief() {
   </section>;
 }
 
-export function TaskExpandBody({ fill = false, section = 'details' }: { fill?: boolean; section?: DetailSection }) {
+export function TaskExpandBody({ fill = false, section = 'details', menu, footerFocus }: { fill?: boolean; section?: DetailSection; menu: TaskDetailMenu; footerFocus: boolean }) {
   const { t } = useTranslation('tasks');
   const edit = useEdit();
   const record = edit.textRecord;
@@ -616,21 +616,29 @@ export function TaskExpandBody({ fill = false, section = 'details' }: { fill?: b
       <pre className="mt-2 max-h-32 overflow-y-auto whitespace-pre-wrap rounded-lg bg-black/5 p-2 text-xs dark:bg-white/5">{textConflicts.map(([field, conflict]) => t('taskExpand.conflictBlock', { field: fieldLabel(field), local: conflict.local.slice(0, 200) || t('taskExpand.emptyValue'), remote: conflict.remote.slice(0, 200) || t('taskExpand.emptyValue') })).join('\n\n')}</pre>
     </div>}
     {record?.blockedReason === 'invalid-title' && <div role="alert" className="mb-3 rounded-xl border border-warning-border bg-warning-bg p-3 text-sm text-warning">{t('taskExpand.emptyTitleBlocked')}</div>}
-    <div hidden={section !== 'details'} className="task-info-rows mb-4 shrink-0">
+    <div hidden={section !== 'details'} className="por-detail-pair shrink-0">
       <TopicRow />
       <ScheduleControl />
-      <RecurrenceControl />
-      <ReminderControl />
-      <EstimateControl />
-      <FlagRow />
-      <TagPicker />
-      <StartFocusButton />
     </div>
     <div hidden={section !== 'details'} className="dovun-detail-writing">{edit.textReady && <TaskDescription key={edit.taskId} taskId={edit.taskId} value={edit.draft.description} readonly={edit.readonly} fill={fill} openDescription={edit.openDescription} onEdit={(description) => edit.updateText({ description })} onComposeStart={edit.onComposeStart} onComposeEnd={edit.onComposeEnd} onOpenLinkedTask={(taskId) => { void edit.openLinkedTask(taskId); }} />}
     <SaveStatusRow status={edit.textStatus} taskId={edit.taskId} saved={edit.textSaved} /></div>
+    {edit.task.resultSummary && <section hidden={section !== 'details'} className="por-task-result">
+      <h3>{t('taskActions.result')}</h3>
+      <BodyText text={edit.task.resultSummary} />
+    </section>}
+    <div hidden={section !== 'details'} className="mt-3 shrink-0"><SubtasksSection actions={{...menu, onReorder: menu.reorderSteps}} /></div>
+    <div hidden={section !== 'details'} className="por-properties shrink-0">
+      <h3>{t('app:porcelain.properties')}</h3>
+      <div className="task-info-rows">
+        <RecurrenceControl />
+        <ReminderControl />
+        <EstimateControl />
+        <FlagRow />
+        <TagPicker />
+        {!footerFocus && <StartFocusButton />}
+      </div>
+    </div>
     <div hidden={section === 'context'}><TaskMaterials taskId={edit.taskId} topicId={edit.task?.topicId ?? null} description={edit.draft.description} readonly={edit.readonly} saveText={edit.saveText} onOpenLinkedTask={edit.openLinkedTask} /></div>
-    <div hidden={section !== 'details'} className="mt-3 shrink-0"><SubtasksSection /></div>
-
     {section === 'context' && <TaskBrief />}
   </div>;
 }
@@ -852,7 +860,7 @@ function TaskAssistantActions({ showAssistant = true, menu }: { showAssistant?: 
 }
 
 /** 详情页「任务操作」菜单的接线：处理函数与任务行相同，group/index 是它在当前列表里的同级分组与位置。 */
-export type TaskDetailMenu = TaskActionProps & { group: Task[]; index: number };
+export type TaskDetailMenu = TaskActionProps & { group: Task[]; index: number; reorderSteps?: TaskActionProps['onReorder'] };
 
 export const TaskDetailPane = forwardRef<TaskDetailHandle, Omit<Props, 'children' | 'fallback'> & { fallback?: Task; presentation: 'panel' | 'modal' | 'retained'; panelSlot: HTMLElement | null; showClose?: boolean; menu: TaskDetailMenu; journeyRef?: Ref<() => JourneyTaskPanel>; restoredPanel?: JourneyTaskPanel & { key: string } }>(function TaskDetailPane({ presentation, panelSlot, fallback, showClose = true, menu, journeyRef, restoredPanel, ...props }, ref) {
   const [activity, setActivity] = useState(false);
@@ -904,26 +912,30 @@ export const TaskDetailPane = forwardRef<TaskDetailHandle, Omit<Props, 'children
           <ParentTaskLink />
           <div data-testid="task-detail-title-row" className="flex min-w-0 items-start gap-2">{showClose && <CloseDetailButton />}<TaskStatusCheckbox /><TaskTitleSlot /><ActivityButton onOpen={() => setActivity(true)} /></div>
         </header>
-        <div ref={panel} role="tabpanel" id={`detail-panel-${props.id}`} aria-labelledby={`detail-tab-${props.id}-${section}`} className="min-h-0 flex-1 overflow-y-auto px-5 pb-5"><TaskExpandBody fill section={section} /></div>
-        {presentation === 'panel' && <footer className="dovun-task-assistant-footer gap-2"><AskAboutThisTask /><Button onClick={() => askAssistant()}>{t('workRail.askAssistant')}</Button></footer>}
+        <div ref={panel} role="tabpanel" id={`detail-panel-${props.id}`} aria-labelledby={`detail-tab-${props.id}-${section}`} className="min-h-0 flex-1 overflow-y-auto px-5 pb-5"><TaskExpandBody fill section={section} menu={menu} footerFocus={presentation === 'panel'} /></div>
+        {presentation === 'panel' && <footer className="dovun-task-assistant-footer por-detail-actions gap-2">
+          <AskAboutThisTask />
+          <Button variant="ghost" onClick={() => askAssistant()}>{t('workRail.askAssistant')}</Button>
+          <StartFocusButton primary />
+        </footer>}
       </div>
     </DetailFrame>
     <TaskActivityDialog taskId={props.id} open={activity} onOpenChange={setActivity} />
   </TaskExpand>;
 });
 
-function StartFocusButton() {
+function StartFocusButton({ primary = false }: { primary?: boolean }) {
   const { t } = useTranslation('tasks');
   const edit = useEdit();
-  const { dispatch } = useFocus();
-  return <Button variant="row" size="bare" type="button" className="task-info-row" disabled={edit.readonly} onClick={() => {
-    if (typeof Notification !== 'undefined' && Notification.permission === 'default') void Notification.requestPermission();
-    dispatch({ type: 'START', taskId: edit.taskId, taskTitle: edit.draft.title, now: Date.now() });
+  const { dispatch, state } = useFocus();
+  const running=state.phase!=='idle';
+  return <Button variant={primary ? 'default' : 'row'} size={primary ? 'default' : 'bare'} type="button" className={primary ? 'por-detail-focus' : 'task-info-row'} disabled={edit.readonly} onClick={() => {
+    if (!running && typeof Notification !== 'undefined' && Notification.permission === 'default') void Notification.requestPermission();
+    if (!running) dispatch({ type: 'START', taskId: edit.taskId, taskTitle: edit.draft.title, now: Date.now() });
     window.dispatchEvent(new CustomEvent('dovun-open-focus'));
   }}>
-    <Timer className="size-4 shrink-0 text-muted-foreground" aria-hidden />
-    <span className="w-20 shrink-0 text-left text-muted-foreground">{t('taskExpand.startFocus')}</span>
-    <span className="min-w-0 flex-1 truncate text-right" />
+    <Timer className="size-4 shrink-0" aria-hidden />
+    <span>{running ? t('app:porcelain.resume') : t('taskExpand.startFocus')}</span>
   </Button>;
 }
 

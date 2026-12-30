@@ -131,6 +131,30 @@ test('托盘拖到 16:00 得到一小时并可从变更历史撤销', async ({ p
   await expect.poll(readTask).toMatchObject({ scheduledStart: null, scheduledEnd: null, dueDate: null });
 });
 
+for (const accept of [true, false]) {
+  test('拖动排期重叠后' + (accept ? '接受等长空档' : '保留原安排'), async ({ page, request, isMobile }) => {
+    test.skip(isMobile, '桌面鼠标跨列拖动，手机在暂存区排期');
+    const day = localKey();
+    const add = async (data: Record<string, string>) => jsonData(await request.post(`${apiUrl}/api/tasks`, { data })) as Promise<{ id: string }>;
+    const task = await add({ title: '核对打样' });
+    const meeting = await add({ title: '印刷会议', dueDate: day, scheduledStart: day + 'T16:20', scheduledEnd: day + 'T16:45' });
+    const read = async (id: string) => jsonData(await request.get(`${apiUrl}/api/tasks/${id}`));
+    await page.goto('/#/plan');
+    await page.getByRole('button', { name: '日', exact: true }).click();
+    await page.getByRole('button', { name: /^待安排/ }).click();
+    await drag(page, page.getByTestId('tray-item').filter({ hasText: '核对打样' }), page.locator(`[data-drop-id="slot:${day}:16:00"]`));
+    const notice = page.getByRole('status').filter({ hasText: '印刷会议' });
+    await expect(notice).toContainText('核对打样');
+    await expect(read(task.id)).resolves.toMatchObject({ scheduledStart: day + 'T16:00', scheduledEnd: day + 'T17:00' });
+    await notice.getByRole('button', { name: accept ? '改到 16:45' : '保留重叠', exact: true }).click();
+    await expect(notice).toBeHidden();
+    await expect.poll(() => read(task.id)).toMatchObject({
+      scheduledStart: day + (accept ? 'T16:45' : 'T16:00'), scheduledEnd: day + (accept ? 'T17:45' : 'T17:00'),
+    });
+    await expect(read(meeting.id)).resolves.toMatchObject({ scheduledStart: day + 'T16:20', scheduledEnd: day + 'T16:45' });
+  });
+}
+
 test('月视图拖到另一天保留时分', async ({ page, request }) => {
   // 固定在月中的周三拖到周四：手机上月视图最小 560px 宽、横向滚动，若"明天"落在可视区右侧边缘
   // （今天是周四到周日时），dnd-kit 的自动滚动会在松手前把网格再往右推一两列，结果取决于运行日期和机器快慢。

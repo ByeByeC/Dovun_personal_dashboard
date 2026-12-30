@@ -32,21 +32,26 @@ test('planning shares the task title row and leaves the date in a separate toolb
       await page.waitForTimeout(80);
     }
     const [titleBox, addBox, menuBox] = await Promise.all([heading.boundingBox(), add.boundingBox(), menu.boundingBox()]);
-    return { title: titleBox!, add: addBox!, menu: menuBox!, style };
+    const frame = await main.locator('.dovun-page-header').boundingBox();
+    return { title: titleBox!, add: addBox!, menu: menuBox!, frame: frame!, style };
   };
   const inbox = await readHeader('inbox', '收集箱', '更多');
   const today = await readHeader('today', '今天', '更多');
   const plan = await readHeader('plan', '规划', '更多规划操作');
-  // Planning uses the shared page heading (same type as Today) without an eyebrow, so its title
-  // starts on the same top edge as Inbox while staying larger than the compact inbox title.
+  // Today shares its space with the agenda, so check alignment in each page's actual bounds.
   expect(plan.style).toBe(today.style);
-  expect(plan.title.x).toBeCloseTo(today.title.x, 0);
-  expect(plan.title.y).toBeCloseTo(inbox.title.y, 0);
   expect(plan.title.height).toBeGreaterThan(inbox.title.height);
-  expect(plan.add).toEqual(inbox.add);
-  expect(plan.menu).toEqual(inbox.menu);
-  expect(plan.add).toEqual(today.add);
-  expect(plan.menu).toEqual(today.menu);
+  for (const row of [today, inbox, plan]){
+    expect(row.add.width).toBeCloseTo(plan.add.width, 0);
+    expect(row.add.height).toBeCloseTo(plan.add.height, 0);
+    expect(row.menu.height).toBeCloseTo(plan.menu.height, 0);
+    expect(row.title.x).toBeGreaterThanOrEqual(row.frame.x);
+    expect(row.title.x + row.title.width).toBeLessThanOrEqual(row.add.x);
+    expect(row.menu.x + row.menu.width).toBeLessThanOrEqual(row.frame.x + row.frame.width + 1);
+    expect(row.add.x + row.add.width).toBeLessThanOrEqual(row.menu.x);
+    expect(row.menu.y + row.menu.height / 2).toBeCloseTo(row.add.y + row.add.height / 2, 0);
+    expect(row.add.y).toBeLessThan(row.title.y + row.title.height);
+  }
   const date = page.getByRole('button', { name: /^选择日期/ });
   await expect(date).toBeVisible();
   expect((await date.boundingBox())!.y).toBeGreaterThanOrEqual(plan.add.y + plan.add.height);
@@ -157,7 +162,11 @@ test('planning date title and controls do not overlap when opening the AI assist
     await visibleDate();
     await assistant.click();
     await expect(rail).toBeVisible();
-    await expect.poll(async () => (await page.locator('.plan-page').boundingBox())!.width).toBeLessThan(1000);
+    // No permanent left rail. Measure the actual available space up to the assistant.
+    await expect.poll(async () => {
+      const layout = (await page.locator('.plan-page').boundingBox())!;
+      return layout.x + layout.width - (await rail.boundingBox())!.x;
+    }).toBeLessThanOrEqual(1);
     await visibleDate();
     await page.getByRole('button', { name: '周', exact: true }).click();
     await visibleDate();
