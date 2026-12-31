@@ -1,4 +1,5 @@
 import { assistantHeaderAction } from './assistant-toolbar.js';
+import { openAssistantFromNavigation } from './shell-actions.js';
 import { test, expect } from './fixtures.js';
 import { resetE2eDatabase } from './database.js';
 
@@ -13,7 +14,7 @@ test('筛选区在桌面和窄屏可折叠且不横向溢出', async ({ page }) 
   await expect(page.getByRole('menuitemradio', { name: '未完成', exact: true })).toBeVisible();
   await expect(page.getByRole('menuitemradio', { name: '手动排序', exact: true })).toBeVisible();
   await page.keyboard.press('Escape');
-  await page.getByRole('button', { name: '打开 AI 助手', exact: true }).click();
+  await openAssistantFromNavigation(page);
   expect(await fits()).toBe(false);
   await (await assistantHeaderAction(page, '关闭聊天')).click();
   await page.setViewportSize({ width: 360, height: 780 });

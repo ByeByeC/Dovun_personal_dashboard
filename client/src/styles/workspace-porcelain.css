@@ -317,6 +317,7 @@
   :root .dovun-workspace:not(:has(.assistant-compact-nav)) {
     --dovun-nav-width: 186px;
   }
+  :root:has(.dovun-workspace):not(:has(.assistant-compact-nav)) { --dovun-nav-width: 186px; }
 }
 
 @media (max-width: 639px) {

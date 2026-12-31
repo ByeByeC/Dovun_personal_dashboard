@@ -157,7 +157,7 @@ export function ReviewsPage({ topics }: { topics: Topic[] }) {
       <header className="dovun-page-header flex items-start justify-between gap-3">
         <PageNavButton />
         <div className="min-w-0 flex-1">
-          <h1>{t('reviews.title')}</h1>
+          <h1 tabIndex={-1} data-page-title>{t('reviews.title')}</h1>
         </div>
         <Button type="button" className="shrink-0" aria-label={t('reviews.new')} onClick={() => openCreate()}>
           <Plus aria-hidden="true" />

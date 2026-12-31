@@ -104,7 +104,7 @@ test('desktop Planning rail resizes, clamps to its container and remembers only 
   expect(await page.evaluate(() => getSelection()?.toString())).toBe('');
   await expectNoHorizontalPageScroll(page);
 
-  await page.getByRole('button', { name: '关闭工作侧栏', exact: true }).click();
+  await page.getByRole('button', { name: '关闭任务详情', exact: true }).click();
   await expect(handle).toHaveCount(0);
   await opener.click();
   await expect.poll(() => railWidth(page)).toBe(dragged);
@@ -113,7 +113,7 @@ test('desktop Planning rail resizes, clamps to its container and remembers only 
   await expect.poll(() => railWidth(page)).toBe(dragged);
 
   // The separator is the first tab stop in the rail, immediately before its close button.
-  await page.getByRole('button', { name: '关闭工作侧栏', exact: true }).focus();
+  await page.getByRole('button', { name: '关闭任务详情', exact: true }).focus();
   await page.keyboard.press('Shift+Tab');
   await expect(handle).toBeFocused();
   await expect(handle).toHaveCSS('outline-style', 'solid');
@@ -222,7 +222,7 @@ test('desktop task tables scroll locally and widening preserves the source edito
   await page.keyboard.press('Tab');
   await expect(scrollControl).not.toBeFocused();
 
-  await page.getByRole('button', { name: '关闭工作侧栏', exact: true }).click();
+  await page.getByRole('button', { name: '关闭任务详情', exact: true }).click();
   await expect(scroller).toHaveCount(0);
   await opener.click();
   await showTable(page);

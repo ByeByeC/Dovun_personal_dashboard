@@ -85,7 +85,7 @@ export function ConnectionsPage({ topics, archivedTopics = [] }: { topics: Topic
       <header className="dovun-page-header flex items-start justify-between gap-3">
         <PageNavButton />
         <div className="min-w-0 flex-1">
-          <h1>{t('connections.title')}</h1>
+          <h1 tabIndex={-1} data-page-title>{t('connections.title')}</h1>
           <p className="mt-2 text-sm text-muted-foreground">{t('connections.description')}</p>
         </div>
         <Button type="button" className="shrink-0" aria-label={t('connections.createTitle')} onClick={() => setMode({ kind: 'create', host: 'codex' })}>

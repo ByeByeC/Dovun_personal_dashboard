@@ -193,7 +193,7 @@ export function ProposalsPage() {
         <div className="flex min-w-0 items-start gap-2">
           <PageNavButton />
           <div className="min-w-0 space-y-1">
-            <h1>{t('title')}</h1>
+            <h1 tabIndex={-1} data-page-title>{t('title')}</h1>
             <p className="text-sm text-muted-foreground">{view.mode === 'single' ? t('scope.singleHint') : view.mode === 'all' ? t('scope.allHint') : t('scope.memoryHint')}</p>
           </div>
         </div>

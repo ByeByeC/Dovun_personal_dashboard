@@ -4,17 +4,26 @@ import { PanelLeft } from 'lucide-react';
 import { NavIconButton } from '@/components/ui/nav-buttons.js';
 import { cn } from '@/lib/utils.js';
 
-const ShellNavContext = createContext<(() => void) | null>(null);
+type OpenNavigation = (opener?: HTMLElement | null) => void;
+type ShellNavContextValue = { open: OpenNavigation; expanded: boolean };
+
+const ShellNavContext = createContext<ShellNavContextValue | null>(null);
 
 /** Phone pages open the main drawer from the title row. Desktop keeps the sidebar, so the value stays null. */
-export function ShellNavProvider({ openNavigation, children }: { openNavigation: (() => void) | null; children: ReactNode }) {
-  return <ShellNavContext value={openNavigation}>{children}</ShellNavContext>;
+export function ShellNavProvider({ openNavigation, navigationOpen = false, children }: { openNavigation: OpenNavigation | null; navigationOpen?: boolean; children: ReactNode }) {
+  return <ShellNavContext value={openNavigation ? { open: openNavigation, expanded: navigationOpen } : null}>{children}</ShellNavContext>;
+}
+
+export function useShellNavigation() {
+  return useContext(ShellNavContext);
 }
 
 /** Leading control of a phone page banner. Renders nothing while the sidebar is on screen. */
-export function PageNavButton({ className }: { className?: string }) {
-  const openNavigation = useContext(ShellNavContext);
+export function PageNavButton({ className, fallback }: { className?: string; fallback?: OpenNavigation }) {
+  const nav = useContext(ShellNavContext);
   const { t } = useTranslation('app');
-  if (!openNavigation) return null;
-  return <NavIconButton className={cn('self-center', className)} icon={<PanelLeft className="size-4" />} label={t('shell.mainNav')} onClick={openNavigation} />;
+  const open = nav?.open ?? fallback;
+  if (!open) return null;
+  return <NavIconButton className={cn('self-center max-lg:min-h-11 max-lg:min-w-11', className)} icon={<PanelLeft className="size-4" />} label={t('shell.mainNav')}
+    aria-expanded={nav ? nav.expanded : undefined} aria-controls={nav ? 'dovun-main-navigation' : undefined} onClick={event => open(event.currentTarget)} />;
 }

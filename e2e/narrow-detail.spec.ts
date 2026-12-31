@@ -34,7 +34,7 @@ test('窄窗口任务侧栏可关闭返回列表，日期仍显示', async ({ pa
       await expect(row).toBeInViewport();
       const box = await detail.boundingBox();
       expect(Math.abs((box?.width ?? 0) - width)).toBeLessThanOrEqual(1);
-      await page.getByRole('button', { name: '关闭工作侧栏', exact: true }).click();
+      await page.getByRole('button', { name: '关闭任务详情', exact: true }).click();
       await expect(detail).toBeHidden();
       await expect(row).toBeVisible();
     }
@@ -57,7 +57,7 @@ test('窄窗口任务侧栏可关闭返回列表，日期仍显示', async ({ pa
     expect(metrics.mainWidth, `${width}px 列表栏宽度`).toBeGreaterThan(width >= 1024 ? 360 : 240);
     expect(metrics.scrollOverflow).toBeLessThanOrEqual(1);
     if (width >= 1024) {
-      await page.getByRole('button', { name: '关闭工作侧栏', exact: true }).click();
+      await page.getByRole('button', { name: '关闭任务详情', exact: true }).click();
       await expect(detail).toBeHidden();
     }
   }

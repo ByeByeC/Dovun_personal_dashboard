@@ -36,7 +36,7 @@ type BannerPlacement = {
 
 const defaultPlacement: BannerPlacement = {
   position: "bottom-center",
-  bottom: "var(--dovun-float-clearance, calc(76px + env(safe-area-inset-bottom)))",
+  bottom: "var(--dovun-float-clearance, calc(16px + env(safe-area-inset-bottom)))",
 }
 
 function px(value: number) {
@@ -62,10 +62,9 @@ function bannerStackHeight() {
 
 /**
  * 手机任务页和排期页横幅的落点：
- * - 暂存栏展开时，整条横幅抬到暂存栏上方，最后一行仍可拖动，栏头按钮也不被盖。
  * - 任务详情 / AI 助手 / 待安排抽屉打开时，抬到抽屉顶边之上；抽屉接近全屏、上方放不下时，
  *   落在抽屉页头下方，避开页头按钮、输入框和发送。
- * - 其余情况保持在浮动导航 / 助手按钮上方（--dovun-float-clearance）。
+ * - 其余情况保持在安全区底部（--dovun-float-clearance）。
  */
 function measureBannerPlacement(): BannerPlacement {
   const viewport = window.innerHeight
@@ -84,17 +83,14 @@ function measureBannerPlacement(): BannerPlacement {
     }
     // 抽屉已经接近全屏：上方没有整条横幅的空间，放到抽屉页头下方，避免盖住页头、输入框和发送。
     let top = sheetTop + BANNER_GAP
-    for (const node of sheet.querySelectorAll<HTMLElement>(".dovun-sheet-grip, .dovun-rail-header, .assistant-header, .dovun-detail-tabs, .plan-mobile-tray-header")) {
+    for (const node of sheet.querySelectorAll<HTMLElement>(".dovun-sheet-grip, .dovun-rail-header, .assistant-header, .dovun-detail-tabs, .plan-staging-panel-header")) {
       const rect = visibleRect(node)
       if (rect) top = Math.max(top, rect.bottom + BANNER_GAP)
     }
     return { position: "top-center", top: px(top) }
   }
   const floatClearance = Number.parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--dovun-float-clearance"))
-  let bottom = Number.isFinite(floatClearance) && floatClearance > 0 ? floatClearance : 76
-  const dock = document.querySelector<HTMLElement>(".plan-mobile-dock")
-  const dockRect = dock ? visibleRect(dock) : null
-  if (dockRect) bottom = Math.max(bottom, viewport - dockRect.top + BANNER_GAP)
+  const bottom = Number.isFinite(floatClearance) && floatClearance > 0 ? floatClearance : 16
   return { position: "bottom-center", bottom: px(bottom) }
 }
 
@@ -146,7 +142,7 @@ function useMobileBannerPlacement(active: boolean) {
       childList: true,
       subtree: true,
       attributes: true,
-      attributeFilter: ["class", "style", "data-sheet-snap", "data-chat", "data-task", "data-under-sheet", "data-staging", "data-state"],
+      attributeFilter: ["class", "style", "data-sheet-snap", "data-chat", "data-task", "data-under-sheet", "data-state"],
     })
     return () => {
       disposed = true

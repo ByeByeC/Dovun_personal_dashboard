@@ -1,6 +1,6 @@
 import { Button } from '@/components/ui/button.js';
 import { Disclosure, DisclosureTrigger } from '@/components/ui/disclosure.js';
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ChevronRight, ChevronsUpDown, Plus } from 'lucide-react';
 import type { Topic, View } from '@/lib/api.js';
@@ -18,20 +18,42 @@ import { CompactNavScroll } from '@/components/layout/CompactNavScroll.js';
 
 type SidebarProps = {
   mobile?: boolean; compact?: boolean; route: View; page: View; topics: Topic[]; topicsLoading: boolean;
-  selectedTopicId: string; onNavigate: (view: View) => void; onOpenHarness: (target?: HarnessSessionTarget) => void; harnessActive: boolean; onOpenAssistant: () => void; assistantOpen: boolean;
+  selectedTopicId: string; onNavigate: (view: View, opener?: HTMLElement | null) => void; onOpenHarness: (target?: HarnessSessionTarget) => void; harnessActive: boolean; onOpenAssistant: () => void; assistantOpen: boolean;
   onSelectTopic: (id: string) => void; onEditTopic: (topic: Topic) => void; onNewTopic: () => void;
+  /** Real assistant host for this shell: work rail normally, workspace modal sheet in modal context. */
+  assistantControlsId?: string;
 };
 
-export function Sidebar({ mobile, compact, route, page, topics, topicsLoading, selectedTopicId, onNavigate, onOpenHarness, harnessActive, onOpenAssistant, assistantOpen, onSelectTopic, onEditTopic, onNewTopic }: SidebarProps) {
+export function Sidebar({ mobile, compact, route, page, topics, topicsLoading, selectedTopicId, onNavigate, onOpenHarness, harnessActive, onOpenAssistant, assistantOpen, onSelectTopic, onEditTopic, onNewTopic, assistantControlsId = 'work-rail-panel-assistant' }: SidebarProps) {
   const { t } = useTranslation(['settings', 'app', 'workspace']);
   const recent = useRecentHarnessSessions();
+  const recentSessions = recent.error ? [] : recent.sessions;
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
+  const rootRef = useRef<HTMLElement>(null);
   const pending = usePendingMemoryProposalCount().data?.pending;
+  // 手机抽屉从深链或外部页打开时，把当前页滚进侧栏可视区；桌面长列表保持原有滚动位置。
+  useEffect(() => {
+    if (!mobile) return;
+    let frame = requestAnimationFrame(() => {
+      frame = requestAnimationFrame(() => {
+        const root = rootRef.current;
+        const scroller = root?.querySelector<HTMLElement>('.sidebar-scroll');
+        const active = root?.querySelector<HTMLElement>('[aria-current="page"]');
+        if (!scroller || !active) return;
+        const viewport = scroller.getBoundingClientRect();
+        const target = active.getBoundingClientRect();
+        if (target.top < viewport.top + 8 || target.bottom > viewport.bottom - 8) {
+          scroller.scrollTop += target.top - viewport.top - Math.max(0, (viewport.height - target.height) / 2);
+        }
+      });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [mobile, route, page, selectedTopicId, topics.length]);
   const link = (view: View) => {
     const { label, icon: Icon } = navigationItem(view);
     const isChat = view === 'chat';
     const current = route === view && (view !== 'runs' || !harnessActive);
-    return <Button variant="row" size="bare" key={view} type="button" title={label} aria-label={isChat && route !== 'chat' ? t('app:shell.openAssistant') : label} aria-current={current ? 'page' : undefined} aria-expanded={isChat ? assistantOpen : undefined} aria-controls={isChat && route !== 'chat' ? 'work-rail-panel-assistant' : undefined} data-active={current || (isChat && assistantOpen && route !== 'chat') || undefined} className="sidebar-link" onClick={() => isChat ? onOpenAssistant() : onNavigate(view)}>
+    return <Button variant="row" size="bare" key={view} type="button" title={label} aria-label={isChat && route !== 'chat' ? t('app:shell.openAssistant') : label} aria-current={current ? 'page' : undefined} aria-expanded={isChat && route !== 'chat' ? assistantOpen : undefined} aria-controls={isChat && route !== 'chat' ? assistantControlsId : undefined} data-active={current || (isChat && assistantOpen && route !== 'chat') || undefined} className="sidebar-link" onClick={event => isChat ? onOpenAssistant() : onNavigate(view, event.currentTarget)}>
       <Icon aria-hidden className="size-4" strokeWidth={1.75} />
       {!compact && <><span className="min-w-0 flex-1 truncate">{label}</span>{view === 'proposals' && <NavCount count={pending} />}</>}
       {compact && view === 'proposals' && Boolean(pending) && <span className="dovun-rail-badge" />}
@@ -39,27 +61,27 @@ export function Sidebar({ mobile, compact, route, page, topics, topicsLoading, s
   };
   // Harness 和 AI 助手一样是固定入口：放在底部，不受分组折叠影响；手机先选 Harness，桌面回到上次打开的会话。
   const HarnessIcon = harnessItem.icon;
-  const attention = recent.sessions.filter(session => harnessSessionStatus(session, t)?.tone === 'warning').length;
+  const attention = recentSessions.filter(session => harnessSessionStatus(session, t)?.tone === 'warning').length;
   const harnessLink = <div className="sidebar-harness-row" key="harness">
     <Button variant="row" size="bare" type="button" title={harnessItem.label} aria-label={harnessItem.label} aria-current={harnessActive ? 'page' : undefined} data-active={harnessActive || undefined}
-      className="sidebar-link min-w-0 flex-1" data-testid="sidebar-harness-sessions" onClick={() => onOpenHarness(mobile ? undefined : resumeHarnessTarget(recent.sessions))}>
+      className="sidebar-link min-w-0 flex-1" data-testid="sidebar-harness-sessions" onClick={() => onOpenHarness(mobile || recent.error ? undefined : resumeHarnessTarget(recent.sessions))}>
       <HarnessIcon aria-hidden className="size-4" strokeWidth={1.75} />
       {!compact && <span className="min-w-0 flex-1 truncate">{harnessItem.label}</span>}
       {attention > 0 && <span className={compact ? 'dovun-rail-badge' : 'sidebar-harness-dot'} role="status" aria-label={t('workspace:harness.waitingApproval') + ' ' + attention} />}
     </Button>
-    {!compact && <HarnessSessionMenu sessions={recent.sessions} onOpen={id => onOpenHarness(recent.sessions.find(session => session.id === id)?.target ?? { id })}
+    {!compact && <HarnessSessionMenu sessions={recentSessions} error={recent.error} onOpen={id => onOpenHarness(recentSessions.find(session => session.id === id)?.target ?? { id })}
       onOpenList={() => onOpenHarness()} side={mobile ? 'top' : 'right'} align="end" collisionPadding={mobile ? 12 : undefined}>
       <Button variant="ghost" size="icon-sm" className="sidebar-harness-more" aria-label={t('workspace:harness.recent.menu')} data-testid="sidebar-harness-recent"><ChevronsUpDown /></Button>
     </HarnessSessionMenu>}
   </div>;
-  const sectionTitle = (id: string) => <div className="sidebar-section">{id === 'lists' ? <Button variant="plain" size="bare" onClick={() => onNavigate('topics')}>{t('app:groups.lists')}</Button> : <span>{t(`app:groups.${id}`)}</span>}
+  const sectionTitle = (id: string) => <div className="sidebar-section">{id === 'lists' ? <Button variant="plain" size="bare" aria-current={route === 'topics' ? 'page' : undefined} data-active={route === 'topics' || undefined} onClick={event => onNavigate('topics', event.currentTarget)}>{t('app:groups.lists')}</Button> : <span>{t(`app:groups.${id}`)}</span>}
     {id === 'lists' && <Button variant="row" size="bare" type="button" className="sidebar-add" aria-label={t('sidebar.newList')} onClick={onNewTopic}><Plus className="size-3.5" aria-hidden /></Button>}
   </div>;
   const groupItems = (id: string, views: readonly View[]) => id === 'lists' ? <>{link('inbox')}<TopicList variant="sidebar" topics={topics} loading={topicsLoading} selectedTopicId={page === 'board' ? selectedTopicId : ''} onSelect={onSelectTopic} onEdit={onEditTopic} />{link('tags')}{link('archived')}</> : views.map(link);
 
   // 窄图标栏用上下箭头翻组，宽栏和手机抽屉保留浮动滑块。
   const Scroll = compact ? CompactNavScroll : SidebarScroll;
-  return <aside className={`app-sidebar${compact ? ' assistant-compact-nav' : ''}`} style={{ gridColumn: 1, gridRow: 1 }}>
+  return <aside ref={rootRef} id={mobile ? 'dovun-main-navigation' : undefined} className={`app-sidebar${compact ? ' assistant-compact-nav' : ''}`} style={{ gridColumn: 1, gridRow: 1 }}>
     <div className="sidebar-header"><BrandMark compact={compact} />{!compact && <ThemeToggle />}</div>
     <Scroll>
       <nav aria-label={t('sidebar.mainNav')} className="sidebar-nav">

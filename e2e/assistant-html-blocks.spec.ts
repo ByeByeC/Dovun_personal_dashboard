@@ -1,4 +1,5 @@
 import { assistantHeaderAction } from './assistant-toolbar.js';
+import { openAssistantFromNavigation } from './shell-actions.js';
 import { test, expect, type Page } from './fixtures.js';
 import { e2eDatabase, resetE2eDatabase } from './database.js';
 const api = process.env.E2E_API_URL ?? 'http://127.0.0.1:3015';
@@ -20,7 +21,7 @@ test('交互页面只能把选择填进输入框，不能联网或读取应用�
   const errors: string[] = []; page.on('pageerror', (error) => errors.push(error.message));
   let chats = 0; page.on('request', (item) => { if (item.url().endsWith('/api/chat') && item.method() === 'POST') chats++; });
   const leaksBefore = (await (await request.get(`${mock}/html-leaks`)).json()).count;
-  await page.goto('/#/plan'); await page.getByRole('button', { name: '打开 AI 助手', exact: true }).click();
+  await page.goto('/#/plan'); await openAssistantFromNavigation(page);
   const composer = page.getByLabel('向 AI 提问');
   await composer.fill('html 选择题验收'); await page.getByRole('button', { name: '发送', exact: true }).click();
   // WebKit's IntersectionObserver sometimes never fires until the block is in view.
@@ -70,7 +71,7 @@ test('交互页面只能把选择填进输入框，不能联网或读取应用�
   await expect(page.locator('iframe[title="跳转测试"]')).toHaveCount(0);
 
   await page.reload();
-  await page.getByRole('button', { name: '打开 AI 助手', exact: true }).click();
+  await openAssistantFromNavigation(page);
   await htmlBlock(page, '方案选择').scrollIntoViewIfNeeded();
   await expect(page.frameLocator('iframe[title="方案选择"]').getByRole('button', { name: '方案 A' })).toBeVisible({ timeout: 15_000 });
   expect(chats).toBe(1);
@@ -79,13 +80,13 @@ test('交互页面只能把选择填进输入框，不能联网或读取应用�
 });
 
 test('关闭交互页面后历史回复只显示说明和源码', async ({ page, request }) => {
-  await page.goto('/#/plan'); await page.getByRole('button', { name: '打开 AI 助手', exact: true }).click();
+  await page.goto('/#/plan'); await openAssistantFromNavigation(page);
   await page.getByLabel('向 AI 提问').fill('html 选择题验收'); await page.getByRole('button', { name: '发送', exact: true }).click();
   await htmlBlock(page, '方案选择').scrollIntoViewIfNeeded();
   await expect(page.frameLocator('iframe[title="方案选择"]').getByRole('button', { name: '方案 A' })).toBeVisible({ timeout: 15_000 });
   expect((await request.patch(`${api}/api/settings/html-blocks`, { data: { enabled: false } })).ok()).toBe(true);
   await page.reload();
-  await page.getByRole('button', { name: '打开 AI 助手', exact: true }).click();
+  await openAssistantFromNavigation(page);
   await expect(page.getByText('交互页面已在设置中关闭，只显示源码。').first()).toBeVisible();
   await expect(page.locator('iframe[title="方案选择"]')).toHaveCount(0);
   await expect(page.getByText('方案 A 和方案 B 两个按钮，点选后填入输入框').first()).toBeVisible();
@@ -123,7 +124,7 @@ async function reveal(page: Page, title: string) {
 
 async function sendMoveCheck(page: Page) {
   await page.goto('/#/plan');
-  await page.getByRole('button', { name: '打开 AI 助手', exact: true }).click();
+  await openAssistantFromNavigation(page);
   const composer = page.getByLabel('向 AI 提问');
   await composer.fill('html 搬家验收');
   await page.getByRole('button', { name: '发送', exact: true }).click();
@@ -171,10 +172,14 @@ test('换位置后不误报', async ({ page }, testInfo) => {
       await expect(gantt.frame.locator('#state')).toHaveText('仅实际');
     }
   }
-  const tabs = page.getByRole('navigation', { name: '工作区设置导航' });
-  await tabs.getByRole('button', { name: '回收站', exact: true }).click();
+  const openSidebarDestination = async (name: string) => {
+    const mobileNav = page.getByRole('button', { name: '主导航', exact: true });
+    const scope = await mobileNav.isVisible() ? (await mobileNav.click(), page.getByRole('dialog', { name: '主导航', exact: true })) : page.locator('.app-sidebar');
+    await scope.locator('.sidebar-footer').getByRole('button', { name, exact: true }).click();
+  };
+  await openSidebarDestination('回收站');
   await settled(true);
-  await tabs.getByRole('button', { name: '变更历史', exact: true }).click();
+  await openSidebarDestination('变更历史');
   await settled(true);
   await page.evaluate(() => { location.hash = '#/plan'; });
   await settled(moveBefore);
@@ -334,7 +339,7 @@ async function settleChat(page: Page) {
 
 async function openSideAssistant(page: Page) {
   await page.goto('/#/plan');
-  await page.getByRole('button', { name: '打开 AI 助手', exact: true }).click();
+  await openAssistantFromNavigation(page);
   await expect(page.getByTestId('ai-assistant')).toBeVisible();
 }
 
@@ -462,7 +467,7 @@ test('懒加载：换位置和收起面板后照常加载', async ({ page }, tes
   await (await assistantHeaderAction(page, /^(收起助手|关闭聊天|返回当前页面)$/)).click();
   await page.reload();
   await expect(page.locator('[data-testid="html-block"]')).toHaveCount(8, { timeout: 15_000 });
-  await page.getByRole('button', { name: '打开 AI 助手', exact: true }).click();
+  await openAssistantFromNavigation(page);
   await expect(page.getByTestId('ai-assistant')).toBeVisible();
   await expect(page.getByText(blockedText, { exact: true })).toHaveCount(0);
   await expectLazySplit(page);

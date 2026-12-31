@@ -244,18 +244,14 @@ test('侧栏和更多页显示待确认数量', async ({ page, request, isMobile
       evidence: [{ type: 'task', id: first.id, revision: first.revision }],
     },
   }]);
-  if (isMobile) {
-    await page.goto('/#/more');
-    const row = page.getByRole('navigation', { name: '工作区导航' }).getByRole('button', { name: '待确认', exact: true });
-    await expect(row.locator('[data-count]')).toHaveAttribute('data-count', '1');
-  } else {
-    await page.goto('/#/inbox');
-    // AI 协作 is a collapsible sidebar group; it starts closed outside its own pages.
-    const group = page.getByRole('navigation', { name: '主导航' }).locator('details', { has: page.locator('summary', { hasText: 'AI 协作' }) });
-    await group.locator('summary').click();
-    const linkButton = group.getByRole('button', { name: '待确认', exact: true });
-    await expect(linkButton.locator('[data-count]')).toHaveAttribute('data-count', '1');
-  }
+  await page.goto('/#/inbox');
+  if (isMobile) await page.getByRole('button', { name: '主导航', exact: true }).click();
+  const scope = isMobile ? page.getByRole('dialog', { name: '主导航', exact: true }) : page.locator('.app-sidebar');
+  // AI 协作 is a collapsible sidebar group; it starts closed outside its own pages.
+  const group = scope.locator('details').filter({ has: page.locator('summary').filter({ hasText: 'AI 协作' }) });
+  if (!(await group.evaluate((node) => (node as HTMLDetailsElement).open))) await group.locator('summary').click();
+  const row = group.getByRole('button', { name: '待确认', exact: true });
+  await expect(row.locator('[data-count]')).toHaveAttribute('data-count', '1');
 });
 
 test('类型和来源筛选只留下对应卡片', async ({ page, request }) => {

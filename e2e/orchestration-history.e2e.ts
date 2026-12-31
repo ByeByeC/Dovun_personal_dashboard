@@ -4,6 +4,7 @@
  * and opens the round again from the runs page. The server process never touches the repository.
  */
 import { spawn, execFileSync, type ChildProcess } from 'node:child_process';
+import { openAssistantFromNavigation } from './shell-actions.js';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -121,7 +122,7 @@ test('shows AI history for the main task and a subtask, and opens the round from
   await history.getByRole('button', { name: 'Close' }).click();
   await expect(history).toBeHidden();
   // The task detail sits in the work rail, which owns the close button.
-  await page.getByRole('button', { name: '关闭工作侧栏', exact: true }).click();
+  await page.getByRole('button', { name: '关闭任务详情', exact: true }).click();
   await expect(detail).toBeHidden();
 
   const subDetail = await openTask(page, state.subA, 'Task A');
@@ -133,7 +134,7 @@ test('shows AI history for the main task and a subtask, and opens the round from
   await expect(subHistory.getByText('Task B')).toHaveCount(0);
   await expect(subHistory.getByText('建集成分支')).toHaveCount(0);
   await subHistory.getByRole('button', { name: 'Close' }).click();
-  await page.getByRole('button', { name: '关闭工作侧栏', exact: true }).click();
+  await page.getByRole('button', { name: '关闭任务详情', exact: true }).click();
   await expect(subDetail).toBeHidden();
 
   await page.goto('/#/runs');
@@ -206,7 +207,7 @@ test('stats tab counts the rounds from this run, including the rejection', async
 
 test('the assistant answers a dispatch-stats question from orchestration_stats', async ({ page }) => {
   await page.goto('/');
-  if (!(await page.getByPlaceholder(composer).isVisible())) await page.getByRole('button', { name: '打开 AI 助手', exact: true }).click();
+  if (!(await page.getByPlaceholder(composer).isVisible())) await openAssistantFromNavigation(page);
   await page.getByPlaceholder(composer).fill('统计这周 AI 派发');
   await page.getByRole('button', { name: '发送', exact: true }).click();
   await expect(page.getByText(/本周派发 \d+ 轮/)).toBeVisible({ timeout: 30_000 });

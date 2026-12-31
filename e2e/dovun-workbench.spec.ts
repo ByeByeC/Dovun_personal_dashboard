@@ -1,4 +1,5 @@
 import { assistantHeaderAction } from './assistant-toolbar.js';
+import { openAssistantFromNavigation } from './shell-actions.js';
 import { test, expect } from './fixtures.js';
 import { e2eDatabase, resetE2eDatabase } from './database.js';
 
@@ -45,16 +46,18 @@ test('shared rail preserves chat draft and keeps all header controls reachable a
   test.skip(isMobile, 'shared desktop rail');
   await request.patch(api + '/api/settings', { data: { baseUrl: 'http://127.0.0.1:4010/v1', model: 'mock-model', apiKey: 'e2e-key' } });
   await page.goto('/');
-  await page.getByRole('button', { name: '打开 AI 助手', exact: true }).click();
+  await openAssistantFromNavigation(page);
   const assistant = page.getByTestId('ai-assistant');
   const input = assistant.getByRole('textbox', { name: '向 AI 提问', exact: true });
   await input.fill('未发送的原草稿');
   await (await assistantHeaderAction(page, '关闭聊天')).click();
-  await page.getByRole('button', { name: '打开 AI 助手', exact: true }).click();
+  await openAssistantFromNavigation(page);
   await expect(input).toHaveValue('未发送的原草稿');
   const task = (await (await request.post(api + '/api/tasks', { data: { title: '右栏验收任务', topicId: null } })).json()).data;
   await page.evaluate(() => { location.hash = '/inbox'; });
   await page.getByTestId(`task-row-${task.id}`).click();
+  await expect(page.getByRole('tablist', { name: '工作侧栏' })).toHaveCount(0);
+  await page.getByRole('button', { name: '问 AI', exact: true }).click();
   await page.getByRole('tablist', { name: '工作侧栏' }).getByRole('tab', { name: 'AI 助手', exact: true }).click();
   const rail = page.locator('.dovun-work-rail');
   for (const width of [1280, 1440]) {
@@ -62,7 +65,7 @@ test('shared rail preserves chat draft and keeps all header controls reachable a
     await input.focus();
     await expect(assistant).toHaveCount(1);
     const bounds = await rail.boundingBox();
-    for (const label of ['关闭工作侧栏', '放大到独立页']) {
+    for (const label of ['关闭 AI 助手', '放大到独立页']) {
       const button = rail.getByRole('button', { name: label, exact: true });
       await expect(button).toBeVisible();
       const rect = await button.boundingBox();

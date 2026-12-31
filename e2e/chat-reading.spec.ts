@@ -1,4 +1,5 @@
 import { assistantHeaderAction, assistantInputTools, assistantMenuItem } from './assistant-toolbar.js';
+import { openAssistantFromNavigation } from './shell-actions.js';
 import { randomUUID } from 'node:crypto';
 import { mkdir } from 'node:fs/promises';
 import { test, expect } from './fixtures.js';
@@ -97,7 +98,7 @@ test.describe('wide assistant table', () => {
     test(`keeps scrolling inside the table in the ${presentation} view`, async ({ page }, info) => {
       await page.setViewportSize({ width: 320, height: 900 });
       await page.goto(presentation === 'direct' ? '/#/chat' : '/#/inbox');
-      if (presentation === 'side') await page.getByRole('button', { name: '打开 AI 助手', exact: true }).click();
+      if (presentation === 'side') await openAssistantFromNavigation(page);
       const panel = page.getByTestId('ai-assistant');
       const scroller = panel.locator('.markdown-table-scroll');
       const table = scroller.getByRole('table');
@@ -171,7 +172,7 @@ test('mobile navigation returns to chat without losing its draft', async ({ page
   await navigation.getByRole('button', { name: '收集箱', exact: true }).click();
   await expect(page).toHaveURL(/#\/inbox$/);
   await expect(page.getByRole('button', { name: '主导航', exact: true })).toBeVisible();
-  await page.getByRole('button', { name: '打开 AI 助手', exact: true }).click();
+  await openAssistantFromNavigation(page);
   await expect(panel.getByLabel('向 AI 提问')).toHaveValue('暂时不发送的草稿');
 });
 

@@ -142,28 +142,26 @@ test('desktop sidebar footer resumes the last Harness session and reuses the rea
   await page.screenshot({ path: testInfo.outputPath('desktop-harness-entry.png'), fullPage: true });
 });
 
-test('390px More page opens the Harness chooser and continues the latest permitted unarchived session across Harnesses', async ({ page }, testInfo) => {
+test('390px drawer opens the Harness chooser and recent menu continues the latest permitted unarchived session across Harnesses', async ({ page }, testInfo) => {
   await mockHarness(page);
   await page.setViewportSize({ width: 390, height: 844 });
-  const recentRequest = page.waitForRequest(request => {
-    const url = new URL(request.url());
-    return url.pathname === '/api/v1/harness-sessions' && url.searchParams.get('order') === 'recent';
-  });
-  await page.goto('/#/more');
-  await recentRequest;
-  const main = page.getByTestId('more-harness-sessions');
-  const recent = page.getByTestId('more-harness-recent');
+  await page.goto('/#/inbox');
+  const openDrawer = async () => {
+    await page.getByRole('button', { name: '主导航', exact: true }).click();
+    return page.getByRole('dialog', { name: '主导航', exact: true });
+  };
+  const nav = await openDrawer();
+  const main = nav.getByTestId('sidebar-harness-sessions');
   await expect(main).toBeVisible();
-  await expect(recent).toBeVisible();
-  await expect(recent).toHaveAttribute('data-session-id', 'session-claude');
-  await expect(recent).toContainText('最近的 Claude 会话 · Claude Code · Dovun · 验收 Mac');
+  await nav.getByTestId('sidebar-harness-recent').click();
+  const menu = page.getByRole('menu');
+  await expect(menu).toBeVisible();
+  const recent = menu.locator('[data-session-id="session-claude"]');
+  await expect(recent).toContainText('最近的 Claude 会话');
+  await expect(menu.locator('[data-session-id="session-archived"]')).toHaveCount(0);
   expect(await recent.evaluate(element => element.getBoundingClientRect().bottom)).toBeLessThan(844);
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
   await page.screenshot({ path: testInfo.outputPath('phone-390-harness-entry.png'), fullPage: true });
-  await main.click();
-  await expect(page.getByRole('heading', { name: '选择 Harness' })).toBeVisible();
-  await expect(page).toHaveURL(/#\/runs\?tab=sessions$/);
-  await page.goto('/#/more');
   await recent.click();
   await expect(page).toHaveURL(/#\/runs\?tab=sessions&sessionId=session-claude&harness=claude&project=location-dovun$/);
   const chat = page.getByRole('region', { name: '会话详情' });
@@ -173,10 +171,14 @@ test('390px More page opens the Harness chooser and continues the latest permitt
   await page.reload();
   await expect(chat.getByText('历史锚点：最近的 Claude 会话', { exact: true })).toBeVisible();
   await page.goBack();
-  await expect(page).toHaveURL(/#\/more$/);
-  await expect(recent).toHaveAttribute('data-session-id', 'session-claude');
+  await expect(page).toHaveURL(/#\/inbox$/);
   await page.goForward();
   await expect(chat.getByText('历史锚点：最近的 Claude 会话', { exact: true })).toBeVisible();
+  await page.goto('/#/inbox');
+  const nav2 = await openDrawer();
+  await nav2.getByTestId('sidebar-harness-sessions').click();
+  await expect(page.getByRole('heading', { name: '选择 Harness' })).toBeVisible();
+  await expect(page).toHaveURL(/#\/runs\?tab=sessions$/);
 });
 
 test('offline recent session opens only itself and never enables sending', async ({ page }) => {
@@ -188,10 +190,12 @@ test('offline recent session opens only itself and never enables sending', async
       (path.endsWith('/commands') || path.endsWith('/native/open') || path.endsWith('/harness-sessions'))) mutations.push(request.url());
   });
   await page.setViewportSize({ width: 390, height: 844 });
-  await page.goto('/#/more');
-  const recent = page.getByTestId('more-harness-recent');
-  await expect(recent).toHaveAttribute('data-session-id', 'session-offline');
-  await expect(recent).toContainText('查看最近会话');
+  await page.goto('/#/inbox');
+  await page.getByRole('button', { name: '主导航', exact: true }).click();
+  const nav = page.getByRole('dialog', { name: '主导航', exact: true });
+  await nav.getByTestId('sidebar-harness-recent').click();
+  const recent = page.getByRole('menu').locator('[data-session-id="session-offline"]');
+  await expect(recent).toBeVisible();
   await expect(recent).toContainText('电脑离线');
   await recent.click();
   await expect(page).toHaveURL(/sessionId=session-offline/);
@@ -212,27 +216,114 @@ test('old session deep links and recent-list failure fallback remain compatible'
   await page.goto('/#/runs?tab=sessions&sessionId=session-claude&harness=claude&project=location-dovun');
   await expect(page.getByRole('region', { name: '会话详情' }).getByText('历史锚点：最近的 Claude 会话', { exact: true })).toBeVisible();
   await mockHarness(page, { listError: true });
-  await page.goto('/#/more');
-  const recent = page.getByTestId('more-harness-recent');
-  await expect(recent).toContainText('暂时无法读取最近会话');
-  expect(await recent.getAttribute('data-session-id')).toBeNull();
-  await recent.click();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto('/#/inbox');
+  await page.getByRole('button', { name: '主导航', exact: true }).click();
+  const nav = page.getByRole('dialog', { name: '主导航', exact: true });
+  await nav.getByTestId('sidebar-harness-recent').click();
+  const menu = page.getByRole('menu');
+  await expect(menu.getByText('暂时无法读取最近会话', { exact: true })).toBeVisible();
+  await expect(menu.locator('[data-session-id]')).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  await expect(menu).toHaveCount(0);
+  await nav.getByTestId('sidebar-harness-sessions').click();
+  await expect(page.getByRole('heading', { name: '选择 Harness' })).toBeVisible();
   await expect(page).toHaveURL(/#\/runs\?tab=sessions$/);
+
+  // Desktop entry uses the same failure guard instead of resuming a cached session.
+  await page.evaluate(() => { location.hash = '/inbox'; });
+  await page.setViewportSize({ width: 1280, height: 800 });
+  const side = page.locator('.app-sidebar');
+  await expect(side).toBeVisible();
+  await side.getByTestId('sidebar-harness-recent').click();
+  await expect(page.getByRole('menu').getByText('暂时无法读取最近会话', { exact: true })).toBeVisible();
+  await page.keyboard.press('Escape');
+  await side.getByTestId('sidebar-harness-sessions').click();
+  await expect(page).toHaveURL(/#\/runs\?tab=sessions$/);
+  await expect(page).not.toHaveURL(/sessionId=/);
 });
 
 test('recent-list refresh failure cannot open an old cached session', async ({ page }) => {
+  test.setTimeout(45_000);
   const state = { listError: false };
   await mockHarness(page, state);
   await page.setViewportSize({ width: 390, height: 844 });
-  await page.goto('/#/more');
-  const recent = page.getByTestId('more-harness-recent');
-  await expect(recent).toHaveAttribute('data-session-id', 'session-claude');
+  await page.goto('/#/inbox');
+  await page.getByRole('button', { name: '主导航', exact: true }).click();
+  const nav = page.getByRole('dialog', { name: '主导航', exact: true });
+  await nav.getByTestId('sidebar-harness-recent').click();
+  const menu = page.getByRole('menu');
+  await expect(menu.locator('[data-session-id="session-claude"]')).toBeVisible();
+  // No reload: the same mounted query refreshes into failure and must hide the cached row.
   state.listError = true;
-  await expect(recent).toContainText('暂时无法读取最近会话', { timeout: 20_000 });
-  await expect(recent).not.toHaveAttribute('data-session-id');
-  await recent.click();
+  await expect(menu.getByText('暂时无法读取最近会话', { exact: true })).toBeVisible({ timeout: 25_000 });
+  await expect(menu.locator('[data-session-id]')).toHaveCount(0);
+  await menu.getByRole('menuitem', { name: '前往会话列表', exact: true }).click();
   await expect(page.getByRole('heading', { name: '选择 Harness' })).toBeVisible();
   await expect(page).toHaveURL(/#\/runs\?tab=sessions$/);
+
+  // The desktop entry also refuses to resume the cached session after the same refresh failure.
+  await page.evaluate(() => { location.hash = '/inbox'; });
+  await page.setViewportSize({ width: 1280, height: 800 });
+  const side = page.locator('.app-sidebar');
+  await expect(side).toBeVisible();
+  await side.getByTestId('sidebar-harness-sessions').click();
+  await expect(page).toHaveURL(/#\/runs\?tab=sessions$/);
+  await expect(page).not.toHaveURL(/sessionId=/);
+});
+
+test('session title menu hides cached sessions after refresh failure and recovers when refresh succeeds', async ({ page }) => {
+  test.setTimeout(75_000);
+  const state = { listError: false };
+  await mockHarness(page, state);
+  let recentSuccesses = 0;
+  let recentFailures = 0;
+  page.on('response', response => {
+    const url = new URL(response.url());
+    if (url.pathname !== '/api/v1/harness-sessions' || url.searchParams.get('order') !== 'recent') return;
+    if (response.status() >= 500) recentFailures += 1;
+    else if (response.ok()) recentSuccesses += 1;
+  });
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await page.goto('/#/runs?tab=sessions&sessionId=session-claude&harness=claude&project=location-dovun');
+  const chat = page.getByRole('region', { name: '会话详情' });
+  await expect(chat.getByText('历史锚点：最近的 Claude 会话', { exact: true })).toBeVisible();
+  const switcher = chat.getByTestId('harness-title-switcher');
+  await switcher.click();
+  const menu = page.getByRole('menu');
+  await expect(menu.locator('[data-session-id="session-claude"]')).toBeVisible();
+  await expect(menu.locator('[data-session-id="session-codex"]')).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(menu).toHaveCount(0);
+
+  // No reload: the title menu uses the same mounted recent query as the sidebar.
+  const successesBeforeFailure = recentSuccesses;
+  state.listError = true;
+  await expect.poll(() => recentFailures, { timeout: 25_000 }).toBeGreaterThan(0);
+  await switcher.click();
+  await expect(menu.getByTestId('harness-recent-unavailable')).toHaveText('暂时无法读取最近会话');
+  await expect(menu.locator('[data-session-id]')).toHaveCount(0);
+  await expect(menu.getByRole('menuitem', { name: /最近的 Claude 会话|较早的 Codex 会话|离线只读历史/ })).toHaveCount(0);
+  await expect(page).toHaveURL(/sessionId=session-claude/);
+  await menu.getByTestId('harness-recent-unavailable').click();
+  await expect(page).toHaveURL(/sessionId=session-claude/);
+  await page.keyboard.press('Escape');
+  await expect(menu).toHaveCount(0);
+  await expect(chat.getByText('历史锚点：最近的 Claude 会话', { exact: true })).toBeVisible();
+
+  // The next successful poll refreshes the same query and restores opening sessions from the title menu.
+  state.listError = false;
+  await expect.poll(() => recentSuccesses, { timeout: 25_000 }).toBeGreaterThan(successesBeforeFailure);
+  await expect.poll(async () => {
+    if (await menu.count()) await page.keyboard.press('Escape');
+    await switcher.click();
+    return menu.locator('[data-session-id="session-codex"]').count();
+  }, { timeout: 10_000 }).toBe(1);
+  await expect(menu.getByTestId('harness-recent-unavailable')).toHaveCount(0);
+  await expect(menu.locator('[data-session-id="session-claude"]')).toBeVisible();
+  await menu.locator('[data-session-id="session-codex"]').click();
+  await expect(page).toHaveURL(/sessionId=session-codex/);
+  await expect(page.getByRole('region', { name: '会话详情' }).getByText('历史锚点：较早的 Codex 会话', { exact: true })).toBeVisible();
 });
 
 test('desktop split list keeps one session ID, freezes order while hovered and narrow back keeps list state', async ({ page }, testInfo) => {
@@ -540,9 +631,10 @@ test.describe('Android Harness navigation', () => {
       await mockHarness(page, { sessions });
       await page.setViewportSize({ width, height: 780 });
       await page.emulateMedia({ colorScheme: theme, reducedMotion: theme === 'dark' ? 'reduce' : 'no-preference' });
-      await page.goto('/#/more');
+      await page.goto('/#/inbox');
       await expect(page.locator('html')).toHaveClass(new RegExp('(?:^| )' + theme + '(?: |$)'));
-      await page.getByTestId('more-harness-sessions').click();
+      await page.getByRole('button', { name: '主导航', exact: true }).click();
+      await page.getByRole('dialog', { name: '主导航', exact: true }).getByTestId('sidebar-harness-sessions').click();
       const chooser = page.getByRole('heading', { name: '选择 Harness', exact: true });
       await expect(chooser).toBeVisible();
       const cdp = await page.context().newCDPSession(page);

@@ -118,7 +118,7 @@ export function RunsPage({ mobileDrawer, onOpenTask }: {
     selectHarness={(harness, fromChooser) => setQuery({ harness, sessionId: null, ...(fromChooser || !harness ? { project: null } : {}) }, fromChooser ? 'push' : 'replace')}
     selectProject={(project) => setQuery({ project, sessionId: null })} />;
   return <section className="workspace-page mx-auto max-w-5xl space-y-5 p-5 sm:p-7">
-    <header className="dovun-page-header flex items-center justify-between gap-2"><PageNavButton /><h1 className="min-w-0 flex-1 truncate">{t('handoff.runsTitle')}</h1><div className="min-w-0" ref={setFilterTarget} /></header>
+    <header className="dovun-page-header flex items-center justify-between gap-2"><PageNavButton /><h1 tabIndex={-1} data-page-title className="min-w-0 flex-1 truncate">{t('handoff.runsTitle')}</h1><div className="min-w-0" ref={setFilterTarget} /></header>
     {navigation}
     {tab !== 'activities' && !feed.available && feed.problem === 'failed' &&
       <Button variant="outline" className="min-h-11" disabled={feed.isChecking}

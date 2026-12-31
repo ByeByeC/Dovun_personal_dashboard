@@ -1,4 +1,5 @@
 import { test, expect, type APIRequestContext, type Page } from './fixtures.js';
+import { openAssistantFromNavigation } from './shell-actions.js';
 import { e2eDatabase, resetE2eDatabase } from './database.js';
 
 const api = process.env.E2E_API_URL ?? 'http://127.0.0.1:3015';
@@ -6,7 +7,7 @@ const panel = (page: Page) => page.getByTestId('ai-assistant');
 
 async function openAssistant(page: Page) {
   if (await panel(page).isVisible()) return;
-  await page.getByRole('button', { name: '打开 AI 助手', exact: true }).click();
+  await openAssistantFromNavigation(page);
   await expect(panel(page)).toBeVisible();
 }
 
@@ -135,10 +136,15 @@ test('drafting a skill: nothing is written until confirm or editor save', async 
 });
 
 test('skills page: toggle, delete and restore, import SKILL.md, and the More page entry', async ({ page, request, isMobile }) => {
-  await page.goto(isMobile ? '/#/more' : '/#/skills');
   if (isMobile) {
-    await page.getByRole('navigation', { name: '工作区导航' }).getByRole('button', { name: '技能' }).click();
+    await page.goto('/#/today');
+    await page.getByRole('button', { name: '主导航', exact: true }).click();
+    const nav = page.getByRole('dialog', { name: '主导航', exact: true });
+    await nav.locator('details').filter({ has: page.locator('summary').filter({ hasText: 'AI 协作' }) }).locator('summary').click();
+    await nav.getByRole('button', { name: '技能', exact: true }).click();
     await expect(page).toHaveURL(/#\/skills$/);
+  } else {
+    await page.goto('/#/skills');
   }
   await createInEditor(page, { name: '页面技能', description: '页面验收', instructions: '正文' });
   const row = page.getByTestId('skill-row').filter({ hasText: '页面技能' });

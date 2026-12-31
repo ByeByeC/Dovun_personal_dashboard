@@ -1,11 +1,11 @@
 import { workspaceKey } from './lib/paired-workspace.js';
 import { PersonalPage } from './components/personal/PersonalPage.js';
-import { WorkRailTabs } from './components/layout/WorkRailTabs.js';
+import { TaskRailHeader, WorkRailTabs } from './components/layout/WorkRailTabs.js';
 import { WorkRailResizeHandle } from './components/layout/WorkRailResizeHandle.js';
 import { SheetGrip } from './components/layout/SheetGrip.js';
 import { Surface } from '@/components/ui/surface.js';
 import { createPortal, flushSync } from 'react-dom';
-import { Ellipsis, Sparkles, X } from 'lucide-react';
+import { Ellipsis, X } from 'lucide-react';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from './components/ui/dropdown-menu.js';
 import { ListBoard } from './components/board/ListBoard.js';
 import { buildChatContext } from './lib/chat-context.js';
@@ -77,7 +77,6 @@ import { TaskList } from './components/tasks/TaskList.js';
 import { useInboxSections } from './components/tasks/InboxSections.js';
 import { withSortOrder } from './components/tasks/task-order.js';
 import { TagManager } from './components/tasks/TagManager.js';
-import { MorePage } from './components/layout/MorePage.js';
 import { PageNavButton, ShellNavProvider } from './components/layout/page-nav.js';
 import { Sidebar } from './components/layout/Sidebar.js';
 import { PlanPage, readPlanMode } from './components/plan/PlanPage.js';
@@ -195,6 +194,8 @@ function ScopedApp({scope}:{scope:string|undefined}) {
   const [sourceView, setSourceView] = useState<{ title: string; content: string; kind: string; id: string; topicId?: string | null; revision?: number } | null>(null);
   const [selectedTopicId, setSelectedTopicId] = useState(() => localStorage.getItem(workspaceKey('dovun.selectedTopic')) ?? '');
   const [chatOpen, setChatOpen] = useState(false);
+  const [sheetSnap, setSheetSnap] = useState<TaskSheetSnap>('half');
+  const [workspaceAssistantSnap, setWorkspaceAssistantSnap] = useState<TaskSheetSnap>('half');
   const chatOpenNow = useRef(chatOpen);
   chatOpenNow.current = chatOpen;
   const readingBridge = useRef<ReadingBridge | null>(null);
@@ -218,13 +219,143 @@ function ScopedApp({scope}:{scope:string|undefined}) {
   const isAssistantPage = route === 'chat';
   const [drawerSide, setDrawerSide] = useState<'left' | 'right' | null>(null);
   const contextRegion = useRef<HTMLDivElement>(null);
+  const drawerOpener = useRef<HTMLElement | null>(null);
+  const drawerOpenHash = useRef('');
+  const drawerGestureOpen = useRef(false);
+  const pendingDrawerFocus = useRef<'heading' | 'assistant' | null>(null);
+  const drawerFocusDone = useRef(true);
+  const taskOpener = useRef<HTMLElement | null>(null);
+  const workspaceOpener = useRef<HTMLElement | null>(null);
+  const workspaceWasOpen = useRef(false);
   useLayoutEffect(() => { setDrawerSide(null); }, [route, routeQuery.tab, routeQuery.sessionId, isDesktop]);
   const [navigationMotion] = useState(() => new NavigationDrawerMotion());
   const [contextMotion] = useState(() => new NavigationDrawerMotion('right'));
   navigationMotion.onClosed = () => setDrawerSide(side => side === 'left' ? null : side);
   contextMotion.onClosed = () => setDrawerSide(side => side === 'right' ? null : side);
-  const openNavigation = () => { if (!drawerSide) { navigationMotion.prepareOpen(); setDrawerSide('left'); } };
+  const inAccessibleTree = (node: HTMLElement) => node.getClientRects().length > 0 && !node.closest('[inert], [aria-hidden="true"]');
+  const visibleMainNavButton = () => {
+    const mainLabel = translate('app:shell.mainNav');
+    return Array.from(document.querySelectorAll<HTMLElement>('.dovun-workspace button, [role="dialog"] button'))
+      .find((button) => button.getAttribute('aria-label') === mainLabel && inAccessibleTree(button) && !button.closest('.assistant-navigation-sheet'));
+  };
+  const sidebarAssistantEntry = () => {
+    const openAssistant = translate('app:shell.openAssistant');
+    const assistantLabel = translate('app:nav.chat');
+    return Array.from(document.querySelectorAll<HTMLElement>('.app-sidebar .sidebar-footer .sidebar-link')).find((button) =>
+      inAccessibleTree(button) && (button.getAttribute('aria-label') === openAssistant || button.getAttribute('aria-label') === assistantLabel || button.getAttribute('aria-controls') === 'work-rail-panel-assistant' || button.getAttribute('aria-controls') === 'workspace-assistant-panel'));
+  };
+  const sidebarCurrentEntry = () => Array.from(document.querySelectorAll<HTMLElement>('.app-sidebar [aria-current="page"]')).find((node) => inAccessibleTree(node));
+  const focusHeadingOnly = () => {
+    const dialogs = Array.from(document.querySelectorAll<HTMLElement>('[role="dialog"]')).filter((node) => node.getClientRects().length > 0);
+    const dialog = dialogs[dialogs.length - 1];
+    const scope = dialog ?? mainRef.current;
+    if (!scope) return false;
+    const headings = ['[data-page-title]', 'h1', '.workspace-modal-title, .workspace-modal-detail-title', 'h2']
+      .flatMap(selector => Array.from(scope.querySelectorAll<HTMLElement>(selector)))
+      .find(node => inAccessibleTree(node));
+    if (!headings) return false;
+    headings.tabIndex = -1;
+    headings.focus({ preventScroll: false });
+    if (document.activeElement !== headings) return false;
+    headings.scrollIntoView?.({ block: 'nearest' });
+    return true;
+  };
+  const previousDesktop = useRef(isDesktop);
+  useLayoutEffect(() => {
+    const wasDesktop = previousDesktop.current;
+    previousDesktop.current = isDesktop;
+    if (!wasDesktop || isDesktop) return;
+    const active = document.activeElement;
+    if (!(active instanceof HTMLElement) || active === document.body || !active.isConnected || active.getClientRects().length === 0 || active.closest('.app-sidebar')) {
+      requestAnimationFrame(() => focusCurrentHeading());
+    }
+  }, [isDesktop]);
+  const focusVisibleMainNav = () => {
+    const target = visibleMainNavButton();
+    if (target) { target.focus({ preventScroll: true }); return; }
+    const sidebarAssistant = sidebarAssistantEntry();
+    if (sidebarAssistant) { sidebarAssistant.focus({ preventScroll: true }); return; }
+    if (focusHeadingOnly()) return;
+    if (mainRef.current) { mainRef.current.tabIndex = -1; mainRef.current.focus({ preventScroll: true }); }
+  };
+  const focusCurrentHeading = () => {
+    if (focusHeadingOnly()) return;
+    const target = visibleMainNavButton() ?? sidebarCurrentEntry() ?? sidebarAssistantEntry();
+    if (target) { target.focus({ preventScroll: true }); return; }
+    if (mainRef.current) { mainRef.current.tabIndex = -1; mainRef.current.focus({ preventScroll: true }); }
+  };
+  const focusAssistantSurface = () => {
+    const container = Array.from(document.querySelectorAll<HTMLElement>('[data-testid="ai-assistant"]')).find((node) => node.getClientRects().length > 0);
+    if (!container) { focusVisibleMainNav(); return; }
+    container.tabIndex = -1;
+    container.focus({ preventScroll: true });
+  };
+  const focusTaskSurface = () => {
+    const title = document.querySelector<HTMLElement>('#work-rail-panel-task textarea[data-task-editor][aria-label]:not([disabled])');
+    const fallback = document.querySelector<HTMLElement>('.dovun-rail-header .dovun-rail-close')
+      ?? document.querySelector<HTMLElement>('.dovun-rail-header button');
+    const target = title && title.getClientRects().length > 0 ? title : fallback;
+    if (target && target.getClientRects().length > 0) target.focus({ preventScroll: true });
+    else focusVisibleMainNav();
+  };
+  const focusTaskOpener = () => {
+    const opener = taskOpener.current;
+    if (opener?.isConnected && opener.getClientRects().length > 0 && !opener.closest('[inert]')) { opener.focus({ preventScroll: true }); return true; }
+    return false;
+  };
+  const rememberTaskOpener = () => {
+    const active = document.activeElement;
+    if (active instanceof HTMLElement && active !== document.body && !active.closest('#dovun-work-rail') && !active.closest('[role="dialog"]')) taskOpener.current = active;
+  };
+  const focusModalMainNav = () => {
+    const mainLabel = translate('app:shell.mainNav');
+    const target = Array.from(document.querySelectorAll<HTMLElement>('[role="dialog"][data-mobile-nav-page] button')).find((button) => button.getAttribute('aria-label') === mainLabel && button.getClientRects().length > 0);
+    if (target) target.focus({ preventScroll: true });
+    else if (isDesktop) focusCurrentHeading();
+    else focusVisibleMainNav();
+  };
+  const setDrawerFocusPending = () => { drawerFocusDone.current = false; };
+  const scheduleDrawerFocus = () => {
+    if (drawerFocusDone.current) return;
+    drawerFocusDone.current = true;
+    const pending = pendingDrawerFocus.current;
+    pendingDrawerFocus.current = null;
+    const opener = drawerOpener.current;
+    const gesture = drawerGestureOpen.current;
+    requestAnimationFrame(() => {
+      if (pending === 'assistant') { focusAssistantSurface(); return; }
+      if (pending === 'heading') {
+        // 未保存守卫/上层弹窗打开时由它掌管焦点，不抢焦点。
+        if (document.querySelector('[data-slot="dialog-content"][data-state="open"]:not([data-mobile-nav-page])')) return;
+        if (taskIdRef.current && window.location.hash === drawerOpenHash.current) { focusTaskSurface(); return; }
+        focusCurrentHeading();
+        return;
+      }
+      if (!gesture && opener?.isConnected && opener.getClientRects().length > 0 && !opener.closest('[inert]')) { opener.focus({ preventScroll: true }); return; }
+      if (isDesktop) { focusCurrentHeading(); return; }
+      focusVisibleMainNav();
+    });
+  };
+  const handleDrawerCloseAutoFocus = (event: Event) => {
+    event.preventDefault();
+    scheduleDrawerFocus();
+  };
+  const openNavigation = (opener?: HTMLElement | null) => {
+    if (drawerSide) return;
+    drawerOpener.current = opener ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null);
+    drawerOpenHash.current = window.location.hash;
+    drawerGestureOpen.current = false;
+    drawerFocusDone.current = false;
+    drawerWasOpen.current = true;
+    navigationMotion.prepareOpen();
+    setDrawerSide('left');
+  };
   const closeNavigation = () => navigationMotion.close();
+  const drawerWasOpen = useRef(false);
+  useEffect(() => {
+    if (drawerSide !== null) { drawerWasOpen.current = true; return; }
+    if (drawerWasOpen.current) { drawerWasOpen.current = false; scheduleDrawerFocus(); }
+  }, [drawerSide]);
   const mobileDrawer = isDesktop ? undefined : {
     region: contextRegion, openGlobal: openNavigation, visible: drawerSide === 'right', motion: contextMotion,
     open: () => { if (!drawerSide && contextRegion.current) { contextMotion.prepareOpen(); setDrawerSide('right'); } },
@@ -246,6 +377,8 @@ function ScopedApp({scope}:{scope:string|undefined}) {
   const effectiveRoute = isAssistantPage && assistantOrigin ? assistantOrigin.route : route;
   const [topicForm, setTopicForm] = useState<Partial<Topic> | null>(null);
   const [taskId, setTaskId] = useState('');
+  // 任务与助手同时存在时只切换可见 pane，不关闭助手，也不新增页面历史。
+  const [railTab, setRailTab] = useState<'task' | 'assistant'>('task');
   const [layout, setLayout] = useState<'list' | 'board' | 'quadrant'>('list');
   const [showCompleted, setShowCompleted] = useState(false);
   const [sortMode, setSortMode] = useState('manual');
@@ -266,6 +399,15 @@ function ScopedApp({scope}:{scope:string|undefined}) {
   const captureRef = useRef<QuickCaptureHandle>(null);
   const previousMain = useRef<View>('inbox');
   const workspaceView: WorkspaceModalView | null = ['settings', 'trash', 'changes'].includes(effectiveRoute) ? effectiveRoute as WorkspaceModalView : null;
+  // Capture the opener during render, before Radix focuses the portaled dialog content.
+  if (workspaceView) {
+    // An event-target opener recorded by navigateSafely is authoritative (Safari/WebKit clicks may not focus buttons).
+    if (!workspaceWasOpen.current && !workspaceOpener.current) {
+      const active = document.activeElement;
+      workspaceOpener.current = active instanceof HTMLElement && active !== document.body && !active.closest('[role="dialog"]') ? active : null;
+    }
+    workspaceWasOpen.current = true;
+  } else workspaceWasOpen.current = false;
   const page = workspaceView || isAssistantPage ? previousMain.current : route;
   useEffect(() => { if (!workspaceView && route !== 'chat') previousMain.current = route; }, [route, workspaceView]);
   useEffect(() => {
@@ -438,6 +580,7 @@ function ScopedApp({scope}:{scope:string|undefined}) {
   };
   const askLearningAssistant = () => {
     if (assistantIdentity !== 'study' && !switchAssistantIdentity('study')) return false;
+    setRailTab('assistant');
     setChatOpen(true);
     return true;
   };
@@ -537,7 +680,12 @@ function ScopedApp({scope}:{scope:string|undefined}) {
       continueRoute();
     });
   };
-  const navigateSafely = (view: View) => {
+  const navigateSafely = (view: View, opener?: HTMLElement | null, onCancel?: () => void) => {
+    if (['settings', 'trash', 'changes'].includes(view) && !workspaceView) {
+      const active = document.activeElement;
+      workspaceOpener.current = opener
+        ?? (active instanceof HTMLElement && active !== document.body && !active.closest('[role="dialog"]') ? active : null);
+    }
     transitionFromDetail(() => {
       if (view === 'plan' && activeChatReturn?.destination === 'task' && activeChatReturn.destinationTaskId === taskId) {
         // A task-to-plan detour still has the same origin and adjacent Back entry.
@@ -563,7 +711,7 @@ function ScopedApp({scope}:{scope:string|undefined}) {
       setTaskId('');
       if (view === 'knowledge') { openKnowledge('brief', selectedTopicId); return; }
       navigate(view);
-    });
+    }, onCancel);
   };
   const showHarness = (target?: HarnessSessionTarget) => {
     setAssistantOrigin(null);
@@ -585,14 +733,18 @@ function ScopedApp({scope}:{scope:string|undefined}) {
   const showTask = (id: string) => {
     if (activeChatReturn?.destination === 'plan') setPlanTask(id);
     if (activeChatReturn?.destination === 'task' && activeChatReturn.destinationTaskId !== id) discardChatReturn();
-    setSourceView(null); setTaskId(id); setFocusOpen(false); setChatOpen(false);
+    setSourceView(null); setTaskId(id); setRailTab('task'); setFocusOpen(false); setChatOpen(false);
   };
   const openTask = (id: string) => {
-    if (id === taskId) { setFocusOpen(false); setChatOpen(false); return; }
+    if (id === taskId) { setFocusOpen(false); setRailTab('task'); setChatOpen(false); return; }
+    rememberTaskOpener();
     transitionFromDetail(() => showTask(id));
   };
-  const openActivityTask = (id: string, signal: AbortSignal) => withNavigationPermission(signal, async (_current, commit) =>
-    await commit(() => showTask(id)) ? 'opened' as const : 'cancelled' as const);
+  const openActivityTask = (id: string, signal: AbortSignal) => {
+    rememberTaskOpener();
+    return withNavigationPermission(signal, async (_current, commit) =>
+      await commit(() => showTask(id)) ? 'opened' as const : 'cancelled' as const);
+  };
   const openTaskFromChat = (id: string) => {
     if (EditorRuntime.current()?.scopeKey !== scope || !ownsChatReturn(chatOwner, liveChatOwner.current)) return;
     const leavePage = Boolean(workspaceView || isAssistantPage);
@@ -602,12 +754,14 @@ function ScopedApp({scope}:{scope:string|undefined}) {
     if (activeChatReturn?.destination === 'task' && activeChatReturn.destinationTaskId !== id) discardChatReturn();
     setSourceView(null);
     setTaskId(id);
+    setRailTab('task');
     setFocusOpen(false);
     setChatOpen(false);
     if (leavePage) { setAssistantOrigin(null); navigate(destinationRoute); }
   };
   const openLinkedTask = async (id: string) => {
-    if (id === taskId) { setFocusOpen(false); setChatOpen(false); return; }
+    if (id === taskId) { setFocusOpen(false); setRailTab('task'); setChatOpen(false); return; }
+    rememberTaskOpener();
     const editor = detailRef.current;
     const hash = window.location.hash;
     if (taskId && editor) {
@@ -618,21 +772,23 @@ function ScopedApp({scope}:{scope:string|undefined}) {
     if (activeChatReturn?.destination === 'task' && activeChatReturn.destinationTaskId !== id) discardChatReturn();
     setSourceView(null);
     setTaskId(id);
+    setRailTab('task');
     setFocusOpen(false);
     setChatOpen(false);
   };
-  const openChat = () => {
+  const openChat = (focus: 'composer' | 'panel' = 'composer') => {
     setFocusOpen(false);
+    setRailTab('assistant');
     if (hashRouteHead(window.location.hash) !== 'chat') setChatOpen(true);
-    requestAnimationFrame(() => window.dispatchEvent(new Event('dovun-focus-assistant')));
+    if (focus === 'composer') requestAnimationFrame(() => window.dispatchEvent(new Event('dovun-focus-assistant')));
   };
-  const openContextAssistant = () => {
+  const openContextAssistant = (focus: 'composer' | 'panel' = 'composer') => {
     if (activeChatReturn && (activeChatReturn.destination === 'plan' || activeChatReturn.destinationTaskId === taskId)) {
       returnToChat(); return;
     }
     if (route === 'personal') { navigateSafely('chat'); return; }
     if (hashRouteHead(window.location.hash) === 'learning' && !askLearningAssistant()) return;
-    openChat();
+    openChat(focus);
   };
   const contextAssistantRef = useRef(openContextAssistant);
   contextAssistantRef.current = openContextAssistant;
@@ -652,6 +808,7 @@ function ScopedApp({scope}:{scope:string|undefined}) {
     rememberAssistantTransition(assistantHost);
     assistantResumedRef.current = true;
     window.location.hash = assistantOrigin.hash || `/${assistantOrigin.route}`;
+    setRailTab('assistant');
     setChatOpen(true);
   };
   const expandFocus = () => {
@@ -707,6 +864,7 @@ function ScopedApp({scope}:{scope:string|undefined}) {
         if ((workspaceView || isAssistantPage) && source.kind !== 'material') {
           setAssistantOrigin(null);
           navigate(previousMain.current);
+          if (isDesktop) setRailTab('assistant');
           setChatOpen(isDesktop);
         }
         if (!isDesktop) setChatOpen(false);
@@ -945,7 +1103,7 @@ function ScopedApp({scope}:{scope:string|undefined}) {
       {listBoardView ? listBoard : listLayout && inboxGrouped ? <section className="inbox-groups" data-testid="inbox-groups">{showHint && <p className="px-2 pb-1 pt-1 text-xs text-muted-foreground">{hintText}</p>}{tasksQuery.isLoading ? <p className="py-12 text-center text-muted-foreground">{t('shell.loadingTasks')}</p> : tasksQuery.error ? <p role="alert" className="text-destructive">{tasksQuery.error.message}</p> : taskList}</section> : listLayout ?<Surface as="section" tone="sheet" className={cn("list-surface rounded-2xl p-1.5 sm:p-2", page === "inbox" && "inbox-task-surface")}>{scoped && !archived && page !== 'inbox' && <QuickCapture ref={captureRef} key={`${page}.${selectedTopicId}`} draftScope={captureScope} topicId={selectedTopicId} inbox={false} onCreate={captureTask} />}{showHint && <p className="px-2 pb-1 pt-1 text-xs text-muted-foreground">{hintText}</p>}{tasksQuery.isLoading ? <p className="py-12 text-center text-muted-foreground">{t('shell.loadingTasks')}</p> : tasksQuery.error ? <p role="alert" className="text-destructive">{tasksQuery.error.message}</p> : taskList}</Surface> : tasksQuery.isLoading ? <p className="py-12 text-center text-muted-foreground">{t('shell.loadingTasks')}</p> : tasksQuery.error ? <p role="alert" className="text-destructive">{tasksQuery.error.message}</p> : page === 'today' ? (todayGroups.length ? <div className="space-y-6">{todayGroups.map((group) => <section key={group.name}><h2 className="mb-3 text-sm font-semibold">{group.name} · {group.items.length}</h2><TaskList {...listProps} tasks={group.items} /></section>)}</div> : <TodayEmpty scope={!hasFilters && filters.topic === 'all' && tasksQuery.isSuccess ? scope : undefined} onCreate={() => setCaptureDialogOpen(true)} />) : quadrantView ? <QuadrantBoard tasks={tasks} showCompleted={showCompleted} onShowCompleted={setShowCompleted} showCompletedToggle={false} onMoveQuadrant={moveQuadrant} topics={topics} tags={tags} selectedTaskId={taskId} readonly={archived} busy={actions.pending} onOpen={openTask} onToggle={toggleTask} onMove={moveTask} onDelete={(item) => run(deleteTask(item))} onSave={patchTask} onCreate={createTask} /> : scoped && layout === 'board' ? <div className="mt-5 flex gap-3 overflow-x-auto pb-4 snap-x snap-mandatory md:grid md:grid-cols-2 md:overflow-visible xl:grid-cols-4">{statuses.map(({ value, label }) => <BoardColumn key={value} label={label} count={tasks.filter((task) => task.status === value).length}>{tasks.filter((task) => task.status === value).map((task) => <TaskCard key={task.id} task={task} topics={topics} tags={tags} selected={taskId === task.id} readonly={archived} busy={actions.pending} onOpen={openTask} onToggle={toggleTask} onMove={moveTask} onDelete={(item) => run(deleteTask(item))} onSave={patchTask} onCreate={createTask} onUpdateStatus={(id, status: Status) => { const item = tasks.find((candidate) => candidate.id === id); if (item) run(patchTask(item, { status })); }} />)}</BoardColumn>)}</div> : page === 'tags' ? (selectedTag ? <div className="space-y-6">{taggedSections.map((section) => <section key={section.id} aria-label={section.name}><h2 className="mb-3 text-sm font-semibold">{section.name} · {section.items.length}</h2><TaskList {...listProps} tasks={section.items} /></section>)}{!taggedSections.length && <p className="py-12 text-center text-sm text-muted-foreground">{t('shell.noTasks')}</p>}</div> : <p className="py-12 text-center text-sm text-muted-foreground">{t('shell.selectTagHint')}</p>) : taskList}
     </>}
   </div>;
-  const content = route === 'personal' ? <PersonalPage scope={scope??temporaryPersonalScope} mobile={!isDesktop} openNavigation={openNavigation}/> : page === 'plan' ? <PlanPage {...planProps} /> : page === 'focus' ? <FocusPage presentation={focusOrigin ? 'expanded' : 'direct'} onExpand={expandFocus} onShrink={shrinkFocus} onClose={() => setFocusOpen(false)} /> : page === 'stats' ? <StatsPage onOpenTopic={selectTopic} /> : page === 'reading' ? <DocumentReadingPage scope={scope} mapId={routeQuery.map ?? ''} resourceId={routeQuery.resource ?? ''} onQuery={setQuery} onAskAssistant={askLearningAssistant} onDiscussingChange={setReadingDiscussing} onCloseChat={() => setChatOpen(false)} bridgeRef={readingBridge} /> : page === 'learning' ? <LearningMapPage onAskAssistant={askLearningAssistant} /> : page === 'connections' ? <ConnectionsPage topics={topics} archivedTopics={archivedQuery.data ?? []} /> : page === 'proposals' ? <ProposalsPage /> : page === 'knowledge' ? <KnowledgePage topics={topics} archivedTopics={archivedQuery.data ?? []} topicId={knowledgeTopicExplicit ? (knowledgeTopicId ?? '') : selectedTopicId} topicExplicit={knowledgeTopicExplicit} topicsReady={topicsQuery.isSuccess && archivedQuery.isSuccess} section={knowledgeSection ?? 'brief'} onLocate={openKnowledge} onOpenSettings={() => openSettings('model')} /> : page === 'skills' ? <SkillsPage /> : page === 'library' ? <LibraryPage topics={topics} selectedTopicId={selectedTopicId} onOpenTask={openLinkedTask} /> : page === 'runs' ? <RunsPage mobileDrawer={mobileDrawer} onOpenTask={openActivityTask} /> : page === 'worktrees' ? <WorktreesPage /> : page === 'reviews' ? <ReviewsPage topics={topics} /> : taskPage ? taskContent : page === 'topics' ? <TopicListPage topics={topics} topicsLoading={topicsQuery.isLoading} selectedTopicId={selectedTopicId} onSelectTopic={selectTopic} onNewTopic={newTopic} onEditTopic={setTopicForm} onOpenSettings={() => navigateSafely('settings')} onOpenInbox={() => navigateSafely('inbox')} /> : page === 'archived' ? <div className="workspace-page p-5 sm:p-7"><header className="dovun-page-header"><div className="flex items-center gap-2"><PageNavButton /><h1 className="min-w-0 flex-1 truncate">{t('nav.archived')}</h1></div></header><div className="workspace-sheet workspace-rows">{!(archivedQuery.data ?? []).length && <p className="workspace-empty">{t('shell.noArchivedLists')}</p>}{(archivedQuery.data ?? []).map((topic) => <Surface as="article" tone="row" key={topic.id} className="flex flex-wrap items-center gap-3 rounded-xl p-4"><Button variant="row" size="bare" className="flex-1 text-left font-medium" onClick={() => selectTopic(topic.id)}>{topic.name}</Button><Button variant="outline" onClick={() => run(actions.write(`/api/topics/${topic.id}/restore`, 'POST', undefined, [topic.id], t('shell.listRestored')))}>{t('shell.restoreList')}</Button><DropdownMenu modal={false}><DropdownMenuTrigger asChild><Button variant="ghost" size="icon" aria-label={t('shell.archivedListActions', { name: topic.name })} title={t('shell.archivedListActions', { name: topic.name })}><Ellipsis /></Button></DropdownMenuTrigger><DropdownMenuContent align="end"><DropdownMenuItem onSelect={() => run((async () => { if (await confirm({ title: t('confirm.moveTasksOut'), description: t('confirm.moveTasksDescription', { name: topic.name }), confirm: t('confirm.moveTasks') })) await actions.write(`/api/topics/${topic.id}/move-tasks-to-inbox`, 'POST', undefined, [topic.id], t('shell.tasksMovedToInbox')); })())}>{t('shell.moveTasksToInbox')}</DropdownMenuItem></DropdownMenuContent></DropdownMenu></Surface>)}</div></div> : <MorePage route={route} onNavigate={navigateSafely} onOpenHarness={openHarnessSafely} />;
+  const content = route === 'personal' ? <PersonalPage scope={scope??temporaryPersonalScope} mobile={!isDesktop} openNavigation={openNavigation}/> : page === 'plan' ? <PlanPage {...planProps} /> : page === 'focus' ? <FocusPage presentation={focusOrigin ? 'expanded' : 'direct'} onExpand={expandFocus} onShrink={shrinkFocus} onClose={() => setFocusOpen(false)} /> : page === 'stats' ? <StatsPage onOpenTopic={selectTopic} /> : page === 'reading' ? <DocumentReadingPage scope={scope} mapId={routeQuery.map ?? ''} resourceId={routeQuery.resource ?? ''} onQuery={setQuery} onAskAssistant={askLearningAssistant} onDiscussingChange={setReadingDiscussing} onCloseChat={() => setChatOpen(false)} bridgeRef={readingBridge} /> : page === 'learning' ? <LearningMapPage onAskAssistant={askLearningAssistant} /> : page === 'connections' ? <ConnectionsPage topics={topics} archivedTopics={archivedQuery.data ?? []} /> : page === 'proposals' ? <ProposalsPage /> : page === 'knowledge' ? <KnowledgePage topics={topics} archivedTopics={archivedQuery.data ?? []} topicId={knowledgeTopicExplicit ? (knowledgeTopicId ?? '') : selectedTopicId} topicExplicit={knowledgeTopicExplicit} topicsReady={topicsQuery.isSuccess && archivedQuery.isSuccess} section={knowledgeSection ?? 'brief'} onLocate={openKnowledge} onOpenSettings={() => openSettings('model')} /> : page === 'skills' ? <SkillsPage /> : page === 'library' ? <LibraryPage topics={topics} selectedTopicId={selectedTopicId} onOpenTask={openLinkedTask} /> : page === 'runs' ? <RunsPage mobileDrawer={mobileDrawer} onOpenTask={openActivityTask} /> : page === 'worktrees' ? <WorktreesPage /> : page === 'reviews' ? <ReviewsPage topics={topics} /> : taskPage ? taskContent : page === 'topics' ? <TopicListPage topics={topics} topicsLoading={topicsQuery.isLoading} selectedTopicId={selectedTopicId} onSelectTopic={selectTopic} onNewTopic={newTopic} onEditTopic={setTopicForm} onOpenSettings={() => navigateSafely('settings')} onOpenInbox={() => navigateSafely('inbox')} /> : page === 'archived' ? <div className="workspace-page p-5 sm:p-7"><header className="dovun-page-header"><div className="flex items-center gap-2"><PageNavButton /><h1 tabIndex={-1} data-page-title className="min-w-0 flex-1 truncate">{t('nav.archived')}</h1></div></header><div className="workspace-sheet workspace-rows">{!(archivedQuery.data ?? []).length && <p className="workspace-empty">{t('shell.noArchivedLists')}</p>}{(archivedQuery.data ?? []).map((topic) => <Surface as="article" tone="row" key={topic.id} className="flex flex-wrap items-center gap-3 rounded-xl p-4"><Button variant="row" size="bare" className="flex-1 text-left font-medium" onClick={() => selectTopic(topic.id)}>{topic.name}</Button><Button variant="outline" onClick={() => run(actions.write(`/api/topics/${topic.id}/restore`, 'POST', undefined, [topic.id], t('shell.listRestored')))}>{t('shell.restoreList')}</Button><DropdownMenu modal={false}><DropdownMenuTrigger asChild><Button variant="ghost" size="icon" aria-label={t('shell.archivedListActions', { name: topic.name })} title={t('shell.archivedListActions', { name: topic.name })}><Ellipsis /></Button></DropdownMenuTrigger><DropdownMenuContent align="end"><DropdownMenuItem onSelect={() => run((async () => { if (await confirm({ title: t('confirm.moveTasksOut'), description: t('confirm.moveTasksDescription', { name: topic.name }), confirm: t('confirm.moveTasks') })) await actions.write(`/api/topics/${topic.id}/move-tasks-to-inbox`, 'POST', undefined, [topic.id], t('shell.tasksMovedToInbox')); })())}>{t('shell.moveTasksToInbox')}</DropdownMenuItem></DropdownMenuContent></DropdownMenu></Surface>)}</div></div> : null;
 
   const showChat = route !== 'personal' && (chatOpen || route === 'chat');
   const focusSide = route !== 'personal' && focusOpen && isDesktop && !isFocusPage && !isAssistantPage;
@@ -964,8 +1122,28 @@ function ScopedApp({scope}:{scope:string|undefined}) {
   const dismissChat = () => {
     if (validEntry?.phase === 'source') discardChatReturn();
     setChatOpen(false);
+    setRailTab('task');
+    const hadTask = Boolean(taskIdRef.current);
+    requestAnimationFrame(() => {
+      if (hadTask) { focusTaskSurface(); return; }
+      if (workspaceView) { focusModalMainNav(); return; }
+      focusVisibleMainNav();
+    });
   };
-  const chatPanel = <ChatPanel chat={chat} visibleHost={visibleAssistantHost} positionRef={chatPosition} identityId={assistantIdentity} onSwitchIdentity={switchAssistantIdentity} presentation={isAssistantPage ? assistantOrigin ? 'expanded' : 'direct' : 'side'} onExpand={expandAssistant} onShrink={shrinkAssistant} mobile={!isDesktop} showClose={!taskRail} sheetDrag={chatSheet} onReturnToLearning={page === 'learning' ? () => setChatOpen(false) : assistantOrigin?.route === 'learning' ? shrinkAssistant : undefined} readingDiscussion={page === 'reading' && readingDiscussing ? { onContinue: () => readingBridge.current?.continueReading(), onReturnToMark: () => readingBridge.current?.returnToMark(), onBackToMarks: () => readingBridge.current?.backToMarks() } : undefined} onClose={dismissChat} onOpenNavigation={openNavigation} />;
+  const closeWorkspace = () => {
+    const opener = workspaceOpener.current;
+    workspaceOpener.current = null;
+    navigateSafely(previousMain.current);
+    requestAnimationFrame(() => {
+      if (opener?.isConnected && opener.getClientRects().length > 0 && !opener.closest('[inert]')) { opener.focus({ preventScroll: true }); return; }
+      if (isDesktop) focusCurrentHeading();
+      else focusVisibleMainNav();
+    });
+  };
+  const fullSheet = !isDesktop && (taskRail || chatAccessory) && sheetSnap === 'full';
+  const chatPanel = <ChatPanel chat={chat} visibleHost={visibleAssistantHost} positionRef={chatPosition} identityId={assistantIdentity} onSwitchIdentity={switchAssistantIdentity} presentation={isAssistantPage ? assistantOrigin ? 'expanded' : 'direct' : 'side'} onExpand={expandAssistant} onShrink={shrinkAssistant} mobile={!isDesktop} showClose={!taskRail} sheetDrag={chatSheet} onReturnToLearning={page === 'learning' ? () => setChatOpen(false) : assistantOrigin?.route === 'learning' ? shrinkAssistant : undefined} readingDiscussion={page === 'reading' && readingDiscussing ? { onContinue: () => readingBridge.current?.continueReading(), onReturnToMark: () => readingBridge.current?.returnToMark(), onBackToMarks: () => readingBridge.current?.backToMarks() } : undefined} onClose={dismissChat} onOpenNavigation={openNavigation} sheetMainNav={(fullSheet && !taskRail) || (Boolean(workspaceView) && showChat && workspaceAssistantSnap === 'full')} />;
+  const bothRail = taskRail && chatAccessory;
+  const activeRailTab: 'task' | 'assistant' = bothRail ? railTab : taskRail ? 'task' : 'assistant';
   const focusPageVisible = isFocusPage && (isDesktop || !showChat);
   // 关闭动作要过未保存校验（prepareLeave），是异步的；等待期间抽屉可能已经切到别的任务。
   // 一次关闭只对发起它的那个任务生效，不能把后来打开的任务一起关掉。
@@ -1016,6 +1194,7 @@ function ScopedApp({scope}:{scope:string|undefined}) {
       const hash = route === 'personal' ? '#/chat' : origin.hash;
       sourceAnchor.current = { ...origin, visit, hash, position: route === 'personal' ? undefined : origin.position,
         revealed: route !== 'personal' && !chatOpenNow.current };
+      setRailTab('assistant');
       if (route === 'personal') navigate('chat');
       else setChatOpen(true);
       setSourceFocus({ request, visit, hash });
@@ -1097,13 +1276,20 @@ function ScopedApp({scope}:{scope:string|undefined}) {
   const leaveTaskRail = (initiated: string) => {
     if (taskIdRef.current !== initiated) return;
     if (taskReturn) { restoreChat(taskReturn); return; }
+    const assistantWasOpen = chatOpenNow.current;
     closeTaskSession(initiated)();
-    setChatOpen(false);
+    setRailTab('assistant');
+    requestAnimationFrame(() => {
+      if (assistantWasOpen) { focusAssistantSurface(); return; }
+      if (focusTaskOpener()) return;
+      if (isDesktop) focusCurrentHeading();
+      else focusVisibleMainNav();
+    });
   };
   useMobileNavigationGesture(!isDesktop, {
     available: () => !drawerSide,
     // Mount synchronously so the drawer is already under the finger for the next touchmove.
-    start: () => { navigationMotion.beginDrag(); flushSync(() => setDrawerSide('left')); },
+    start: () => { drawerOpener.current = null; drawerOpenHash.current = window.location.hash; drawerGestureOpen.current = true; drawerFocusDone.current = false; drawerWasOpen.current = true; navigationMotion.beginDrag(); flushSync(() => setDrawerSide('left')); },
     move: x => navigationMotion.drag(x),
     end: (velocity, cancelled) => navigationMotion.release(velocity, cancelled),
   }, {
@@ -1148,7 +1334,7 @@ function ScopedApp({scope}:{scope:string|undefined}) {
     if (isAssistantPage) {
       transitionFromDetail(() => {
         setAssistantOrigin(null); setSourceView(null); setFocusOpen(false);
-        navigate(previousMain.current); setTaskId(id); setChatOpen(isDesktop);
+        navigate(previousMain.current); setTaskId(id); setRailTab('task'); setChatOpen(isDesktop);
       });
       return;
     }
@@ -1183,7 +1369,6 @@ function ScopedApp({scope}:{scope:string|undefined}) {
   const mobileSheet = !isDesktop && taskRail;
   const mobileSheetActive = mobileSheet || mobileAssistantSheet;
   const [sheetMotion] = useState(() => new TaskSheetMotion());
-  const [sheetSnap, setSheetSnap] = useState<TaskSheetSnap>('half');
   // 入场升起只在聊天真正从关到开时重放；弹层与抽屉之间换宿主不算新出场，不重新升起。
   // 用确定性的状态转换清位，不等 animationend——弹层卸载会把未播完的入场直接砍掉，事件不会来。
   const [sheetEntrance, setSheetEntrance] = useState(false);
@@ -1206,10 +1391,23 @@ function ScopedApp({scope}:{scope:string|undefined}) {
     const initiated = taskIdRef.current;
     transitionFromDetail(() => leaveTaskRail(initiated));
   };
+  const closeActiveRailPane = () => {
+    // 聊天来源返回：头部返回原对话在任何页签状态下都恢复原聊天，而不是只关助手。
+    if (taskReturn) { closeTaskRail(); return; }
+    if (railTab === 'assistant' && chatAccessory && chatOpenNow.current) {
+      if (validEntry?.phase === 'source') discardChatReturn();
+      setChatOpen(false);
+      setRailTab('task');
+      if (taskRail) requestAnimationFrame(() => focusTaskSurface());
+      else requestAnimationFrame(() => focusVisibleMainNav());
+      return;
+    }
+    closeTaskRail();
+  };
   sheetMotion.onSnap = setSheetSnap;
   sheetMotion.onDragStart = () => { sheetDragTaskRef.current = taskIdRef.current; };
   sheetMotion.onRequestClose = () => {
-    if (mobileAssistantSheet) { dismissChat(); return; }
+    if (chatAccessory && (!taskRail || railTab === 'assistant')) { dismissChat(); return; }
     const initiated = sheetDragTaskRef.current || taskIdRef.current;
     transitionFromDetail(() => leaveTaskRail(initiated));
   };
@@ -1235,33 +1433,103 @@ function ScopedApp({scope}:{scope:string|undefined}) {
   const sourcePanel = validEntry?.phase === 'source' ? validEntry.record.sourceTaskPanel : undefined;
   const detailPane = taskId ? <TaskDetailPane key={taskId} ref={detailRef} journeyRef={taskPanelJourney} restoredPanel={sourcePanel && validEntry ? { ...sourcePanel, key: validEntry.record.id } : undefined} id={taskId} fallback={tasks.find((task) => task.id === taskId)} tags={tags} topics={topics} readonly={archived} showClose={!taskRail} presentation={isDesktop || taskRail ? 'panel' : showChat ? 'retained' : 'modal'} panelSlot={detailSlot} onSave={patchTask} onClose={taskReturn ? () => leaveTaskRail(taskId) : closeTaskSession(taskId)} onDirtyChange={detailDirty.set} onToggleTask={toggleTask} onCreateTask={createTask} onOpenTask={openTask} menu={detailMenu} /> : null;
   const hasAccessory = !isAssistantPage && (showChat || focusSide || taskRail);
+  const taskPaneVisible = (isDesktop || taskRail) && Boolean(taskId) && !sourceView && !isAssistantPage && !focusAccessory && (!chatAccessory || activeRailTab === 'task');
+  const assistantPaneVisible = chatAccessory && (!taskRail || activeRailTab === 'assistant');
 
-  return <ShellNavProvider openNavigation={!isDesktop ? openNavigation : null}><TaskDetailDirtyContext value={detailDirty}><FocusProvider>
+  const focusTaskAfterCancelledLeave = () => {
+    window.setTimeout(() => { if (taskIdRef.current) focusTaskSurface(); }, 60);
+  };
+  const drawerNavigate = (view: View, opener?: HTMLElement | null) => {
+    pendingDrawerFocus.current = 'heading';
+    setDrawerFocusPending();
+    closeNavigation();
+    navigateSafely(view, opener, focusTaskAfterCancelledLeave);
+  };
+  const drawerOpenHarness = (target?: HarnessSessionTarget) => {
+    pendingDrawerFocus.current = 'heading';
+    setDrawerFocusPending();
+    closeNavigation();
+    openHarnessSafely(target);
+  };
+  const drawerOpenAssistant = () => {
+    pendingDrawerFocus.current = 'assistant';
+    setDrawerFocusPending();
+    closeNavigation();
+    openContextAssistant('panel');
+  };
+  const drawerSelectTopic = (id: string) => {
+    pendingDrawerFocus.current = 'heading';
+    setDrawerFocusPending();
+    closeNavigation();
+    selectTopic(id);
+  };
+  const drawerEditTopic = (topic: Topic) => {
+    pendingDrawerFocus.current = null;
+    drawerFocusDone.current = true;
+    closeNavigation();
+    setTopicForm(topic);
+  };
+  const drawerNewTopic = () => {
+    pendingDrawerFocus.current = null;
+    drawerFocusDone.current = true;
+    closeNavigation();
+    newTopic();
+  };
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || drawerSide) return;
+      // 更上层的普通弹窗/菜单/选择器自己处理 Esc；只有当前抽屉/弹层助手/活动助手页签是最上层时才由这里处理。
+      if (document.querySelector('[data-slot="dialog-content"][data-state="open"]:not([data-mobile-nav-page])')) return;
+      if (document.querySelector('[data-slot="dropdown-menu-content"][data-state="open"], [data-slot="popover-content"][data-state="open"], [data-slot="select-content"][data-state="open"]')) return;
+      if (isDesktop) {
+        const inRail = event.target instanceof Element && Boolean(event.target.closest('#dovun-work-rail'));
+        if (taskRail && inRail) {
+          event.preventDefault();
+          event.stopImmediatePropagation();
+          if (railTab === 'assistant' && chatAccessory) dismissChat();
+          else if (railTab === 'task') closeTaskRail();
+          else if (chatAccessory) dismissChat();
+        }
+        return;
+      }
+      const modalAssistant = Boolean(workspaceView && showChat);
+      if (!modalAssistant && !mobileSheetActive) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      if (modalAssistant) { dismissChat(); return; }
+      if (chatAccessory && (!taskRail || railTab === 'assistant')) dismissChat();
+      else if (taskRail) closeTaskRail();
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, [drawerSide, isDesktop, mobileSheetActive, chatAccessory, taskRail, railTab, workspaceView, showChat]);
+
+  return <ShellNavProvider openNavigation={!isDesktop ? openNavigation : null} navigationOpen={drawerSide === 'left'}><TaskDetailDirtyContext value={detailDirty}><FocusProvider>
     <div data-assistant-open={showChat || mobileHarnessDetail || undefined} className="app-backdrop h-dvh overflow-hidden bg-background p-0">
       <div className={cn('app-frame dovun-workspace relative h-full overflow-hidden', isDesktop ? 'grid' : 'flex flex-col')} data-work-rail-resize={resizableWorkRail || undefined} data-plan-task-resize={planRailResize || undefined} style={isDesktop ? { gridTemplateColumns: hasAccessory ? 'var(--dovun-nav-width) minmax(0, 1fr) var(--dovun-task-rail-width, var(--dovun-work-width))' : 'var(--dovun-nav-width) minmax(0, 1fr)', gridTemplateRows: 'minmax(0, 1fr)' } : undefined}>
-        {isDesktop ? <Sidebar compact={!wide} key="sidebar" route={route} page={isAssistantPage ? 'chat' : page} topics={topics} topicsLoading={topicsQuery.isLoading} selectedTopicId={selectedTopicId} onNavigate={navigateSafely} onOpenHarness={openHarnessSafely} harnessActive={route === 'runs' && routeQuery.tab === 'sessions'} onOpenAssistant={openContextAssistant} assistantOpen={showChat} onSelectTopic={selectTopic} onEditTopic={setTopicForm} onNewTopic={newTopic} /> : <div key="sidebar" className="hidden" />}
-        {!isDesktop && route !== 'personal' && !isAssistantPage && !showChat && !taskRail && !workspaceView && !mobileHarnessDetail && !(page === 'learning' && routeQuery.session) && <Button variant="ghost" size="icon" className="mobile-global-assistant" onClick={openContextAssistant} aria-label={t('shell.openAssistant')}><Sparkles className="size-4" /></Button>}
-        <main ref={mainRef} key="main" data-page={page} inert={(mobileSheetActive && sheetSnap === 'full') || undefined} data-under-sheet={mobileSheetActive || undefined} className={cn('app-main dovun-main glass-scrollbar min-h-0 min-w-0 flex-1 overflow-y-auto bg-[var(--glass-bg-strong)]', (sourceView || isAssistantPage) && 'hidden')} style={isDesktop ? { gridColumn: 2, gridRow: 1 } : undefined}>{content}</main>
+        {isDesktop ? <Sidebar compact={!wide} key="sidebar" route={route} page={isAssistantPage ? 'chat' : page} topics={topics} topicsLoading={topicsQuery.isLoading} selectedTopicId={selectedTopicId} onNavigate={(view, opener) => navigateSafely(view, opener)} onOpenHarness={openHarnessSafely} harnessActive={route === 'runs' && routeQuery.tab === 'sessions'} onOpenAssistant={openContextAssistant} assistantOpen={showChat} assistantControlsId={workspaceView ? 'workspace-assistant-panel' : 'work-rail-panel-assistant'} onSelectTopic={selectTopic} onEditTopic={setTopicForm} onNewTopic={newTopic} /> : <div key="sidebar" className="hidden" />}
+        <main ref={mainRef} key="main" data-page={page} inert={(mobileSheetActive && sheetSnap === 'full') || (Boolean(workspaceView) && !isDesktop && showChat && workspaceAssistantSnap === 'full') || undefined} data-under-sheet={mobileSheetActive || undefined} className={cn('app-main dovun-main glass-scrollbar min-h-0 min-w-0 flex-1 overflow-y-auto bg-[var(--glass-bg-strong)]', (sourceView || isAssistantPage) && 'hidden')} style={isDesktop ? { gridColumn: 2, gridRow: 1 } : undefined}>{content}</main>
         {sourceView && <section data-source-view className={cn('source-view min-h-0 overflow-auto p-5', (isAssistantPage || (!isDesktop && showChat)) && 'hidden')} style={isDesktop ? { gridColumn: 2, gridRow: 1 } : undefined} aria-label={t('shell.sourceText')}><header className="source-view-banner"><BackButton label={t('shell.backToPage')} onClick={() => setSourceView(null)} /><PageNavButton /><h2 className="min-w-0 flex-1 truncate text-lg font-semibold">{sourceView.title}</h2></header><BodyText text={sourceView.content} /></section>}
-        <aside id="dovun-work-rail" ref={railRef} className={cn('dovun-work-rail', !isDesktop && (taskRail ? 'dovun-mobile-task-rail dovun-mobile-sheet' : chatAccessory ? 'dovun-mobile-sheet' : 'contents'), isDesktop && !hasAccessory && 'hidden')} data-sheet-snap={mobileSheetActive ? sheetSnap : undefined} data-tabbed={taskRail || undefined} data-chat={chatAccessory || undefined} data-task={Boolean(taskId) || undefined} data-entrance={mobileSheetActive && (taskRail || sheetEntrance) ? '' : undefined} aria-label={t('shell.workspace')} style={isDesktop ? { gridColumn: 3, gridRow: 1 } : undefined}>
+        <aside id="dovun-work-rail" ref={railRef} className={cn('dovun-work-rail', !isDesktop && (taskRail ? 'dovun-mobile-task-rail dovun-mobile-sheet' : chatAccessory ? 'dovun-mobile-sheet' : 'contents'), isDesktop && !hasAccessory && 'hidden')} data-sheet-snap={mobileSheetActive ? sheetSnap : undefined} data-tabbed={bothRail || undefined} data-chat={chatAccessory || undefined} data-task={Boolean(taskId) || undefined} data-entrance={mobileSheetActive && (taskRail || sheetEntrance) ? '' : undefined} aria-label={t('shell.workspace')} style={isDesktop ? { gridColumn: 3, gridRow: 1 } : undefined}>
           {resizableWorkRail && <WorkRailResizeHandle railId="dovun-work-rail" kind={resizableTaskRail ? 'task' : 'assistant'} />}
           {/* 手柄归外层抽屉所有：任务页签、AI 页签和独立助手抽屉全程同一个手柄，页签栏只负责切页签并可拖动。 */}
           {mobileSheetActive && <SheetGrip snap={sheetSnap} onToggle={() => sheetMotion.moveTo(sheetSnap === 'full' ? 'half' : 'full')} />}
-          {taskRail && <WorkRailTabs active={chatAccessory ? 'assistant' : 'task'} hasDraft={Boolean(chat.input.trim())} onSelect={tab => { setFocusOpen(false); setChatOpen(tab === 'assistant'); }} onClose={closeTaskRail} returnsToChat={Boolean(taskReturn)} sheetDrag={mobileSheet} />}
-          <div ref={setDetailSlot} id="work-rail-panel-task" role={taskRail ? 'tabpanel' : undefined} aria-labelledby={taskRail ? 'work-rail-tab-task' : undefined} className={cn('dovun-task-slot min-h-0 min-w-0 overflow-hidden', (isDesktop || taskRail) && taskId && !sourceView && !isAssistantPage && !focusAccessory && !chatAccessory ? '' : 'hidden')} />
-          <div key="accessory" ref={setAssistantSlot} id="work-rail-panel-assistant" role={taskRail ? 'tabpanel' : undefined} aria-labelledby={taskRail ? 'work-rail-tab-assistant' : undefined} className={cn('accessory-pane dovun-chat-slot min-h-0 min-w-0 flex-1 overflow-hidden', chatAccessory ? '' : 'hidden')} />
+          {taskRail && bothRail && <WorkRailTabs active={activeRailTab} hasDraft={Boolean(chat.input.trim())} onSelect={tab => { setFocusOpen(false); setRailTab(tab); }} onClose={closeActiveRailPane} returnsToChat={Boolean(taskReturn)} sheetDrag={mobileSheet} showMainNav={fullSheet} />}
+          {taskRail && !bothRail && <TaskRailHeader onClose={closeTaskRail} returnsToChat={Boolean(taskReturn)} sheetDrag={mobileSheet} showMainNav={fullSheet} />}
+          <div ref={setDetailSlot} id="work-rail-panel-task" role={bothRail ? 'tabpanel' : undefined} aria-labelledby={bothRail ? 'work-rail-tab-task' : undefined} className={cn('dovun-task-slot min-h-0 min-w-0 overflow-hidden', taskPaneVisible ? '' : 'hidden')} />
+          <div key="accessory" ref={setAssistantSlot} id="work-rail-panel-assistant" role={bothRail ? 'tabpanel' : undefined} aria-labelledby={bothRail ? 'work-rail-tab-assistant' : undefined} className={cn('accessory-pane dovun-chat-slot min-h-0 min-w-0 flex-1 overflow-hidden', assistantPaneVisible ? '' : 'hidden')} />
           {focusAccessory && <div className="accessory-pane h-full min-h-0 min-w-0 overflow-hidden"><FocusPage presentation="side" onExpand={expandFocus} onShrink={shrinkFocus} onClose={() => setFocusOpen(false)} /></div>}
         </aside>
         <div ref={setAssistantPageSlot} data-testid="assistant-page" className={cn('min-h-0 min-w-0 flex-1 overflow-hidden', !isAssistantPage && 'hidden')} style={isDesktop ? { gridColumn: '2 / -1', gridRow: 1 } : undefined} />
       </div>
     </div>
     {createPortal(<VerifiedHarnessNavigation.Provider value={openVerifiedHarness}>{chatPanel}</VerifiedHarnessNavigation.Provider>, assistantHost)}
-    {drawerSide === 'left' && !isDesktop && <MobileNavigationDrawer title={t('shell.mainNav')} motion={navigationMotion}><Button variant="ghost" size="icon-sm" className="assistant-navigation-close" aria-label={t('shell.backToPage')} onClick={closeNavigation}><X /></Button><Sidebar mobile route={route} page={page} topics={topics} topicsLoading={topicsQuery.isLoading} selectedTopicId={selectedTopicId} onNavigate={view => { closeNavigation(); navigateSafely(view); }} onOpenHarness={target => { closeNavigation(); openHarnessSafely(target); }} harnessActive={route === 'runs' && routeQuery.tab === 'sessions'} onOpenAssistant={() => { closeNavigation(); openContextAssistant(); }} assistantOpen onSelectTopic={id => { closeNavigation(); selectTopic(id); }} onEditTopic={topic => { closeNavigation(); setTopicForm(topic); }} onNewTopic={() => { closeNavigation(); newTopic(); }} /></MobileNavigationDrawer>}
+    {drawerSide === 'left' && !isDesktop && <MobileNavigationDrawer title={t('shell.mainNav')} motion={navigationMotion} onCloseAutoFocus={handleDrawerCloseAutoFocus}><Button variant="ghost" size="icon-sm" className="assistant-navigation-close" aria-label={t('shell.backToPage')} onClick={() => { pendingDrawerFocus.current = null; closeNavigation(); }}><X /></Button><Sidebar mobile route={route} page={page} topics={topics} topicsLoading={topicsQuery.isLoading} selectedTopicId={selectedTopicId} onNavigate={drawerNavigate} onOpenHarness={drawerOpenHarness} harnessActive={route === 'runs' && routeQuery.tab === 'sessions'} onOpenAssistant={drawerOpenAssistant} assistantOpen={showChat} assistantControlsId={workspaceView ? 'workspace-assistant-panel' : 'work-rail-panel-assistant'} onSelectTopic={drawerSelectTopic} onEditTopic={drawerEditTopic} onNewTopic={drawerNewTopic} /></MobileNavigationDrawer>}
     <UsageReporter route={route} chatOpen={showChat} />
     <UploadQueue />
     <SkillEditorHost />
     {!(focusAccessory || focusPageVisible) && <FocusChip />}
-    {workspaceView && <WorkspaceModal suspended={isAssistantPage} assistantOpen={showChat} assistantSlot={workspaceAssistantSlotRef} onOpenAssistant={openChat} onCloseAssistant={() => setChatOpen(false)} assistantEntrance={sheetEntrance} view={workspaceView} mobile={!isDesktop} detailTitle={settingsCategory ? t(`settings:layout.categories.${settingsCategory}.title`) : null} onBack={() => openSettings(null)} onViewChange={navigateSafely} onClose={() => navigateSafely(previousMain.current)} settings={<SettingsView category={settingsCategory} mobile={!isDesktop} onCategoryChange={(category) => openSettings(category)} onNavigate={navigateSafely} />} changes={<ChangesPage />} trash={<TrashPage tasks={trashQuery.data ?? []} loading={trashQuery.isLoading} error={trashQuery.error ? trashQuery.error.message : null} onRetry={() => { void trashQuery.refetch(); }} onRestore={(task) => run(actions.write(`/api/trash/tasks/${task.id}/restore`, 'POST', undefined, [task.id, ...(task.parentId ? [task.parentId] : []), ...(task.children ?? (trashQuery.data ?? []).filter((child) => child.parentId === task.id)).map((child) => child.id)], t('shell.taskRestored')))} onPermanentDelete={(task) => run(permanentDelete(task))} />} />}
+    {workspaceView && <WorkspaceModal suspended={isAssistantPage} assistantOpen={showChat} assistantSlot={workspaceAssistantSlotRef} onCloseAssistant={dismissChat} onAssistantSnapChange={setWorkspaceAssistantSnap} assistantEntrance={sheetEntrance} view={workspaceView} mobile={!isDesktop} detailTitle={settingsCategory ? t(`settings:layout.categories.${settingsCategory}.title`) : null} onBack={() => openSettings(null)} onClose={closeWorkspace} settings={<SettingsView category={settingsCategory} mobile={!isDesktop} onCategoryChange={(category) => openSettings(category)} onNavigate={navigateSafely} />} changes={<ChangesPage />} trash={<TrashPage tasks={trashQuery.data ?? []} loading={trashQuery.isLoading} error={trashQuery.error ? trashQuery.error.message : null} onRetry={() => { void trashQuery.refetch(); }} onRestore={(task) => run(actions.write(`/api/trash/tasks/${task.id}/restore`, 'POST', undefined, [task.id, ...(task.parentId ? [task.parentId] : []), ...(task.children ?? (trashQuery.data ?? []).filter((child) => child.parentId === task.id)).map((child) => child.id)], t('shell.taskRestored')))} onPermanentDelete={(task) => run(permanentDelete(task))} />} />}
     {detailPane}
     {topicForm && <TopicModal form={topicForm} onChange={setTopicForm} onClose={() => { if (!actions.pending) setTopicForm(null); }} onSave={() => run(saveTopic())} onDelete={() => run(archiveTopic(topicForm))} busy={actions.pending} />}
     {prompt && <ActionDialog prompt={prompt} onResolve={(value) => { prompt.resolve(value); setPrompt(null); }} />}

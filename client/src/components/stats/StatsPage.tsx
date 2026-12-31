@@ -109,7 +109,7 @@ export function StatsPage({ onOpenTopic }: { onOpenTopic: (id: string) => void }
     <div data-testid="stats-page" className="workspace-page mx-auto w-full min-w-0 max-w-5xl space-y-6 p-5 sm:p-7" aria-busy={overview.isLoading}>
       <header className="dovun-page-header flex flex-wrap items-start justify-between gap-3">
         <PageNavButton />
-        <h1 className="min-w-0 flex-1">{t('title')}</h1>
+        <h1 tabIndex={-1} data-page-title className="min-w-0 flex-1">{t('title')}</h1>
         <p className="pt-2 text-xs text-muted-foreground">{updated ? t('computedIn', { tz, time: updated }) : t('computedZone', { tz })}</p>
       </header>
       <StatsRangeBar

@@ -1,4 +1,5 @@
 import { test, expect, type APIRequestContext, type Page } from './fixtures.js';
+import { openAssistantFromNavigation } from './shell-actions.js';
 import { e2eDatabase, resetE2eDatabase } from './database.js';
 
 const apiUrl = process.env.E2E_API_URL ?? 'http://127.0.0.1:3015';
@@ -124,7 +125,7 @@ test('手机任务详情先露出 3/4，跟手拉到全屏、收回、关闭，�
   await expect(sheet(page)).toHaveAttribute('data-sheet-snap', 'half');
 
   // 关闭按钮回到原列表，滚动位置不变；自动保存的标题出现在列表里。
-  await page.getByRole('button', { name: '关闭工作侧栏', exact: true }).click();
+  await page.getByRole('button', { name: '关闭任务详情', exact: true }).click();
   await expect(detail).toBeHidden();
   await expect(sheet(page)).toHaveCount(0);
   expect(await mainScroll(page)).toBe(scrolled);
@@ -272,7 +273,7 @@ test('上拉吸附还在动时，第二根手指立刻往下拉，抽屉跟这�
   await expect(page.locator('main')).not.toHaveAttribute('inert', '');
 
   // 结束后关闭按钮立即可用。
-  await page.getByRole('button', { name: '关闭工作侧栏', exact: true }).click();
+  await page.getByRole('button', { name: '关闭任务详情', exact: true }).click();
   await expect(detail).toBeHidden();
 });
 
@@ -337,7 +338,7 @@ test('手机 AI 助手抽屉：3/4 升起、背后页面可用、拉全屏、下
   const ids = await seed(request);
   await page.setViewportSize({ width: 360, height: 740 });
   await page.goto('/#/inbox');
-  await page.getByRole('button', { name: '打开 AI 助手', exact: true }).click();
+  await openAssistantFromNavigation(page);
   const assistant = page.getByTestId('ai-assistant');
   await expect(assistant).toBeVisible();
   const height = await viewportHeight(page);
@@ -375,18 +376,19 @@ test('手机 AI 助手抽屉：3/4 升起、背后页面可用、拉全屏、下
   await expect(page.locator('main')).not.toHaveAttribute('inert', '');
   // 关闭移除了抽屉垫高，scrollTop 数值会漂移；背后列表停在原处才是要保的状态。
   await expect(page.getByTestId(`task-row-${ids[2]}`).getByRole('button', { name: '抽屉任务 03', exact: true })).toBeInViewport();
-  await expect(page.getByRole('button', { name: '打开 AI 助手', exact: true })).toBeVisible();
-  // 弹层里打开助手也是抽屉：弹层内容留在底下可见。
+  // 弹层里从同一主导航抽屉打开助手：弹层内容留在底下可见，旧浮动按钮不存在。
   await page.goto('/#/settings');
   await expect(page.getByTestId('workspace-modal-scroller')).toBeVisible();
-  await page.getByTestId('workspace-assistant-fab').click();
+  await expect(page.getByTestId('workspace-assistant-fab')).toHaveCount(0);
+  await openAssistantFromNavigation(page);
   const modalSheet = page.locator('.assistant-workspace-open .dovun-mobile-sheet');
   await expect(modalSheet).toHaveAttribute('data-sheet-snap', 'half');
   await expect(page.getByTestId('workspace-modal-scroller')).toBeVisible();
   await expect(page.getByTestId('ai-assistant').getByRole('button', { name: '主导航', exact: true })).toHaveCount(0);
   await page.getByTestId('ai-assistant').getByRole('button', { name: '关闭聊天', exact: true }).click();
   await expect(modalSheet).toHaveCount(0);
-  await expect(page.getByTestId('workspace-assistant-fab')).toBeVisible();
+  await expect(page.getByTestId('workspace-assistant-fab')).toHaveCount(0);
+  await expect(page.locator('[data-mobile-nav-page]').getByRole('button', { name: '主导航', exact: true })).toBeVisible();
 });
 
 test('桌面任务详情仍是右侧栏，没有抽屉手柄', async ({ page, request, isMobile }) => {

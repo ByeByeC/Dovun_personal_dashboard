@@ -1,4 +1,5 @@
 import { positionTimeGrid } from './plan-grid-scroll.js';
+import { openAssistantFromNavigation } from './shell-actions.js';
 import { test, expect, type Locator, type Page } from './fixtures.js';
 import { e2eDatabase, resetE2eDatabase } from './database.js';
 
@@ -469,7 +470,7 @@ test('1024 宽并打开 AI 助手时日、周视图卡片不重叠、不溢出',
   await page.setViewportSize({ width: 1024, height: 800 });
   await openDay(page);
   await showCompleted(page, true);
-  await page.getByRole('button', { name: '打开 AI 助手', exact: true }).click();
+  await openAssistantFromNavigation(page);
   await expect(page.locator('[data-assistant-open]')).toHaveCount(1);
   for (const span of ['日', '周'] as const) {
     await page.getByRole('button', { name: span, exact: true }).click();

@@ -339,7 +339,7 @@ export function KnowledgePage({
       <div className="work-context-main">
         <PanelHeader data-testid="context-toolbar" className="ctx-head dovun-page-header" nav={nav} actions={headerActions}>
           {searchMode ? searchField : <div className="ctx-title-row">
-            <h1 className="ctx-title">{viewTitle}</h1>
+            <h1 tabIndex={-1} data-page-title className="ctx-title">{viewTitle}</h1>
             <span className="ctx-title-sep" aria-hidden="true">/</span>
             <ListSwitcher value={topicId} name={listName} active={active} archived={archived} allowAll={section === 'extractions'} missing={missing} onSelect={(value) => locate(section, value)} />
           </div>}

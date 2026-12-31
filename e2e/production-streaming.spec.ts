@@ -1,4 +1,5 @@
 import { test, expect, type Page } from './fixtures.js';
+import { openAssistantFromNavigation } from './shell-actions.js';
 import { e2eDatabase, resetE2eDatabase } from './database.js';
 const api = process.env.E2E_API_URL ?? 'http://127.0.0.1:3015';
 const mock = 'http://127.0.0.1:4010';
@@ -11,7 +12,7 @@ test.beforeEach(async ({ page, request }) => {
 test.afterEach(async ({ request }) => { await request.get(`${mock}/stream-fixture/release`); });
 test.afterAll(() => e2eDatabase.$disconnect());
 async function send(page: Page, kind: string) {
-  await page.goto('/#/plan'); await page.getByRole('button', { name: '打开 AI 助手', exact: true }).click();
+  await page.goto('/#/plan'); await openAssistantFromNavigation(page);
   await page.getByLabel('向 AI 提问').fill(`正式流式验收 ${kind}`); await page.getByRole('button', { name: '发送', exact: true }).click();
 }
 async function savedBlock() {
@@ -39,7 +40,7 @@ for (const kind of ['markdown', 'plain', 'bar', 'line', 'pie', 'scatter', 'merma
       if (chart) { expect((await savedBlock()).previewSpec.provenance.kind).toBe('unverified'); await expect(block).not.toContainText('已核验'); }
     }
     // Refresh is a real snapshot + SSE re-subscription while the model is still held.
-    reloading = true; await page.reload(); await page.getByRole('button', { name: '打开 AI 助手', exact: true }).click(); reloading = false;
+    reloading = true; await page.reload(); await openAssistantFromNavigation(page); reloading = false;
     if (kind !== 'plain') await expect(block).toHaveAttribute('data-block-status', 'pending');
     await request.get(`${mock}/stream-fixture/release`);
     if (kind === 'plain') await expect(page.getByText('最后一段确认。', { exact: true })).toBeVisible();
@@ -51,7 +52,7 @@ for (const kind of ['markdown', 'plain', 'bar', 'line', 'pie', 'scatter', 'merma
       } else expect((await savedBlock()).spec.provenance.kind).toBe('simulated');
     }
     await page.screenshot({ path: info.outputPath(`${kind}.png`), fullPage: true });
-    reloading = true; await page.reload(); await page.getByRole('button', { name: '打开 AI 助手', exact: true }).click(); reloading = false;
+    reloading = true; await page.reload(); await openAssistantFromNavigation(page); reloading = false;
     if (kind !== 'plain') await expect(block).toHaveAttribute('data-block-status', 'ready');
     if (navigationCancellations.length) await info.attach('webkit-navigation-cancellations', { body: JSON.stringify(navigationCancellations), contentType: 'application/json' });
     expect(errors).toEqual([]);

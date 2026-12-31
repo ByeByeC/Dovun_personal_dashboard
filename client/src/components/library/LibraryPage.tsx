@@ -377,7 +377,7 @@ export function LibraryPage({ topics, selectedTopicId = '', onOpenTask }: { topi
       <header className="library-titlebar">
         <div className="library-title-group">
           <PageNavButton />
-          <h1 className="library-title">{t('shared.library')}</h1>
+          <h1 tabIndex={-1} data-page-title className="library-title">{t('shared.library')}</h1>
           {documents.tabs.length > 0 && !documentOpen && <Button size="xs" variant="ghost" onClick={() => documentTabs.activate(documentScope, documents.tabs[documents.tabs.length - 1].key)}>{t('libraryPage.openedCount', { count: documents.tabs.length })}</Button>}
         </div>
         <div className="library-title-links">

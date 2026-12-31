@@ -118,7 +118,7 @@ test.describe('无需模型的基础 Todo（桌面与移动）', () => {
     await expect.poll(async () => (await task(request, created.id)).dueDate).toBe('2028-02-29');
     await page.getByRole('dialog', { name: '任务详情', exact: true }).getByRole('button', { name: '旗标：高', exact: true }).click();
     await expect.poll(async () => (await task(request, created.id)).priority).toBe('high');
-    await page.getByRole('button', { name: '关闭工作侧栏', exact: true }).click();
+    await page.getByRole('button', { name: '关闭任务详情', exact: true }).click();
     await expect(detail).toBeHidden();
     await row.getByRole('button', { name: '任务操作：修改后的任务', exact: true }).click();
     await expect(page.getByRole('menu')).toBeFocused();
@@ -248,7 +248,7 @@ test.describe('无需模型的基础 Todo（桌面与移动）', () => {
     await opened.getByRole('button', { name: '第三条', exact: true }).click();
     const detail = page.getByRole('dialog', { name: '任务详情', exact: true });
     await expect(detail.getByLabel('详情', { exact: true })).toBeVisible();
-    await page.getByRole('button', { name: '关闭工作侧栏', exact: true }).click();
+    await page.getByRole('button', { name: '关闭任务详情', exact: true }).click();
     await expect(detail).toBeHidden();
     await page.locator('.dovun-page-header').getByRole('button', { name: /^更多/ }).click();
     await page.getByRole('menuitemradio', { name: '未完成', exact: true }).click();
@@ -706,7 +706,7 @@ test.describe('无需模型的基础 Todo（桌面与移动）', () => {
       await expect.poll(() => task(request, first.id)).toMatchObject({ status: 'doing', description: '后续保存' });
       expect(firstStatus).toBe(200);
       expect(receivedStatuses).toEqual(['doing', undefined]);
-      await page.getByRole('button', { name: '关闭工作侧栏', exact: true }).click();
+      await page.getByRole('button', { name: '关闭任务详情', exact: true }).click();
       await expect(status).toBeEnabled();
       await status.click();
       await page.getByRole('option', { name: '已完成', exact: true }).click();
@@ -734,7 +734,7 @@ test.describe('无需模型的基础 Todo（桌面与移动）', () => {
       await otherDetail.getByLabel('详情', { exact: true }).fill('另一任务的成功修改');
       await otherDetail.getByLabel('任务标题', { exact: true }).click();
       await expect.poll(async () => (await task(request, other.id)).description).toBe('另一任务的成功修改');
-      await page.getByRole('button', { name: '关闭工作侧栏', exact: true }).click();
+      await page.getByRole('button', { name: '关闭任务详情', exact: true }).click();
       releaseFailure.release();
       await expect(page.getByText('第一个任务保存失败', { exact: true }).first()).toBeVisible();
       expect((await task(request, other.id)).description).toBe('另一任务的成功修改');

@@ -1,4 +1,5 @@
 import { assistantHeaderAction } from './assistant-toolbar.js';
+import { openAssistantFromNavigation } from './shell-actions.js';
 import { test, expect } from './fixtures.js';
 import { e2eDatabase, resetE2eDatabase } from './database.js';
 const api = process.env.E2E_API_URL ?? 'http://127.0.0.1:3015';
@@ -9,7 +10,7 @@ test.beforeEach(async ({ page, request }) => {
 });
 test.afterAll(() => e2eDatabase.$disconnect());
 
-test('task and assistant fill one rail and retain editor, chat draft, attachments and keyboard focus', async ({ page, request }, testInfo) => {
+test('task opens alone; explicit 问 AI fills one rail and retains editor, chat draft, attachments and keyboard focus', async ({ page, request }, testInfo) => {
   const errors: string[] = [];
   page.on('pageerror', error => errors.push(error.message));
   const task = (await (await request.post(`${api}/api/tasks`, { data: { title: '侧栏编辑保留', description: '任务正文' } })).json()).data;
@@ -18,9 +19,16 @@ test('task and assistant fill one rail and retain editor, chat draft, attachment
   const rail = page.getByRole('tablist', { name: '工作侧栏' });
   const editor = page.getByLabel('任务标题', { exact: true });
   const assistant = page.getByTestId('ai-assistant');
-  await expect(rail).toBeVisible();
+  await expect(page.locator('.dovun-rail-header')).toContainText('任务详情');
+  await expect(rail).toHaveCount(0);
   const side = page.locator('.dovun-work-rail');
-  await expect(side.getByRole('button', { name: /关闭|返回当前页面/ })).toHaveCount(1);
+  await expect(side.getByRole('button', { name: '关闭任务详情', exact: true })).toHaveCount(1);
+  await expect(page.getByRole('button', { name: '问 AI', exact: true })).toBeVisible();
+  await editor.fill('侧栏编辑后的标题');
+  await editor.evaluate(node => { (node as any).__sidebarRetained = true; });
+  await page.getByRole('button', { name: '问 AI', exact: true }).click();
+  await expect(rail).toBeVisible();
+  await expect(rail.getByRole('tab', { name: 'AI 助手', exact: true })).toHaveAttribute('aria-selected', 'true');
   const tabsBox = await rail.boundingBox();
   const sideBox = await side.boundingBox();
   const headerBox = await page.locator('.dovun-rail-header').boundingBox();
@@ -28,13 +36,10 @@ test('task and assistant fill one rail and retain editor, chat draft, attachment
   expect(tabsBox!.width).toBeLessThan(sideBox!.width * 0.7);
   expect(headerBox!.height).toBeLessThan(85);
   await expect(rail.getByRole('tab', { name: '任务', exact: true })).toHaveCSS('transition-duration', '0s');
-  await editor.fill('侧栏编辑后的标题');
-  await editor.evaluate(node => { (node as any).__sidebarRetained = true; });
-  await page.getByRole('button', { name: '问 AI', exact: true }).click();
   await expect(editor).toBeHidden();
   await expect(assistant).toBeVisible();
   await expect(assistant.getByTestId('assistant-task-reference')).toHaveCount(0);
-  await expect(side.getByRole('button', { name: /关闭|返回当前页面/ })).toHaveCount(1);
+  await expect(side.getByRole('button', { name: '关闭 AI 助手', exact: true })).toHaveCount(1);
   await expect(assistant.getByTestId('assistant-context')).toContainText('侧栏编辑后的标题');
   await assistant.getByLabel('向 AI 提问').fill('不要丢失聊天草稿');
   await page.evaluate(() => window.dispatchEvent(new CustomEvent('dovun-open-assistant', { detail: { attachment: { id: 'sidebar-reference', title: '侧栏草稿附件', kind: 'draft', text: '未保存内容', unsaved: true } } })));
@@ -60,7 +65,7 @@ test('task and assistant fill one rail and retain editor, chat draft, attachment
   expect(errors).toEqual([]);
 });
 
-test('opening another task returns to task tab and next AI message references that task', async ({ page, request, isMobile }) => {
+test('opening another task closes the assistant and opens the target task alone', async ({ page, request, isMobile }) => {
   const tasks = [];
   for (const title of ['侧栏任务甲', '侧栏任务乙']) tasks.push((await (await request.post(`${api}/api/tasks`, { data: { title } })).json()).data);
   await page.goto('/#/inbox');
@@ -71,9 +76,11 @@ test('opening another task returns to task tab and next AI message references th
     await page.evaluate(id => window.dispatchEvent(new CustomEvent('dovun-open-task', { detail: { taskId: id } })), tasks[1].id);
   } else await page.getByTestId(`task-row-${tasks[1].id}`).getByRole('button', { name: tasks[1].title, exact: true }).click();
   await expect(page.getByLabel('任务标题', { exact: true })).toHaveValue(tasks[1].title);
-  await expect(page.getByRole('tab', { name: '任务', exact: true })).toHaveAttribute('aria-selected', 'true');
+  await expect(page.getByTestId('ai-assistant')).toBeHidden();
+  await expect(page.getByRole('tablist', { name: '工作侧栏' })).toHaveCount(0);
   await page.getByRole('button', { name: '问 AI', exact: true }).click();
   const assistant = page.getByTestId('ai-assistant');
+  await expect(page.getByRole('tab', { name: 'AI 助手', exact: true })).toHaveAttribute('aria-selected', 'true');
   await expect(assistant.getByTestId('assistant-context')).toContainText(tasks[1].title);
   const sent = page.waitForRequest(req => req.url().endsWith('/api/chat') && req.method() === 'POST');
   await assistant.getByLabel('向 AI 提问').fill('AI验收侧栏当前任务');
@@ -87,34 +94,107 @@ test('opening another task returns to task tab and next AI message references th
   await expect(assistant.getByText('AI验收完成，已读取当前页面与功能说明。', { exact: true })).toBeVisible();
 });
 
-test('closing the rail saves the task, hides both panes and preserves assistant input', async ({ page, request }) => {
+test('closing the assistant keeps the task, closing the task hides it, and the assistant draft is preserved', async ({ page, request }) => {
   const task = (await (await request.post(`${api}/api/tasks`, { data: { title: '关闭侧栏前保存' } })).json()).data;
   await page.goto('/#/inbox');
   await page.getByTestId(`task-row-${task.id}`).getByRole('button', { name: task.title, exact: true }).click();
   await page.getByLabel('任务标题', { exact: true }).fill('关闭侧栏保存后的标题');
   await page.getByRole('button', { name: '问 AI', exact: true }).click();
   await page.getByLabel('向 AI 提问').fill('关闭后仍保留');
-  await page.getByRole('button', { name: '关闭工作侧栏', exact: true }).click();
-  await expect(page.getByRole('tablist', { name: '工作侧栏' })).toHaveCount(0);
+  await page.getByRole('button', { name: '关闭 AI 助手', exact: true }).click();
   await expect(page.getByTestId('ai-assistant')).toBeHidden();
+  await expect(page.getByRole('tablist', { name: '工作侧栏' })).toHaveCount(0);
+  await expect(page.getByLabel('任务标题', { exact: true })).toHaveValue('关闭侧栏保存后的标题');
+  await page.getByRole('button', { name: '关闭任务详情', exact: true }).click();
+  await expect(page.getByLabel('任务标题', { exact: true })).toHaveCount(0);
   await expect.poll(async () => (await (await request.get(`${api}/api/tasks/${task.id}`)).json()).data.title).toBe('关闭侧栏保存后的标题');
-  await page.getByRole('button', { name: '打开 AI 助手', exact: true }).click();
+  await openAssistantFromNavigation(page);
   await expect(page.getByLabel('向 AI 提问')).toHaveValue('关闭后仍保留');
 });
 
-test('assistant task sources open the task tab from side and expanded presentations', async ({ page, request }) => {
-  const task = (await (await request.post(`${api}/api/tasks`, { data: { title: '来自助手的任务' } })).json()).data;
+test('closing the task pane keeps the assistant as an independent pane', async ({ page, request }) => {
+  const task = (await (await request.post(`${api}/api/tasks`, { data: { title: '独立保留助手' } })).json()).data;
   await page.goto('/#/inbox');
-  await page.getByRole('button', { name: '打开 AI 助手', exact: true }).click();
-  await page.evaluate(id => window.dispatchEvent(new CustomEvent('dovun-open-source', { detail: { kind: 'task', id, title: '来自助手的任务' } })), task.id);
-  await expect(page.getByLabel('任务标题', { exact: true })).toHaveValue(task.title);
-  await expect(page.getByRole('tab', { name: '任务', exact: true })).toHaveAttribute('aria-selected', 'true');
+  await page.getByTestId(`task-row-${task.id}`).getByRole('button', { name: task.title, exact: true }).click();
   await page.getByRole('button', { name: '问 AI', exact: true }).click();
+  await page.getByRole('tab', { name: '任务', exact: true }).click();
+  await page.getByRole('button', { name: '关闭任务详情', exact: true }).click();
+  await expect(page.getByLabel('任务标题', { exact: true })).toHaveCount(0);
+  await expect(page.getByRole('tablist', { name: '工作侧栏' })).toHaveCount(0);
+  await expect(page.getByTestId('ai-assistant')).toBeVisible();
+  await expect(page.getByRole('button', { name: '关闭聊天', exact: true })).toBeVisible();
   await (await assistantHeaderAction(page, '放大到独立页')).click();
   await expect(page.getByTestId('assistant-page')).toBeVisible();
   await expect(page.getByTestId('ai-assistant')).toHaveAttribute('data-presentation', 'expanded');
+});
+
+test('assistant task source opens the task alone; taskReturn only returns or closes the top pane', async ({ page, request }) => {
+  const task = (await (await request.post(`${api}/api/tasks`, { data: { title: '来自助手的任务' } })).json()).data;
+  await page.goto('/#/inbox');
+  await openAssistantFromNavigation(page);
   await page.evaluate(id => window.dispatchEvent(new CustomEvent('dovun-open-source', { detail: { kind: 'task', id, title: '来自助手的任务' } })), task.id);
-  await expect(page).toHaveURL(/#\/inbox$/);
-  await expect(page.getByLabel('任务标题', { exact: true })).toBeVisible();
+  await expect(page.getByLabel('任务标题', { exact: true })).toHaveValue(task.title);
+  await expect(page.getByRole('tablist', { name: '工作侧栏' })).toHaveCount(0);
   await expect(page.getByTestId('ai-assistant')).toBeHidden();
+  await expect(page.getByRole('button', { name: '返回原对话', exact: true })).toBeVisible();
+  await page.getByRole('button', { name: '问 AI', exact: true }).click();
+  await expect(page.getByRole('tab', { name: 'AI 助手', exact: true })).toHaveAttribute('aria-selected', 'true');
+  await expect(page.getByRole('button', { name: '关闭 AI 助手', exact: true })).toHaveCount(0);
+  await expect(page.locator('.dovun-rail-header').getByRole('button', { name: '返回原对话', exact: true })).toHaveCount(1);
+  await page.keyboard.press('Escape');
+  await expect(page.getByTestId('ai-assistant')).toBeHidden();
+  await expect(page.getByRole('tablist', { name: '工作侧栏' })).toHaveCount(0);
+  await expect(page.getByLabel('任务标题', { exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: '返回原对话', exact: true })).toBeVisible();
+  await page.getByRole('button', { name: '返回原对话', exact: true }).click();
+  await expect(page.getByTestId('ai-assistant')).toBeVisible();
+});
+
+test('desktop taskReturn assistant tab: Esc closes the assistant from tab focus without stealing menus/dialogs, preserving draft', async ({ page, request, isMobile }) => {
+  test.skip(Boolean(isMobile), '桌面 B3 键盘焦点场景');
+  const task = (await (await request.post(`${api}/api/tasks`, { data: { title: 'B3 桌面任务来源' } })).json()).data;
+  await page.goto('/#/inbox');
+  await openAssistantFromNavigation(page);
+  await page.evaluate(id => window.dispatchEvent(new CustomEvent('dovun-open-source', { detail: { kind: 'task', id, title: 'B3 桌面任务来源' } })), task.id);
+  const title = page.getByLabel('任务标题', { exact: true });
+  await expect(title).toHaveValue(task.title);
+  await expect(page.getByRole('button', { name: '返回原对话', exact: true })).toBeVisible();
+  await page.getByRole('button', { name: '问 AI', exact: true }).click();
+  const tabs = page.getByRole('tablist', { name: '工作侧栏' });
+  const aiTab = tabs.getByRole('tab', { name: 'AI 助手', exact: true });
+  await expect(aiTab).toHaveAttribute('aria-selected', 'true');
+  await page.getByLabel('向 AI 提问').fill('taskReturn 草稿');
+  await aiTab.focus();
+  await page.keyboard.press('Escape');
+  await expect(page.getByTestId('ai-assistant')).toBeHidden();
+  await expect(tabs).toHaveCount(0);
+  await expect(page.getByLabel('任务标题', { exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: '返回原对话', exact: true })).toBeVisible();
+  await expect.poll(async () => page.evaluate(() => Boolean((document.activeElement as HTMLElement | null)?.matches?.('#work-rail-panel-task textarea[data-task-editor][aria-label]')))).toBe(true);
+  await page.getByRole('button', { name: '问 AI', exact: true }).click();
+  await expect(page.getByLabel('向 AI 提问')).toHaveValue('taskReturn 草稿');
+
+  // An upper menu handles Esc itself and must not close the assistant.
+  await page.getByTestId('assistant-more-actions').click();
+  const menu = page.getByRole('menu');
+  await expect(menu).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(menu).toHaveCount(0);
+  await expect(tabs).toBeVisible();
+  await expect(page.getByTestId('ai-assistant')).toBeVisible();
+
+  // An upper confirmation dialog also owns Esc; the rail stays intact.
+  await tabs.getByRole('tab', { name: '任务', exact: true }).click();
+  await expect(page.getByLabel('任务标题', { exact: true })).toBeVisible();
+  await page.getByRole('dialog', { name: '任务详情' }).getByRole('button', { name: `任务操作：${task.title}`, exact: true }).click();
+  await page.getByRole('menuitem', { name: `删除任务：${task.title}`, exact: true }).click();
+  const upperDialog = page.locator('[data-slot="dialog-content"]');
+  await expect(upperDialog).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(upperDialog).toHaveCount(0);
+  await expect(tabs).toBeVisible();
+  await expect(page.getByLabel('任务标题', { exact: true })).toBeVisible();
+  await tabs.getByRole('tab', { name: 'AI 助手', exact: true }).click();
+  await expect(page.getByLabel('向 AI 提问')).toHaveValue('taskReturn 草稿');
+  await expect(page.getByTestId('ai-assistant')).toBeVisible();
 });

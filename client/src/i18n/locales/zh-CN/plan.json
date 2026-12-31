@@ -28,10 +28,22 @@
     "monthDay": "{{month}}月{{day}}日"
   },
   "quadrant": {
-    "high": { "title": "重要且紧急", "description": "立即处理" },
-    "medium": { "title": "重要但不紧急", "description": "计划安排" },
-    "low": { "title": "不重要但紧急", "description": "快速处理或委派" },
-    "none": { "title": "不重要且不紧急", "description": "减少或删除" },
+    "high": {
+      "title": "重要且紧急",
+      "description": "立即处理"
+    },
+    "medium": {
+      "title": "重要但不紧急",
+      "description": "计划安排"
+    },
+    "low": {
+      "title": "不重要但紧急",
+      "description": "快速处理或委派"
+    },
+    "none": {
+      "title": "不重要且不紧急",
+      "description": "减少或删除"
+    },
     "laneLabel": "{{title}}，{{description}}",
     "dropHere": "拖动任务到这里",
     "hiddenCompleted": "已隐藏 {{count}} 项已完成任务",
@@ -51,13 +63,41 @@
     "cancel": "取消"
   },
   "weekday": {
-    "mon": { "narrow": "一", "short": "周一", "full": "周一" },
-    "tue": { "narrow": "二", "short": "周二", "full": "周二" },
-    "wed": { "narrow": "三", "short": "周三", "full": "周三" },
-    "thu": { "narrow": "四", "short": "周四", "full": "周四" },
-    "fri": { "narrow": "五", "short": "周五", "full": "周五" },
-    "sat": { "narrow": "六", "short": "周六", "full": "周六" },
-    "sun": { "narrow": "日", "short": "周日", "full": "周日" }
+    "mon": {
+      "narrow": "一",
+      "short": "周一",
+      "full": "周一"
+    },
+    "tue": {
+      "narrow": "二",
+      "short": "周二",
+      "full": "周二"
+    },
+    "wed": {
+      "narrow": "三",
+      "short": "周三",
+      "full": "周三"
+    },
+    "thu": {
+      "narrow": "四",
+      "short": "周四",
+      "full": "周四"
+    },
+    "fri": {
+      "narrow": "五",
+      "short": "周五",
+      "full": "周五"
+    },
+    "sat": {
+      "narrow": "六",
+      "short": "周六",
+      "full": "周六"
+    },
+    "sun": {
+      "narrow": "日",
+      "short": "周日",
+      "full": "周日"
+    }
   },
   "focus": {
     "title": "专注",
@@ -242,14 +282,20 @@
     "arrangeTask": "安排：{{title}}",
     "staged": "已暂存",
     "arrange": "安排",
+    "panelTitle": "待安排与暂存",
+    "scheduleTask": "安排时间：{{title}}",
+    "scheduleTitle": "安排任务时间",
+    "scheduleDescription": "选择日期和时段；保存后移出暂存并显示在规划中。",
+    "scheduleConfirm": "确认安排",
+    "saving": "保存中…",
     "closeSheet": "关闭面板",
-    "sheetHint": "先暂存任务，收起后拖入时间格。",
+    "sheetHint": "先暂存任务，再长按拖入时间格或点「安排」选择日期与时段。",
     "label": "暂存区",
     "count_other": "暂存区 {{count}} 项",
     "restoreDockLabel": "恢复底部暂存栏",
     "restoreDock": "恢复底栏",
-    "collapseHint": "收起后长按拖入规划",
-    "hiddenHint": "底栏已隐藏，暂存任务仍保留",
+    "collapseHint": "长按拖入时间格，或点「安排」选择时间",
+    "hiddenHint": "暂存任务仍保留",
     "removeTask": "移出暂存：{{title}}",
     "dockLabel": "收起的暂存区",
     "hideDock": "隐藏底部暂存栏",
@@ -258,6 +304,11 @@
     "more_other": "另有 {{count}} 项",
     "expandShort": "展开",
     "dragHint": "长按拖入时间格",
-    "agendaHint": "切换到时间格后长按拖动"
+    "agendaHint": "切换到时间格后长按拖动",
+    "stageTask": "加入暂存：{{title}}",
+    "stage": "加入暂存",
+    "schedule": "安排…",
+    "scheduleRequired": "请选择日期或时段",
+    "saveFailed": "保存失败，已保留暂存，请重试"
   }
 }

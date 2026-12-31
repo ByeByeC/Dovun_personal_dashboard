@@ -1,10 +1,11 @@
 import { assistantHeaderAction, assistantInputTools } from './assistant-toolbar.js';
+import { openAssistantFromNavigation } from './shell-actions.js';
 import { test, expect, type Page } from './fixtures.js';
 import { randomUUID } from 'node:crypto';
 import { e2eDatabase, resetE2eDatabase } from './database.js';
 const api = process.env.E2E_API_URL ?? 'http://127.0.0.1:3015';
 const panel = (page: Page) => page.getByTestId('ai-assistant');
-async function open(page: Page) { await page.getByRole('button', { name: '打开 AI 助手', exact: true }).click(); await expect(panel(page)).toBeVisible(); }
+async function open(page: Page) { await openAssistantFromNavigation(page); await expect(panel(page)).toBeVisible(); }
 // Sources sit in a collapsed "N 个参考来源" list under the reply.
 async function openPlanSource(page: Page) {
   const sources = panel(page).getByTestId('assistant-sources').last();
@@ -50,9 +51,9 @@ test('all pages share one assistant; workspace modal, shortcuts, sources and his
   await page.keyboard.press('Escape');
   await page.evaluate(() => { location.hash = '/settings'; });
   if (isMobile) {
-    // 手机上进入工作区弹窗会收起助手（否则助手盖住弹窗内容），用弹窗内的 AI 助手按钮重新打开。
+    // 手机上进入工作区弹窗会收起助手；从弹层头部主导航打开同一抽屉，再从侧栏打开弹层上下文助手。
     await expect(panel(page)).toBeHidden();
-    await page.getByTestId('workspace-assistant-fab').click();
+    await openAssistantFromNavigation(page);
   }
   await expect(panel(page)).toBeVisible();
   const fixed = await ask(page, 'AI验收固定规划');
@@ -81,8 +82,8 @@ test('all pages share one assistant; workspace modal, shortcuts, sources and his
   await expect(sourceDialog).toHaveCount(0);
   await expect(panel(page)).toBeVisible();
   await page.reload();
-  // The reload lands on the settings modal; its header has its own assistant entry.
-  await page.getByRole('button', { name: 'AI 助手', exact: true }).click();
+  // The reload lands on the settings modal; the single sidebar/navigation entry opens the assistant in context.
+  await openAssistantFromNavigation(page);
   await expect(panel(page)).toBeVisible();
   await expect(panel(page).getByTestId('assistant-sources').last()).toContainText('1 个参考来源');
   await panel(page).getByRole('button', { name: '查看本条消息的参考范围', exact: true }).first().click();
@@ -234,8 +235,8 @@ test('every route shares input and mobile visual viewport keeps the composer vis
   for (const name of ['today', 'search', 'tags', 'quadrant', 'plan', 'library', 'knowledge', 'connections', 'runs', 'reviews', 'proposals', 'settings', 'trash', 'changes', 'focus', 'topics', 'archived', 'inbox']) {
     await page.evaluate((name) => { location.hash = `/${name}`; }, name);
     if (isMobile && ['settings', 'trash', 'changes'].includes(name) && !(await panel(page).isVisible())) {
-      // 手机上进入工作区弹窗会收起助手，用弹窗内的 AI 助手按钮重新打开后继续校验草稿。
-      await page.getByTestId('workspace-assistant-fab').click();
+      // 手机上进入工作区弹窗会收起助手；从弹层头部主导航进入同一抽屉重新打开。
+      await openAssistantFromNavigation(page);
     }
     await expect(panel(page)).toBeVisible();
     await expect(panel(page).getByRole('textbox', { name: '向 AI 提问' })).toHaveValue('全局草稿');

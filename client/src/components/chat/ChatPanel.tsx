@@ -2,9 +2,10 @@ import { Surface } from '@/components/ui/surface.js';
 import mark from '@/assets/dovun-mark.svg';
 import { settingsHash } from '@/components/settings/settings-categories.js';
 import { suggestions, studySuggestions } from '@/lib/assistant-context.js';
-import { Ellipsis, History, PanelLeft, RotateCcw, SquarePen } from 'lucide-react';
+import { Ellipsis, History, RotateCcw, SquarePen } from 'lucide-react';
 import { conversationTopic, pendingDecisions } from '@/lib/assistant-focus.js';
 import { NavIconButton } from '@/components/ui/nav-buttons.js';
+import { PageNavButton } from '@/components/layout/page-nav.js';
 import { useTranslation } from 'react-i18next';
 import { useChat } from '@/hooks/useChat.js';
 import { api, type Settings } from '@/lib/api.js';
@@ -57,9 +58,11 @@ type ChatPanelProps = {
   onOpenNavigation?: () => void;
   /** Inside a mobile bottom sheet: the header joins the grip as a drag region. */
   sheetDrag?: boolean;
+  /** Full-screen mobile sheet keeps the same main navigation entry as the page header. */
+  sheetMainNav?: boolean;
 };
 
-export function ChatPanel({ chat, identityId, visibleHost, positionRef, onSwitchIdentity, onClose, mobile, presentation = 'side', onExpand, onShrink, showClose = true, onReturnToLearning, readingDiscussion, onOpenNavigation, sheetDrag }: ChatPanelProps) {
+export function ChatPanel({ chat, identityId, visibleHost, positionRef, onSwitchIdentity, onClose, mobile, presentation = 'side', onExpand, onShrink, showClose = true, onReturnToLearning, readingDiscussion, onOpenNavigation, sheetDrag, sheetMainNav }: ChatPanelProps) {
   const { t } = useTranslation('chat');
   const { t: tReading } = useTranslation('learning');
   const action = usePlatformAction();
@@ -189,7 +192,7 @@ export function ChatPanel({ chat, identityId, visibleHost, positionRef, onSwitch
           close: presentation === 'side' && showClose && !onReturnToLearning ? { onClick: onClose, label: t('chatPanel.closeChat') } : undefined,
           expand: presentation === 'side' && onExpand ? { onClick: onExpand, label: t('chatPanel.expand') } : undefined,
           shrink: presentation === 'expanded' && onShrink && !onReturnToLearning ? { onClick: onShrink, label: t('chatPanel.shrink') } : undefined,
-          extra: mobile && onOpenNavigation && presentation !== 'side' ? <NavIconButton label={t('app:shell.mainNav')} icon={<PanelLeft />} onClick={onOpenNavigation} /> : undefined,
+          extra: mobile && onOpenNavigation && (presentation !== 'side' || sheetMainNav) ? <PageNavButton fallback={onOpenNavigation} /> : undefined,
         },
         title: <>
           {!chat.identityReady ? <h2 className="truncate">{t(chat.identityLoadFailed ? 'errors.loadConversationFailed' : 'chatPanel.resolvingConversation')}</h2> : workTools ? <div className="min-w-0">

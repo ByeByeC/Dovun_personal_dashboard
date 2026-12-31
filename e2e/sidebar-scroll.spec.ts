@@ -1,4 +1,5 @@
 import { test, expect } from './fixtures.js';
+import { openAssistantFromNavigation } from './shell-actions.js';
 import { e2eDatabase, resetE2eDatabase } from './database.js';
 
 const apiUrl = process.env.E2E_API_URL ?? 'http://127.0.0.1:3015';
@@ -65,7 +66,7 @@ test('侧栏滚动条浮出且不占宽，边缘按剩余内容渐隐', async ({
   expect(mainScrollbar).toBe('thin');
 
   await page.setViewportSize({ width: 1100, height: 800 });
-  await page.getByRole('button', { name: '打开 AI 助手', exact: true }).click();
+  await openAssistantFromNavigation(page);
   // 窄图标栏改用上下箭头（见 compact-nav-arrows.spec.ts）：不再有浮动滑块和渐隐。
   const compact = page.locator('.assistant-compact-nav .sidebar-scroll');
   await expect(compact).toBeVisible();

@@ -372,12 +372,11 @@ test('月视图在长按前上滑不拖动任务', async ({ page, request }, tes
   }
   await openPlan(page, 'month');
   await jumpToDate(page, '2026-03-15');
-  await page.getByRole('button', { name: /^待安排/ }).click();
-  const sheet = page.getByRole('dialog', { name: '待安排', exact: true });
-  for (let index = 1; index <= 3; index++) await sheet.getByRole('button', { name: `安排：待安排滑动验证${index}`, exact: true }).click();
-  await sheet.getByRole('button', { name: '关闭面板' }).click();
-  await expect(sheet).toBeHidden();
-  await expect(page.getByTestId('staging-dock').getByTestId('staged-drag')).toHaveCount(3);
+  await page.getByTestId('compact-tray-entry').click();
+  const inline = page.locator('#plan-staging-panel');
+  await expect(inline).toBeVisible();
+  for (let index = 1; index <= 3; index++) await inline.getByRole('button', { name: `加入暂存：待安排滑动验证${index}`, exact: true }).click();
+  await expect(inline.getByTestId('staged-drag')).toHaveCount(3);
   const main = page.locator('.app-main');
   const beforeMetrics = await main.evaluate((node) => ({ scrollHeight: node.scrollHeight, clientHeight: node.clientHeight, scrollTop: node.scrollTop }));
   expect(beforeMetrics.scrollHeight, `scrollHeight=${beforeMetrics.scrollHeight} clientHeight=${beforeMetrics.clientHeight}`).toBeGreaterThan(beforeMetrics.clientHeight + 40);

@@ -1,4 +1,5 @@
 import { selectTaskView } from './task-view.js';
+import { openAssistantFromNavigation } from './shell-actions.js';
 import { assistantHeaderAction } from './assistant-toolbar.js';
 import { test, expect, type APIRequestContext, type Page } from './fixtures.js';
 import { e2eDatabase, resetE2eDatabase } from './database.js';
@@ -169,7 +170,7 @@ test.describe('Agent 工作室 MVP', () => {
     const chatHeading = page.getByRole('heading', { level: 3, name: 'Dovun 工作助手' });
     const boardSection = page.getByRole('main');
     await expect(chatHeading).toBeHidden();
-    await page.getByRole('button', { name: '打开 AI 助手', exact: true }).click();
+    await openAssistantFromNavigation(page);
     await expect(chatHeading).toBeVisible();
     await expect(await assistantHeaderAction(page, '关闭聊天')).toBeVisible();
     const composer = page.getByRole('textbox', { name: composerName });
@@ -203,7 +204,7 @@ test.describe('Agent 工作室 MVP', () => {
     const detail = page.getByRole('dialog', { name: '任务详情', exact: true });
     await detail.getByLabel('详情', { exact: true }).fill('检查器草稿');
 
-    await page.getByRole('button', { name: '打开 AI 助手', exact: true }).click();
+    await openAssistantFromNavigation(page);
     await expect(page.getByRole('dialog', { name: '保存未完成的编辑？' })).toHaveCount(0);
     await expect(page.getByRole('heading', { level: 3, name: 'Dovun 工作助手' })).toBeVisible();
     await expect(detail).toBeHidden();
@@ -230,7 +231,7 @@ test.describe('Agent 工作室 MVP', () => {
     await expect(page.getByRole('button', { name: '主导航', exact: true })).toBeVisible();
     expect(await page.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth)).toBe(false);
 
-    await page.getByRole('button', { name: '打开 AI 助手', exact: true }).click();
+    await openAssistantFromNavigation(page);
     await expect(chatHeading).toBeVisible();
     // 打开 AI 助手只拉开侧栏，不会 navigate 到 #/chat，因此地址仍是收集箱；收起侧栏的动作是「关闭聊天」。
     await expect(page).toHaveURL(/#\/inbox$/);
@@ -312,7 +313,7 @@ test.describe('Agent 工作室 MVP', () => {
     await expect(page.getByRole('button', { name: '移动端任务', exact: true })).toBeVisible();
     expect(await page.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth)).toBe(false);
 
-    await page.getByRole('button', { name: '打开 AI 助手', exact: true }).click();
+    await openAssistantFromNavigation(page);
     await expect(page.getByRole('textbox', { name: composerName })).toBeVisible();
     await send(page, '创建任务');
     const card = page.getByTestId('approval-card');

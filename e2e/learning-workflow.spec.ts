@@ -1,4 +1,5 @@
 import { assistantHeaderAction } from './assistant-toolbar.js';
+import { openAssistantFromNavigation } from './shell-actions.js';
 import { randomUUID } from 'node:crypto';
 import { test, expect, type APIRequestContext, type Page } from '@playwright/test';
 import type { PracticeJobView, PracticeQuestionType, PracticeReviewView, PracticeSessionView } from '../server/src/domain/learning-practice.js';
@@ -421,7 +422,7 @@ test('A04 A27: switching identities restores each draft and references without c
   const seeded = await seed(request), materialTitle = `工作参考 ${randomUUID().slice(0, 8)}`;
   await write(request, '/api/v1/commands', { requestId: randomUUID(), commands: [{ kind: 'material.create', input: { topicId: null, kind: 'text', title: materialTitle, content: '工作资料不应自动带给学习助手。' } }] });
   await page.goto('/#/inbox');
-  await page.getByRole('button', { name: '打开 AI 助手', exact: true }).click();
+  await openAssistantFromNavigation(page);
   const panel = page.getByTestId('ai-assistant');
   const composer = panel.getByRole('textbox', { name: '向 AI 提问', exact: true });
   const studyAttachment = panel.getByTestId('assistant-context').getByRole('button', { name: `移除 ${seeded.nodeTitle}`, exact: true });
@@ -445,7 +446,7 @@ test('A04 A27: switching identities restores each draft and references without c
   const studyDraft = '这是未发送的学习草稿，引用当前知识点。';
   await composer.fill(studyDraft);
   await page.reload();
-  await page.getByRole('button', { name: '打开 AI 助手', exact: true }).click();
+  await openAssistantFromNavigation(page);
   await expect(composer).toHaveValue(studyDraft);
   await expect(studyAttachment).toBeVisible();
   await panel.getByTestId('assistant-more-actions').click();
@@ -479,7 +480,7 @@ test('A04 A27: switching identities restores each draft and references without c
 
 test('A27: an unknown chat submission prevents identity switching and keeps its recovery snapshot', async ({ page }) => {
   await page.goto('/#/inbox');
-  await page.getByRole('button', { name: '打开 AI 助手', exact: true }).click();
+  await openAssistantFromNavigation(page);
   const panel = page.getByTestId('ai-assistant');
   let original: Record<string, unknown> | undefined;
   await page.route('**/api/chat', route => { original = route.request().postDataJSON(); return route.abort('failed'); });

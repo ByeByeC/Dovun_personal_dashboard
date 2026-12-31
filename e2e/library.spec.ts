@@ -179,7 +179,7 @@ test('关闭预览后焦点回到资料行，离开任务后保留搜索和选�
   await page.getByRole('button', { name: '文件信息', exact: true }).click();
   await page.getByRole('button', { name: '从资料打开的任务', exact: true }).click();
   await expect(page.getByRole('dialog', { name: '任务详情', exact: true })).toBeVisible();
-  await page.getByRole('button', { name: '关闭工作侧栏', exact: true }).click();
+  await page.getByRole('button', { name: '关闭任务详情', exact: true }).click();
   await expect(page.getByTestId('document-pane').first()).toBeVisible();
   await page.getByRole('button', { name: '返回文件列表', exact: true }).click();
   await expect(check).toBeChecked();

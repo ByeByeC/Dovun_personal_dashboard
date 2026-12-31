@@ -178,7 +178,7 @@ export function SkillsPage() {
       <header className="dovun-page-header flex shrink-0 flex-wrap items-start gap-2">
         <PageNavButton />
         <div className="min-w-0 flex-1">
-          <h1>{t('page.title')}</h1>
+          <h1 tabIndex={-1} data-page-title>{t('page.title')}</h1>
           <p className="mt-2 text-sm text-muted-foreground">{t('page.subtitle')}</p>
         </div>
         <Button onClick={() => openSkillEditor({})}><Plus />{t('action.create')}</Button>
