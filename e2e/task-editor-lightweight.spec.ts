@@ -216,7 +216,7 @@ test('短正文保留可编辑留白，资料紧跟正文', async ({ page, reque
       contentHeight: range.getBoundingClientRect().height,
       fillSlack: fill.getBoundingClientRect().bottom - proseBox.bottom,
       materialsGap: materials instanceof HTMLElement ? materials.getBoundingClientRect().top - proseBox.bottom : 999,
-      infoSlack: writing.getBoundingClientRect().top - infoRows.getBoundingClientRect().bottom,
+      infoSlack: infoRows.getBoundingClientRect().top - writing.getBoundingClientRect().bottom,
       overflow: scroller.scrollHeight - scroller.clientHeight,
       bottomGap: dialogBox.bottom - focusBox.bottom,
       rootFont: parseFloat(getComputedStyle(document.documentElement).fontSize) || 16,
@@ -229,9 +229,11 @@ test('短正文保留可编辑留白，资料紧跟正文', async ({ page, reque
   expect(metrics!.proseHeight).toBeGreaterThan(metrics!.contentHeight);
   expect(metrics!.fillSlack).toBeLessThanOrEqual(1);
   expect(metrics!.materialsGap).toBeGreaterThanOrEqual(0);
-  expect(metrics!.materialsGap).toBeLessThan(160);
+  // 瓷白详情在正文与资料之间先放子任务和属性，资料仍紧跟在其后且不出现大片空白。
+  expect(metrics!.materialsGap).toBeLessThan(460);
   expect(metrics!.infoSlack).toBeGreaterThanOrEqual(0);
-  expect(metrics!.infoSlack).toBeLessThanOrEqual(20);
+  // 瓷白详情把子任务和属性放在正文下方，二者间距保持紧凑。
+  expect(metrics!.infoSlack).toBeLessThan(220);
   // The shared right rail deliberately reserves a compact assistant below the detail.
   // Its inner sheet may scroll, while the editor must keep its minimum writing space.
   expect(metrics!.bottomGap).toBeGreaterThanOrEqual(0);

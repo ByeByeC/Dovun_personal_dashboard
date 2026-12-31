@@ -909,13 +909,6 @@
   overflow: hidden;
   clip-path: inset(50%);
 }
-/* CodeMirror and the plain source field grow with the text. Keep two lines
-   of useful space before the checklist even in the phone's partial sheet. */
-.dovun-task-detail [data-task-editor] .document-live-editor .cm-content,
-.dovun-task-detail .task-description-source[data-slot='textarea'],
-.dovun-task-detail .task-description-grow {
-  min-height: 3.75rem;
-}
 .dovun-task-detail [data-task-editor] > div[hidden] {
   display: none;
 }
@@ -1191,16 +1184,6 @@ html:root .porcelain-app .dovun-main .plan-page.plan-v2 {
 .porcelain-app .harness-thread .harness-watch {
   border-radius: 13px;
 }
-:root .dovun-assistant.assistant-glass .assistant-header {
-  border-radius: 0;
-  inset-block-start: 0;
-  inset-inline: 0;
-  min-height: calc(var(--conversation-header-top) + var(--conversation-header-size));
-  padding-inline: clamp(10px, 1.45vw, 25px);
-  border-bottom: 1px solid var(--workspace-divider);
-  background: color-mix(in srgb, var(--card) 92%, transparent);
-  box-shadow: none;
-}
 :root .dovun-assistant .assistant-header .assistant-v2-title {
   font-family: var(--porcelain-heading);
   font-weight: 640;
@@ -1246,9 +1229,6 @@ html:root .porcelain-app .dovun-main .plan-page.plan-v2 {
   font-size: 15px;
 }
 @container conversation (max-width: 570px) {
-  :root .dovun-assistant.assistant-glass .assistant-header {
-    padding-inline: 5px;
-  }
   :root .dovun-assistant .assistant-header .assistant-v2-title {
     font-size: 16px;
   }
@@ -1264,11 +1244,6 @@ html:root .porcelain-app .dovun-main .plan-page.plan-v2 {
   }
 }
 
-/* Splitter and header are adjacent fixed controls. Keep their horizontal hit areas disjoint. */
-:root .porcelain-app .dovun-work-rail:has(.dovun-work-rail-resize) .dovun-assistant.assistant-glass .assistant-header {
-  inset-inline-start: 12px;
-  padding-inline-start: 4px;
-}
 .porcelain-app .dovun-main[data-page='plan'] {
   overflow-anchor: none;
 }

@@ -35,7 +35,7 @@ test('settings and populated assistant compose shared materials in light and dar
     await expect(settingsCategory).toBeVisible();
     await expect(settingsCategory.getByRole('heading', { name: '提醒', exact: true })).toBeVisible();
     if (width >= 1024) {
-      await page.getByRole('button', { name: 'AI 助手', exact: true }).last().click();
+      await openAssistantFromNavigation(page);
     } else {
       if (info.project.name === 'chromium') await page.screenshot({ path: `${evidence}/settings-${theme}-${width}.png`, animations: 'disabled' });
       await page.goto('/#/chat');

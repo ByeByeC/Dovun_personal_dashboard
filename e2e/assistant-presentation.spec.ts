@@ -60,8 +60,8 @@ test('助手放大缩小后回到原设置页，模型配置卡片保持', async
   await page.goto('/#/settings/model');
   const category = page.getByTestId('settings-category');
   await expect(category.getByText('https://example.invalid/saved').first()).toBeVisible();
-  // 桌面是设置弹层头部的 AI 助手按钮，手机是工作区悬浮球
-  await page.getByRole('button', { name: 'AI 助手', exact: true }).click();
+  // 设置弹层不再重复提供助手入口，统一经由唯一全局导航（桌面侧栏/手机抽屉）打开。
+  await openAssistantFromNavigation(page);
   await (await assistantHeaderAction(page, '放大到独立页')).click();
   await expect(page.getByTestId('assistant-page')).toBeVisible();
   await (await assistantHeaderAction(page, '缩小回原页面')).click();
@@ -220,8 +220,10 @@ test('规划日期、模式和时间网格滚动在放大缩小后保持', async
     const title = node.querySelector('h1');
     return title ? Number.parseFloat(getComputedStyle(title).fontSize) : 99;
   })).toBeLessThanOrEqual(20);
-  await owner.evaluate((node) => { node.scrollTop = 350; (node as any).__preserved = true; });
-  await expect.poll(() => owner.evaluate((node) => node.scrollTop)).toBe(350);
+  await owner.evaluate((node) => { node.scrollTop = Math.min(350, Math.max(0, node.scrollHeight - node.clientHeight - 1)); (node as any).__preserved = true; });
+  const preservedTop = await owner.evaluate((node) => node.scrollTop);
+  expect(preservedTop).toBeGreaterThan(0);
+  await expect.poll(() => owner.evaluate((node) => node.scrollTop)).toBe(preservedTop);
   const day = await page.getByTestId('time-band-day').first().getAttribute('data-date');
   await openAssistantFromNavigation(page);
   await (await assistantHeaderAction(page, '放大到独立页')).click();
@@ -229,7 +231,7 @@ test('规划日期、模式和时间网格滚动在放大缩小后保持', async
   await (await assistantHeaderAction(page, /^(关闭聊天|返回当前页面)$/)).click();
   await expect(page.locator('[data-plan-mode=day]')).toHaveAttribute('aria-pressed', 'true');
   expect(await page.getByTestId('time-band-day').first().getAttribute('data-date')).toBe(day);
-  expect(await owner.evaluate((node) => ({ top: node.scrollTop, retained: (node as any).__preserved }))).toEqual({ top: 350, retained: true });
+  expect(await owner.evaluate((node) => ({ top: node.scrollTop, retained: (node as any).__preserved }))).toEqual({ top: preservedTop, retained: true });
 });
 
 test('Brave 设置保存后只回显遮罩，可刷新并清除', async ({ page }) => {

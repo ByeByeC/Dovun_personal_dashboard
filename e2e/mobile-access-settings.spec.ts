@@ -220,7 +220,8 @@ test('空工作区主动开启，拒绝或离开时取消，过期后不再显�
     await page.addInitScript(() => localStorage.setItem('dovun.theme', 'dark'));
   }
   await page.goto('/#/settings');
-  await page.getByRole('button', { name: /连接手机/ }).click();
+  const settingsEntry = page.getByRole('navigation', { name: '设置分类' }).or(page.getByTestId('settings-category-list'));
+  await settingsEntry.getByRole('button', { name: /连接手机/ }).click();
   const qr = page.getByRole('img', { name: '手机配对二维码' });
   await expect(page.getByRole('button', { name: '开启并显示二维码' })).toBeVisible();
   await expect(qr).toHaveCount(0);

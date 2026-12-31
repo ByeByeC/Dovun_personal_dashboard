@@ -9,6 +9,10 @@ import { Disclosure, DisclosureTrigger } from '@/components/ui/disclosure.js';
 import { ReasoningDisclosure } from './ReasoningDisclosure.js';
 import { isProcessTool, processPreview, processState } from './assistant-process.js';
 
+export function hasGraphProcess(activity?: GraphActivity) {
+  return Boolean(activity && (activity.active === 'success' || activity.active === 'miss' || activity.active === 'failure' || activity.automatic === 'contributed' || activity.automatic === 'failure'));
+}
+
 export function GraphActivityDetails({ activity }: { activity?: GraphActivity }) {
   const { t } = useTranslation('chat');
   const automatic = activity?.automatic ?? 'unrecorded';
@@ -46,8 +50,8 @@ export function AssistantProcess({ messages, runActive = false, renderTool }: { 
   const peekRef = useRef<HTMLDivElement>(null);
   const hoveringRef = useRef(false);
   const state = processState(messages, runActive);
+  const graphActivity = combineGraphActivities(messages.map(message => message.graphActivity));
   const workRun = messages.some(message => message.role === 'assistant' && message.identityId === 'work');
-  const graphActivity = workRun ? combineGraphActivities(messages.map(message => message.graphActivity)) : undefined;
   const preview = processPreview(messages, runActive);
   const active = state.processing;
   const warning = state.failed > 0 || state.interrupted;
@@ -63,7 +67,8 @@ export function AssistantProcess({ messages, runActive = false, renderTool }: { 
   useEffect(() => {
     if (showPeek && !hoveringRef.current) scrollToLatest();
   }, [showPeek, preview.length, latestPreviewId]);
-  if (!state.tools.length && !state.reasoning.length && !workRun) return null;
+  const hasCompletedWorkTurn = messages.some(message => message.role === 'assistant' && message.identityId === 'work' && message.status !== 'streaming');
+  if (!state.tools.length && !state.reasoning.length && !(workRun && (hasGraphProcess(graphActivity) || hasCompletedWorkTurn))) return null;
   const counts = [state.queries ? t('process.queries', { count: state.queries }) : '', state.reasoning.length ? t('process.thoughts', { count: state.reasoning.length }) : '', state.skills ? t('process.skills', { count: state.skills }) : ''].filter(Boolean).join(' · ');
   return <div className="assistant-process" data-state={warning ? 'interrupted' : active ? 'streaming' : 'completed'}>
     <Disclosure className="assistant-process-disclosure" open={open} onToggle={event => setOpen(event.currentTarget.open)} data-testid="assistant-process" data-state={warning ? 'interrupted' : active ? 'streaming' : 'completed'}>

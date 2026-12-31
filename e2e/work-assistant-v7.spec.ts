@@ -1,6 +1,7 @@
 import { test, expect, type Page } from './fixtures.js';
 import { e2eDatabase, resetE2eDatabase } from './database.js';
 import { assistantHeaderAction, assistantMenuItem } from './assistant-toolbar.js';
+import { openAssistantFromNavigation } from './shell-actions.js';
 
 const panel = (page: Page) => page.getByTestId('ai-assistant');
 const input = (page: Page) => panel(page).getByRole('textbox', { name: '向 AI 提问' });
@@ -259,6 +260,8 @@ test('owned layers close on same-hash task tab change and host move without taki
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto('/#/inbox');
   await page.getByRole('button', { name: '工具宿主验收', exact: true }).click();
+  // 任务单开只有任务头部；显式打开助手后才出现「任务 / AI 助手」局部页签。
+  await openAssistantFromNavigation(page);
   const taskTab = page.getByRole('tab', { name: '任务', exact: true });
   const assistantTab = page.getByRole('tab', { name: 'AI 助手', exact: true });
   await assistantTab.click();

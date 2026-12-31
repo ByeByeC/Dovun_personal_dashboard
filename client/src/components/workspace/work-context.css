@@ -379,7 +379,7 @@
   .work-context-frame { padding-bottom: 88px; }
   .ctx-head { min-height: 44px; margin-bottom: 12px; }
   .ctx-title-row { align-items: center; gap: 2px; }
-  .work-context .ctx-head .ctx-title-row h1.ctx-title { flex: none; font-size: 22px; line-height: 1.25; letter-spacing: 0.02em; }
+  .work-context .ctx-head .ctx-title-row h1.ctx-title { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 22px; line-height: 1.25; letter-spacing: 0.02em; }
   .ctx-title-sep { margin: 0 2px; font-size: 16px; }
   .work-context .ctx-list-trigger { flex: 0 1 auto; height: 44px; padding-inline: 6px; font-size: 15px; line-height: 24px; }
   .work-context .ctx-icon-btn,
