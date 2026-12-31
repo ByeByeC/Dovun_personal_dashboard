@@ -177,6 +177,8 @@ test('the original receipt checks the same attempt and session, then Back restor
   await page.evaluate(taskId => window.dispatchEvent(new CustomEvent('dovun-open-task', { detail: { taskId, fromChat: true } })), task.id);
   const title = page.getByRole('textbox', { name: '任务标题', exact: true });
   await expect(title).toHaveValue('原任务现场');
+  // 任务来源会关闭助手外围面板；任务底部的「问 AI」显式打开助手且保留任务时才出现局部页签。
+  await page.getByRole('button', { name: '问 AI', exact: true }).click();
   await page.getByRole('tab', { name: 'AI 助手', exact: true }).click();
   const openSession = card.getByRole('button', { name: '打开 Harness 会话' });
   await openSession.click();

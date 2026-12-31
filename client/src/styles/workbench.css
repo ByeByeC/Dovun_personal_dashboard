@@ -251,7 +251,6 @@
   .dovun-page-header { margin-bottom: 20px; }
   .dovun-task-content .quick-capture { min-height: 54px; margin-bottom: 22px; }
   .dovun-task-content .quick-capture input { font-size: 16px; }
-  .dovun-workspace .dovun-task-slot { display: none; }
   .dovun-workspace .dovun-chat-slot { min-height: 0; }
 }
 @media (max-width: 639px) {

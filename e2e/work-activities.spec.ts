@@ -77,7 +77,7 @@ test('owner opens activity sources and old records through the existing Runs pag
     await expect(panel.getByText('已关联命令 fixture-command', { exact: true })).toBeVisible();
     await expect(panel.getByText('unverified-legacy-turn')).toHaveCount(0);
     await panel.getByRole('button', { name: '打开原任务', exact: true }).click();
-    const taskRail = page.getByRole('tabpanel', { name: '任务', exact: true });
+    const taskRail = page.getByRole('complementary', { name: '工作区' });
     await expect(taskRail.getByRole('textbox', { name: '任务标题', exact: true })).toHaveValue(task.title);
     await expect(panel.getByRole('heading', { name: '活动详情', exact: true })).toBeVisible();
     await page.getByRole('button', { name: '关闭任务详情', exact: true }).click();

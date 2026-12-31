@@ -1,4 +1,5 @@
 import { assistantHeaderAction } from './assistant-toolbar.js';
+import { openAssistantFromNavigation } from './shell-actions.js';
 import { test, expect, type APIRequestContext, type Locator, type Page } from './fixtures.js';
 import { e2eDatabase, resetE2eDatabase } from './database.js';
 
@@ -29,8 +30,8 @@ async function expandChanges(card: Locator) {
 async function openChat(page: Page) {
   const box = page.getByRole('textbox', { name: composerBox });
   if (!(await box.isVisible())) {
-    // 打开入口可能尚未水合，点击等待其可操作；独立聊天页没有该入口，降级为直接等 composer 挂载。
-    await page.getByRole('button', { name: '打开 AI 助手', exact: true }).click({ timeout: 5_000 }).catch(() => undefined);
+    // 独立聊天页没有该入口，降级为直接等 composer 挂载。
+    await openAssistantFromNavigation(page);
   }
   await expect(box).toBeVisible({ timeout: 15_000 });
 }

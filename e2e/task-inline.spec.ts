@@ -85,7 +85,9 @@ test('48px inline cards adapt tags to available space and expose all names witho
   phase = 'detail';
   await longRow.getByRole('button', { name: long.title, exact: true }).click();
   await expect(page.getByRole('textbox', { name: 'Task title', exact: true })).toHaveValue(long.title);
-  await expect(longRow.locator('.task-inline-schedule time')).toHaveText('12/31 23:30 ↗');
+  const now = new Date();
+  const todayKey = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+  await expect(longRow.locator('.task-inline-schedule time')).toHaveText(todayKey === '2026-12-31' ? '23:30 ↗' : '12/31 23:30 ↗');
   expect(errors).toEqual([]);
   expect(browserNotifications.filter(item => item.phase !== 'detail')).toEqual([]);
   expect(browserNotifications.length).toBeLessThanOrEqual(1);
@@ -121,9 +123,12 @@ test('parent cards, today source labels and right rail preserve the same inline 
   const parent = (await parentResponse.json()).data;
   const labelIds = [];
   for (const name of ['交付', '异常', '代码', '文档', '测试', '待处理']) labelIds.push((await (await request.post(`${api}/api/tags`, { data: { name } })).json()).data.id);
-  const childResponse = await request.post(`${api}/api/tasks`, { data: { title: '核对截图和测试证据', topicId, parentId: parent.id, tagIds: labelIds, priority: 'high', scheduledStart: '2026-12-31T23:30', scheduledEnd: '2027-01-01T01:00' } });
+  const childResponse = await request.post(`${api}/api/tasks`, { data: { title: '核对截图和测试证据', topicId, parentId: parent.id, tagIds: labelIds, scheduledStart: '2026-12-31T23:30', scheduledEnd: '2027-01-01T01:00' } });
   expect(childResponse.ok(), await childResponse.text()).toBe(true);
   const child = (await childResponse.json()).data;
+  // 今天页把高优先级任务选为重点主卡；另放一个重点占位，父子任务都留在普通 inline 行里。
+  const focusResponse = await request.post(`${api}/api/tasks`, { data: { title: '今日重点占位', priority: 'high', dueDate: today } });
+  expect(focusResponse.ok(), await focusResponse.text()).toBe(true);
   for (const status of ['doing', 'blocked']) {
     const response = await request.patch(`${api}/api/tasks/${child.id}`, { data: { status } });
     expect(response.ok(), await response.text()).toBe(true);
@@ -166,14 +171,25 @@ test('parent cards, today source labels and right rail preserve the same inline 
     await page.setViewportSize({ width, height: 992 });
     await page.waitForTimeout(100);
     const geometry = await childRow.evaluate(row => {
-      const title = row.querySelector('.task-inline-title')!.getBoundingClientRect();
-      const info = row.querySelector('.task-inline-info:not(.task-info-full):not(.task-info-short):not(.task-info-summary)')?.getBoundingClientRect();
-      const tags = row.querySelector('.task-inline-tags')!.getBoundingClientRect();
-      const time = row.querySelector('.task-inline-schedule')!.getBoundingClientRect();
-      return { title: title.width, separate: (info ? title.right <= info.left + 1 && info.right <= tags.left + 1 : title.right <= tags.left + 1) && tags.right <= time.left + 1 };
+      const box = (el: Element | null) => el?.getBoundingClientRect();
+      const title = box(row.querySelector('.task-inline-title'))!;
+      const info = box(row.querySelector('.task-inline-info:not(.task-info-full):not(.task-info-short):not(.task-info-summary)'));
+      const tags = box(row.querySelector('.task-inline-tags'))!;
+      const time = box(row.querySelector('.task-inline-schedule'))!;
+      const rowBox = row.getBoundingClientRect();
+      const contained = [title, info, tags, time].every(rect => !rect || rect.left >= rowBox.left - 1 && rect.right <= rowBox.right + 1);
+      return {
+        title: title.width,
+        contained,
+        separate: (info ? title.right <= info.left + 1 && info.right <= tags.left + 1 : title.right <= tags.left + 1) && tags.right <= time.left + 1,
+        wrapped: info ? title.bottom <= info.top + 1 : title.bottom <= tags.top + 1,
+      };
     });
     expect(geometry.title).toBeGreaterThan(30);
-    expect(geometry.separate).toBe(true);
+    expect(geometry.contained).toBe(true);
+    // 手机瓷白布局的「其他待办」会换行展示标题与元数据；宽屏仍保持单行分列。
+    if (width <= 700) expect(geometry.wrapped).toBe(true);
+    else expect(geometry.separate).toBe(true);
   }
   await parentRow.getByRole('button', { name: parent.title, exact: true }).click();
   await expect(page.getByRole('textbox', { name: '任务标题', exact: true })).toHaveValue(parent.title);

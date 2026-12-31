@@ -593,7 +593,8 @@ test('拖动安排、缩放、拖回取消和撤销保持一致', async ({ page,
   await page.goto('/#/plan');
   await page.getByRole('button', { name: '日', exact: true }).click();
   const slot = page.locator(`[data-drop-id="slot:${day}:14:00"]`);
-  await page.getByRole('button', { name: /^待安排/ }).click();
+  const trayButton = page.getByRole('button', { name: /^待安排/ });
+  if ((await trayButton.getAttribute('aria-expanded')) !== 'true') await trayButton.click();
   await drag(page, page.getByTestId('tray-item'), slot);
   await expect.poll(async () => (await read()).scheduledStart).toBe(`${day}T14:00`);
   const block = page.locator(`[data-task-id="${item.id}"]`);
@@ -660,7 +661,8 @@ test('拖动保存失败后恢复原安排，不留下预览块', async ({ page,
   const block = page.locator(`[data-task-id="${item.id}"]`);
   const cardTop = () => block.evaluate(node => (node.parentElement as HTMLElement).style.top);
   const savedTop = await cardTop();
-  await page.getByRole('button', { name: /^待安排/ }).click();
+  const trayButton = page.getByRole('button', { name: /^待安排/ });
+  if ((await trayButton.getAttribute('aria-expanded')) !== 'true') await trayButton.click();
   await drag(page, block.getByRole('button', { name: '打开任务：保存失败安排', exact: true }), page.locator('[data-drop-id="unschedule"]'));
   await expect(page.getByText('安排保存失败', { exact: true })).toBeVisible();
   await expect(block).toHaveCount(1);

@@ -765,14 +765,14 @@ test.describe('无需模型的基础 Todo（桌面与移动）', () => {
     // interval running so the test exercises the application's normal refresh.
     await page.clock.setFixedTime(new Date(2026, 8, 20, 23, 59, 58));
     await page.goto('/#/today');
-    const today = page.locator('section').filter({ has: page.getByRole('heading', { name: /^(今天|今天稍后) ·/ }) });
-    const overdue = page.locator('section').filter({ has: page.getByRole('heading', { name: /^逾期 ·/ }) });
-    await expect(today.getByTestId(`task-row-${previousDay.id}`)).toBeVisible();
-    await expect(page.getByTestId(`task-row-${nextDay.id}`)).toBeHidden();
+    const row = (id: string) => page.getByTestId(`task-row-${id}`);
+    await expect(row(previousDay.id)).toBeVisible();
+    await expect(row(nextDay.id)).toBeHidden();
     await page.clock.setFixedTime(new Date(2026, 8, 21, 0, 0, 1));
-    await expect(overdue.getByTestId(`task-row-${previousDay.id}`)).toBeVisible();
-    await expect(today.getByTestId(`task-row-${nextDay.id}`)).toBeVisible();
-    await expect(today.getByTestId(`task-row-${previousDay.id}`)).toBeHidden();
+    // 跨日后新一天的任务成为今日重点主卡，昨天的任务落入「逾期」分组。
+    await expect(page.locator('section[aria-label="逾期"]').getByTestId(`task-row-${previousDay.id}`)).toBeVisible();
+    await expect(row(nextDay.id)).toBeVisible();
+    await expect(row(previousDay.id)).toHaveCount(1);
     expect((await task(request, previousDay.id)).dueDate).toBe('2026-09-20');
     expect((await task(request, nextDay.id)).dueDate).toBe('2026-09-21');
   });

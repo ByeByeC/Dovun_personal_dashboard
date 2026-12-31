@@ -3,6 +3,7 @@ import { resolve } from 'node:path';
 import { createHash } from 'node:crypto';
 const root = process.cwd();
 const mockPort = process.env.E2E_MOCK_PORT ?? '4010';
+process.env.E2E_MOCK_PORT = mockPort;
 const databaseFile = process.env.E2E_DATABASE_FILE ?? 'agent-studio-e2e.db';
 const databaseUrl = `file:${resolve(root, 'e2e/.data', databaseFile)}`;
 const apiPort = process.env.E2E_API_PORT ?? '3015';
