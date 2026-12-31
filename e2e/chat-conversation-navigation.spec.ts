@@ -1,4 +1,5 @@
 import { test, expect, type APIRequestContext, type Page } from './fixtures.js';
+import { openAssistantFromNavigation } from './shell-actions.js';
 import { e2eDatabase, resetE2eDatabase } from './database.js';
 import { assistantHeaderAction } from './assistant-toolbar.js';
 
@@ -99,7 +100,7 @@ test('从聊天打开原任务，取消未保存编辑后回到展开的原对�
   await page.getByRole('main').getByRole('button', { name: '更多', exact: true }).click();
   await page.getByRole('menuitemradio', { name: '未完成', exact: true }).click();
   await expect(filtered).toBeVisible();
-  await page.getByRole('button', { name: '打开 AI 助手', exact: true }).click();
+  await openAssistantFromNavigation(page);
   await (await assistantHeaderAction(page, '放大到独立页')).click();
   await expect(chat(page)).toHaveAttribute('data-presentation', 'expanded');
   await selectDraft(page);
@@ -152,7 +153,7 @@ test('聊天经现有规划入口保存同一任务并返回，历史会话各�
   await page.getByRole('button', { name: '2小时', exact: true }).click();
   await page.getByRole('button', { name: '保存安排', exact: true }).click();
   await expect.poll(async () => (await readTask()).scheduledEnd).toBe(`${day}T16:00`);
-  await page.getByRole('button', { name: '关闭工作侧栏', exact: true }).click();
+  await page.getByRole('button', { name: '关闭任务详情', exact: true }).click();
   await page.getByRole('button', { name: '下一段', exact: true }).click();
   const nextDate = page.getByRole('button', { name: /选择日期，当前.*29/ });
   await expect(nextDate).toBeVisible();

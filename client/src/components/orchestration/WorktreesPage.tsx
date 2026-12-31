@@ -36,7 +36,7 @@ export function WorktreesPage() {
   const { t: tr } = useTranslation('orchestration');
   const overview = useQuery({ queryKey: ['worktrees'], queryFn: () => api<NodeView[]>('/api/worktrees'), refetchInterval: (query) => (query.state.data ?? []).some((item) => item.refreshing || item.cleaning) ? 1500 : 10_000 });
   return <div className="workspace-page space-y-6 p-5 sm:p-7" aria-label={tr('worktrees.aria')}>
-    <header className="dovun-page-header"><div className="flex items-start gap-2"><PageNavButton /><div className="min-w-0 flex-1"><h1>{tr('worktrees.title')}</h1>
+    <header className="dovun-page-header"><div className="flex items-start gap-2"><PageNavButton /><div className="min-w-0 flex-1"><h1 tabIndex={-1} data-page-title>{tr('worktrees.title')}</h1>
       <p className="mt-1 text-sm text-muted-foreground">{tr('worktrees.intro')}</p></div></div></header>
     {overview.isLoading && <p className="text-sm text-muted-foreground">{tr('worktrees.loading')}</p>}
     {overview.error && <p role="alert" className="text-sm text-destructive">{(overview.error as Error).message}</p>}

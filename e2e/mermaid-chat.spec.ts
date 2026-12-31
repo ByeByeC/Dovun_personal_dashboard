@@ -1,4 +1,5 @@
 import type { Locator } from '@playwright/test';
+import { openAssistantFromNavigation } from './shell-actions.js';
 import { test, expect, type Page } from './fixtures.js';
 import { e2eDatabase, resetE2eDatabase } from './database.js';
 
@@ -7,7 +8,7 @@ const mockPort = process.env.E2E_MOCK_PORT ?? '4010';
 const panel = (page: Page) => page.getByTestId('ai-assistant');
 
 async function open(page: Page) {
-  await page.getByRole('button', { name: '打开 AI 助手', exact: true }).click();
+  await openAssistantFromNavigation(page);
   await expect(panel(page)).toBeVisible();
 }
 

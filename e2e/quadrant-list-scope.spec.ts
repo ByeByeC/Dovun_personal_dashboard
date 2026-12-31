@@ -83,7 +83,7 @@ for (const route of ['standalone', 'scoped'] as const) {
       await row.getByRole('button', { name: '甲的任务', exact: true }).click();
       const detail = isMobile ? page.locator('.dovun-mobile-task-rail') : page.getByRole('dialog', { name: '任务详情', exact: true });
       await expect(detail).toBeVisible();
-      await page.getByRole('button', { name: '关闭工作侧栏', exact: true }).click();
+      await page.getByRole('button', { name: '关闭任务详情', exact: true }).click();
       await expect(detail).toHaveCount(0);
     }
 

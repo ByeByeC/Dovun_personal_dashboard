@@ -1,4 +1,5 @@
 import { assistantMenuItem, assistantHeaderAction } from './assistant-toolbar.js';
+import { openAssistantFromNavigation } from './shell-actions.js';
 import { randomUUID } from 'node:crypto';
 import { test, expect, type APIRequestContext, type Locator, type Page } from '@playwright/test';
 
@@ -20,7 +21,7 @@ async function seed(request: APIRequestContext, shape = '<g data-node-id="closur
 }
 async function openStudy(page: Page) {
   await page.goto('/#/inbox');
-  await page.getByRole('button', { name: '打开 AI 助手', exact: true }).click();
+  await openAssistantFromNavigation(page);
   const panel = page.getByTestId('ai-assistant');
   await panel.getByTestId('assistant-more-actions').click();
   await page.getByRole('menuitem', { name: '学习助手', exact: true }).click();
@@ -117,7 +118,7 @@ test('topic conversation, live node card, figure keyboard navigation and archive
   const input = page.getByRole('textbox', { name: '向 AI 提问' }); await input.focus(); await page.keyboard.type('m'); await expect(figure).not.toBeVisible(); await input.fill('');
   await input.blur(); await page.keyboard.press('m'); await expect(figure).toBeVisible(); await page.keyboard.press('Escape');
   await page.reload();
-  if (!await page.getByTestId('ai-assistant').isVisible()) await page.getByRole('button', { name: '打开 AI 助手', exact: true }).click();
+  if (!await page.getByTestId('ai-assistant').isVisible()) await openAssistantFromNavigation(page);
   await expect(page.getByTestId('learning-card-node')).toBeVisible();
   await page.getByTestId('learning-card-node').getByRole('button', { name: '看笔记', exact: true }).click();
   await expect(page).toHaveURL(new RegExp(`map=${topic.mapId}.*node=${topic.nodeId}`));
@@ -170,7 +171,7 @@ test('a formal practice has one editor, preserves an unknown submit and resumes 
   await expect(card.getByTestId('practice-feedback')).toContainText('正确');
   await page.screenshot({ path: testInfo.outputPath('chat-practice.png') });
   await page.reload();
-  if (!await page.getByTestId('ai-assistant').isVisible()) await page.getByRole('button', { name: '打开 AI 助手', exact: true }).click();
+  if (!await page.getByTestId('ai-assistant').isVisible()) await openAssistantFromNavigation(page);
   const restored = page.getByTestId('learning-card-practice').last(); await restored.getByRole('button', { name: '在对话中练习', exact: true }).click(); await expect(restored.getByTestId('practice-feedback')).toBeVisible();
   const read = await (await request.get(`${api}/api/v1/learning/jobs/${job.id}`)).json();
   const session = (await (await request.get(`${api}/api/v1/learning/practice/sessions/${read.data.adoptedSessionId}`)).json()).data;

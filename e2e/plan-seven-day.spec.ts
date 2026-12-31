@@ -23,14 +23,15 @@ test('默认七天等宽，今天有标记，周末能创建任务，待安排�
   await expect(page.locator('.plan-day-heading [aria-current=date] .plan-day-number')).toHaveText('16');
   await page.getByRole('button', { name: /^待安排/ }).click();
   if (page.viewportSize()!.width <= 639) {
-    const sheet = page.getByRole('dialog', { name: '待安排', exact: true });
-    await expect(sheet.getByRole('button', { name: '安排：等待周末安排' })).toBeVisible();
-    await sheet.getByRole('button', { name: '安排：等待周末安排' }).click();
-    await expect(sheet.getByRole('button', { name: '已暂存：等待周末安排' })).toBeDisabled();
-    await sheet.getByRole('button', { name: '关闭面板' }).click();
-    await expect(sheet).toBeHidden();
-    await expect(page.getByTestId('staging-dock')).toContainText('等待周末安排');
-    await page.getByRole('button', { name: '隐藏底部暂存栏' }).click();
+    const inline = page.locator('#plan-staging-panel');
+    await expect(inline).toBeVisible();
+    const add = inline.getByRole('button', { name: '加入暂存：等待周末安排', exact: true });
+    await expect(add).toBeVisible();
+    await add.click();
+    await expect(inline.getByRole('button', { name: '已暂存：等待周末安排', exact: true })).toBeDisabled();
+    await inline.getByRole('button', { name: '关闭面板', exact: true }).click();
+    await expect(inline).toHaveCount(0);
+    await expect(page.getByTestId('compact-tray-entry')).toContainText('暂存区 1 项');
     await expect(page.getByTestId('staging-dock')).toHaveCount(0);
   } else {
     await expect(page.getByTestId('tray-item')).toContainText('等待周末安排');

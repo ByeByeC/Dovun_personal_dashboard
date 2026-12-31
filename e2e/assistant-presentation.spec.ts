@@ -1,4 +1,5 @@
 import { assistantHeaderAction } from './assistant-toolbar.js';
+import { openAssistantFromNavigation } from './shell-actions.js';
 import { test, expect } from './fixtures.js';
 import { e2eDatabase, resetE2eDatabase } from './database.js';
 const api = process.env.E2E_API_URL ?? 'http://127.0.0.1:3015';
@@ -20,7 +21,7 @@ test('同一助手放大缩小保留输入、手动附件及页面，直接进�
     };
   });
   await page.goto('/#/plan');
-  await page.getByRole('button', { name: '打开 AI 助手', exact: true }).click();
+  await openAssistantFromNavigation(page);
   const assistant = page.getByTestId('ai-assistant');
   await assistant.getByLabel('向 AI 提问').fill('保留这段没有发送的草稿');
   await page.evaluate(() => window.dispatchEvent(new CustomEvent('dovun-open-assistant', { detail: { attachment: { id: 'reference-draft', title: '手动附加', kind: 'draft', text: '尚未保存', unsaved: true } } })));
@@ -156,7 +157,7 @@ test('任务编辑器放大缩小时保留同一个节点和草稿', async ({ pa
   const title = page.getByLabel('任务标题', { exact: true });
   await title.fill('保留编辑草稿');
   await title.evaluate((element) => (element as any).__retainedMarker = 'original');
-  await page.getByRole('button', { name: '打开 AI 助手', exact: true }).click();
+  await openAssistantFromNavigation(page);
   await (await assistantHeaderAction(page, '放大到独立页')).click();
   await expect(title).toBeHidden();
   await (await assistantHeaderAction(page, '缩小回原页面')).click();
@@ -190,7 +191,7 @@ test('知识页新建的文档在放大缩小后保留标题、未确认保存�
     // The create request is still held: server reloads cannot stand in for retaining this editor.
     await expect(page).toHaveURL(/#\/library\?resource=/);
     const route = page.url();
-    await page.getByRole('button', { name: '打开 AI 助手', exact: true }).click();
+    await openAssistantFromNavigation(page);
     await (await assistantHeaderAction(page, '放大到独立页')).click();
     await (await assistantHeaderAction(page, '缩小回原页面')).click();
     await expect(page).toHaveURL(route);
@@ -222,7 +223,7 @@ test('规划日期、模式和时间网格滚动在放大缩小后保持', async
   await owner.evaluate((node) => { node.scrollTop = 350; (node as any).__preserved = true; });
   await expect.poll(() => owner.evaluate((node) => node.scrollTop)).toBe(350);
   const day = await page.getByTestId('time-band-day').first().getAttribute('data-date');
-  await page.getByRole('button', { name: '打开 AI 助手', exact: true }).click();
+  await openAssistantFromNavigation(page);
   await (await assistantHeaderAction(page, '放大到独立页')).click();
   await (await assistantHeaderAction(page, '缩小回原页面')).click();
   await (await assistantHeaderAction(page, /^(关闭聊天|返回当前页面)$/)).click();

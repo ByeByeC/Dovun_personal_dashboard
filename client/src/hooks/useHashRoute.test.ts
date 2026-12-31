@@ -55,4 +55,10 @@ describe('parseHash settings routes', () => {
   it('falls back to Today for unknown views', () => {
     expect(parse('nowhere')).toMatchObject({ view: 'today', settingsCategory: null });
   });
+
+  it('treats every legacy #/more variant as Today without parsing a map', () => {
+    expect(parse('more')).toMatchObject({ view: 'today', settingsCategory: null, query: {} });
+    expect(parse('more', 'x=1')).toMatchObject({ view: 'today', settingsCategory: null, query: { x: '1' } });
+    expect(parse('more/extra/path')).toMatchObject({ view: 'today', settingsCategory: null });
+  });
 });

@@ -19,7 +19,7 @@ test('收集箱看板可以完成和重开，状态与详情各自独立', async
   await page.getByRole('menuitemradio', { name: '看板', exact: true }).click();
   const card = page.getByTestId(`task-card-${task.id}`);
   const status = card.getByRole('combobox');
-  const detail = page.getByRole('button', { name: '关闭工作侧栏', exact: true });
+  const detail = page.getByRole('button', { name: '关闭任务详情', exact: true });
   for (const [label, saved] of [['完成任务', 'done'], ['重开任务', 'todo']]) {
     const check = card.getByRole('checkbox', { name: `${label}：核对样品` });
     if (isMobile) {

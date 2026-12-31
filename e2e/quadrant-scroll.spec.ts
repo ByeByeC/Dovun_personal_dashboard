@@ -94,7 +94,7 @@ test('桌面：格内滚动后任务详情和三点菜单仍可用', async ({ pa
   await page.keyboard.press('Escape');
   await expect(page.getByRole('menuitem', { name: '删除任务：计划任务 09', exact: true })).toHaveCount(0);
 
-  await page.getByRole('button', { name: '关闭工作侧栏', exact: true }).click();
+  await page.getByRole('button', { name: '关闭任务详情', exact: true }).click();
   await expect(page.getByRole('dialog', { name: '任务详情', exact: true })).toBeHidden();
 });
 
@@ -212,7 +212,7 @@ for (const size of phones) {
     for (let round = 0; round < 2; round += 1) {
       await secondRow.getByRole('button', { name: '立即任务 02', exact: true }).click();
       await expect(rail).toHaveAttribute('data-sheet-snap', 'half');
-      await page.getByRole('button', { name: '关闭工作侧栏', exact: true }).click();
+      await page.getByRole('button', { name: '关闭任务详情', exact: true }).click();
       await expect(rail).toHaveCount(0);
     }
     expect(await data(await request.get(`${apiUrl}/api/tasks/${second}`))).toMatchObject({ status: 'todo' });

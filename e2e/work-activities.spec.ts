@@ -80,7 +80,7 @@ test('owner opens activity sources and old records through the existing Runs pag
     const taskRail = page.getByRole('tabpanel', { name: '任务', exact: true });
     await expect(taskRail.getByRole('textbox', { name: '任务标题', exact: true })).toHaveValue(task.title);
     await expect(panel.getByRole('heading', { name: '活动详情', exact: true })).toBeVisible();
-    await page.getByRole('button', { name: '关闭工作侧栏', exact: true }).click();
+    await page.getByRole('button', { name: '关闭任务详情', exact: true }).click();
 
     await panel.getByRole('button', { name: '查看任务 AI 历史', exact: true }).click();
     const legacy = page.getByTestId('ai-history-dialog');

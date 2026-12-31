@@ -406,7 +406,7 @@ function ReadingPageContent({ scope, mapId, resourceId, onQuery, onAskAssistant,
   return <div data-testid="reading-page" className="reading-page">
     {mapPage && figure && <section data-testid="reading-map-page" className="reading-map px-4 py-3" aria-label={t('reading.figure')}>
       <PanelHeader className="dovun-page-header" nav={{ back: { text: t('reading.backToReading'), label: t('reading.backToReading'), onClick: closeMap }, extra: <PageNavButton /> }}>
-        <h1 ref={mapHeadingRef} tabIndex={-1} className="truncate text-base font-semibold">{t('reading.figure')}</h1>
+        <h1 ref={mapHeadingRef} tabIndex={-1} data-page-title className="truncate text-base font-semibold">{t('reading.figure')}</h1>
       </PanelHeader>
       <div className="mt-3">
         <LearningFigureViewer scope={scope} mapId={activeMapId} revision={figure.revision} clearance={READING_FIGURE_CLEARANCE} inlineMaxHeight={680}
@@ -417,7 +417,7 @@ function ReadingPageContent({ scope, mapId, resourceId, onQuery, onAskAssistant,
     <header className={mapPage ? 'hidden' : 'reading-toolbar border-b px-4 py-3'}>
       <div className="reading-toolbar-title">
         <PageNavButton />
-        <h1 className="min-w-0 flex-1 truncate text-lg font-semibold">{document?.title || t('reading.title')}</h1>
+        <h1 tabIndex={-1} data-page-title className="min-w-0 flex-1 truncate text-lg font-semibold">{document?.title || t('reading.title')}</h1>
       </div>
       <Popover open={peekOpen && !mapPage} onOpenChange={onPeek}>
         <PopoverTrigger asChild>

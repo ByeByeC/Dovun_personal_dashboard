@@ -739,7 +739,7 @@ export function HarnessSessions({ id, harness, project: routeProject, navigation
   };
   const chooser = <section className="harness-list-pane min-h-0">
     <PanelHeader className="harness-list-header px-3" nav={panelOpen ? { close: { label: t('harness.closePanel'), onClick: mobileDrawer!.close } } : { extra: <PageNavButton /> }}>
-      <h1 className="truncate text-[15px] font-semibold">{t('harness.chooseHarness')}</h1>
+      <h1 tabIndex={-1} data-page-title className="truncate text-[15px] font-semibold">{t('harness.chooseHarness')}</h1>
     </PanelHeader>
     <div className="harness-list-scroll">
       {listData && <Surface tone="sheet" className="workspace-rows">{harnesses.map(item =>
@@ -773,7 +773,7 @@ export function HarnessSessions({ id, harness, project: routeProject, navigation
               <DropdownMenuItem onSelect={listProjectPanel.requestOpen}><FolderOpen />{t('harness.chooseProject')}</DropdownMenuItem>
             </FilterMenu>
             </>}>
-            <h1 className="truncate text-[15px] font-semibold">{mobile ? selected.name : t('harness.tab')}</h1>
+            <h1 tabIndex={-1} data-page-title className="truncate text-[15px] font-semibold">{mobile ? selected.name : t('harness.tab')}</h1>
           </PanelHeader>
           <div className="harness-list-toolbar" hidden={panelOpen}>
             {!mobile && <NativeSelect aria-label={t('harness.filter')} className="harness-list-select" value={selected.id}
@@ -933,6 +933,7 @@ function HarnessDetail({ id, summary, harness, detail, phone, contextPanel, back
   const usageTrigger = useRef<HTMLButtonElement>(null);
   const workspaceTools = useRef<HarnessWorkspaceToolsHandle>(null);
   const recent = useRecentHarnessSessions();
+  const recentSessions = recent.error ? [] : recent.sessions;
   const [review, setReview] = useState<ReviewTarget | null>(null);
   const { openHarnessSessions } = useHashRoute();
   useEffect(() => {
@@ -1299,15 +1300,15 @@ function HarnessDetail({ id, summary, harness, detail, phone, contextPanel, back
     data-mobile-composer={phone ? '' : undefined} data-session-id={id}
     header={{
       nav: layout === 'single' ? { back: { onClick: back, label: t('harness.back'), className: 'harness-thread-back' },
-        extra: contextPanel && <NavIconButton className="harness-thread-global" label={t('app:shell.mainNav')} icon={<PanelLeft />} onClick={contextPanel.openGlobal} /> }
+        extra: contextPanel && <PageNavButton className="harness-thread-global" fallback={contextPanel.openGlobal} /> }
         : layout === 'collapsed' ? { extra: <NavIconButton label={t('harness.expandList')} icon={<PanelLeft />} onClick={expandList} /> } : undefined,
       title: <>
         {contextPanel ? <Button type="button" variant="ghost" size="bare" className="harness-thread-title" data-context-trigger=""
           title={title} aria-label={t('harness.contextSessions')} aria-haspopup="dialog" aria-expanded={contextPanel.visible} disabled={!detail.data} onClick={contextPanel.open}>
           {titleLine}
           {sessionMeta}
-        </Button> : <HarnessSessionMenu sessions={recent.sessions} currentId={id} onOpenList={showList}
-          onOpen={(sessionId) => openHarnessSessions(recent.sessions.find((item) => item.id === sessionId)?.target ?? { id: sessionId })}>
+        </Button> : <HarnessSessionMenu sessions={recentSessions} error={recent.error} currentId={id} onOpenList={showList}
+          onOpen={(sessionId) => openHarnessSessions(recentSessions.find((item) => item.id === sessionId)?.target ?? { id: sessionId })}>
           <Button type="button" variant="ghost" size="bare" className="harness-thread-title" data-testid="harness-title-switcher" title={title}>
             {titleLine}
           </Button>

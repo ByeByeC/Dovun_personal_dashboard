@@ -5,7 +5,7 @@ import type { View } from '../lib/api.js';
 import { parseSettingsCategory, settingsHash, type SettingsCategory } from '../components/settings/settings-categories.js';
 import { harnessSessionsHash, type HarnessSessionTarget } from '../lib/harness-navigation.js';
 
-const validViews: View[] = ['board', 'quadrant', 'chat', 'topics', 'inbox', 'settings', 'trash', 'changes', 'today', 'search', 'tags', 'archived', 'more', 'connections', 'proposals', 'knowledge', 'library', 'skills', 'runs', 'worktrees', 'reviews', 'plan', 'focus', 'stats', 'learning', 'reading', 'personal'];
+const validViews: View[] = ['board', 'quadrant', 'chat', 'topics', 'inbox', 'settings', 'trash', 'changes', 'today', 'search', 'tags', 'archived', 'connections', 'proposals', 'knowledge', 'library', 'skills', 'runs', 'worktrees', 'reviews', 'plan', 'focus', 'stats', 'learning', 'reading', 'personal'];
 const knowledgeSections = ['materials', 'memories', 'brief', 'search', 'tree', 'graph', 'extractions'] as const;
 export type KnowledgeSection = (typeof knowledgeSections)[number];
 
@@ -82,7 +82,11 @@ export function useHashRoute(guard?: RefObject<HashGuard>) {
       protect: (previous, next) => guard.current(previous, next),
       url: hash => window.location.pathname + window.location.search + hash,
     });
-    const sync = controller ? controller.sync : () => setState(readHashLocation());
+    const sync = () => {
+      // 旧 #/more 导航地图已移除：首段为 more 时（含 query/额外路径）用 replace 回到今天，避免 Back 再回到旧地图。
+      if (hashPath().split('/')[0] === 'more') { applyHash('/today', 'replace'); return; }
+      if (controller) controller.sync(); else setState(readHashLocation());
+    };
     sync();
     window.addEventListener('hashchange', sync);
     window.addEventListener('popstate', sync);

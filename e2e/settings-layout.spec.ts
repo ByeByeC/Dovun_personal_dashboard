@@ -72,14 +72,16 @@ test.describe('桌面', () => {
     await expect(page.getByRole('dialog').getByRole('heading', { name: '备份与恢复' })).toBeVisible();
   });
 
-  test('头部只有一行：标签、AI 助手和关闭', async ({ page }) => {
+  test('头部只有关闭和当前视图标题，不提供顶部三选项或 AI 助手', async ({ page }) => {
     await page.goto('/#/settings/local');
     const dialog = page.getByRole('dialog', { name: '设置' });
     await expect(dialog.getByRole('region', { name: '主控与电脑设置' })).toBeVisible();
-    const tabs = dialog.getByRole('navigation', { name: '工作区设置导航' });
-    const assistant = dialog.getByRole('button', { name: 'AI 助手', exact: true });
+    await expect(dialog.getByRole('navigation', { name: '工作区设置导航' })).toHaveCount(0);
+    await expect(dialog.getByRole('button', { name: 'AI 助手', exact: true })).toHaveCount(0);
     const close = dialog.getByRole('button', { name: '关闭', exact: true });
-    const boxes = await Promise.all([tabs, assistant, close].map((item) => item.boundingBox()));
+    const title = dialog.locator('.workspace-modal-title');
+    await expect(title).toHaveText('设置');
+    const boxes = await Promise.all([close, title].map((item) => item.boundingBox()));
     for (const box of boxes) expect(box).not.toBeNull();
     const centers = boxes.map((box) => box!.y + box!.height / 2);
     for (const center of centers) expect(Math.abs(center - centers[0])).toBeLessThan(4);
@@ -89,10 +91,14 @@ test.describe('桌面', () => {
     await dialog.getByRole('region', { name: '主控与电脑设置' }).scrollIntoViewIfNeeded();
     await screenshot(page, 'desktop-local-orchestration');
 
-    await tabs.getByRole('button', { name: '回收站', exact: true }).click();
+    const sidebar = page.locator('.app-sidebar');
+    await sidebar.getByRole('button', { name: '回收站', exact: true }).click();
     await expect(page).toHaveURL(/#\/trash$/);
     await expect(page.getByRole('dialog', { name: '回收站' })).toBeVisible();
-    await page.getByRole('dialog').getByRole('button', { name: '关闭', exact: true }).click();
+    await sidebar.getByRole('button', { name: '变更历史', exact: true }).click();
+    await expect(page).toHaveURL(/#\/changes$/);
+    await expect(page.getByRole('dialog', { name: '变更历史' })).toBeVisible();
+    await page.getByRole('dialog', { name: '变更历史' }).getByRole('button', { name: '关闭', exact: true }).click();
     await expect(page.getByRole('dialog')).toHaveCount(0);
   });
 
@@ -180,16 +186,19 @@ test.describe('手机', () => {
     await expect(page.getByRole('dialog').getByTestId('settings-category-list')).toBeVisible();
   });
 
-  test('AI 助手按钮不遮挡头部，最后一个控件能滚到按钮上方', async ({ page }) => {
+  test('手机弹层头部主导航按钮与滚动内容分开，旧浮动助手入口不存在', async ({ page }) => {
     await page.goto('/#/settings/data');
     const dialog = page.getByRole('dialog');
     await expect(dialog.getByRole('heading', { name: '备份与恢复' })).toBeVisible();
-    const fab = dialog.getByTestId('workspace-assistant-fab');
-    await expect(fab).toBeVisible();
-    await expect(fab).toHaveAccessibleName('AI 助手');
+    await expect(page.getByTestId('workspace-assistant-fab')).toHaveCount(0);
+    const nav = dialog.getByRole('button', { name: '主导航', exact: true });
+    await expect(nav).toBeVisible();
+    await expect.poll(async () => (await nav.boundingBox())?.width ?? 0).toBeGreaterThanOrEqual(44);
+    const navBox = (await nav.boundingBox())!;
+    expect(navBox.width).toBeGreaterThanOrEqual(44);
+    expect(navBox.height).toBeGreaterThanOrEqual(44);
     const header = (await dialog.locator('header').first().boundingBox())!;
-    const pill = (await fab.boundingBox())!;
-    expect(pill.y).toBeGreaterThan(header.y + header.height);
+    expect(header.height).toBeLessThanOrEqual(60);
 
     for (const category of ['model', 'local', 'ui']) {
       await page.goto(`/#/settings/${category}`);
@@ -199,8 +208,9 @@ test.describe('手机', () => {
       await scroller.evaluate((node) => { node.scrollTop = node.scrollHeight; });
       const lastButton = page.getByTestId('settings-category').getByRole('button').last();
       const box = (await lastButton.boundingBox())!;
-      const pillBox = (await page.getByTestId('workspace-assistant-fab').boundingBox())!;
-      expect(box.y + box.height, category).toBeLessThanOrEqual(pillBox.y);
+      const scrollerBox = (await scroller.boundingBox())!;
+      expect(box.y + box.height, category).toBeLessThanOrEqual(scrollerBox.y + scrollerBox.height + 1);
+      await expect(page.getByTestId('workspace-assistant-fab')).toHaveCount(0);
     }
   });
 

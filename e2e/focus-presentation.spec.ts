@@ -1,4 +1,5 @@
 import { test, expect } from './fixtures.js';
+import { openAssistantFromNavigation } from './shell-actions.js';
 import { e2eDatabase, resetE2eDatabase } from './database.js';
 
 test.beforeEach(async ({ page }) => {
@@ -43,7 +44,7 @@ test('打开 AI 助手会关掉专注侧栏', async ({ page }, testInfo) => {
   await page.getByRole('navigation', { name: '主导航' }).getByRole('button', { name: '专注', exact: true }).click();
   await page.getByRole('button', { name: '缩小回原页面' }).click();
   await expect(page.locator('.accessory-pane').getByTestId('focus-page')).toHaveAttribute('data-presentation', 'side');
-  await page.getByRole('button', { name: '打开 AI 助手', exact: true }).click();
+  await openAssistantFromNavigation(page);
   await expect(page.getByTestId('focus-page')).toBeHidden();
   await expect(page.getByTestId('ai-assistant')).toHaveAttribute('data-presentation', 'side');
 });

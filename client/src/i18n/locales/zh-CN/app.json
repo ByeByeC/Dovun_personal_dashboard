@@ -133,7 +133,10 @@
     "expandSheet": "展开抽屉",
     "collapseSheet": "收回抽屉",
     "hasDraft": "有未发送草稿",
-    "askAssistant": "问 AI"
+    "askAssistant": "问 AI",
+    "taskDetail": "任务详情",
+    "closeTask": "关闭任务详情",
+    "closeAssistant": "关闭 AI 助手"
   },
   "nav": {
     "inbox": "收集箱",

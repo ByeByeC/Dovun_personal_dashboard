@@ -104,7 +104,7 @@ export function TopicListPage({ topics, topicsLoading, selectedTopicId, onSelect
       <header className="dovun-page-header flex flex-wrap items-center justify-between gap-4">
         <PageNavButton />
         <div className="min-w-0 flex-1 basis-40">
-          <h1 className="text-lg font-semibold tracking-tight">{t('topicList.title')}</h1>
+          <h1 tabIndex={-1} data-page-title className="text-lg font-semibold tracking-tight">{t('topicList.title')}</h1>
           <p className="mt-0.5 text-xs text-muted-foreground">{t('topicList.subtitle')}</p>
         </div>
         <div className="flex shrink-0 items-center gap-1">

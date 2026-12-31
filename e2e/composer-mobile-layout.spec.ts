@@ -1,4 +1,5 @@
 import { test, expect, type Page } from './fixtures.js';
+import { openAssistantFromNavigation } from './shell-actions.js';
 import type { Locator } from '@playwright/test';
 import { e2eDatabase, resetE2eDatabase } from './database.js';
 
@@ -78,7 +79,7 @@ test.describe('手机内置助手的专注编辑', () => {
       // Cover the standalone assistant and the assistant opened from a workspace page.
       await page.goto(isStudy ? '/#/inbox' : '/#/chat');
       if (isStudy) {
-        await page.getByRole('button', { name: '打开 AI 助手', exact: true }).tap();
+        await openAssistantFromNavigation(page);
         await page.getByTestId('assistant-more-actions').tap();
         await page.getByRole('menuitem', { name: title, exact: true }).tap();
       }

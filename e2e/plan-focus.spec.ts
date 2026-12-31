@@ -171,7 +171,8 @@ test('月视图拖到另一天保留时分', async ({ page, request }) => {
 });
 
 test('暗色模式下规划页和专注页使用主题色', async ({ page }, testInfo) => {
-  await page.goto(testInfo.project.name === 'mobile' ? '/#/more' : '/#/plan');
+  await page.goto(testInfo.project.name === 'mobile' ? '/#/today' : '/#/plan');
+  if (testInfo.project.name === 'mobile') await page.getByRole('button', { name: '主导航', exact: true }).click();
   await page.getByRole('button', { name: '切换主题' }).click();
   await page.getByRole('menuitem', { name: '深色' }).click();
   await expect(page.locator('html')).toHaveClass(/dark/);
@@ -190,7 +191,7 @@ test('暗色模式下规划页和专注页使用主题色', async ({ page }, tes
   expect(focusFills).toEqual([]);
 });
 
-test('375px 周视图可横滑，专注芯片在悬浮按钮上方', async ({ page }) => {
+test('375px 周视图可横滑，专注芯片留在安全角落且没有悬浮助手按钮', async ({ page }) => {
   await page.setViewportSize({ width: 375, height: 800 });
   await page.goto('/#/plan');
   await page.getByRole('button', { name: '日', exact: true }).click();
@@ -211,10 +212,13 @@ test('375px 周视图可横滑，专注芯片在悬浮按钮上方', async ({ pa
   const chip = page.getByTestId('focus-chip');
   await expect(chip).toBeVisible();
   const chipBox = await chip.boundingBox();
-  const assistantButton = page.getByRole('button', { name: '打开 AI 助手', exact: true });
-  const buttonBox = await assistantButton.boundingBox();
-  if (!chipBox || !buttonBox) throw new Error('芯片或悬浮按钮没有布局');
-  expect(chipBox.y + chipBox.height).toBeLessThanOrEqual(buttonBox.y + 1);
+  if (!chipBox) throw new Error('芯片没有布局');
+  const viewport = page.viewportSize()!;
+  expect(chipBox.x).toBeGreaterThanOrEqual(0);
+  expect(chipBox.x + chipBox.width).toBeLessThanOrEqual(viewport.width + 1);
+  expect(chipBox.y + chipBox.height).toBeLessThanOrEqual(viewport.height + 1);
+  await expect(page.locator('.mobile-global-assistant')).toHaveCount(0);
+  await expect(page.getByRole('button', { name: '打开 AI 助手', exact: true })).toHaveCount(0);
 });
 });
 

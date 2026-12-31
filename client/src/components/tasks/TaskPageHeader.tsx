@@ -28,7 +28,7 @@ export function TaskPageHeader({ leading,title, className, testId, compactTitle,
       <PageNavButton />
       <div className="min-w-0 flex-1 space-y-1">
         {eyebrow}
-        <h1 className={cn('text-xl font-semibold tracking-tight', !wrap && 'truncate')} title={title}>{title}</h1>
+        <h1 tabIndex={-1} data-page-title className={cn('text-xl font-semibold tracking-tight', !wrap && 'truncate')} title={title}>{title}</h1>
         {titleDetail}
       </div>
       <div className="ml-auto flex shrink-0 items-center gap-1">

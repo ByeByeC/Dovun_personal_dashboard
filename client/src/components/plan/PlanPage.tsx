@@ -7,7 +7,6 @@ import { NativeSelect } from '@/components/ui/native-select.js';
 import { useTranslation } from 'react-i18next';
 import { usePageContext } from '@/lib/assistant-context.js';
 import { useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type Ref } from 'react';
-import { createPortal } from 'react-dom';
 import { DndContext, DragOverlay, MouseSensor, TouchSensor, useDraggable, useDroppable, useSensor, useSensors, type DragEndEvent, type DragMoveEvent, type DragStartEvent, type DragOverEvent, type CollisionDetection } from '@dnd-kit/core';
 import type { Tag, Task, Topic } from '@/lib/api.js';
 import { useMediaQuery } from '@/hooks/useMediaQuery.js';
@@ -37,7 +36,7 @@ import { loadPlanLaneOrders, movePlanLaneOrder, planLaneOrderLimit, savePlanLane
 import { PanelHeader, PanelNav } from '@/components/ui/panel-header.js';
 import { TaskPageHeader } from '@/components/tasks/TaskPageHeader.js';
 import { DropdownMenuCheckboxItem, DropdownMenuItem, DropdownMenuSeparator } from '@/components/ui/dropdown-menu.js';
-import { MobilePlanDock, MobilePlanNotice, MobilePlanTraySheet } from './MobilePlanTray.js';
+import { MobilePlanNotice, MobilePlanStagingPanel } from './MobilePlanTray.js';
 import { addStagedTask, mobileTrayTasks, stagedDropAcknowledged } from '@/lib/plan-staging.js';
 
 const narrowOverlayModifiers = [clampPlanDragOverlay];
@@ -419,7 +418,6 @@ export function PlanPage({ fromAgenda,topics, onOpen, onToggle, onSave, onCreate
   const [trayOpen, setTrayOpen] = useState(() => window.matchMedia('(min-width: 1360px)').matches && !detailOpen);
   const [mobileTrayOpen, setMobileTrayOpen] = useState(false);
   const [stagedIds, setStagedIds] = useState<string[]>([]);
-  const [dockHidden, setDockHidden] = useState(false);
   const planRoot = useRef<HTMLDivElement>(null);
   const mobileEntry = useRef<HTMLButtonElement>(null);
   const dockLayoutScroll = useRef<PlanScrollSnapshot | null>(null);
@@ -445,13 +443,16 @@ export function PlanPage({ fromAgenda,topics, onOpen, onToggle, onSave, onCreate
   const [laneDrop, setLaneDrop] = useState<PlanLaneDrop | null>(null);
   const [preview, setPreview] = useState<{ task: Task; patch: SchedulePatch } | null>(null);
   const [creating, setCreating] = useState<ScheduleValue | null>(()=>fromAgenda?.create&&!restoredView?newSchedule(anchor):null);
+  const [arranging, setArranging] = useState<{ taskId: string; value: ScheduleValue } | null>(null);
+  const [arrangingBusy, setArrangingBusy] = useState(false);
+  const [arrangeFailure, setArrangeFailure] = useState('');
   const readJourney = (): PlanView => {
     const scroll: PlanView['scroll'] = {};
     for (const region of planScrollRegions) {
       const node = planRoot.current?.querySelector(`[data-testid="${region}"]`);
       if (node) scroll[region] = { top: Math.max(0, node.scrollTop), left: node.scrollLeft };
     }
-    return { ...view.current, completed: showCompleted, trayOpen, mobileTrayOpen, dockHidden, trayFilter, stagedIds, scroll };
+    return { ...view.current, completed: showCompleted, trayOpen, mobileTrayOpen, trayFilter, stagedIds, scroll };
   };
   useImperativeHandle(journeyRef, () => readJourney);
   const restoringJourney = useRef<PlanView | null>(null);
@@ -461,7 +462,6 @@ export function PlanPage({ fromAgenda,topics, onOpen, onToggle, onSave, onCreate
     if (restoredView.completed !== undefined) setShowCompleted(restoredView.completed);
     setTrayOpen(restoredView.trayOpen ?? false);
     setMobileTrayOpen(restoredView.mobileTrayOpen ?? false);
-    setDockHidden(restoredView.dockHidden ?? false);
     setTrayFilter(restoredView.trayFilter ?? 'unplanned');
     setStagedIds(restoredView.stagedIds ?? []);
   }, [restoredView?.key]);
@@ -481,7 +481,7 @@ export function PlanPage({ fromAgenda,topics, onOpen, onToggle, onSave, onCreate
   }, [anchor, mode, restoredView?.key, visible]);
   useLayoutEffect(() => {
     if (visible && !restoringJourney.current) onViewChange?.(readJourney());
-  }, [anchor, mode, list, showCompleted, trayOpen, mobileTrayOpen, dockHidden, trayFilter, stagedIds]);
+  }, [anchor, mode, list, showCompleted, trayOpen, mobileTrayOpen, trayFilter, stagedIds]);
   const journeyScrollTimer = useRef<number | undefined>(undefined);
   const publishJourney = useRef(() => {});
   publishJourney.current = () => { if (visible && !restoringJourney.current) onViewChange?.(readJourney()); };
@@ -552,23 +552,30 @@ export function PlanPage({ fromAgenda,topics, onOpen, onToggle, onSave, onCreate
   // IDs (not stale task copies) are staged. A conflict refresh supplies the latest
   // revision/fields to the next deliberate drop. Tasks deleted or completed elsewhere
   // are no longer draggable; the shared task query is the authority for availability.
+  useEffect(() => {
+    if (!trayQuery.data) return;
+    const openIds = new Set(trayQuery.data.filter(task => task.status !== 'done').map(task => task.id));
+    setStagedIds(current => {
+      const next = current.filter(id => openIds.has(id));
+      return next.length === current.length ? current : next;
+    });
+  }, [trayQuery.data]);
   const stagedTasks = useMemo(() => stagedIds.flatMap(id => {
     const task = trayQuery.data?.find(item => item.id === id && item.status !== 'done');
     return task ? [task] : [];
   }), [stagedIds, trayQuery.data]);
-  const dockVisible = narrow && visible && !dockHidden && stagedTasks.length > 0;
-  const dockRows = Math.min(3, stagedTasks.length);
   const positionKey = useRef('');
   positionKey.current = `${mode}:${anchor}:${dayGrid}`;
   const rememberLayoutScroll = () => { dockLayoutScroll.current = capturePlanScroll(planRoot.current); };
-  const closeMobileTray = () => setMobileTrayOpen(false);
-  const openMobileTray = () => setMobileTrayOpen(true);
-  const hideDock = () => {
+  const closeMobileTray = () => {
     rememberLayoutScroll();
-    setDockHidden(true);
-    mobileEntry.current?.focus({ preventScroll: true });
+    setMobileTrayOpen(false);
+    requestAnimationFrame(() => mobileEntry.current?.focus({ preventScroll: true }));
   };
-  const restoreDock = () => { rememberLayoutScroll(); setDockHidden(false); closeMobileTray(); };
+  const toggleMobileTray = () => {
+    rememberLayoutScroll();
+    setMobileTrayOpen(open => !open);
+  };
   const removeStaged = (id: string) => { rememberLayoutScroll(); setStagedIds(current => current.filter(item => item !== id)); };
   useLayoutEffect(() => {
     if (!dockLayoutScroll.current) return;
@@ -600,6 +607,35 @@ export function PlanPage({ fromAgenda,topics, onOpen, onToggle, onSave, onCreate
       return result;
     } catch { /* Shared writer displays errors and refreshes version conflicts. */ return undefined; }
     finally { saveLock.current = false; setSaving(false); }
+  };
+  const arrangeRequiredError = (value: ScheduleValue) => !value.dueDate && !value.scheduledStart ? t('staging.scheduleRequired') : scheduleError(value);
+  const openArrange = (task: Task) => {
+    const start = task.scheduledStart ?? `${anchor}T09:00`;
+    setArrangeFailure('');
+    setArranging({ taskId: task.id, value: {
+      dueDate: start.slice(0, 10),
+      scheduledStart: start,
+      scheduledEnd: task.scheduledEnd ?? addMinutes(start, task.estimatedMinutes ?? 60),
+    } });
+  };
+  const confirmArrange = async () => {
+    if (!arranging || arrangingBusy) return;
+    const validation = arrangeRequiredError(arranging.value);
+    if (validation) return;
+    const task = trayQuery.data?.find(item => item.id === arranging.taskId);
+    if (!task) { setArranging(null); return; }
+    setArrangeFailure('');
+    setArrangingBusy(true);
+    const patch: SchedulePatch = { ...arranging.value };
+    const result = await save(task, patch);
+    setArrangingBusy(false);
+    if (stagedDropAcknowledged(task.id, patch, result)) {
+      setStagedIds(current => current.filter(id => id !== task.id));
+      setArranging(null);
+      setArrangeFailure('');
+    } else {
+      setArrangeFailure(t('staging.saveFailed'));
+    }
   };
   const onDragStart = (event: DragStartEvent) => {
     // Mouse drags: dnd-kit already swallows the click that follows the drop. Only a touch drag needs the 400ms guard and must stop native panning.
@@ -673,7 +709,7 @@ export function PlanPage({ fromAgenda,topics, onOpen, onToggle, onSave, onCreate
   const overlayDate = dragging ? (preview?.patch.dueDate ?? scheduleDateKey(dragging)) : null;
   const overlayDetail = !dragging ? null : narrow ? (overlayDate ? t('plan.movePreview', { date: formatPlanDay(overlayDate, intlLocale()), weekday: t(`weekday.${weekdayIdOf(overlayDate)}.short`) }) : null) : scheduleLabel({ ...dragging, ...preview?.patch });
   return <DndContext sensors={sensors} autoScroll={planAutoScroll(mode, narrow, dragging)} collisionDetection={collisionDetection} onDragStart={onDragStart} onDragMove={onDragMove} onDragOver={showCandidate} onDragEnd={onDragEnd} onDragCancel={onDragCancel}>
-    <div ref={planRoot} onScrollCapture={recordJourneyScroll} data-testid="plan-page" data-staging={dockVisible || undefined} style={dockVisible ? { '--plan-dock-rows': dockRows } as CSSProperties : undefined} className="plan-page plan-v2 dovun-task-page-frame mx-auto">
+    <div ref={planRoot} onScrollCapture={recordJourneyScroll} data-testid="plan-page" className="plan-page plan-v2 dovun-task-page-frame mx-auto">
       <TaskPageHeader title={t('plan.title')} onNewTask={addAtAnchor}
         navigation={onReturnToChat && <PanelNav back={{ className: 'min-h-11 min-w-11', label: t('app:shell.returnToChat'), onClick: onReturnToChat }} />}
         more={<FilterMenu label={t('plan.moreActions')} count={0} triggerRef={moreTrigger} open={moreOpen} onOpenChange={setMoreOpen}>
@@ -696,7 +732,7 @@ export function PlanPage({ fromAgenda,topics, onOpen, onToggle, onSave, onCreate
           </Surface>
         </div>
         <div className="plan-period-tools">
-          {narrow ? <MobilePlanNotice count={mobileTasks.unplanned.length} overdue={mobileTasks.overdue.length > 0} hiddenCount={dockHidden ? stagedTasks.length : 0} stagedCount={stagedTasks.length} entry={mobileEntry} onOpen={openMobileTray} open={mobileTrayOpen} /> : <div className="plan-notice" data-testid="plan-notice">
+          {narrow ? (visible ? <MobilePlanNotice count={mobileTasks.unplanned.length} overdue={mobileTasks.overdue.length > 0} stagedCount={stagedTasks.length} entry={mobileEntry} onOpen={toggleMobileTray} open={mobileTrayOpen} /> : null) : <div className="plan-notice" data-testid="plan-notice">
             <Button variant="row" size="bare" className="plan-queue-button" aria-expanded={trayOpen} aria-controls="plan-task-tray" onClick={() => setTrayOpen(!trayOpen)}><Inbox />{t('plan.trayEntry')} <Badge variant="secondary">{unplannedCount}</Badge><ChevronRight /></Button>
             {overdue && <span className="plan-notice-overdue" title={overdue.task.title}><Badge variant="outline" className="text-destructive">{t('plan.overdueDays', { count: overdue.days })}</Badge><span className="truncate">{overdue.task.title}</span></span>}
           </div>}
@@ -713,6 +749,10 @@ export function PlanPage({ fromAgenda,topics, onOpen, onToggle, onSave, onCreate
         {overlap.move && <Button size="sm" disabled={disabled} onClick={()=>{if (overlap.move) void save(movedTask,overlap.move)}}>{t('app:porcelain.tryLater',{time:formatTime(overlap.move.scheduledStart)})}</Button>}
         <Button size="sm" variant="ghost" onClick={()=>setLastMove(undefined)}>{t('app:porcelain.keepBoth')}</Button>
       </Surface>}
+      {narrow && visible && mobileTrayOpen && <MobilePlanStagingPanel staged={stagedTasks} unplanned={mobileTasks.unplanned} overdue={mobileTasks.overdue} today={today} busy={disabled}
+        onClose={closeMobileTray} onRemove={removeStaged} onArrange={openArrange}
+        onStage={task => { rememberLayoutScroll(); setStagedIds(current => addStagedTask(current, task.id)); }}
+        renderDrag={(task, children) => <DragTask key={task.id} task={task} instance="staged" staged busy={disabled} className="plan-mobile-drag-row">{children}</DragTask>} />}
       {error ? <p role="alert" className="text-destructive">{error.message}</p> : planned.isLoading || trayQuery.isLoading ? <p className="py-12 text-center text-muted-foreground">{t('shared.loadingTasks')}</p> : <div className="plan-layout" data-tray-open={!narrow && trayOpen || undefined}>
         <div className="min-w-0">
           <TimeBandLoadError />
@@ -723,7 +763,7 @@ export function PlanPage({ fromAgenda,topics, onOpen, onToggle, onSave, onCreate
               </Button>
               <PlanAgendaList tasks={tasks} day={day} today={today} now={now} focus={focusMarks} label={day} onOpen={onOpen}/>
             </section>)}
-          </div> : phoneDay && !dayGrid ? <PlanAgendaList tasks={tasks} day={anchor} today={today} now={now} focus={focusMarks} label={headerTitle} onOpen={onOpen} onShowGrid={() => chooseDayGrid(true)} /> : mode !== 'month' ? <Timeline key={`${mode}:${days[0]}`} days={days} tasks={tasks} baseTasks={planned.data ?? []} today={today} now={now} anchor={anchor} onEditBands={openBands} busy={disabled} bands={showBands ? timeBands.data?.bands ?? [] : []} allDayOpen={allDayOpen} onAllDayOpen={(open) => { setAllDayOpen(open); localStorage.setItem('dovun.plan.allDayOpen', String(open)); }} onOpen={onOpen} onToggle={onToggle} onCreate={setCreating} detailOpen={detailOpen || (narrow && mobileTrayOpen)} focus={focusMarks} activeTaskId={activeTaskId} skipClick={skipClick} manualOrders={manualOrders} laneDrop={laneDrop} /> : <div data-testid="month-horizontal-scroll" className="plan-month-scroll overflow-x-auto max-sm:overflow-visible"><div className="min-w-[560px] max-sm:min-w-0">
+          </div> : phoneDay && !dayGrid ? <PlanAgendaList tasks={tasks} day={anchor} today={today} now={now} focus={focusMarks} label={headerTitle} onOpen={onOpen} onShowGrid={() => chooseDayGrid(true)} /> : mode !== 'month' ? <Timeline key={`${mode}:${days[0]}`} days={days} tasks={tasks} baseTasks={planned.data ?? []} today={today} now={now} anchor={anchor} onEditBands={openBands} busy={disabled} bands={showBands ? timeBands.data?.bands ?? [] : []} allDayOpen={allDayOpen} onAllDayOpen={(open) => { setAllDayOpen(open); localStorage.setItem('dovun.plan.allDayOpen', String(open)); }} onOpen={onOpen} onToggle={onToggle} onCreate={setCreating} detailOpen={detailOpen} focus={focusMarks} activeTaskId={activeTaskId} skipClick={skipClick} manualOrders={manualOrders} laneDrop={laneDrop} /> : <div data-testid="month-horizontal-scroll" className="plan-month-scroll overflow-x-auto max-sm:overflow-visible"><div className="min-w-[560px] max-sm:min-w-0">
             <div className="plan-month-weekdays grid grid-cols-7">{weekdayIds.map((day) => <div key={day}>{t(`weekday.${day}.narrow`)}</div>)}</div>
             <div className="grid grid-cols-7">{days.map((day) => {
               const items = tasks.filter((task) => occursOn(task, day)).sort((a, b) => (a.scheduledStart ?? '').localeCompare(b.scheduledStart ?? '') || a.id.localeCompare(b.id));
@@ -766,14 +806,23 @@ export function PlanPage({ fromAgenda,topics, onOpen, onToggle, onSave, onCreate
         </aside>}
       </div>}
     </div>
-    {/* Keep the fixed dock outside the scrollable main's inline-size container. A
-        React portal preserves the real DndContext and the shell's floating layers. */}
-    {dockVisible && !mobileTrayOpen && !detailOpen && createPortal(<MobilePlanDock tasks={stagedTasks} busy={disabled} agenda={phoneDay && !dayGrid} onOpen={openMobileTray} onHide={hideDock}
-      renderDrag={(task, children) => <DragTask key={task.id} task={task} instance="staged" staged busy={disabled} className="plan-mobile-drag-row">{children}</DragTask>} />, planRoot.current?.closest('.dovun-workspace') ?? document.body)}
-    {narrow && visible && <MobilePlanTraySheet open={mobileTrayOpen} staged={stagedTasks} unplanned={mobileTasks.unplanned} overdue={mobileTasks.overdue} today={today} dockHidden={dockHidden} busy={disabled}
-      onClose={closeMobileTray} onRestore={restoreDock} onStage={task => { rememberLayoutScroll(); setStagedIds(current => addStagedTask(current, task.id)); }} onRemove={removeStaged} opener={mobileEntry} />}
     <DragOverlay modifiers={narrow ? narrowOverlayModifiers : undefined} style={narrow ? (dragData.current?.staged ? stagedOverlayStyle : narrowOverlayStyle) : undefined}>{dragging && <Surface as="div" tone="input" data-testid="plan-drag-overlay" className={cn('glass-control rounded-lg px-3 py-2 text-sm shadow-lg', narrow ? 'max-w-[calc(100vw-16px)]' : 'max-w-64')}><p className="truncate">{dragging.title}</p>{overlayDetail ? <p className={cn('text-xs text-muted-foreground', narrow && 'whitespace-nowrap')}>{overlayDetail}</p> : null}</Surface>}</DragOverlay>
     <TimeBandDialog open={bandsOpen} onOpenChange={setBandsOpen} returnFocusRef={bandTrigger} />
+    <Dialog open={Boolean(arranging)} onOpenChange={open => { if (!open && !arrangingBusy) { setArranging(null); setArrangeFailure(''); } }}>
+      <DialogContent surface="glass" className="max-h-[90dvh] overflow-y-auto" onPointerDownOutside={keepSchedulePickerOpen} onInteractOutside={keepSchedulePickerOpen} onFocusOutside={keepSchedulePickerOpen} onCloseAutoFocus={event => { event.preventDefault(); requestAnimationFrame(() => mobileEntry.current?.focus({ preventScroll: true })); }}>
+        <DialogHeader><DialogTitle>{t('staging.scheduleTitle')}</DialogTitle><DialogDescription>{t('staging.scheduleDescription')}</DialogDescription></DialogHeader>
+        {arranging && (() => {
+          const required = arrangeRequiredError(arranging.value);
+          return <form className="space-y-3" onSubmit={event => { event.preventDefault(); void confirmArrange(); }}>
+            <p className="text-sm font-medium break-words">{trayQuery.data?.find(item => item.id === arranging.taskId)?.title}</p>
+            <ScheduleFields value={arranging.value} onChange={value => { setArrangeFailure(''); setArranging(current => current ? { ...current, value } : current); }} disabled={arrangingBusy} />
+            {!arranging.value.scheduledStart && !arranging.value.dueDate && required && <p role="alert" className="text-sm text-destructive">{required}</p>}
+            {arrangeFailure && <p role="alert" className="text-sm text-destructive">{arrangeFailure}</p>}
+            <div className="flex justify-end gap-2"><Button type="button" variant="outline" disabled={arrangingBusy} onClick={() => { setArranging(null); setArrangeFailure(''); }}>{t('shared.cancel')}</Button><Button type="submit" disabled={arrangingBusy || Boolean(required)}>{arrangingBusy ? t('staging.saving') : t('staging.scheduleConfirm')}</Button></div>
+          </form>;
+        })()}
+      </DialogContent>
+    </Dialog>
     {creating && <CreateScheduledTask initial={creating} topics={topics} onClose={() => setCreating(null)} onCreate={onCreate} />}
     <Dialog open={pickingDate} onOpenChange={(open) => { if (!open) setPickingDate(false); }}>
       <DialogContent surface="glass" className="max-w-xs" onCloseAutoFocus={event => { event.preventDefault(); dateTrigger.current?.focus({ preventScroll: true }); }}>

@@ -1,4 +1,5 @@
 import { test, expect } from './fixtures.js';
+import { openAssistantFromNavigation } from './shell-actions.js';
 import { e2eDatabase, resetE2eDatabase } from './database.js';
 import { mkdir } from 'node:fs/promises';
 
@@ -111,7 +112,7 @@ test('library menus do not open rows, mobile folder menus stay singular and work
   await page.keyboard.press('ArrowDown');
   await expect(page.getByRole('menuitem', { name: '重命名', exact: true })).toBeFocused();
   await page.keyboard.press('Escape');
-  await page.getByRole('button', { name: '打开 AI 助手', exact: true }).click();
+  await openAssistantFromNavigation(page);
   await expect(page.getByRole('textbox', { name: '向 AI 提问', exact: true })).toBeFocused();
   await row.getByRole('button', { name: '更多 公共控件验收资料', exact: true }).click();
   await page.getByRole('menuitem', { name: '重命名', exact: true }).click();

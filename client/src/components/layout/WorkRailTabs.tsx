@@ -3,14 +3,15 @@ import { CloseIconButton } from '@/components/ui/nav-buttons.js';
 import { PanelNav } from '@/components/ui/panel-header.js';
 import { useTranslation } from 'react-i18next';
 import { Button } from '@/components/ui/button.js';
+import { PageNavButton } from '@/components/layout/page-nav.js';
 
 type RailTab = 'task' | 'assistant';
 /** On phones the rail is a bottom sheet whose grip the drawer itself renders above this header; the header stays a drag target. */
-export function WorkRailTabs({ active, hasDraft, onSelect, onClose, returnsToChat, sheetDrag }: { active: RailTab; hasDraft: boolean; onSelect: (tab: RailTab) => void; onClose: () => void; returnsToChat?: boolean; sheetDrag?: boolean }) {
+export function WorkRailTabs({ active, hasDraft, onSelect, onClose, returnsToChat, sheetDrag, showMainNav = false }: { active: RailTab; hasDraft: boolean; onSelect: (tab: RailTab) => void; onClose: () => void; returnsToChat?: boolean; sheetDrag?: boolean; showMainNav?: boolean }) {
   const { t } = useTranslation('app');
   const tabs = [{ key: 'task', icon: FileText }, { key: 'assistant', icon: Sparkles }] as const;
   return <header className="dovun-rail-header" data-task-sheet-drag={sheetDrag ? '' : undefined}>
-    {returnsToChat ? <PanelNav back={{ className: 'dovun-rail-close', label: t('shell.returnToChat'), onClick: onClose }} /> : <CloseIconButton className="dovun-rail-close" label={t('workRail.close')} onClick={onClose} />}
+    {returnsToChat ? <PanelNav back={{ className: 'dovun-rail-close', label: t('shell.returnToChat'), onClick: onClose }} /> : <CloseIconButton className="dovun-rail-close" label={active === 'assistant' ? t('workRail.closeAssistant') : t('workRail.closeTask')} onClick={onClose} />}
     <div className="dovun-rail-tabs" role="tablist" aria-label={t('workRail.title')}>
       {tabs.map(({ key, icon: Icon }, index) => <Button key={key} id={`work-rail-tab-${key}`} variant="tab" size="bare" role="tab" aria-label={t(`workRail.${key}`)} aria-selected={active === key} aria-controls={`work-rail-panel-${key}`} tabIndex={active === key ? 0 : -1} onClick={() => onSelect(key)} onKeyDown={event => {
         if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
@@ -19,5 +20,16 @@ export function WorkRailTabs({ active, hasDraft, onSelect, onClose, returnsToCha
         onSelect(next); document.getElementById(`work-rail-tab-${next}`)?.focus();
       }}><Icon className="size-4" />{t(`workRail.${key}`)}{key === 'assistant' && hasDraft && active !== key && <span className="size-1.5 rounded-full bg-primary" aria-label={t('workRail.hasDraft')} />}</Button>)}
     </div>
+    {showMainNav && <PageNavButton className="ml-auto min-h-11 min-w-11" />}
+  </header>;
+}
+
+/** A task opened alone only shows its own header; no assistant tab exists until the assistant is explicitly opened. */
+export function TaskRailHeader({ onClose, returnsToChat, sheetDrag, showMainNav = false }: { onClose: () => void; returnsToChat?: boolean; sheetDrag?: boolean; showMainNav?: boolean }) {
+  const { t } = useTranslation('app');
+  return <header className="dovun-rail-header" data-task-sheet-drag={sheetDrag ? '' : undefined}>
+    {returnsToChat ? <PanelNav back={{ className: 'dovun-rail-close', label: t('shell.returnToChat'), onClick: onClose }} /> : <CloseIconButton className="dovun-rail-close" label={t('workRail.closeTask')} onClick={onClose} />}
+    <h2 className="dovun-rail-title">{t('workRail.taskDetail')}</h2>
+    {showMainNav && <PageNavButton className="ml-auto min-h-11 min-w-11" />}
   </header>;
 }

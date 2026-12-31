@@ -133,7 +133,10 @@
     "expandSheet": "Expand the sheet",
     "collapseSheet": "Collapse the sheet",
     "hasDraft": "Unsent draft",
-    "askAssistant": "Ask AI"
+    "askAssistant": "Ask AI",
+    "taskDetail": "Task details",
+    "closeTask": "Close task details",
+    "closeAssistant": "Close AI assistant"
   },
   "nav": {
     "inbox": "Inbox",

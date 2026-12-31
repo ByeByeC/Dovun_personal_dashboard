@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Activity, BookOpen, CalendarClock, Laptop, Network, PanelLeft, Search } from 'lucide-react';
+import { Activity, BookOpen, CalendarClock, Laptop, Network, Search } from 'lucide-react';
 import { api, ApiError } from '@/lib/api.js';
 import { Button } from '@/components/ui/button.js';
 import { NavIconButton } from '@/components/ui/nav-buttons.js';
+import { PageNavButton } from '@/components/layout/page-nav.js';
 import { ChatComposer } from '@/components/chat/ChatComposer.js';
 import { ConversationShell } from '@/components/chat/ConversationShell.js';
 import { ComposerToolsButton, ConversationSheet } from '@/components/chat/ConversationParts.js';
@@ -266,8 +267,8 @@ function PersonalTimeline({ scope, mobile, openNavigation }: PersonalPageProps) 
       as="section" aria-label={p('title')} presentation="direct" data-mobile-composer={mobile ? '' : undefined}
       data-testid="personal-assistant" className="h-full" scrolled={scrolled}
       header={{
-        title: <h2 className="assistant-v2-title">{p('title')}</h2>,
-        nav: mobile ? { extra: <NavIconButton icon={<PanelLeft />} label={t('app:shell.mainNav')} onClick={openNavigation} /> } : undefined,
+        title: <h2 className="assistant-v2-title" data-page-title>{p('title')}</h2>,
+        nav: mobile ? { extra: <PageNavButton fallback={openNavigation} /> } : undefined,
         actions: (
           <>
             {v2 && <NavIconButton ref={activityTrigger} icon={<Activity />} label={p('activity')} onClick={() => choose('activity')} />}

@@ -1,4 +1,5 @@
 import { test, expect, type Page } from './fixtures.js';
+import { openAssistantFromNavigation } from './shell-actions.js';
 import { e2eDatabase, resetE2eDatabase } from './database.js';
 
 const taskId = 'plan-assistant-rail-task';
@@ -30,7 +31,7 @@ async function openPlan(page: Page) {
 }
 
 async function openAssistant(page: Page) {
-  await page.getByRole('button', { name: '打开 AI 助手', exact: true }).click();
+  await openAssistantFromNavigation(page);
   await expect(page.getByTestId('ai-assistant')).toBeVisible();
   await expect(assistantSeparator(page)).toBeVisible();
 }
@@ -137,6 +138,7 @@ test('task detail and standalone assistant keep separate widths across tabs, clo
   expect(await stored(page, assistantWidthKey)).toBe(String(assistantWidth));
 
   // The Task/AI tabs inside one Planning task rail keep one task width and the task ARIA label.
+  await page.getByRole('button', { name: '问 AI', exact: true }).click();
   await page.getByRole('tab', { name: 'AI 助手', exact: true }).click();
   await expect(page.getByTestId('ai-assistant')).toBeVisible();
   await expect(taskSeparator(page)).toBeVisible();
@@ -148,7 +150,7 @@ test('task detail and standalone assistant keep separate widths across tabs, clo
   await expect(page.getByRole('textbox', { name: '详情', exact: true })).toBeVisible();
   await expect.poll(() => width(page)).toBe(taskWidth);
 
-  await rail(page).getByRole('button', { name: '关闭工作侧栏', exact: true }).click();
+  await rail(page).getByRole('button', { name: '关闭任务详情', exact: true }).click();
   await expect(taskSeparator(page)).toHaveCount(0);
 
   // A new standalone assistant mount uses the assistant preference, not the task width.
@@ -173,7 +175,7 @@ test('task detail and standalone assistant keep separate widths across tabs, clo
 
   // A standalone assistant without a task reuses its own preference and keeps the
   // separator attached to the rail's left edge outside Planning.
-  await rail(page).getByRole('button', { name: '关闭工作侧栏', exact: true }).click();
+  await rail(page).getByRole('button', { name: '关闭任务详情', exact: true }).click();
   await expect(page.getByRole('separator')).toHaveCount(0);
   await openAssistant(page);
   await expect.poll(() => width(page)).toBe(assistantWidth);
@@ -186,7 +188,7 @@ test('task detail and standalone assistant keep separate widths across tabs, clo
   await expect(page.getByTestId('ai-assistant')).toBeVisible();
   await expect(page.getByRole('separator')).toHaveCount(0);
   await page.goto('/#/settings');
-  await page.getByRole('button', { name: 'AI 助手', exact: true }).last().click();
+  await page.locator('.app-sidebar').getByRole('button', { name: '打开 AI 助手', exact: true }).click();
   await expect(page.getByTestId('ai-assistant')).toBeVisible();
   await expect(page.getByRole('separator')).toHaveCount(0);
 });
@@ -220,6 +222,7 @@ for (const surface of ['today', 'board', 'inbox'] as const) {
     await drag(page, handle, -96, original + 96);
     await expect.poll(() => width(page)).toBe(original + 96);
     expect(await stored(page, taskWidthKey)).toBe(String(original + 96));
+    await page.getByRole('button', { name: '问 AI', exact: true }).click();
     await page.getByRole('tab', { name: 'AI 助手', exact: true }).click();
     await expect(page.getByTestId('ai-assistant')).toBeVisible();
     await expect(rail(page).getByRole('separator')).toHaveCount(1);
@@ -227,7 +230,8 @@ for (const surface of ['today', 'board', 'inbox'] as const) {
     await expect.poll(() => width(page)).toBe(original + 96);
     expect(await stored(page, assistantWidthKey)).toBeNull();
 
-    await rail(page).getByRole('button', { name: '关闭工作侧栏', exact: true }).click();
+    await page.getByRole('tab', { name: '任务', exact: true }).click();
+    await rail(page).getByRole('button', { name: '关闭任务详情', exact: true }).click();
     await expect(handle).toHaveCount(0);
     await open();
     await expect(handle).toBeVisible();

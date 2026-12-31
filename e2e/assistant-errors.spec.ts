@@ -1,4 +1,5 @@
 import type { ChatContextV3 } from '../server/src/domain/chat-context.js';
+import { openAssistantFromNavigation } from './shell-actions.js';
 import { test, expect, type APIRequestContext, type Page } from './fixtures.js';
 import { e2eDatabase, resetE2eDatabase } from './database.js';
 
@@ -68,7 +69,7 @@ test('missing model is explicit and a deleted source leaves the conversation ope
   page.on('request', sent => { if (new URL(sent.url()).pathname === '/api/chat') requests.push(sent.url()); });
   expect((await readSettings(request)).assistantTargets.work).toMatchObject({ available: false, inherited: true, model: null });
   await page.goto('/#/inbox');
-  await page.getByRole('button', { name: '打开 AI 助手', exact: true }).click();
+  await openAssistantFromNavigation(page);
   const assistant = page.getByTestId('ai-assistant');
   await expect(assistant.getByRole('link', { name: '去配置', exact: true })).toBeVisible();
   await expect(assistant.getByRole('status')).toContainText('未配置模型');
@@ -113,7 +114,7 @@ test('transport failure clears the box and recovers idempotently via the request
   const mock = await captureMockCalls(request, 'exact-replay');
   const message = `对话思考验收：开始 ${mock.marker}`;
   await page.goto('/#/inbox');
-  await page.getByRole('button', { name: '打开 AI 助手', exact: true }).click();
+  await openAssistantFromNavigation(page);
   const assistant = page.getByTestId('ai-assistant');
   const input = assistant.getByRole('textbox', { name: '向 AI 提问' });
   await input.fill(message);
@@ -138,7 +139,7 @@ test('transport failure clears the box and recovers idempotently via the request
 test('transport failure with no recovery keeps the retry entry and an empty box', async ({ page, request }) => {
   await configureMock(request);
   await page.goto('/#/inbox');
-  await page.getByRole('button', { name: '打开 AI 助手', exact: true }).click();
+  await openAssistantFromNavigation(page);
   const assistant = page.getByTestId('ai-assistant');
   const input = assistant.getByRole('textbox', { name: '向 AI 提问' });
   await input.fill('彻底断线的请求');
@@ -156,7 +157,7 @@ test('a new conversation’s first successful reply never reports a dropped conn
     if (new URL(sent.url()).pathname === '/api/chat' && sent.method() === 'POST') chatCalls.push(sent.postData() ?? '');
   });
   await page.goto('/#/inbox');
-  await page.getByRole('button', { name: '打开 AI 助手', exact: true }).click();
+  await openAssistantFromNavigation(page);
   const assistant = page.getByTestId('ai-assistant');
   const input = assistant.getByRole('textbox', { name: '向 AI 提问' });
   await input.fill('首轮完成不应误报连接中断');
@@ -176,7 +177,7 @@ test('a new conversation’s first successful reply never reports a dropped conn
 test('an explicit rejection restores the original only when no newer draft exists', async ({ page, request }) => {
   await configureMock(request);
   await page.goto('/#/inbox');
-  await page.getByRole('button', { name: '打开 AI 助手', exact: true }).click();
+  await openAssistantFromNavigation(page);
   const assistant = page.getByTestId('ai-assistant');
   const input = assistant.getByRole('textbox', { name: '向 AI 提问' });
   const refuse = () => page.route('**/api/chat', (route) => route.fulfill({ status: 409, contentType: 'application/json', body: JSON.stringify({ error: 'mock 拒绝' }) }));
@@ -207,7 +208,7 @@ test('an upstream failure keeps the cleared box and the accepted message', async
   const mock = await captureMockCalls(request, 'upstream-502');
   const message = `上游错误 ${mock.marker}`;
   await page.goto('/#/inbox');
-  await page.getByRole('button', { name: '打开 AI 助手', exact: true }).click();
+  await openAssistantFromNavigation(page);
   const assistant = page.getByTestId('ai-assistant');
   const input = assistant.getByRole('textbox', { name: '向 AI 提问' });
   await input.fill(message);
@@ -229,7 +230,7 @@ test('an upstream failure keeps the cleared box and the accepted message', async
 test('sending clears the box immediately and a retyped identical draft survives completion', async ({ page, request }) => {
   await configureMock(request);
   await page.goto('/#/inbox');
-  await page.getByRole('button', { name: '打开 AI 助手', exact: true }).click();
+  await openAssistantFromNavigation(page);
   const assistant = page.getByTestId('ai-assistant');
   const input = assistant.getByRole('textbox', { name: '向 AI 提问' });
   await input.fill('对话思考验收：开始');
@@ -247,7 +248,7 @@ test('a rejected exact replay restores the original after an initial transport f
   const mock = await captureMockCalls(request, 'rejected-replay');
   const message = `重放被拒也不能丢失的原文 ${mock.marker}`;
   await page.goto('/#/inbox');
-  await page.getByRole('button', { name: '打开 AI 助手', exact: true }).click();
+  await openAssistantFromNavigation(page);
   const assistant = page.getByTestId('ai-assistant');
   const input = assistant.getByRole('textbox', { name: '向 AI 提问' });
   await attachDraft(page, 'replayed-attachment', '重放附件');
@@ -291,7 +292,7 @@ test('retry keeps a newer draft and its context until the box is cleared', async
   const mock = await captureMockCalls(request, 'newer-draft');
   const message = `被拒原文 ${mock.marker}`;
   await page.goto('/#/inbox');
-  await page.getByRole('button', { name: '打开 AI 助手', exact: true }).click();
+  await openAssistantFromNavigation(page);
   const assistant = page.getByTestId('ai-assistant');
   const input = assistant.getByRole('textbox', { name: '向 AI 提问' });
   let release!: () => void;
@@ -345,7 +346,7 @@ test('retry keeps a newer draft and its context until the box is cleared', async
 test('retry after a rejection does not mix the restored text with historical attachments', async ({ page, request }) => {
   await configureMock(request, workModel);
   await page.goto('/#/inbox');
-  await page.getByRole('button', { name: '打开 AI 助手', exact: true }).click();
+  await openAssistantFromNavigation(page);
   const assistant = page.getByTestId('ai-assistant');
   const input = assistant.getByRole('textbox', { name: '向 AI 提问' });
   await attachDraft(page, 'historical-attachment', '已发送附件');

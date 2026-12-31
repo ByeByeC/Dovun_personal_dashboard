@@ -45,7 +45,7 @@ export function useRecentHarnessSessions(enabled = true) {
       const harnessName = list.data?.harnesses?.find((item) => item.id === session.harness)?.name ?? (kind ? harnessNames[kind] : session.harness ?? harnessNames.codex);
       return { ...session, harnessName, target: { id: session.id, harness: session.harness ?? 'codex', project: session.locationId } };
     });
-  return { sessions, loading: list.isLoading, error: list.isError };
+  return { sessions, loading: list.isLoading, error: list.isError || list.isRefetchError || Boolean(list.error) };
 }
 
 /** 入口要回到的会话：上次打开的那条；没有记录时取最近更新的一条；都没有时返回 undefined（打开列表）。 */
@@ -75,8 +75,9 @@ function SessionIcon({ session }: { session: HarnessMenuSession }) {
  * 最近 Harness 会话的快速切换菜单。侧栏入口和对话标题共用同一份，
  * 选中一行只打开那条 sessionId；「全部会话」「新建」交给调用方处理。
  */
-export function HarnessSessionMenu({ sessions, currentId, onOpen, onOpenList, onCreate, children, align = 'start', side = 'bottom', collisionPadding, limit = 6 }: {
+export function HarnessSessionMenu({ sessions, currentId, onOpen, onOpenList, onCreate, children, align = 'start', side = 'bottom', collisionPadding, limit = 6, error = false }: {
   sessions: HarnessMenuSession[];
+  error?: boolean;
   currentId?: string | null;
   onOpen: (id: string) => void;
   onOpenList: () => void;
@@ -89,11 +90,12 @@ export function HarnessSessionMenu({ sessions, currentId, onOpen, onOpenList, on
 }) {
   const { t } = useTranslation('workspace');
   const clock = new Intl.DateTimeFormat(intlLocale(), { month: 'short', day: 'numeric' });
-  const recent = sessions.slice(0, limit);
+  const recent = error ? [] : sessions.slice(0, limit);
   return <DropdownMenu>
     <DropdownMenuTrigger asChild>{children}</DropdownMenuTrigger>
     <DropdownMenuContent align={align} side={side} collisionPadding={collisionPadding} className="harness-session-menu w-[min(340px,calc(100vw-24px))]">
       <DropdownMenuLabel className="text-xs font-medium text-muted-foreground">{harnessItem.label}</DropdownMenuLabel>
+      {error && <p role="alert" data-testid="harness-recent-unavailable" className="px-2 py-2 text-sm text-muted-foreground">{t('harness.recent.unavailable')}</p>}
       {recent.map((session) => {
         const status = harnessSessionStatus(session, t);
         const updated = Date.parse(session.updatedAt);
@@ -113,7 +115,7 @@ export function HarnessSessionMenu({ sessions, currentId, onOpen, onOpenList, on
           {Number.isFinite(updated) && <time dateTime={session.updatedAt} className="shrink-0 pt-0.5 text-xs text-muted-foreground tabular-nums">{clock.format(new Date(updated))}</time>}
         </DropdownMenuItem>;
       })}
-      {!recent.length && <p className="px-2 py-2 text-sm text-muted-foreground">{t('harness.recent.empty')}</p>}
+      {!error && !recent.length && <p className="px-2 py-2 text-sm text-muted-foreground">{t('harness.recent.empty')}</p>}
       <DropdownMenuSeparator />
       <DropdownMenuItem onSelect={onOpenList}><List aria-hidden="true" />{t('harness.recent.listFallback')}</DropdownMenuItem>
       {onCreate && <DropdownMenuItem onSelect={onCreate}><Plus aria-hidden="true" />{t('harness.new')}</DropdownMenuItem>}

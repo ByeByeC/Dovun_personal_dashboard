@@ -1,4 +1,5 @@
 import { assistantHeaderAction } from './assistant-toolbar.js';
+import { openAssistantFromNavigation } from './shell-actions.js';
 import { test, expect, type Page } from './fixtures.js';
 import { e2eDatabase, resetE2eDatabase } from './database.js';
 const api = process.env.E2E_API_URL ?? 'http://127.0.0.1:3015';
@@ -13,7 +14,7 @@ test.afterAll(() => e2eDatabase.$disconnect());
 test('真实页面在回复完成前显示文字和图形，切换布局不重复发送，混排和重载一致', async ({ page }) => {
   const errors: string[] = []; page.on('pageerror', (error) => errors.push(error.message));
   let requests = 0; page.on('request', (request) => { if (request.url().endsWith('/api/chat') && request.method() === 'POST') requests++; });
-  await page.goto('/#/plan'); await page.getByRole('button', { name: '打开 AI 助手', exact: true }).click();
+  await page.goto('/#/plan'); await openAssistantFromNavigation(page);
   await page.getByLabel('向 AI 提问').fill('富媒体验收'); await page.getByRole('button', { name: '发送', exact: true }).click();
   await expect(page.locator('[data-block-type=text]').first()).toContainText('文字流式前缀😀');
   await expect(page.getByRole('button', { name: '停止生成' })).toBeVisible();
@@ -29,7 +30,7 @@ test('真实页面在回复完成前显示文字和图形，切换布局不重�
   expect(requests).toBe(1); expect(await page.evaluate(() => localStorage.getItem('dovun.conversationId'))).toBe(conversationId);
   const before = await page.locator('[data-block-id]').evaluateAll((nodes) => nodes.map((node) => ({ id: node.getAttribute('data-block-id'), type: node.getAttribute('data-block-type'), status: node.getAttribute('data-block-status') })));
   await page.reload();
-  await page.getByRole('button', { name: '打开 AI 助手', exact: true }).click();
+  await openAssistantFromNavigation(page);
   await expect(page.locator('[data-block-id]')).toHaveCount(7);
   expect(await page.locator('[data-block-id]').evaluateAll((nodes) => nodes.map((node) => ({ id: node.getAttribute('data-block-id'), type: node.getAttribute('data-block-type'), status: node.getAttribute('data-block-status') })))).toEqual(before);
   await (await assistantHeaderAction(page, '放大到独立页')).click();

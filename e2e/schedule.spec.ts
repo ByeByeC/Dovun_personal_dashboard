@@ -1,6 +1,7 @@
 import { test, expect, type Page } from './fixtures.js';
 import { e2eDatabase, resetE2eDatabase } from './database.js';
 import type { Locator } from '@playwright/test';
+import { openAssistantFromNavigation } from './shell-actions.js';
 
 const api = process.env.E2E_API_URL ?? 'http://127.0.0.1:3015';
 const today = () => { const date = new Date(); return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`; };
@@ -39,14 +40,16 @@ async function createAndComplete(page: Page, title: string) {
     .getByLabel(`完成任务：${title}`, { exact: true }).click();
   await expect(page.locator('[data-sonner-toast]')).toHaveCount(2);
 }
-/** 通过真实的待安排托盘把任务放进暂存栏，返回暂存栏可见的拖行。 */
+/** 通过真实的页内暂存面板把任务加入暂存区，保持面板打开以露出真实拖拽源。 */
 async function stageTasks(page: Page, titles: string[]) {
-  await page.getByTestId('compact-tray-entry').click();
-  const tray = page.getByRole('dialog', { name: '待安排', exact: true });
-  await expect(tray).toBeVisible();
-  for (const title of titles) await tray.getByRole('button', { name: `安排：${title}`, exact: true }).click();
-  await tray.getByRole('button', { name: '关闭面板', exact: true }).click();
-  await expect(page.getByTestId('staging-dock')).toBeVisible();
+  const inline = page.locator('#plan-staging-panel');
+  if (!(await inline.isVisible())) await page.getByTestId('compact-tray-entry').click();
+  await expect(inline).toBeVisible();
+  for (const title of titles) {
+    await inline.getByRole('button', { name: `加入暂存：${title}`, exact: true }).click();
+    await expect(inline.getByRole('button', { name: `已暂存：${title}`, exact: true })).toBeDisabled();
+  }
+  await expect(inline.getByTestId('staged-drag')).toHaveCount(titles.length);
 }
 /** 横幅与目标区域（暂存栏 / 抽屉）在几何上完全分开。 */
 function bannersClearOf(page: Page, selector: string) {
@@ -429,40 +432,33 @@ test('提示条显示时排期页头与菜单仍可点，撤销仍可用', async
     .find((row: { title: string }) => row.title === '带提示操作')?.status).toBe('todo');
 });
 
-test('提示条显示时暂存栏最后一行仍能拖动，栏头仍可展开', async ({ page, request }, testInfo) => {
-  test.skip(testInfo.project.name !== 'mobile', '暂存栏和底部抽屉只在手机视口出现');
+test('提示条显示时页内暂存面板最后一行仍能拖动，面板关闭按钮仍可点', async ({ page, request }, testInfo) => {
+  test.skip(testInfo.project.name !== 'mobile', '手机页内暂存面板只在手机视口出现');
   const titles = ['暂存甲', '暂存乙', '暂存丙'];
   for (const title of titles) expect((await request.post(`${api}/api/tasks`, { data: { title } })).ok()).toBe(true);
   await page.goto('/#/plan');
   await page.getByRole('button', { name: '日', exact: true }).click();
   await expect(page.getByTestId('timeline-scroll')).toBeVisible();
   await stageTasks(page, titles);
-  const dock = page.getByTestId('staging-dock');
-  const rows = dock.getByTestId('staged-drag');
+  const inline = page.locator('#plan-staging-panel');
+  const rows = inline.getByTestId('staged-drag');
   await expect(rows).toHaveCount(3);
   await createAndComplete(page, '提示条拖动验收');
-  await expect.poll(() => bannersClearOf(page, '[data-testid="staging-dock"]'), { message: '横幅应整体让开暂存栏' }).toBe(true);
+  await expect.poll(() => bannersClearOf(page, '#plan-staging-panel'), { message: '横幅不应遮住页内暂存面板' }).toBe(true);
   const last = rows.last();
-  await expect.poll(() => centerHitsBanner(page, last), { message: '暂存栏最后一行中心不应命中横幅' }).toBe(false);
+  await expect.poll(() => centerHitsBanner(page, last), { message: '暂存面板最后一行中心不应命中横幅' }).toBe(false);
 
-  // 从最后一行起手，用真实触摸事件拖到当前可见的时间格；拖到一半取消，暂存保持不变。
   await page.locator('main.app-main').evaluate((el) => { el.scrollTop = 0; });
-  await page.getByTestId('timeline-scroll').evaluate((el) => {
-    const main = el.closest('main');
-    if (main) main.scrollTop = Math.max(0, el.getBoundingClientRect().top - main.getBoundingClientRect().top - 235);
-  });
   const rowBox = await last.boundingBox();
   if (!rowBox) throw new Error('暂存行没有几何');
   const target = await page.evaluate(() => {
-    const scroll = document.querySelector('[data-testid="timeline-scroll"]')!.getBoundingClientRect();
-    const dock = document.querySelector('[data-testid="staging-dock"]')!.getBoundingClientRect();
-    const floor = Math.min(scroll.bottom, dock.top) - 8;
+    const panel = document.querySelector('#plan-staging-panel')!.getBoundingClientRect();
     for (const slot of document.querySelectorAll<HTMLElement>('[data-drop-id^="slot:"]')) {
       const rect = slot.getBoundingClientRect();
-      if (rect.height < 8 || rect.top < Math.max(scroll.top, 80) + 4 || rect.bottom > floor) continue;
+      if (rect.height < 8 || rect.top < panel.bottom + 4 || rect.bottom > innerHeight - 4) continue;
       const point = { x: rect.left + rect.width / 2, y: rect.top + rect.height / 4 };
       const hit = document.elementFromPoint(point.x, point.y);
-      if (hit?.closest('[data-drop-id^="slot:"]') === slot) return point;
+      if (hit?.closest('[data-drop-id^="slot:"]') === slot && !hit.closest('[data-sonner-toast]')) return point;
     }
     return null;
   });
@@ -470,18 +466,11 @@ test('提示条显示时暂存栏最后一行仍能拖动，栏头仍可展开',
   await touchDragStagedRow(page, { x: rowBox.x + rowBox.width / 2, y: rowBox.y + rowBox.height / 2 }, target);
   await expect(rows).toHaveCount(3);
 
-  // 暂存栏栏头的展开按钮和随后打开的托盘关闭按钮都不能被横幅盖住。
-  const expand = dock.getByRole('button', { name: /^展开暂存区/ });
-  await expect.poll(() => centerHitsBanner(page, expand), { message: '展开暂存区中心不应命中横幅' }).toBe(false);
-  await expand.tap();
-  const tray = page.getByRole('dialog', { name: '待安排', exact: true });
-  await expect(tray).toBeVisible();
-  const close = tray.getByRole('button', { name: '关闭面板', exact: true });
-  if (await page.locator('[data-sonner-toast]').count()) {
-    await expect.poll(() => centerHitsBanner(page, close), { message: '托盘关闭按钮中心不应命中横幅' }).toBe(false);
-  }
+  const close = inline.getByRole('button', { name: '关闭面板', exact: true });
+  await expect.poll(() => centerHitsBanner(page, close), { message: '面板关闭按钮中心不应命中横幅' }).toBe(false);
   await close.tap();
-  await expect(tray).toBeHidden();
+  await expect(inline).toHaveCount(0);
+  await expect(page.getByTestId('compact-tray-entry')).toHaveAttribute('aria-expanded', 'false');
 });
 
 test('提示条显示时助手输入与发送不被盖住', async ({ page }, testInfo) => {
@@ -489,7 +478,7 @@ test('提示条显示时助手输入与发送不被盖住', async ({ page }, tes
   await page.goto('/#/plan');
   await page.getByRole('button', { name: '日', exact: true }).click();
   await createAndComplete(page, '提示条助手验收');
-  await page.getByRole('button', { name: '打开 AI 助手', exact: true }).tap();
+  await openAssistantFromNavigation(page);
   const sheet = page.locator('aside.dovun-mobile-sheet[data-chat]');
   await expect(sheet).toBeVisible();
   await expect.poll(() => bannersClearOf(page, 'aside.dovun-mobile-sheet[data-chat]'), { message: '横幅应整体让开助手抽屉' }).toBe(true);
@@ -525,8 +514,8 @@ test('提示条显示时任务详情底部控件仍可点', async ({ page }, tes
   await expect(subtask).toBeFocused();
 });
 
-test('窄屏 375×667 下提示条仍让开暂存栏和页头', async ({ page, request }, testInfo) => {
-  test.skip(testInfo.project.name !== 'mobile', '手机暂存栏只在手机视口出现');
+test('窄屏 375×667 下提示条仍让开暂存面板和页头', async ({ page, request }, testInfo) => {
+  test.skip(testInfo.project.name !== 'mobile', '手机暂存面板只在手机视口出现');
   await page.setViewportSize({ width: 375, height: 667 });
   const titles = ['窄屏甲', '窄屏乙', '窄屏丙'];
   for (const title of titles) expect((await request.post(`${api}/api/tasks`, { data: { title } })).ok()).toBe(true);
@@ -535,11 +524,11 @@ test('窄屏 375×667 下提示条仍让开暂存栏和页头', async ({ page, r
   await expect(page.getByTestId('timeline-scroll')).toBeVisible();
   await stageTasks(page, titles);
   await createAndComplete(page, '窄屏提示条验收');
-  await expect.poll(() => bannersClearOf(page, '[data-testid="staging-dock"]'), { message: '窄屏横幅应让开暂存栏' }).toBe(true);
+  await expect.poll(() => bannersClearOf(page, '#plan-staging-panel'), { message: '窄屏横幅不应遮住暂存面板' }).toBe(true);
   const more = page.getByRole('button', { name: '更多规划操作', exact: true });
   await expect.poll(() => centerHitsBanner(page, more), { message: '窄屏页头菜单中心不应命中横幅' }).toBe(false);
-  const last = page.getByTestId('staging-dock').getByTestId('staged-drag').last();
-  await expect.poll(() => centerHitsBanner(page, last), { message: '窄屏暂存栏最后一行不应命中横幅' }).toBe(false);
+  const last = page.locator('#plan-staging-panel').getByTestId('staged-drag').last();
+  await expect.poll(() => centerHitsBanner(page, last), { message: '窄屏暂存面板最后一行不应命中横幅' }).toBe(false);
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(375);
 });
 
@@ -564,23 +553,24 @@ test('安排任务超过50条可搜索、筛选并打开，窄屏周视图没有
   await page.getByRole('button', { name: '日', exact: true }).click();
   await page.getByRole('button', { name: /^待安排/ }).click();
   if (page.viewportSize()!.width <= 639) {
-    // Phone tray now stages rather than opening task detail; the entire list remains available.
-    const sheet = page.getByRole('dialog', { name: '待安排', exact: true });
-    await expect(sheet.getByRole('button', { name: /^安排：/ })).toHaveCount(55);
-    await sheet.getByRole('button', { name: '安排：待安排54', exact: true }).click();
-    await expect(sheet.getByRole('button', { name: '已暂存：待安排54' })).toBeDisabled();
-    await sheet.getByRole('button', { name: '关闭面板' }).click();
-    await expect(sheet).toBeHidden();
-    await expect(page.getByTestId('staging-dock')).toContainText('待安排54');
-    await page.getByRole('button', { name: '隐藏底部暂存栏' }).click();
-    await expect(page.getByTestId('hidden-staging-indicator')).toHaveText('暂存 1 项');
+    // Phone inline staging panel keeps the entire list available and never shows a fixed dock.
+    const inline = page.locator('#plan-staging-panel');
+    await expect(inline.getByRole('button', { name: /^加入暂存：/ })).toHaveCount(55);
+    await inline.getByRole('button', { name: '加入暂存：待安排54', exact: true }).click();
+    await expect(inline.getByRole('button', { name: '已暂存：待安排54', exact: true })).toBeDisabled();
+    await inline.getByRole('button', { name: '关闭面板', exact: true }).click();
+    await expect(inline).toHaveCount(0);
+    const trayEntry = page.getByTestId('compact-tray-entry');
+    await expect(trayEntry).toContainText('待安排 55 项');
+    await expect(trayEntry).toContainText('暂存区 1 项');
+    await expect(page.getByTestId('staging-dock')).toHaveCount(0);
   } else {
     await expect(page.getByTestId('tray-item')).toHaveCount(55);
     await page.getByLabel('搜索安排任务').fill('待安排54');
     await expect(page.getByTestId('tray-item')).toHaveCount(1);
     await page.getByTestId('tray-item').click();
     await expect(page.getByRole('dialog', { name: '任务详情', exact: true })).toBeVisible();
-    await page.getByRole('button', { name: '关闭工作侧栏', exact: true }).click();
+    await page.getByRole('button', { name: '关闭任务详情', exact: true }).click();
   }
   await page.setViewportSize({ width: 375, height: 800 });
   await page.getByRole('button', { name: '周', exact: true }).click();

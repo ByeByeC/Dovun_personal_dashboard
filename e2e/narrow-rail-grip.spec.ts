@@ -1,4 +1,5 @@
 import { test, expect, type APIRequestContext, type Page } from './fixtures.js';
+import { openAssistantFromNavigation } from './shell-actions.js';
 import type { CDPSession } from '@playwright/test';
 import { e2eDatabase, resetE2eDatabase } from './database.js';
 
@@ -64,8 +65,10 @@ test('窄窗口任务抽屉切到 AI 助手再切回：全程只有一个手柄�
   const title = detail.getByLabel('任务标题', { exact: true });
   await title.fill('切页签前的标题');
 
-  // 切到 AI 助手页签：仍只有一个手柄（旧代码在这里多出第二个）。
-  await railTabs(page).getByRole('tab', { name: 'AI 助手', exact: true }).click();
+  // 任务单独打开没有页签；显式点「问 AI」后才有任务 / AI 助手局部切换。
+  await expect(railTabs(page)).toHaveCount(0);
+  await page.getByRole('button', { name: '问 AI', exact: true }).click();
+  await expect(railTabs(page).getByRole('tab', { name: 'AI 助手', exact: true })).toHaveAttribute('aria-selected', 'true');
   const assistantInput = page.getByTestId('ai-assistant').getByRole('textbox', { name: '向 AI 提问' });
   await expect(assistantInput).toBeVisible();
   await expect(grip(page)).toHaveCount(1);
@@ -91,17 +94,18 @@ test('窄窗口任务抽屉切到 AI 助手再切回：全程只有一个手柄�
   await expect(sheet(page)).toHaveAttribute('data-sheet-snap', 'half');
   await expect.poll(async () => Math.abs(await sheetTop(page) - halfTop)).toBeLessThanOrEqual(1);
 
-  // AI 页签活动时从手柄往下拖：只收回助手、回到任务页签，抽屉与任务草稿都还在。
+  // AI 页签活动时从手柄往下拖：只收起助手，任务保留并回到任务单开头部，抽屉与任务草稿都还在。
   const gripBox = (await grip(page).boundingBox())!;
   await pointerDrag(page, isMobile, { x: gripBox.x + gripBox.width / 2, y: gripBox.y + gripBox.height / 2 }, Math.round(height * 0.9));
-  await expect(railTabs(page).getByRole('tab', { name: '任务', exact: true })).toHaveAttribute('aria-selected', 'true');
+  await expect(railTabs(page)).toHaveCount(0);
+  await expect(page.locator('.dovun-rail-header')).toContainText('任务详情');
   await expect(title).toHaveValue('切页签前的标题');
   await expect(sheet(page)).toHaveAttribute('data-sheet-snap', 'half');
   await expect(assistantInput).toBeHidden();
 
   // X 仍走原来的未保存守卫：改完标题再关闭，整个侧栏（任务与聊天）一起收起，改动已保存。
   await title.fill('关闭前再改一版');
-  await page.getByRole('button', { name: '关闭工作侧栏', exact: true }).click();
+  await page.getByRole('button', { name: '关闭任务详情', exact: true }).click();
   await expect(detail).toBeHidden();
   await expect(sheet(page)).toHaveCount(0);
   await expect(page.getByTestId(`task-row-${id}`)).toContainText('关闭前再改一版');
@@ -110,7 +114,7 @@ test('窄窗口任务抽屉切到 AI 助手再切回：全程只有一个手柄�
 test('独立 AI 助手抽屉仍只有一个手柄，可点击切档并关闭', async ({ page, isMobile }) => {
   if (!isMobile) await page.setViewportSize({ width: 900, height: 700 });
   await page.goto('/#/inbox');
-  await page.getByRole('button', { name: '打开 AI 助手', exact: true }).click();
+  await openAssistantFromNavigation(page);
   const assistant = page.getByTestId('ai-assistant');
   await expect(assistant).toBeVisible();
   const chatSheet = page.locator('aside.dovun-mobile-sheet');
@@ -135,7 +139,8 @@ test('宽桌面任务侧栏切到 AI 助手也没有抽屉手柄', async ({ page
   await expect(page.getByRole('dialog', { name: '任务详情', exact: true })).toBeVisible();
   await expect(grip(page)).toHaveCount(0);
   await expect(page.locator('.dovun-rail-header[data-task-sheet-drag]')).toHaveCount(0);
-  await railTabs(page).getByRole('tab', { name: 'AI 助手', exact: true }).click();
+  await page.getByRole('button', { name: '问 AI', exact: true }).click();
+  await expect(railTabs(page).getByRole('tab', { name: 'AI 助手', exact: true })).toHaveAttribute('aria-selected', 'true');
   await expect(page.getByTestId('ai-assistant')).toBeVisible();
   await expect(grip(page)).toHaveCount(0);
   await expect(page.locator('.dovun-rail-header[data-task-sheet-drag]')).toHaveCount(0);

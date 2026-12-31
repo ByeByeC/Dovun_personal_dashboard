@@ -1,4 +1,5 @@
 import { test, expect } from './fixtures.js';
+import { openAssistantFromNavigation } from './shell-actions.js';
 import { e2eDatabase, resetE2eDatabase } from './database.js';
 
 const apiUrl = process.env.E2E_API_URL ?? 'http://127.0.0.1:3015';
@@ -56,10 +57,10 @@ test('打开 AI 助手后未保存的标题还在', async ({ page, request }) =>
   await page.getByTestId(`task-row-${created.data.id}`).getByRole('button', { name: '原来的标题', exact: true }).click();
   const detail = page.getByRole('dialog', { name: '任务详情', exact: true });
   await detail.getByLabel('任务标题', { exact: true }).fill('还没保存的标题');
-  await page.getByRole('button', { name: '打开 AI 助手', exact: true }).click();
+  await openAssistantFromNavigation(page);
   await expect(page.getByRole('dialog', { name: '保存未完成的编辑？' })).toHaveCount(0);
   await expect(detail).toBeHidden();
-  await expect(page.getByRole('button', { name: '关闭工作侧栏', exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: '关闭 AI 助手', exact: true })).toBeVisible();
   await page.getByRole('tablist', { name: '工作侧栏' }).getByRole('tab', { name: '任务', exact: true }).click();
   await expect(detail).toBeVisible();
   await expect(detail.getByLabel('任务标题', { exact: true })).toHaveValue('还没保存的标题');

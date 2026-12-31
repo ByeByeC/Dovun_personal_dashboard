@@ -68,7 +68,7 @@ async function titleHits(card: Locator) {
   });
 }
 const closeDetail = async (page: Page) => {
-  await page.getByRole('button', { name: '关闭工作侧栏', exact: true }).click();
+  await page.getByRole('button', { name: '关闭任务详情', exact: true }).click();
   await expect(detailTitle(page)).toBeHidden();
 };
 
@@ -159,7 +159,7 @@ test('有空间的卡片用键盘分别打开详情和切换完成', async ({ pa
   expect(await status('slim')).toBe('todo');
   // Escape only closes the detail while focus is inside the task editor (TaskExpand's data-task-editor guard);
   // focus is still on the card here, so close the work rail through its own close button, from the keyboard.
-  const close = page.getByRole('button', { name: '关闭工作侧栏', exact: true });
+  const close = page.getByRole('button', { name: '关闭任务详情', exact: true });
   await close.focus();
   await page.keyboard.press('Enter');
   await expect(detailTitle(page)).toHaveCount(0);

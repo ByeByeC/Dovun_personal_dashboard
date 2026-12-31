@@ -1,4 +1,5 @@
 import { test, expect } from './fixtures.js';
+import { openAssistantFromNavigation } from './shell-actions.js';
 import { e2eDatabase, resetE2eDatabase } from './database.js';
 
 test.beforeEach(async ({ page }) => {
@@ -20,7 +21,7 @@ test('顶栏入口在原页面打开助手，内容区与助手齐平', async ({
   const frame = await page.locator('.dovun-workspace').boundingBox();
   const main = await page.locator('.dovun-main').boundingBox();
   expect(Math.abs(main!.y - frame!.y)).toBeLessThanOrEqual(1);
-  await page.getByRole('button', { name: '打开 AI 助手', exact: true }).click();
+  await openAssistantFromNavigation(page);
   await expect(page).toHaveURL(/#\/plan$/);
   await expect(page.getByTestId('ai-assistant')).toBeVisible();
   await expect(page.locator('.assistant-compact-nav')).toHaveCount(0);
@@ -31,22 +32,21 @@ test('顶栏入口在原页面打开助手，内容区与助手齐平', async ({
   await page.screenshot({ path: testInfo.outputPath('desktop-compact.png') });
 });
 
-test('手机不保留横栏，轻量入口在原页面打开全屏助手', async ({ page }, testInfo) => {
+test('手机不保留横栏，助手从主导航抽屉打开', async ({ page }, testInfo) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto('/#/plan');
   await expect(page.getByRole('button', { name: /^选择日期/ })).toBeVisible();
   await expect(page.locator('.dovun-appbar')).toHaveCount(0);
-  const trigger = page.getByRole('button', { name: '打开 AI 助手', exact: true });
-  await expect(trigger).toBeVisible();
+  await expect(page.locator('.mobile-global-assistant')).toHaveCount(0);
+  await expect(page.getByRole('button', { name: '打开 AI 助手', exact: true })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: '主导航', exact: true })).toBeVisible();
   const main = await page.locator('.dovun-main').boundingBox();
   expect(main!.y).toBe(0);
-  const headerAction = await page.getByTestId('plan-toolbar').boundingBox();
-  const assistantAction = await trigger.boundingBox();
-  expect(assistantAction!.y).toBeGreaterThan(headerAction!.y + headerAction!.height);
   await page.screenshot({ path: testInfo.outputPath('mobile-compact.png') });
-  await trigger.click();
+  await page.getByRole('button', { name: '主导航', exact: true }).click();
+  await page.getByRole('dialog', { name: '主导航', exact: true }).getByRole('button', { name: '打开 AI 助手', exact: true }).click();
   await expect(page).toHaveURL(/#\/plan$/);
   await expect(page.getByTestId('ai-assistant')).toBeVisible();
-  await expect(trigger).toHaveCount(0);
+  await expect(page.locator('.mobile-global-assistant')).toHaveCount(0);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
 });

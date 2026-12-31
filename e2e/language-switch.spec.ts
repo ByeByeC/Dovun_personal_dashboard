@@ -7,7 +7,7 @@ test.beforeEach(async ({ page }) => {
 });
 test.afterAll(async () => { await e2eDatabase.$disconnect(); });
 
-test('设置里切换到英文后界面变为英文，刷新后保持，切回中文也保持', async ({ page }) => {
+test('设置里切换到英文后界面变为英文，刷新后保持，切回中文也保持', async ({ page, isMobile }) => {
   await page.goto('/#/settings/ui');
   const section = page.getByTestId('language-settings');
   await expect(section.getByRole('heading', { name: '语言' })).toBeVisible();
@@ -19,15 +19,17 @@ test('设置里切换到英文后界面变为英文，刷新后保持，切回�
   await expect(page.locator('html')).toHaveAttribute('lang', 'en');
   expect(await page.evaluate(() => window.localStorage.getItem('dovun.language'))).toBe('en');
 
-  await page.goto('/#/more');
+  await page.goto('/#/today');
   const apiRequest = page.waitForRequest((request) => request.url().includes('/api/'));
   await page.reload();
   // Every API call carries the chosen language so server messages come back in English.
   expect((await apiRequest).headers()['x-dovun-language']).toBe('en');
-  const nav = page.getByRole('navigation', { name: 'Workspace navigation' });
+  if (isMobile) await page.getByRole('button', { name: 'Main navigation', exact: true }).click();
+  const nav = isMobile ? page.getByRole('dialog', { name: 'Main navigation', exact: true }) : page.locator('.app-sidebar');
   await expect(nav.getByRole('button', { name: 'Inbox', exact: true })).toBeVisible();
   await expect(nav.getByRole('button', { name: 'Settings', exact: true })).toBeVisible();
   await expect(page.locator('html')).toHaveAttribute('lang', 'en');
+  if (isMobile) await nav.getByRole('button', { name: 'Back to page', exact: true }).click();
 
   await page.goto('/#/settings/ui');
   await page.getByTestId('language-settings').getByRole('button', { name: '简体中文' }).click();
@@ -48,9 +50,10 @@ test('服务端按请求语言返回错误信息', async ({ request }) => {
 
 test.describe('英文浏览器', () => {
   test.use({ locale: 'en-US' });
-  test('浏览器语言为英文时默认显示英文界面', async ({ page }) => {
-    await page.goto('/#/more');
-    const nav = page.getByRole('navigation', { name: 'Workspace navigation' });
+  test('浏览器语言为英文时默认显示英文界面', async ({ page, isMobile }) => {
+    await page.goto('/#/today');
+    if (isMobile) await page.getByRole('button', { name: 'Main navigation', exact: true }).click();
+    const nav = isMobile ? page.getByRole('dialog', { name: 'Main navigation', exact: true }) : page.locator('.app-sidebar');
     await expect(nav.getByRole('button', { name: 'Inbox', exact: true })).toBeVisible();
     await expect(page.locator('html')).toHaveAttribute('lang', 'en');
   });

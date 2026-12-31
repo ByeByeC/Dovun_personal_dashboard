@@ -1,4 +1,5 @@
 import { test, expect, type APIRequestContext, type Locator, type Page } from './fixtures.js';
+import { openAssistantFromNavigation } from './shell-actions.js';
 import { e2eDatabase, resetE2eDatabase } from './database.js';
 
 const api = process.env.E2E_API_URL ?? 'http://127.0.0.1:3015';
@@ -16,7 +17,7 @@ async function expandChanges(card: Locator) {
 }
 
 async function openChat(page: Page) {
-  if (!(await page.getByPlaceholder(composer).isVisible())) await page.getByRole('button', { name: '打开 AI 助手', exact: true }).click();
+  if (!(await page.getByPlaceholder(composer).isVisible())) await openAssistantFromNavigation(page);
 }
 
 async function ask(page: Page, message: string) {
