@@ -44,17 +44,12 @@ for (const theme of ['light', 'dark'] as const) test(`task page header floats as
   await expect.poll(titleSize).toBe(expanded);
 });
 
-test('sidebar scrollbar runs in its own gutter beside the rows', async ({ page, request, isMobile }) => {
+test('sidebar scrollbar runs in its own gutter beside the rows', async ({ page, isMobile }) => {
   await page.addInitScript(() => localStorage.setItem('dovun.theme', 'light'));
   await page.setViewportSize(isMobile ? { width: 412, height: 520 } : { width: 1280, height: 560 });
   await page.goto('/#/inbox');
   if (isMobile) await page.getByRole('button', { name: '主导航', exact: true }).click();
-  else {
-    for (let index=0; index<15; index++) expect((await request.post(api+'/api/topics', {data:{name:'清单 '+index}})).ok()).toBeTruthy();
-    await page.reload();
-    await page.getByTestId('workspace-mast').getByRole('button',{name:'清单',exact:true}).click();
-  }
-  const scope = isMobile ? page.locator('.assistant-navigation-sheet') : page.locator('.por-lists');
+  const scope = isMobile ? page.locator('.assistant-navigation-sheet') : page.locator('.dovun-workspace > .app-sidebar');
   const scroller = scope.locator('.sidebar-scroll');
   await scroller.hover();
   await scroller.evaluate(node => { node.scrollTop = 40; node.dispatchEvent(new Event('scroll')); });

@@ -8,7 +8,7 @@ type NavAction = { onClick: () => void; label: string; disabled?: boolean; class
 
 export type PanelNavProps = {
   /** ← goes up one level. `text` makes it a labeled back button; otherwise it is icon-only. */
-  back?: NavAction & { text?: string; ariaLabel?: string; pageTitle?: boolean; ref?: Ref<HTMLButtonElement> };
+  back?: NavAction & { text?: string; ariaLabel?: string; labelClassName?: string; pageTitle?: boolean; ref?: Ref<HTMLButtonElement> };
   /** × leaves the panel, sheet or dialog. */
   close?: NavAction;
   /** ⤢ opens the panel as a standalone page. */
@@ -26,7 +26,7 @@ export type PanelNavProps = {
  */
 export function PanelNav({ back, close, expand, shrink, extra }: PanelNavProps) {
   return <>
-    {back && <BackButton ref={back.ref} className={back.className} label={back.text} data-page-title={back.pageTitle ? '' : undefined} aria-label={back.ariaLabel ?? (back.text ? undefined : back.label)} title={back.text ? undefined : back.label} disabled={back.disabled} onClick={back.onClick} />}
+    {back && <BackButton ref={back.ref} className={back.className} label={back.text} labelClassName={back.labelClassName} data-page-title={back.pageTitle ? '' : undefined} aria-label={back.ariaLabel ?? (back.text ? undefined : back.label)} title={back.text ? undefined : back.label} disabled={back.disabled} onClick={back.onClick} />}
     {close && !back && <CloseIconButton label={close.label} disabled={close.disabled} className={close.className} onClick={close.onClick} />}
     {expand && <NavIconButton label={expand.label} icon={<Maximize2 />} disabled={expand.disabled} onClick={expand.onClick} />}
     {shrink && <NavIconButton label={shrink.label} icon={<Minimize2 />} disabled={shrink.disabled} onClick={shrink.onClick} />}

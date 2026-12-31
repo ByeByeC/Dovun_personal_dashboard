@@ -1074,7 +1074,7 @@ function ScopedApp({scope}:{scope:string|undefined}) {
   const taskContent = <div className={`dovun-task-content dovun-task-page-frame mx-auto max-w-5xl p-4 pb-10 sm:p-6${page === 'today' ? ' is-today' : ''}${page === 'inbox' ? ' dovun-inbox' : ''}${mobileQuadrant ? ' is-mobile-quadrant' : ''}${listBoardView ? ' is-list-board' : ''}`}>
     <ListPageHeader leading={page === 'today' && <>
       {!isDesktop && <SearchButton open={discovery.search} />}
-      <WaitingButton open={discovery.waiting} />
+      {!isDesktop && <WaitingButton open={discovery.waiting} />}
       {(!isDesktop || !showAgenda || taskId || chatOpen || focusOpen) && <AgendaButton label={t('porcelain.schedule')} icon={<CalendarRange />} onClick={() => isDesktop && !taskId && !chatOpen && !focusOpen ? setShowAgenda(true) : setAgendaDialog(true)} />}
     </>} page={page} title={title} archived={archived} today={today} detail={detail} briefNotes={briefNotes} filterSummary={filterSummary} onClearFilters={() => { clearFilters(); taskMenuTrigger.current?.focus(); }} onOpenKnowledge={() => navigateSafely('knowledge')} onNewTask={() => { if (page === 'today' || listBoardView) setCaptureDialogOpen(true); else captureRef.current?.focus(); }} filterBar={filterBar} inbox={inboxFocusData} />
     {page === 'today' && <FocusOn

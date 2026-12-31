@@ -130,7 +130,7 @@ export function WorkspaceModal({ suspended = false, assistantOpen, assistantSlot
     mobileDetail ? (
       <PanelHeader as="header" className="flex h-14 shrink-0 items-center gap-2 border-b border-[var(--workspace-divider)] px-3"
         nav={{
-          back: { label: t('settings:layout.nav.back'), ariaLabel: t('settings:layout.nav.back'), text: mobileDetail, pageTitle: true, onClick: () => onBack?.(), ref: backButton, className: 'min-h-11 max-w-[45%]' },
+          back: { label: t('settings:layout.nav.back'), ariaLabel: t('settings:layout.nav.back'), text: mobileDetail, labelClassName: 'workspace-modal-detail-title', pageTitle: true, onClick: () => onBack?.(), ref: backButton, className: 'min-h-11 max-w-[45%]' },
           extra: <PageNavButton className="min-h-11 min-w-11 shrink-0" />,
           close: closeAction,
         }}

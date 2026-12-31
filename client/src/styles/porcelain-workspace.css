@@ -13,7 +13,6 @@
   --por-quiet: var(--preview-secondary, var(--muted-foreground));
 }
 .porcelain-app > .app-frame.dovun-workspace {
-  --dovun-nav-width: 0px;
   flex: 1;
   min-height: 0;
   height: auto;
@@ -1017,9 +1016,6 @@
 :root:not(.dark) .porcelain-app.app-backdrop:has(main[data-page='plan']) {
   padding: 0;
   background: var(--background);
-}
-:root .porcelain-app > .dovun-workspace.app-frame:has(main[data-page='plan']):not(:has(.assistant-compact-nav)) {
-  --dovun-nav-width: 0px;
 }
 html:root .porcelain-app .dovun-main .plan-page.plan-v2 {
   max-width: 1700px;

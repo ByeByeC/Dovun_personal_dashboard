@@ -402,9 +402,8 @@ test('桌面任务详情仍是右侧栏，没有抽屉手柄', async ({ page, re
   await expect(sheet(page)).toHaveCount(0);
   const rail = (await page.locator('.dovun-work-rail').boundingBox())!;
   expect(rail.x).toBeGreaterThan(700);
-  const top = (await page.getByTestId('workspace-mast').boundingBox())!;
-  expect(rail.y).toBeCloseTo(top.y + top.height, 0);
-  expect(rail.height + rail.y).toBeCloseTo(800, 0);
+  expect(rail.y).toBeLessThan(20);
+  expect(rail.height).toBeGreaterThan(760);
   expect(await page.locator('.dovun-work-rail').evaluate((node) => getComputedStyle(node).position)).not.toBe('absolute');
   await expect(page.locator('main')).not.toHaveAttribute('inert', '');
 });

@@ -18,17 +18,17 @@ test('porcelain navigation preserves the active page and every task action', asy
   expect(result.ok()).toBeTruthy();
   const { data } = await result.json();
   await page.goto('/#/today');
-  const nav = page.getByTestId(isMobile ? 'workspace-dock' : 'workspace-mast');
+  if (isMobile) await page.getByRole('button', { name: '主导航', exact: true }).click();
+  const nav = isMobile ? page.getByRole('dialog', { name: '主导航', exact: true }).locator('.app-sidebar') : page.locator('.app-sidebar');
   await expect(nav).toBeVisible();
-  await expect(page.locator('.dovun-workspace > .app-sidebar')).toHaveCount(0);
+  await expect(page.locator('.dovun-workspace > .app-sidebar')).toHaveCount(isMobile ? 0 : 1);
   await expect(page.getByTestId('task-row-' + data.id)).toBeVisible();
   await expect(page.getByTestId('today-priority')).toBeVisible();
   await nav.getByRole('button', { name: '规划', exact: true }).click();
   await expect(page.locator('main')).toHaveAttribute('data-page', 'plan');
-  await nav.getByRole('button', { name: '全部', exact: true }).click();
-  await expect(page.getByTestId('more-harness-sessions')).toBeVisible();
-  await page.getByRole('searchbox', { name: '查找功能' }).fill('回收站');
-  await page.locator('main').getByRole('button', { name: '回收站' }).click();
+  if (isMobile) await page.getByRole('button', { name: '主导航', exact: true }).click();
+  await expect(nav.getByTestId('sidebar-harness-sessions')).toBeVisible();
+  await nav.getByRole('button', { name: '回收站', exact: true }).click();
   await expect(page).toHaveURL(/#\/trash/);
 });
 
@@ -74,8 +74,8 @@ test('今日重点、任务草稿、专注表盘共用实际任务', async ({ pa
   await focus.getByRole('button', { name: '看印刷稿', exact: true }).click();
   await expect(body).toHaveValue('保留封面留白');
   await page.goto('/#/inbox');
-  await page
-    .getByTestId(isMobile ? 'workspace-dock' : 'workspace-mast')
+  if (isMobile) await page.getByRole('button', { name: '主导航', exact: true }).click();
+  await (isMobile ? page.getByRole('dialog', { name: '主导航', exact: true }).locator('.app-sidebar') : page.locator('.app-sidebar'))
     .getByRole('button', { name: '今天', exact: true })
     .click();
   const dial = focus.getByRole('slider');
@@ -181,7 +181,7 @@ test('桌面和手机宽度切换后，任务与助手草稿仍属于原任务',
   await input.fill('还没有发送的问题');
   for (const width of [390, 1330]) {
     await page.setViewportSize({ width, height: 844 });
-    await expect(page.getByTestId('workspace-mast')).toHaveCount(width > 1023 ? 1 : 0);
+    await expect(page.locator('.app-sidebar')).toHaveCount(width > 1023 ? 1 : 0);
     await expect(input).toHaveValue('还没有发送的问题');
     const tabs = page.getByRole('tablist', { name: '工作侧栏' });
     await tabs.getByRole('tab', { name: '任务', exact: true }).click();
@@ -227,22 +227,39 @@ test('从全部逐一打开原有功能，保留独立助手、清单和 Harness
   const response = await request.post(process.env.E2E_API_URL + '/api/topics', { data: { name: '清单入口回归' } });
   expect(response.ok()).toBe(true);
   const { data: topic } = await response.json();
-  const nav = page.getByRole('navigation', { name: '工作区导航' });
+  const groupFor: Record<string, string> = {
+    knowledge: '积累', library: '积累', learning: '积累', reading: '积累', reviews: '积累',
+    proposals: 'AI 协作', skills: 'AI 协作', connections: 'AI 协作', runs: 'AI 协作', worktrees: '高级工具',
+  };
+  const openNav = async () => {
+    if (isMobile) {
+      if (await page.getByRole('dialog', { name: '主导航', exact: true }).count() === 0) {
+        await page.getByRole('button', { name: '主导航', exact: true }).click();
+      }
+      return page.getByRole('dialog', { name: '主导航', exact: true }).locator('.app-sidebar');
+    }
+    return page.locator('.app-sidebar');
+  };
   await page.goto('/#/today');
-  await page
-    .getByTestId(isMobile ? 'workspace-dock' : 'workspace-mast')
-    .getByRole('button', { name: '全部', exact: true })
-    .click();
-  await expect(page.locator('main')).toHaveAttribute('data-page', 'more');
   for (const [view, label] of Object.entries(destinations)) {
     await test.step(label, async () => {
+      const nav = await openNav();
       await expect(nav).toBeVisible();
-      if (view === 'worktrees') await nav.getByText('高级工具', { exact: true }).click();
-      await nav.getByRole('button', { name: label, exact: true }).click();
-      await expect(page).toHaveURL(new RegExp('#/' + view + '(?:[/?]|$)'));
-      if (['settings', 'changes', 'trash'].includes(view)) await expect(page.getByRole('dialog')).toBeVisible();
-      else if (view === 'chat') await expect(page.getByTestId('ai-assistant')).toBeVisible();
-      else await expect(page.locator('main')).toHaveAttribute('data-page', view);
+      const group = groupFor[view];
+      const target = nav.getByRole('button', { name: label, exact: true });
+      if (group && !(await target.isVisible().catch(() => false))) await nav.getByText(group, { exact: true }).click();
+      if (view === 'chat') await nav.getByRole('button', { name: '打开 AI 助手', exact: true }).click();
+      else await nav.getByRole('button', { name: label, exact: true }).click();
+      if (view === 'chat') {
+        await expect(page.getByTestId('ai-assistant')).toBeVisible();
+        await expect(page).toHaveURL(/#\/today/);
+        await page.getByRole('button', { name: '关闭聊天', exact: true }).click();
+        await expect(page.getByTestId('ai-assistant')).toBeHidden();
+      } else {
+        await expect(page).toHaveURL(new RegExp('#/' + view + '(?:[/?]|$)'));
+        if (['settings', 'changes', 'trash'].includes(view)) await expect(page.getByRole('dialog')).toBeVisible();
+        else await expect(page.locator('main')).toHaveAttribute('data-page', view);
+      }
       if (view === 'topics') {
         await page.locator('main').getByText(topic.name, { exact: true }).first().click();
         await expect(page.locator('main')).toHaveAttribute('data-page', 'board');
@@ -250,10 +267,11 @@ test('从全部逐一打开原有功能，保留独立助手、清单和 Harness
         await expect(page.getByRole('heading', { name: topic.name, exact: true })).toBeVisible();
         await expect.poll(() => page.evaluate(() => localStorage.getItem('dovun.selectedTopic'))).toBe(topic.id);
       }
-      await page.goto('/#/more');
+      await page.goto('/#/today');
     });
   }
-  await page.getByTestId('more-harness-sessions').click();
+  const nav = await openNav();
+  await nav.getByTestId('sidebar-harness-sessions').click();
   await expect(page).toHaveURL(/#\/runs\?.*tab=sessions/);
   await expect(page.locator('main')).toHaveAttribute('data-page', 'runs');
 });

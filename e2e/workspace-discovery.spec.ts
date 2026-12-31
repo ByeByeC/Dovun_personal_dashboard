@@ -89,7 +89,7 @@ test('等我处理按提议编号跳转，查看不会执行提议', async ({ pa
   await expect(page).toHaveURL(new RegExp('#/proposals\\?id=' + item.id));
   expect((await db.proposal.findUniqueOrThrow({ where: { id: item.id } })).status).toBe('pending');
   await db.proposal.update({ where: { id: item.id }, data: { status: 'rejected' } });
-  await page.goto('/#/more');
+  await page.goto('/#/today');
   await bell.click();
   await expect(d.getByText('暂时没有需要你处理的事')).toBeVisible();
   await expect(bell.locator('small')).toHaveCount(0);
@@ -205,7 +205,7 @@ test('从全部搜索 Harness 并从待办打开同一个会话，不创建会�
         json: { data: { total: 1, items: [{ reason: 'permission', title, since: now, target }], next: null } },
       }),
     );
-    await page.goto('/#/more');
+    await page.goto('/#/today');
     const d = await search(page, '山海');
     await d.getByRole('button', { name: title, exact: true }).click();
     const chat = page.getByRole('region', { name: '会话详情' });
@@ -223,7 +223,7 @@ test('从全部搜索 Harness 并从待办打开同一个会话，不创建会�
   }
 });
 
-test('旧请求后到不覆盖新结果，目录筛选文字在关闭后保留', async ({ page }) => {
+test('旧请求后到不覆盖新结果', async ({ page }) => {
   await db.task.create({ data: { title: '新关键词', createdAt: now, updatedAt: now } });
   let finish!: () => void;
   const gate = new Promise<void>((resolve) => (finish = resolve));
@@ -236,9 +236,7 @@ test('旧请求后到不覆盖新结果，目录筛选文字在关闭后保留',
       })
       .catch(() => {});
   });
-  await page.goto('/#/more');
-  const filter = page.getByRole('searchbox', { name: '查找功能' });
-  await filter.fill('回收站');
+  await page.goto('/#/today');
   const pending = page.waitForRequest((req) => new URL(req.url()).pathname.endsWith('/workspace-search'));
   const d = await search(page, '旧关键词');
   await pending;
@@ -252,7 +250,7 @@ test('旧请求后到不覆盖新结果，目录筛选文字在关闭后保留',
   await expect(d.getByText('没有找到匹配内容')).toBeVisible();
   await expect(d.getByText('旧关键词')).toHaveCount(0);
   await d.getByRole('button', { name: '关闭', exact: true }).click();
-  await expect(filter).toHaveValue('回收站');
+  await expect(d).toHaveCount(0);
 });
 
 test('助手整组提议只计一次，打开原审批卡仍待本人决定', async ({ page, request }) => {

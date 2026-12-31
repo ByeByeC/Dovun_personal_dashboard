@@ -26,13 +26,14 @@ export function CloseIconButton({ label, ...props }: Omit<NavIconButtonProps, 'i
 }
 
 /** Back affordance with an optional label; without one it matches the close button geometry. */
-export function BackButton({ label, className, children, ...props }: Omit<ComponentProps<typeof Button>, 'variant'> & {
+export function BackButton({ label, className, children, labelClassName, ...props }: Omit<ComponentProps<typeof Button>, 'variant'> & {
   /** Localized visible text; omit for the icon-only variant (keep an aria-label via children or aria-label). */
   label?: string;
+  labelClassName?: string;
 }) {
   return <Button type="button" variant="ghost" className={cn('h-9 min-w-0 gap-1.5 rounded-full px-2.5 text-sm font-medium text-foreground/70 hover:text-foreground', className)} {...props}>
     <ArrowLeft className="size-4 shrink-0" />
-    {label && <span className="truncate">{label}</span>}
+    {label && <span className={cn('truncate', labelClassName)}>{label}</span>}
     {children}
   </Button>;
 }

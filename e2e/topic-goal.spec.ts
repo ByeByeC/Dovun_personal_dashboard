@@ -39,7 +39,6 @@ test.describe('清单长期目标', () => {
     // Mobile navigation is mounted only while its drawer is open.
     const mobileNavigation = (page.viewportSize()?.width ?? 0) < 1024;
     if (mobileNavigation) await page.getByRole('button', { name: '主导航', exact: true }).click();
-    else await page.getByTestId('workspace-mast').getByRole('button', { name:'清单', exact:true }).click();
     await expect(page.locator('.sidebar-nav').getByText('目标', { exact: true })).toBeVisible();
     if (mobileNavigation) {
       const navigation = page.getByRole('dialog', { name: '主导航', exact: true });
@@ -47,7 +46,6 @@ test.describe('清单长期目标', () => {
       await expect(navigation).toBeHidden();
     }
 
-    if(!mobileNavigation) await page.keyboard.press('Escape');
     // 改成过期日期后显示逾期
     const revised = await data(await request.get(`${apiUrl}/api/topics`));
     await request.patch(`${apiUrl}/api/topics/${topic.id}`, { data: { goalDueDate: '2020-01-01', expectedRevision: revised.revision } });
